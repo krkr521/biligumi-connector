@@ -42,6 +42,7 @@ function routeHarness(source, extension, extraNames = []) {
     recognitions: [],
     repositionCount: 0,
     episodeScheduleCount: 0,
+    statusChecks: 0,
     state: {
       pageKey: "video:A", routeSelectionKey: "video:A:p1", rawTitle: "Series episode 1", pageTitle: "Series",
       subjectId: 101, token: "token-a", subject: { id: 101, name: "Series" },
@@ -71,6 +72,7 @@ function routeHarness(source, extension, extraNames = []) {
     hideEpisodeTooltip: noop,
     clearLongVideoBindingPrompt: noop,
     finishPanelLoad: noop,
+    refreshBangumiStatus: () => { scope.statusChecks += 1; },
     refreshOpedSkipButton: noop,
     refreshDanmakuFavoriteButtons: noop,
     showError: (error) => { throw error; },
@@ -338,6 +340,7 @@ for (const [label, file, extension] of [["userscript", USERSCRIPT_PATH, false], 
     assert.equal(scope.renders.length, 0);
     scope.refreshAfterRouteChange(seq, scope.state.rawTitle, scope.state.pageKey, true);
     assert.equal(scope.state.currentEpisodeNo, 2);
+    assert.equal(scope.statusChecks, 0, "an unchanged playback selection must not request status again");
     assert.deepEqual(scope.renders, [true]);
   });
 
@@ -352,6 +355,7 @@ for (const [label, file, extension] of [["userscript", USERSCRIPT_PATH, false], 
     scope.refreshAfterRouteChange(seq, scope.state.rawTitle, scope.state.pageKey, false);
     assert.equal(scope.state.routeRefreshPending, false);
     assert.equal(scope.state.routeSelectionKey, "video:A:p2");
+    assert.equal(scope.statusChecks, 1, "a settled part switch must start one status check");
     assert.equal(scope.state.subjectBundleContext, originalBundle);
     assert.equal(scope.panel, originalPanel);
     assert.equal(scope.state.currentEpisodeNo, 2);

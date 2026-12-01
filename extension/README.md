@@ -10,6 +10,7 @@
 - 注入 `https://www.bilibili.com/video/*` 和 `https://www.bilibili.com/bangumi/play/*`。
 - 复用 userscript 主体逻辑：Bangumi 面板、Token 设置、白名单、绑定、搜索、PV / 预告轻量候选、收藏/评分/章节同步、角色/CV 横栏、条目信息栏、自动标记已看、OP/ED 跳过按钮等。
 - 使用 `chrome.storage.local` 保存原 userscript 的本地设置与绑定数据。
+- 播放页面板右下角可打开服务状态页。每次加载或手动刷新面板会检查实时状态，例如显示「api、next 降级」，悬停可查看最近一条历史事件。[Bangumi Status](https://bgmstat.us/)
 - 使用 background service worker 代理 Bangumi API / Bangumi 网页请求，替代 `GM_xmlhttpRequest`。
 - 默认命令快捷键为 `Alt+Shift+Right`。
 - 后台 service worker 会记录最近活跃的 Bilibili 视频标签页和最近进入 PiP 的标签页。命令触发时优先当前 Bilibili 标签页，其次 PiP/最近记录的 Bilibili 标签页。

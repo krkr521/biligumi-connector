@@ -46,6 +46,7 @@ function setup(source) {
     },
     panelLoadProgress: { total: 0, done: 0, label: "", loadId: 0 },
     panelMarkupCache: new WeakMap(),
+    renderFooterLinks: () => "",
     PANEL_ID: "biligumi-panel", SCRIPT_VERSION: "test", EXTENSION_VERSION: "test", BGM_WEB_BASE: "https://bgm.tv",
     document: { getElementById: () => panel },
     escapeHtml: (value) => String(value),

@@ -40,6 +40,7 @@
     "api.bgmapi.com": "https://api.bgmapi.com",
   });
   const BGM_WEB_BASE = "https://bgm.tv";
+  const BGM_STATUS_URL = "https://bgmstat.us/";
   const DELETE_BRIDGE_PARAM = "biligumi_delete_bridge";
   const DELETE_BRIDGE_TTL_MS = 5 * 60 * 1000;
   const DELETE_BRIDGE_POLL_MS = 400;
@@ -55,7 +56,7 @@
   const OFFICIAL_BANGUMI_EPISODE_LIST_SELECTOR = "#eplist_module, [class*='eplist_ep_list_wrapper'], [class*='PaginatedEpList_root'], [class*='SectionPanel_panel'], [class*='SectionSelector_SectionSelector']";
   let episodeTooltipViewportBound = false;
   const episodeTooltipPointer = { x: 0, y: 0 };
-  const SCRIPT_VERSION = "0.3.31";
+  const SCRIPT_VERSION = "0.3.34";
   const EXTENSION_UPDATE_CHECK_MESSAGE = "biligumi-check-extension-update";
   const EXTENSION_UPDATE_OPEN_MESSAGE = "biligumi-open-extension-update";
   const STORAGE = {
@@ -158,6 +159,8 @@
   const panelInputDraftContexts = new WeakMap();
   const panelEventNodes = new WeakSet();
   const panelMarkupCache = new WeakMap();
+  const bangumiStatus = { issue: "", unavailable: false, history: "" };
+  let bangumiStatusCheckId = 0;
   const subjectInfoLinkRequests = new Map();
   const subjectInfoLinkCache = new Map();
   const animeMovieClassificationRequests = new Map();
@@ -1264,8 +1267,10 @@
     }
     .biligumi-foot {
       display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
       justify-content: space-between;
-      gap: 10px;
+      gap: 3px 10px;
       margin-top: 10px;
       color: var(--bgm-muted);
       font-size: 12px;
@@ -1273,6 +1278,13 @@
     .biligumi-foot a {
       color: var(--bgm-blue);
       text-decoration: none;
+    }
+    .biligumi-foot-links {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      gap: 3px 10px;
+      margin-left: auto;
     }
     #${PANEL_ID}.biligumi-panel {
       /* Bilibili's mini player is inside a grid stacking context at z-index 3. */
@@ -3119,6 +3131,7 @@
   bindExtensionBridge();
 
   function init() {
+    refreshBangumiStatus();
     bindAccessTokenChanges();
     normalizeStoredWhitelist();
     refreshPageContext();
@@ -3279,6 +3292,7 @@
     if (!force && previousRawTitle && !titleChanged && (videoChanged || (!pageKeyChanged && !sameVideoPartChanged))) return;
     routeRefreshSeq += 1;
 
+    if (routeSelectionChanged) refreshBangumiStatus();
     refreshPageContext();
     state.subjectId = getCurrentBinding();
     const bundle = state.routeSubjectReuse;
@@ -3804,9 +3818,6 @@
     const safeSubjectId = Number(state.subjectId) || 0;
     const bangumiUrl = safeSubjectId ? `${BGM_WEB_BASE}/subject/${safeSubjectId}` : `${BGM_WEB_BASE}/`;
     const subjectName = state.subject ? displaySubjectName(state.subject) : "Bangumi";
-    const footerLink = state.subjectId
-      ? `<a href="${bangumiUrl}" target="_blank" rel="noreferrer">打开 Bangumi</a>`
-      : "";
 
     const headerHtml = `
       <div class="biligumi-head" data-action="toggle-panel" title="${state.panelCollapsed ? "展开 Bangumi 面板" : "折叠 Bangumi 面板"}">
@@ -3839,7 +3850,7 @@
       ${state.error ? `<div class="biligumi-notice error">${escapeHtml(state.error)}</div>` : ""}
       <div class="biligumi-foot">
         <span>${state.busy ? "处理中..." : progress.summary} · v${SCRIPT_VERSION}</span>
-        ${footerLink}
+        ${renderFooterLinks(state.subjectId ? bangumiUrl : "", "打开 Bangumi")}
       </div>
     `, preserveContent);
 
@@ -3851,6 +3862,97 @@
     refreshOpedSkipButton();
     const inlineAutoKeyword = getInlineAutoPreviewKeyword();
     if (inlineAutoKeyword) ensureNonMainPreviewSearch(inlineAutoKeyword);
+  }
+
+  function renderFooterLinks(bangumiUrl, bangumiLabel) {
+    return `<span class="biligumi-foot-links">
+      <a class="biligumi-status-link" href="${BGM_STATUS_URL}" target="_blank" rel="noreferrer" title="${escapeHtml(getBangumiStatusTitle())}">${escapeHtml(bangumiStatus.issue || "查看 status")}</a>
+      ${bangumiUrl ? `<a href="${escapeHtml(bangumiUrl)}" target="_blank" rel="noreferrer">${escapeHtml(bangumiLabel)}</a>` : ""}
+    </span>`;
+  }
+
+  function getBangumiStatusTitle() {
+    const hint = bangumiStatus.unavailable ? "暂时无法读取实时状态，点击查看状态页" : "查看 Bangumi 实时状态";
+    return [hint, bangumiStatus.history].filter(Boolean).join("\n");
+  }
+
+  function summarizeBangumiStatus(components) {
+    if (!Array.isArray(components)) return null;
+    const services = [
+      ["api", ["api.bgm.tv"]],
+      ["网页", ["bgm.tv", "bangumi.tv"]],
+      ["next", ["next.bgm.tv/p1"]],
+    ];
+    const groups = { down: [], degraded: [], ok: [] };
+    for (const [name, domains] of services) {
+      const readings = components.filter(item => domains.includes(item?.domain)).map(item => item.status);
+      const worst = ["down", "degraded", "ok"].find(status => readings.includes(status));
+      if (worst) groups[worst].push(name);
+    }
+    const { down, degraded, ok } = groups;
+    if (!down.length && !degraded.length && !ok.length) return null;
+    const issues = [];
+    if (down.length) issues.push(`${down.join("、")} 中断`);
+    if (degraded.length) issues.push(`${degraded.join("、")} 降级`);
+    return issues.join("，");
+  }
+
+  function getBangumiStatusHistory(xml) {
+    // The feed uses 23:59:59Z to sort entries by their Beijing reporting date.
+    const atom = "http://www.w3.org/2005/Atom";
+    const feed = new DOMParser().parseFromString(xml, "application/xml");
+    const entry = feed.getElementsByTagNameNS(atom, "entry")[0];
+    if (!entry) return "";
+    const title = entry.getElementsByTagNameNS(atom, "title")[0]?.textContent.trim();
+    const day = entry.getElementsByTagNameNS(atom, "updated")[0]?.textContent.match(/^\d{4}-\d{2}-\d{2}/)?.[0];
+    return title && day ? `最近一条订阅记录（北京时间 ${day}） ${title}` : "";
+  }
+
+  function requestBangumiStatusText(endpoint, accept) {
+    return new Promise((resolve, reject) => {
+      GM_xmlhttpRequest({
+        method: "GET",
+        url: `${BGM_STATUS_URL}api/${endpoint}`,
+        headers: { Accept: accept },
+        anonymous: true,
+        responseType: "text",
+        timeout: 5000,
+        onload(response) {
+          if (response.status >= 200 && response.status < 300) resolve(response.responseText);
+          else reject(new Error(`状态站 HTTP ${response.status}`));
+        },
+        onerror: reject,
+        ontimeout: reject,
+        onabort: reject,
+      });
+    });
+  }
+
+  function refreshBangumiStatus() {
+    const checkId = ++bangumiStatusCheckId;
+    function update(patch) {
+      if (checkId !== bangumiStatusCheckId) return;
+      Object.assign(bangumiStatus, patch);
+      const link = document.getElementById(PANEL_ID)?.querySelector(".biligumi-status-link");
+      if (link) {
+        const label = bangumiStatus.issue || "查看 status";
+        if (link.textContent !== label) {
+          link.textContent = label;
+          layoutPanelWithoutOwningBiliDom();
+        }
+        link.title = getBangumiStatusTitle();
+      }
+    }
+
+    const current = requestBangumiStatusText("status", "application/json")
+      .then(text => summarizeBangumiStatus(JSON.parse(text)?.components))
+      .catch(() => null)
+      .then(issue => update({ issue: issue || "", unavailable: issue === null }));
+    const history = requestBangumiStatusText("feed.atom", "application/atom+xml")
+      .then(getBangumiStatusHistory)
+      .catch(() => "")
+      .then(history => update({ history }));
+    return Promise.all([current, history]);
   }
 
   function updatePanelHtml(panel, html, preserveContent = false) {
@@ -4837,7 +4939,7 @@
         </div>
         <div class="biligumi-foot">
           <span>${state.busy ? "处理中..." : "可直接搜索 Bangumi"} · v${SCRIPT_VERSION}</span>
-          <a href="${BGM_WEB_BASE}/" target="_blank" rel="noreferrer">Bangumi</a>
+          ${renderFooterLinks(`${BGM_WEB_BASE}/`, "Bangumi")}
         </div>
       `
       : "";
@@ -5546,7 +5648,7 @@
     if (std < 1.45) return "莫衷一是";
     if (std < 1.6) return "各执一词";
     if (std < 1.75) return "你死我活";
-    return "厨大战";
+    return "厨黑大战";
   }
 
   function getScoreLabel(score) {
@@ -5796,7 +5898,10 @@
     if (action === "edit-rate") setEditorRate(Number(target.dataset.rate));
     if (action === "add-edit-tag") addEditorTag(target.dataset.tag || "");
     if (action === "add-whitelist") addCurrentPageToWhitelist();
-    if (action === "refresh") loadSubjectBundle().catch(showError);
+    if (action === "refresh") {
+      refreshBangumiStatus();
+      loadSubjectBundle().catch(showError);
+    }
     if (action === "refresh-non-main") retryNonMainPreviewSearch();
     if (action === "search") searchSubjects().catch(showError);
     if (action === "open-bangumi-search") openBangumiSearchFromInput();

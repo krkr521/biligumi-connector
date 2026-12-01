@@ -544,7 +544,7 @@
     const target = classifyHttpTarget(url);
     if (!target) throw makeHttpProxyError("Blocked extension request URL", "validation");
     const method = String(request && request.method || "GET").toUpperCase();
-    const allowedMethods = target === "web" ? new Set(["GET"]) : new Set(["GET", "POST", "PATCH"]);
+    const allowedMethods = target === "api" ? new Set(["GET", "POST", "PATCH"]) : new Set(["GET"]);
     if (!allowedMethods.has(method)) throw makeHttpProxyError("Blocked extension request method", "validation");
     const body = request && request.data != null ? String(request.data) : undefined;
     if (method === "GET" && body) throw makeHttpProxyError("Blocked GET request body", "validation");
@@ -557,7 +557,7 @@
       body,
       responseType: String(request && request.responseType || ""),
       credentials: target === "web" && request && request.withCredentials ? "include" : "omit",
-      redirect: target === "api" ? "error" : "follow",
+      redirect: target === "web" ? "follow" : "error",
       timeout: Math.max(1000, Math.min(120000, Number(request && request.timeout) || 30000)),
     };
   }
@@ -574,6 +574,7 @@
       if (parsed.protocol !== "https:" || parsed.port || parsed.username || parsed.password || parsed.hash) return "";
       const apiHosts = new Set(["api.bgm.tv", "api.bgmapi.com"]);
       if (apiHosts.has(parsed.hostname) && parsed.pathname.startsWith("/v0/")) return "api";
+      if (parsed.hostname === "bgmstat.us" && !parsed.search && ["/api/status", "/api/feed.atom"].includes(parsed.pathname)) return "status";
       if (parsed.hostname === "bgm.tv" && /^\/(?:subject\/\d+|login)(?:\/)?$/.test(parsed.pathname)) return "web";
       return "";
     } catch (_error) {
@@ -586,9 +587,9 @@
   }
 
   function filterRequestHeaders(headers, target = "api") {
-    const allowed = target === "web"
-      ? new Set(["accept"])
-      : new Set(["accept", "content-type", "authorization"]);
+    const allowed = target === "api"
+      ? new Set(["accept", "content-type", "authorization"])
+      : new Set(["accept"]);
     const result = {};
     Object.entries(headers && typeof headers === "object" ? headers : {}).forEach(([key, value]) => {
       const normalizedKey = String(key || "").toLowerCase();

@@ -61,6 +61,7 @@ function harness(source, mode = "inline") {
     normalizeBindingToken: (title) => String(title || "").toLowerCase(),
     getCurrentBinding: () => null,
     resetAutoWatchObservationState: noop,
+    refreshBangumiStatus: noop,
     refreshCurrentEpisodeRecognitionState: noop,
     refreshPageInitialState: () => Promise.resolve(),
     getProgressInfo: () => ({ summary: "" }),
@@ -96,7 +97,7 @@ function harness(source, mode = "inline") {
   // Keep the real render's automatic-search calls while omitting unrelated HTML.
   for (const name of [
     "renderStandaloneSearchPanel", "renderPanelProgressSlot", "renderSearchOrSubject",
-    "renderCollectionMappingHint", "renderInlineConfirm",
+    "renderCollectionMappingHint", "renderInlineConfirm", "renderFooterLinks",
   ]) scope[name] = () => "<div>preview panel</div>";
   scope.isPanelLoadActive = () => scope.state.busy;
   runInSandbox(functions(source, [
