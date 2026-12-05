@@ -36,11 +36,10 @@ function createHarness(sourcePath, behavior = {}) {
     message: "", error: "", busy: false,
   };
   const counts = { collection: 0, episodes: 0, write: 0, modalRemovals: 0, renders: 0 };
-  const relayScope = {};
   const scope = {
     state, routeRefreshSeq: 1, subjectSearchSeq: 0, SETTINGS_ID: "settings", COLLECTION_COMMENT_MAX_LENGTH: 380,
     location: { href: "https://www.bilibili.com/video/A", hostname: "www.bilibili.com" },
-    createBgmApiRelayScope: () => relayScope,
+    pendingRequests: new Map(), bgmApiRetryRequests: new Map(),
     parseTags: (value) => value.split(" "),
     removeModal: () => { counts.modalRemovals += 1; },
     render: () => { counts.renders += 1; },
@@ -74,13 +73,14 @@ function createHarness(sourcePath, behavior = {}) {
     "saveCollectionEditor", "setCollectionEditorSaving", "refreshCollectionAfterSave", "mergePendingCollection",
     "captureCollectionOperationContext", "isCollectionOperationContextCurrent", "getCollectionReadPath", "getCurrentUsername",
     "ensureToken", "hasCollection", "getCollectionType", "isRetryableApiError",
+    "createBgmApiRelayScope", "replaceBgmApiRelayScope", "isBgmApiRelayScopeActive", "finishBgmApiRelayScope",
     ...(extension ? ["captureRouteContext", "isRouteContextCurrent", "ensureRouteContext"] : ["capturePageContext", "isCurrentPageContext"]),
   ];
   vm.createContext(scope);
   vm.runInContext(names.map((name) => extractFunction(source, name, {
     async: source.includes(`  async function ${name}(`),
   })).join("\n") + `\n;globalThis.api = { ${names.join(",")} };`, scope);
-  return { scope, state, calls, delays, counts, controls, relayScope };
+  return { scope, state, calls, delays, counts, controls };
 }
 
 function assertSaved(harness) {
@@ -95,12 +95,15 @@ function assertSaved(harness) {
 }
 
 function assertReadOptions(harness) {
-  for (const { path, options } of harness.calls.filter(({ options }) => !options.method)) {
+  const reads = harness.calls.filter(({ options }) => !options.method);
+  const relayScope = reads[0]?.options.relayScope;
+  assert.ok(relayScope, "the post-save reads have a relay scope");
+  for (const { path, options } of reads) {
     assert.equal(options.auth, true);
     assert.equal(options.authToken, "TOKEN_A");
     assert.equal(options.allow404, true);
     assert.equal(options.dedup, false, "a post-save refresh cannot reuse a read started before saving");
-    assert.equal(options.relayScope, harness.relayScope);
+    assert.equal(options.relayScope, relayScope, "the post-save reads share the same relay choice");
     if (path.includes("/episodes?")) assert.equal(options.pageSize, 200);
   }
 }

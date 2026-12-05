@@ -156,7 +156,7 @@ function loadSharedBundleSearch(file) {
   let subjectReads = 0;
   Object.assign(api, {
     subjectBundleRequests: new Map(),
-    createBgmApiRelayScope: () => ({}), getCollectionReadPath: async () => "",
+    pendingRequests: new Map(), bgmApiRetryRequests: new Map(), getCollectionReadPath: async () => "",
     beginPanelLoad: () => 1, advancePanelLoad() {}, finishPanelLoad() {}, refreshSubjectInfoLinksInBackground() {},
     refreshStandaloneEpisodeInference: async () => null,
     loadSubjectCharacters: async () => ({ characters: [], error: "" }),
@@ -169,7 +169,10 @@ function loadSharedBundleSearch(file) {
       return { id: 123, name: "loaded subject" };
     },
   });
-  const names = ["loadSubjectBundle", "loadSubjectBundleFresh", "mergePendingCollection", "showError"];
+  const names = [
+    "loadSubjectBundle", "loadSubjectBundleFresh", "createBgmApiRelayScope", "replaceBgmApiRelayScope",
+    "isBgmApiRelayScopeActive", "finishBgmApiRelayScope", "mergePendingCollection", "showError",
+  ];
   runInSandbox(names.map((name) => extractFunction(source, name, { async: source.includes(`  async function ${name}(`) })).join("\n"), api);
   return { ...harness, bundleGate, bundleEntered, subjectReads: () => subjectReads };
 }

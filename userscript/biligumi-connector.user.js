@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Biligumi Connector
 // @namespace    https://github.com/krkr521/biligumi-connector
-// @version      0.7.34
+// @version      0.7.35
 // @description  Embed a Bangumi collection/rating/progress panel into Bilibili watch pages.
 // @author       krkr521
 // @match        https://www.bilibili.com/bangumi/play/*
@@ -51,7 +51,7 @@
   const OFFICIAL_BANGUMI_EPISODE_LIST_SELECTOR = "#eplist_module, [class*='eplist_ep_list_wrapper'], [class*='PaginatedEpList_root'], [class*='SectionPanel_panel'], [class*='SectionSelector_SectionSelector']";
   let episodeTooltipViewportBound = false;
   const episodeTooltipPointer = { x: 0, y: 0 };
-  const SCRIPT_VERSION = "0.7.34";
+  const SCRIPT_VERSION = "0.7.35";
   const SCRIPT_UPDATE_TIMEOUT_MS = 4000;
   const SCRIPT_UPDATE_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
   const SCRIPT_UPDATE_TAB_ACTIVATION_MS = 10 * 1000;
@@ -305,7 +305,6 @@
     inlineConfirm: null,
     apiRelayPrompt: null,
     apiRelayRetryNotice: null,
-    apiRelayRetryChoice: "",
     longVideoIdentifyDismissedKey: "",
     nonMainResults: [],
     nonMainKeyword: "",
@@ -3256,9 +3255,8 @@
     state.collectionEditorContext = null;
     state.collectionDeleteConfirmSubjectId = null;
     state.apiRelayRetryNotice = null;
-    state.apiRelayRetryChoice = "";
     removeModal();
-    if (typeof removeBgmApiRelayPrompt === "function") removeBgmApiRelayPrompt(true);
+    if (typeof removeBgmApiRelayPrompt === "function") removeBgmApiRelayPrompt();
     settleInlineConfirm(false);
     state.busy = true;
     state.message = "正在等待 B站页面更新...";
@@ -3350,9 +3348,8 @@
     state.collectionEditorContext = null;
     state.collectionDeleteConfirmSubjectId = null;
     state.apiRelayRetryNotice = null;
-    state.apiRelayRetryChoice = "";
     removeModal();
-    if (typeof removeBgmApiRelayPrompt === "function") removeBgmApiRelayPrompt(true);
+    if (typeof removeBgmApiRelayPrompt === "function") removeBgmApiRelayPrompt();
     state.busy = false;
     state.message = state.bindingGuardMessage || "";
     state.standaloneSearchExpanded = false;
@@ -4797,18 +4794,19 @@
   }
 
   function renderBgmApiRetryNotice() {
-    const retry = Array.from(bgmApiRetryRequests.values()).find((item) => isBgmApiRetryContextCurrent(item.context));
+    const retry = Array.from(bgmApiRetryRequests.values()).find((item) => item.consumers
+      ? item.consumers.some(isBgmApiRelayConsumerCurrent)
+      : isBgmApiRetryContextCurrent(item.context));
     return retry ? `<div class="biligumi-notice error" role="status">${escapeHtml(retry.message)}</div>` : "";
   }
 
-  function isBgmApiRetryContextCurrent(context) {
-    return context.pageKey === state.pageKey
-      && context.routeSeq === routeRefreshSeq
-      && context.routeKey === getCurrentRouteSelectionKey()
-      && context.subjectId === Number(state.subjectId || 0)
-      && context.token === String(state.token || "")
-      && context.searchSeq === subjectSearchSeq
-      && context.nonMainSearchSeq === state.nonMainSearchSeq;
+  function isBgmApiRetryContextCurrent(context, mode = "all") {
+    if (context.pageKey !== state.pageKey || context.routeSeq !== routeRefreshSeq
+      || context.routeKey !== getCurrentRouteSelectionKey() || context.subjectId !== Number(state.subjectId || 0)
+      || context.token !== String(state.token || "")) return false;
+    if ((mode === "search" || mode === "all") && context.searchSeq !== subjectSearchSeq) return false;
+    if ((mode === "preview" || mode === "all") && context.nonMainSearchSeq !== state.nonMainSearchSeq) return false;
+    return true;
   }
 
   function captureBgmApiRetryContext() {
@@ -5924,7 +5922,10 @@
     if (action === "add-whitelist") addCurrentPageToWhitelist();
     if (action === "refresh") {
       refreshBangumiStatus();
-      loadSubjectBundle().catch(showError);
+      const pending = pruneBgmApiRelayPrompt();
+      if (pending) settleBgmApiRelayPrompt("official", { readsOnly: true });
+      if (getCurrentBgmApiRelayRetryNotice()) retryBgmApiRelayNotice().catch(showError);
+      else if (!pending || state.subjectId) loadSubjectBundle().catch(showError);
     }
     if (action === "refresh-non-main") retryNonMainPreviewSearch();
     if (action === "search") searchSubjects().catch(showError);
@@ -6141,14 +6142,15 @@
       && origin.token === state.token;
     const isCurrent = () => isRequestActive() && origin.subjectId === state.subjectId;
     clearLongVideoBindingPrompt();
-    const keyword = getSearchKeywordFromInput({ allowFallback: options.allowFallback !== false });
+    const keyword = options.keyword ?? getSearchKeywordFromInput({ allowFallback: options.allowFallback !== false });
     if (!keyword) throw new Error("请输入番名再搜索");
+    if (state.apiRelayRetryNotice?.mode === "search") state.apiRelayRetryNotice = null;
     if (options.openWeb) openBangumiSearch(keyword);
 
     const directSubjectId = parseBangumiSubjectId(keyword);
     if (directSubjectId) {
       try {
-        await bindSubjectFromDirectInput(directSubjectId, isRequestActive);
+        await bindSubjectFromDirectInput(directSubjectId, isRequestActive, options.relayScope);
       } catch (error) {
         if (isRequestActive()) throw error;
       }
@@ -6157,6 +6159,9 @@
     try {
       setBusy("正在搜索 Bangumi...");
       const response = await bgmRequest("/v0/search/subjects?limit=8", {
+        relayMode: "search",
+        relayKeyword: keyword,
+        relayScope: options.relayScope,
         method: "POST",
         body: { keyword, sort: "match", filter: { type: [2] } },
         dedup: true,
@@ -6213,18 +6218,19 @@
     return `${BGM_WEB_BASE}/subject_search/${encodeURIComponent(String(keyword || "").trim())}?cat=all`;
   }
 
-  function ensureNonMainPreviewSearch(keyword) {
+  function ensureNonMainPreviewSearch(keyword, relayScope = null) {
     if (state.routeRefreshPending) return;
     const searchKeyword = String(keyword || "").trim();
     if (!searchKeyword) return;
     if (state.nonMainKeyword === searchKeyword && (state.nonMainBusy || state.nonMainSearched || state.nonMainError)) return;
     const seq = ++state.nonMainSearchSeq;
+    if (state.apiRelayRetryNotice?.mode === "preview") state.apiRelayRetryNotice = null;
     state.nonMainKeyword = searchKeyword;
     state.nonMainBusy = true;
     state.nonMainError = "";
     state.nonMainResults = [];
     state.nonMainSearched = false;
-    const promise = loadNonMainPreviewCandidates(searchKeyword, seq)
+    const promise = loadNonMainPreviewCandidates(searchKeyword, seq, relayScope)
       .catch((error) => {
         if (seq !== state.nonMainSearchSeq) return;
         state.nonMainBusy = false;
@@ -6239,19 +6245,22 @@
     render();
   }
 
-  function retryNonMainPreviewSearch() {
-    const keyword = state.nonMainKeyword || getNonMainPreviewKeyword() || getInlineAutoPreviewKeyword();
+  function retryNonMainPreviewSearch(relayScope = null, retryKeyword = "") {
+    const keyword = retryKeyword || state.nonMainKeyword || getNonMainPreviewKeyword() || getInlineAutoPreviewKeyword();
     state.nonMainKeyword = "";
     state.nonMainResults = [];
     state.nonMainError = "";
     state.nonMainBusy = false;
     state.nonMainSearched = false;
     state.nonMainSearchSeq += 1;
-    ensureNonMainPreviewSearch(keyword);
+    ensureNonMainPreviewSearch(keyword, relayScope);
   }
 
-  async function loadNonMainPreviewCandidates(keyword, seq) {
+  async function loadNonMainPreviewCandidates(keyword, seq, relayScope = null) {
     const response = await bgmRequest("/v0/search/subjects?limit=2", {
+      relayMode: "preview",
+      relayKeyword: keyword,
+      relayScope,
       method: "POST",
       body: { keyword, sort: "match", filter: { type: [2] } },
       dedup: true,
@@ -6326,12 +6335,12 @@
     });
   }
 
-  async function bindSubjectFromDirectInput(subjectId, isCurrentRequest = () => true) {
+  async function bindSubjectFromDirectInput(subjectId, isCurrentRequest = () => true, relayScope = null) {
     const origin = { pageKey: state.pageKey, routeSeq: routeRefreshSeq };
     setBusy(`正在读取 Bangumi 条目 ${subjectId}...`);
     let subject;
     try {
-      subject = await bgmRequest(`/v0/subjects/${subjectId}`);
+      subject = await bgmRequest(`/v0/subjects/${subjectId}`, { relayMode: "search", relayKeyword: String(subjectId), relayScope });
     } catch (error) {
       if (!isCurrentPageContext(origin) || !isCurrentRequest()) return;
       throw error;
@@ -7057,7 +7066,7 @@
     return "group";
   }
 
-  async function loadSubjectBundle() {
+  async function loadSubjectBundle(relayScope = null) {
     if (!state.subjectId) {
       state.message = "还没有绑定 Bangumi 条目。";
       state.error = "";
@@ -7068,31 +7077,37 @@
     const pageContext = { pageKey: state.pageKey, routeSeq: routeRefreshSeq };
     const requestKey = `${subjectId}|${state.token || ""}|${pageContext.pageKey}|${pageContext.routeSeq}`;
     const existing = subjectBundleRequests.get(requestKey);
-    if (existing && existing.collectionRefreshContext === state.collectionRefreshContext) {
+    if (existing && existing.collectionRefreshContext === state.collectionRefreshContext
+      && isBgmApiRelayScopeActive(existing.relayScope)
+      && (!relayScope || existing.relayScope.choice === relayScope.choice)) {
       existing.uiContext.searchSeq = subjectSearchSeq;
       return existing.promise;
     }
     const uiContext = { searchSeq: subjectSearchSeq };
-    const promise = loadSubjectBundleFresh(subjectId, state.token || "", pageContext, uiContext)
+    const scope = relayScope || createBgmApiRelayScope();
+    if (existing) replaceBgmApiRelayScope(existing.relayScope, scope);
+    const promise = loadSubjectBundleFresh(subjectId, state.token || "", pageContext, uiContext, scope)
       .finally(() => {
         if (subjectBundleRequests.get(requestKey)?.promise === promise) subjectBundleRequests.delete(requestKey);
       });
-    subjectBundleRequests.set(requestKey, { promise, uiContext, collectionRefreshContext: state.collectionRefreshContext });
+    subjectBundleRequests.set(requestKey, { promise, uiContext, relayScope: scope, collectionRefreshContext: state.collectionRefreshContext });
     return promise;
   }
 
-  async function loadSubjectBundleFresh(subjectId, tokenSnapshot, pageContext = { pageKey: state.pageKey, routeSeq: routeRefreshSeq }, uiContext = { searchSeq: subjectSearchSeq }) {
+  async function loadSubjectBundleFresh(subjectId, tokenSnapshot, pageContext = { pageKey: state.pageKey, routeSeq: routeRefreshSeq }, uiContext = { searchSeq: subjectSearchSeq }, relayScope = createBgmApiRelayScope()) {
     const reusableWriteVersion = state.collectionWriteCount ? null : (state.collectionWriteVersion || 0);
+    if (state.apiRelayRetryNotice?.mode === "subject") state.apiRelayRetryNotice = null;
     setBusy("正在读取 Bangumi 数据...");
     let loadId = 0;
     const collectionRefreshContext = state.collectionRefreshContext;
-    const relayScope = createBgmApiRelayScope();
+    const isCurrent = () => !relayScope.closed && state.collectionRefreshContext === collectionRefreshContext
+      && isCurrentPageContext(pageContext) && Number(state.subjectId) === Number(subjectId) && String(state.token || "") === String(tokenSnapshot || "");
     try {
       const collectionPath = tokenSnapshot ? await getCollectionReadPath(subjectId, tokenSnapshot, relayScope) : "";
+      if (!isCurrent()) return;
       const total = tokenSnapshot ? (5 + (collectionPath ? 1 : 0)) : 3;
       loadId = beginPanelLoad(total, "正在读取 Bangumi 数据...");
       if (tokenSnapshot) advancePanelLoad("已确认账号与收藏路径", loadId);
-      if (state.collectionRefreshContext !== collectionRefreshContext || !isCurrentPageContext(pageContext) || Number(state.subjectId) !== Number(subjectId) || String(state.token || "") !== String(tokenSnapshot || "")) return;
       const trackProgress = (promise, label) => Promise.resolve(promise).then((value) => {
         advancePanelLoad(label, loadId);
         return value;
@@ -7104,9 +7119,9 @@
         collectionPath ? trackProgress(bgmRequest(collectionPath, { auth: true, authToken: tokenSnapshot, allow404: true, dedup: false, relayScope }), "已读取收藏状态") : Promise.resolve(null),
         tokenSnapshot ? trackProgress(bgmRequestPagedData(`/v0/users/-/collections/${subjectId}/episodes?episode_type=0`, { auth: true, authToken: tokenSnapshot, allow404: true, dedup: false, pageSize: 200, relayScope }), "已读取观看进度") : Promise.resolve(null),
       ]);
-      if (state.collectionRefreshContext !== collectionRefreshContext || !isCurrentPageContext(pageContext) || Number(state.subjectId) !== Number(subjectId) || String(state.token || "") !== String(tokenSnapshot || "")) return;
+      if (!isCurrent()) return;
       await rememberBindingSubject(subject);
-      if (state.collectionRefreshContext !== collectionRefreshContext || !isCurrentPageContext(pageContext) || Number(state.subjectId) !== Number(subjectId) || String(state.token || "") !== String(tokenSnapshot || "")) return;
+      if (!isCurrent()) return;
       state.subject = subject;
       state.subjectImageRelayBase = relayScope.imageRelayBase || "";
       state.subjectInfoLinks = {};
@@ -7130,8 +7145,9 @@
       refreshSubjectInfoLinksInBackground(subjectId);
       refreshStandaloneEpisodeInference().catch(() => {});
     } catch (error) {
-      if (state.collectionRefreshContext === collectionRefreshContext && uiContext.searchSeq === subjectSearchSeq && isCurrentPageContext(pageContext) && Number(state.subjectId) === Number(subjectId) && String(state.token || "") === String(tokenSnapshot || "")) throw error;
+      if (isCurrent() && uiContext.searchSeq === subjectSearchSeq) throw error;
     } finally {
+      finishBgmApiRelayScope(relayScope);
       finishPanelLoad(loadId);
     }
   }
@@ -7186,6 +7202,7 @@
     } catch (error) {
       if (state.collectionRefreshContext === collectionRefreshContext && isCurrentPageContext(pageContext) && Number(state.subjectId) === Number(subjectId) && String(state.token || "") === String(tokenSnapshot || "")) throw error;
     } finally {
+      finishBgmApiRelayScope(relayScope);
       finishPanelLoad(loadId);
     }
   }
@@ -9999,31 +10016,35 @@
     }
     let lastError = null;
     let synchronized = false;
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      if (attempt) await sleep(800 * Math.pow(2, attempt - 1));
-      if (!isCurrent()) return;
-      try {
-        const collectionPath = await getCollectionReadPath(context.subjectId, context.token, relayScope);
+    try {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        if (attempt) await sleep(800 * Math.pow(2, attempt - 1));
         if (!isCurrent()) return;
-        if (!collectionPath) throw new Error("暂时无法确认收藏读取路径");
-        // Only mutable user data needs refreshing after an edit. Bypass reads
-        // cached before the write; retries here must never repeat the write.
-        const options = { auth: true, authToken: context.token, allow404: true, dedup: false, relayScope };
-        const [collection, episodeCollections] = await Promise.all([
-          bgmRequest(collectionPath, options),
-          bgmRequestPagedData(`/v0/users/-/collections/${context.subjectId}/episodes?episode_type=0`, { ...options, pageSize: 200 }),
-        ]);
-        if (!isCurrent()) return;
-        state.collection = mergePendingCollection(collection);
-        if (episodeCollections) state.episodeCollections = episodeCollections.data || [];
-        lastError = null;
-        synchronized = !state.pendingCollection;
-        if (synchronized) break;
-      } catch (error) {
-        if (!isCurrent()) return;
-        lastError = error;
-        if (!isRetryableApiError(error)) break;
+        try {
+          const collectionPath = await getCollectionReadPath(context.subjectId, context.token, relayScope);
+          if (!isCurrent()) return;
+          if (!collectionPath) throw new Error("暂时无法确认收藏读取路径");
+          // Only mutable user data needs refreshing after an edit. Bypass reads
+          // cached before the write; retries here must never repeat the write.
+          const options = { auth: true, authToken: context.token, allow404: true, dedup: false, relayScope };
+          const [collection, episodeCollections] = await Promise.all([
+            bgmRequest(collectionPath, options),
+            bgmRequestPagedData(`/v0/users/-/collections/${context.subjectId}/episodes?episode_type=0`, { ...options, pageSize: 200 }),
+          ]);
+          if (!isCurrent()) return;
+          state.collection = mergePendingCollection(collection);
+          if (episodeCollections) state.episodeCollections = episodeCollections.data || [];
+          lastError = null;
+          synchronized = !state.pendingCollection;
+          if (synchronized) break;
+        } catch (error) {
+          if (!isCurrent()) return;
+          lastError = error;
+          if (!isRetryableApiError(error)) break;
+        }
       }
+    } finally {
+      finishBgmApiRelayScope(relayScope);
     }
     if (!isCurrent()) return;
     if (ownsStatus()) {
@@ -10394,54 +10415,89 @@
     render();
   }
 
-  function createBgmApiRelayScope() {
-    const choice = state.apiRelayRetryChoice || "";
-    state.apiRelayRetryChoice = "";
-    return { choice, promise: null };
+  function createBgmApiRelayScope(choice = "") {
+    return { choice, closed: false };
   }
 
-  function requestBgmApiFallbackChoice({ authenticated = false, relayScope = null } = {}) {
-    const scope = relayScope && typeof relayScope === "object" ? relayScope : null;
-    if (scope && scope.choice) return Promise.resolve(scope.choice);
-    if (scope && scope.promise) return scope.promise;
-    if (state.apiRelayPrompt && state.apiRelayPrompt.promise) {
-      if (authenticated && !state.apiRelayPrompt.authenticated) {
-        state.apiRelayPrompt.authenticated = true;
-        mountBgmApiRelayPrompt();
-      }
-      const sharedPromise = state.apiRelayPrompt.promise.then((choice) => {
-        if (scope) {
-          scope.choice = choice;
-          scope.promise = null;
-        }
-        return choice;
-      });
-      if (scope) scope.promise = sharedPromise;
-      return sharedPromise;
+  function finishBgmApiRelayScope(scope) {
+    scope.closed = true;
+    // Promise.all can finish before its other reads exhaust their retries.
+    if (state.apiRelayPrompt || bgmApiRetryRequests.size) {
+      pruneBgmApiRelayPrompt();
+      render();
     }
-    const returnFocus = document.activeElement;
-    let resolveChoice = null;
-    const promise = new Promise((resolve) => { resolveChoice = resolve; });
-    state.apiRelayPrompt = { authenticated: Boolean(authenticated), returnFocus, resolve: resolveChoice, promise };
-    document.addEventListener("keydown", handleBgmApiRelayKeydown, true);
+  }
+
+  function isBgmApiRelayScopeActive(scope) {
+    return !scope?.closed && scope?.choice !== "cancel"
+      && (!scope?.origin || isBgmApiRetryContextCurrent(scope.origin, "subject"));
+  }
+
+  function replaceBgmApiRelayScope(previous, next) {
+    previous.closed = true;
+    // The replacement bundle reads the same subject, but may await /v0/me
+    // before rejoining its public GETs. Keep those choices available meanwhile.
+    for (const request of pendingRequests.values()) {
+      if (!request.readOnly || request.cancelled || request.initialChoice !== next.choice) continue;
+      const consumer = request.consumers.find((item) => item.relayScope === previous);
+      if (consumer) {
+        consumer.relayScope = next;
+        consumer.reserved = true;
+      }
+    }
+  }
+
+  function isBgmApiRelayConsumerCurrent(consumer) {
+    return isBgmApiRelayScopeActive(consumer.relayScope)
+      && isBgmApiRetryContextCurrent(consumer.context, consumer.mode || "subject");
+  }
+
+  function pruneBgmApiRelayPrompt() {
+    const pending = state.apiRelayPrompt;
+    if (!pending) return null;
+    for (const [request, resolve] of pending.waiters) {
+      if (request.consumers.some(isBgmApiRelayConsumerCurrent)) continue;
+      pending.waiters.delete(request);
+      request.cancelled = true;
+      resolve("cancel");
+    }
+    if (!pending.waiters.size) {
+      removeBgmApiRelayPrompt();
+      return null;
+    }
+    pending.authenticated = Array.from(pending.waiters.keys()).some((request) => request.authenticated);
+    return pending;
+  }
+
+  function requestBgmApiFallbackChoice(request) {
+    const consumers = request.consumers.filter(isBgmApiRelayConsumerCurrent);
+    if (!consumers.length) {
+      request.cancelled = true;
+      return Promise.resolve("cancel");
+    }
+    const chosen = consumers.find((consumer) => !consumer.reserved && consumer.relayScope?.choice);
+    if (chosen) return Promise.resolve(chosen.relayScope.choice);
+
+    const previous = pruneBgmApiRelayPrompt();
+    const pending = previous || { authenticated: false, returnFocus: document.activeElement, waiters: new Map() };
+    const needsRender = !previous || (request.authenticated && !pending.authenticated);
+    const result = new Promise((resolve) => pending.waiters.set(request, resolve));
+    if (!previous) {
+      state.apiRelayRetryNotice = null;
+      state.apiRelayPrompt = pending;
+      document.addEventListener("keydown", handleBgmApiRelayKeydown, true);
+    }
+    if (request.authenticated) pending.authenticated = true;
     if (state.panelCollapsed && shouldRenderFullPanel()) {
       settleBgmApiRelayPrompt("cancel", { preserveNotice: true });
-    } else {
+    } else if (needsRender) {
       mountBgmApiRelayPrompt();
     }
-    const scopedPromise = promise.then((choice) => {
-      if (scope) {
-        scope.choice = choice;
-        scope.promise = null;
-      }
-      return choice;
-    });
-    if (scope) scope.promise = scopedPromise;
-    return scopedPromise;
+    return result;
   }
 
   function renderBgmApiRelayPrompt() {
-    const pending = state.apiRelayPrompt;
+    const pending = pruneBgmApiRelayPrompt();
     if (!pending) return "";
     const authDetail = pending.authenticated
       ? "本次失败的请求需要认证，切换后会立即把 Authorization 请求头中的 Bangumi Access Token 发往所选第三方。"
@@ -10462,8 +10518,17 @@
     ].join("");
   }
 
-  function renderBgmApiRelayRetryNotice() {
+  function getCurrentBgmApiRelayRetryNotice() {
     const notice = state.apiRelayRetryNotice;
+    if (notice && !isBgmApiRetryContextCurrent(notice.context, notice.mode)) {
+      state.apiRelayRetryNotice = null;
+      return null;
+    }
+    return notice;
+  }
+
+  function renderBgmApiRelayRetryNotice() {
+    const notice = getCurrentBgmApiRelayRetryNotice();
     if (!notice || state.apiRelayPrompt) return "";
     const authDetail = notice.authenticated
       ? "中继请求会把 Authorization 请求头中的 Bangumi Access Token 发往第三方。"
@@ -10485,33 +10550,21 @@
 
   function dismissBgmApiRelayRetryNotice() {
     state.apiRelayRetryNotice = null;
-    state.apiRelayRetryChoice = "";
     render();
   }
 
-  async function retryBgmApiRelayNotice(choice) {
-    const notice = state.apiRelayRetryNotice;
-    const allowed = choice === "official" || Object.prototype.hasOwnProperty.call(BGM_API_RELAYS, choice);
-    if (!notice || !allowed) return;
+  async function retryBgmApiRelayNotice(choice = "") {
+    const notice = getCurrentBgmApiRelayRetryNotice();
+    if (!notice || (choice && choice !== "official" && !Object.prototype.hasOwnProperty.call(BGM_API_RELAYS, choice))) return;
     state.apiRelayRetryNotice = null;
-    state.apiRelayRetryChoice = choice;
     render();
-    try {
-      if (notice.mode === "subject" && state.subjectId) {
-        await loadSubjectBundle();
-        return;
-      }
-      if (notice.mode === "preview") {
-        retryNonMainPreviewSearch();
-        return;
-      }
-      if (notice.mode === "search") {
-        await searchSubjects();
-        return;
-      }
-      if (state.subjectId) await loadSubjectBundle();
-    } finally {
-      state.apiRelayRetryChoice = "";
+    const relayScope = createBgmApiRelayScope(choice);
+    if (notice.mode === "preview") {
+      retryNonMainPreviewSearch(relayScope, notice.keyword);
+    } else if (notice.mode === "search") {
+      await searchSubjects({ relayScope, keyword: notice.keyword });
+    } else {
+      await loadSubjectBundle(relayScope);
     }
   }
 
@@ -10532,32 +10585,49 @@
   }
 
   function settleBgmApiRelayPrompt(choice, options = {}) {
-    const pending = state.apiRelayPrompt;
+    const pending = pruneBgmApiRelayPrompt();
     if (!pending) return;
     const allowed = choice === "official" || Object.prototype.hasOwnProperty.call(BGM_API_RELAYS, choice);
+    state.apiRelayRetryNotice = null;
     if (options.preserveNotice) {
+      const consumers = Array.from(pending.waiters.keys()).flatMap((request) => request.consumers.filter(isBgmApiRelayConsumerCurrent));
+      const failed = consumers.find((consumer) => consumer.mode === "search")
+        || consumers.find((consumer) => consumer.mode === "preview") || consumers[0];
       state.apiRelayRetryNotice = {
-        authenticated: Boolean(pending.authenticated),
-        mode: state.subjectId ? "subject" : (state.nonMainBusy || state.nonMainKeyword ? "preview" : "search"),
+        authenticated: pending.authenticated,
+        mode: failed.mode || (state.subjectId ? "subject" : (state.nonMainBusy || state.nonMainKeyword ? "preview" : "search")),
+        keyword: failed.keyword,
+        context: failed.context,
       };
     }
-    state.apiRelayPrompt = null;
-    document.removeEventListener("keydown", handleBgmApiRelayKeydown, true);
-    removeBgmApiRelayPrompt(false);
+    for (const [request, resolve] of pending.waiters) {
+      // A header refresh must not replay a pending collection write.
+      const decision = allowed && (!options.readsOnly || request.readOnly) ? choice : "cancel";
+      request.cancelled = decision === "cancel";
+      for (const consumer of request.consumers) {
+        // Only a load that has actually requested these data inherits consent.
+        if (!consumer.reserved && consumer.relayScope && isBgmApiRelayConsumerCurrent(consumer)) consumer.relayScope.choice = decision;
+      }
+      resolve(decision);
+    }
+    pending.waiters.clear();
+    removeBgmApiRelayPrompt();
     render();
     if (pending.returnFocus && pending.returnFocus.isConnected && pending.returnFocus.focus) pending.returnFocus.focus();
-    pending.resolve(allowed ? choice : "cancel");
   }
 
-  function removeBgmApiRelayPrompt(cancel = true) {
-    const existing = document.getElementById(API_RELAY_ID);
-    if (existing) existing.remove();
-    if (cancel && state.apiRelayPrompt) {
-      const pending = state.apiRelayPrompt;
+  function removeBgmApiRelayPrompt() {
+    const pending = state.apiRelayPrompt;
+    if (pending) {
       state.apiRelayPrompt = null;
       document.removeEventListener("keydown", handleBgmApiRelayKeydown, true);
-      pending.resolve("cancel");
+      for (const [request, resolve] of pending.waiters) {
+        request.cancelled = true;
+        resolve("cancel");
+      }
     }
+    const existing = document.getElementById(API_RELAY_ID);
+    if (existing) existing.remove();
   }
 
   function bgmRequest(path, options = {}) {
@@ -10568,14 +10638,31 @@
     const authToken = options.authToken != null ? String(options.authToken || "") : String(state.token || "");
     const authKey = options.auth ? `auth:${authToken}` : "public";
     const retryScope = options.relayScope && typeof options.relayScope === "object" ? options.relayScope : null;
-    const forcedRetryChoice = retryScope && retryScope.choice || "";
+    const retryContext = captureBgmApiRetryContext();
+    // Later pages of the same load must keep its original route, subject and account.
+    if (retryScope && !retryScope.origin) retryScope.origin = retryContext;
+    if (!isBgmApiRelayScopeActive(retryScope)) return Promise.reject(new Error("这批 Bangumi API 请求已结束。"));
+    const forcedRetryChoice = retryScope?.choice || "";
     const dedupKey = `${method} ${url} ${authKey} ${forcedRetryChoice || "default"} ${data || ""}`;
-    if (shouldDedup && pendingRequests.has(dedupKey)) {
-      return applyBgmApiRequestScope(pendingRequests.get(dedupKey), retryScope);
+    const consumer = {
+      context: retryContext, relayScope: retryScope,
+      mode: options.relayMode, keyword: options.relayKeyword,
+    };
+    const shared = shouldDedup && pendingRequests.get(dedupKey);
+    if (shared && !shared.cancelled) {
+      // One transport can still serve a new panel after its original load ends.
+      const reservation = retryScope && shared.consumers.find((item) => item.reserved && item.relayScope === retryScope);
+      if (reservation) Object.assign(reservation, consumer, { reserved: false });
+      else shared.consumers.push(consumer);
+      return applyBgmApiRequestScope(shared, retryScope);
     }
 
-    const requestOptions = { ...options, authToken, retryContext: captureBgmApiRetryContext() };
-    const request = { promise: null, imageRelayBase: "" };
+    const request = {
+      promise: null, imageRelayBase: "", initialChoice: forcedRetryChoice,
+      consumers: [consumer], authenticated: Boolean(options.auth),
+      readOnly: method === "GET" || (method === "POST" && path.startsWith("/v0/search/")),
+    };
+    const requestOptions = { ...options, authToken, retryContext: consumer.context, relayConsumers: request.consumers };
     let requestBase = forcedRetryChoice && forcedRetryChoice !== "official" ? BGM_API_RELAYS[forcedRetryChoice] : API_BASE;
     const officialRequestOptions = state.apiRelayAutoFallbackEnabled
       ? { ...requestOptions, maxRetries: 0, requestTimeoutMs: BGM_API_AUTO_FALLBACK_PROBE_TIMEOUT_MS }
@@ -10586,11 +10673,8 @@
       if (!isRelayEligibleTransportError(error) || forcedRetryChoice) throw error;
       const choice = state.apiRelayAutoFallbackEnabled
         ? "api.bgmapi.com"
-        : await requestBgmApiFallbackChoice({
-          authenticated: Boolean(options.auth),
-          relayScope: retryScope,
-        });
-      if (choice === "cancel") throw error;
+        : await requestBgmApiFallbackChoice(request);
+      if (choice === "cancel" || !request.consumers.some((item) => isBgmApiRelayScopeActive(item.relayScope))) throw error;
       const retryBase = choice === "official" ? API_BASE : BGM_API_RELAYS[choice];
       if (!retryBase) throw error;
       requestBase = retryBase;
@@ -10602,10 +10686,10 @@
     request.promise = promise;
     if (shouldDedup) {
       pendingRequests.set(dedupKey, request);
-      const expire = () => window.setTimeout(() => {
+      const forget = () => {
         if (pendingRequests.get(dedupKey) === request) pendingRequests.delete(dedupKey);
-      }, REQUEST_DEDUP_TTL);
-      promise.then(expire, expire);
+      };
+      promise.then(() => window.setTimeout(forget, REQUEST_DEDUP_TTL), forget);
     }
     const result = applyBgmApiRequestScope(request, retryScope);
     return options.auth && /^(POST|PATCH|DELETE)$/i.test(method) && String(path).startsWith("/v0/users/-/collections/")
@@ -10686,18 +10770,20 @@
     const maxRetries = Number.isInteger(options.maxRetries) ? Math.max(0, options.maxRetries) : REQUEST_MAX_RETRIES;
     const retryId = {};
     const context = options.retryContext || captureBgmApiRetryContext();
+    const canRetry = () => !options.relayConsumers || options.relayConsumers.some((item) => isBgmApiRelayScopeActive(item.relayScope));
     try {
       for (let attempt = 0; ; attempt += 1) {
         try {
           return await bgmRequestOnce(method, url, data, options);
         } catch (error) {
-          if (!isRetryableApiError(error) || attempt >= maxRetries) throw error;
+          if (!isRetryableApiError(error) || attempt >= maxRetries || !canRetry()) throw error;
           const message = error.transportKind === "timeout"
             ? "Bangumi API 请求超时，正在自动重试…"
             : "Bangumi API 请求暂时失败，正在自动重试…";
-          bgmApiRetryRequests.set(retryId, { context, message });
+          bgmApiRetryRequests.set(retryId, { context, consumers: options.relayConsumers, message });
           render();
           await sleep(REQUEST_RETRY_BASE_MS * Math.pow(2, attempt));
+          if (!canRetry()) throw error;
         }
       }
     } finally {

@@ -24,17 +24,17 @@ function setup(source) {
   const api = {
     API_BASE: "https://api.bgm.tv", BGM_API_RELAYS: { "api.bgmapi.com": RELAY },
     BGM_WEB_BASE: "https://bgm.tv", BGM_API_AUTO_FALLBACK_PROBE_TIMEOUT_MS: 2000, REQUEST_DEDUP_TTL: 500,
-    URL, pendingRequests: new Map(), calls: [], routeRefreshSeq: 1, subjectSearchSeq: 1,
+    URL, pendingRequests: new Map(), bgmApiRetryRequests: new Map(), calls: [], routeRefreshSeq: 1, subjectSearchSeq: 1,
     subject: { id: 253, name: "Series", images: { large: COVER_IMAGE } },
     character: { id: 77, name: "Character", images: { large: CHARACTER_IMAGE }, actors: [] },
     state: {
-      pageKey: "video:A", subjectId: 253, subject: null, token: "", collectionRefreshContext: {},
+      pageKey: "video:A", subjectId: 253, subject: null, token: "", nonMainSearchSeq: 0, collectionRefreshContext: {},
       collectionWriteCount: 0, collectionWriteVersion: 0, apiRelayAutoFallbackEnabled: false,
-      apiRelayRetryChoice: "", subjectImageRelayBase: "", previewImageRelayBase: "",
+      subjectImageRelayBase: "", previewImageRelayBase: "",
       characterStripEnabled: true, previewCharacterKey: "", previewCharacterBusy: false,
     },
     window: { setTimeout() {} },
-    captureBgmApiRetryContext() { return {}; },
+    getCurrentRouteSelectionKey() { return `${api.state.pageKey}:p1`; },
     captureRouteContext() { return { pageKey: api.state.pageKey, routeSeq: api.routeRefreshSeq }; },
     isCurrentPageContext(context) { return context.pageKey === api.state.pageKey && context.routeSeq === api.routeRefreshSeq; },
     isRouteContextCurrent(context) { return api.isCurrentPageContext(context); },
@@ -65,7 +65,9 @@ function setup(source) {
   };
   const names = [
     "bgmRequest", "applyBgmApiRequestScope", "buildBgmApiUrl", "isRelayEligibleTransportError",
-    "createBgmApiRelayScope", "getBgmImageUrl", "getBestCharacterImage", "getBgmCharacterCoverUrl",
+    "captureBgmApiRetryContext", "isBgmApiRetryContextCurrent",
+    "createBgmApiRelayScope", "isBgmApiRelayScopeActive", "finishBgmApiRelayScope",
+    "getBgmImageUrl", "getBestCharacterImage", "getBgmCharacterCoverUrl",
     "normalizeBgmImageUrl", "getBestSubjectCover", "renderCharacterCard", "loadSubjectCharacters",
     "loadSubjectBundleFresh", "loadSubjectBundlePreservingLocal", "ensureOfficialCharacterStripPreview",
   ];
@@ -184,11 +186,17 @@ for (const [label, source] of sources) {
 
     test(`${label}: ${loader} ignores an old relay response after changing page or subject`, async () => {
       const api = setup(source);
-      api.state.apiRelayRetryChoice = "api.bgmapi.com";
+      api.state.apiRelayAutoFallbackEnabled = true;
       const gate = deferred();
       const respond = api.respond;
-      api.respond = (call) => /\/v0\/subjects\/253$/.test(call.url) ? gate.promise : respond(call);
+      api.respond = (call) => {
+        if (call.url === `${api.API_BASE}/v0/subjects/253`) throw transportError();
+        return call.url === `${RELAY}/v0/subjects/253` ? gate.promise : respond(call);
+      };
       const pending = load(api);
+      await new Promise(setImmediate);
+      assert.deepEqual(api.calls.filter(({ url }) => url.endsWith("/v0/subjects/253")).map(({ url }) => new URL(url).origin),
+        [api.API_BASE, RELAY], "the old page must have a relay request in flight before navigation");
       api.state.subjectId = 999;
       api.state.pageKey = "video:B";
       api.state.subject = { id: 999 };

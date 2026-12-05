@@ -120,8 +120,8 @@ async function testBundle(source, extension) {
     for (const kind of ["success", "token", "route", "route-error", "token-error", "write", "write-error", ...(name === "loadSubjectBundleFresh" ? ["search", "search-error"] : [])]) {
       const entered = deferred();
       const gate = deferred();
-      const scope = sandbox(source, extension, [name, "mergePendingCollection"], {
-        createBgmApiRelayScope: () => ({}), getCollectionReadPath: async () => "/v0/users/account_A/collections/101",
+      const scope = sandbox(source, extension, [name, "createBgmApiRelayScope", "finishBgmApiRelayScope", "mergePendingCollection"], {
+        bgmApiRetryRequests: new Map(), getCollectionReadPath: async () => "/v0/users/account_A/collections/101",
         beginPanelLoad: () => 1, advancePanelLoad: noop, finishPanelLoad: noop,
         refreshSubjectInfoLinksInBackground: noop, checkAutoWatchProgress: async () => {},
         refreshStandaloneEpisodeInference: async () => null,

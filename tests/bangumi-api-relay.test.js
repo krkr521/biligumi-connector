@@ -3,6 +3,7 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const test = require("node:test");
 const vm = require("node:vm");
 const {
   USERSCRIPT_PATH,
@@ -19,6 +20,12 @@ const manifest = JSON.parse(fs.readFileSync(path.join(repoRoot, "extension", "ma
 
 for (const name of [
   "createBgmApiRelayScope",
+  "replaceBgmApiRelayScope",
+  "isBgmApiRelayScopeActive",
+  "isBgmApiRelayConsumerCurrent",
+  "pruneBgmApiRelayPrompt",
+  "getCurrentBgmApiRelayRetryNotice",
+  "finishBgmApiRelayScope",
   "getApiRelayAutoFallbackSetting",
   "requestBgmApiFallbackChoice",
   "renderBgmApiRelayPrompt",
@@ -136,15 +143,15 @@ const requestSandbox = {
   BGM_API_RELAYS: Object.freeze({
     "api.bgmapi.com": "https://api.bgmapi.com",
   }),
-  state: { token: "secret-token", apiRelayAutoFallbackEnabled: false },
-  pendingRequests: new Map(),
+  state: { pageKey: "video:A", subjectId: 1, token: "secret-token", nonMainSearchSeq: 0, apiRelayAutoFallbackEnabled: false },
+  pendingRequests: new Map(), routeRefreshSeq: 1, subjectSearchSeq: 0,
   REQUEST_DEDUP_TTL: 500,
   BGM_API_AUTO_FALLBACK_PROBE_TIMEOUT_MS: 2000,
   URL,
   window: { setTimeout(callback) { callback(); } },
   calls: [],
   choice: "cancel",
-  captureBgmApiRetryContext() { return {}; },
+  getCurrentRouteSelectionKey() { return `${requestSandbox.state.pageKey}:p1`; },
   bgmRequestWithRetry(method, url, data, options) {
     requestSandbox.calls.push({ phase: "with-retry", method, url, data, options });
     if (new URL(url).origin !== requestSandbox.API_BASE || requestSandbox.calls.length > 1) {
@@ -164,6 +171,10 @@ const requestSandbox = {
 vm.createContext(requestSandbox);
 vm.runInContext([
   extractFunction(userscriptSource, "bgmRequest"),
+  extractFunction(userscriptSource, "captureBgmApiRetryContext"),
+  extractFunction(userscriptSource, "isBgmApiRetryContextCurrent"),
+  extractFunction(userscriptSource, "isBgmApiRelayConsumerCurrent"),
+  extractFunction(userscriptSource, "isBgmApiRelayScopeActive"),
   extractFunction(userscriptSource, "applyBgmApiRequestScope"),
   extractFunction(userscriptSource, "buildBgmApiUrl"),
   extractFunction(userscriptSource, "isRelayEligibleTransportError"),
@@ -171,7 +182,7 @@ vm.runInContext([
   "globalThis.api = { bgmRequest, buildBgmApiUrl, isRelayEligibleTransportError, isExpectedBgmApiFinalUrl };",
 ].join("\n"), requestSandbox);
 
-(async () => {
+test("Bangumi API fallback, shared consent, and scoped retries", async () => {
   requestSandbox.choice = "api.bgmapi.com";
   const result = await requestSandbox.api.bgmRequest("/v0/me", { auth: true, dedup: false });
   assert.equal(requestSandbox.calls[0].url, "https://api.bgm.tv/v0/me", "official API is always attempted first");
@@ -255,48 +266,44 @@ vm.runInContext([
   assert.equal(bgSandbox.api.isAllowedHttpSender({ frameId: 0, tab: { id: 1, url: "https://www.bilibili.com/video/BV1xx" } }), true);
   assert.equal(bgSandbox.api.isAllowedHttpSender({ frameId: 1, tab: { id: 1, url: "https://www.bilibili.com/video/BV1xx" } }), false);
 
-  let promptResolve;
-  const sharedPrompt = new Promise((resolve) => { promptResolve = resolve; });
-  const concurrentState = { apiRelayPrompt: { authenticated: false, promise: sharedPrompt } };
-  const concurrentSandbox = {
-    state: concurrentState, Boolean, Promise,
-    mountCalls: 0,
-    mountBgmApiRelayPrompt() { concurrentSandbox.mountCalls += 1; },
-  };
-  vm.createContext(concurrentSandbox);
-  vm.runInContext(
-    extractFunction(userscriptSource, "requestBgmApiFallbackChoice") + "\n;globalThis.choose = requestBgmApiFallbackChoice;",
-    concurrentSandbox,
-  );
-  const siblingChoice = concurrentSandbox.choose({ authenticated: true });
-  assert.equal(concurrentState.apiRelayPrompt.authenticated, true, "an authenticated sibling must upgrade the shared warning");
-  assert.equal(concurrentSandbox.mountCalls, 1, "the upgraded warning must be rendered before consent");
-  promptResolve("api.bgmapi.com");
-  assert.equal(await siblingChoice, "api.bgmapi.com", "concurrent failures in the same prompt wave share the explicit choice");
-
-  const scopeSandbox = { state: { apiRelayPrompt: null }, Boolean, Promise };
-  vm.createContext(scopeSandbox);
+  // Drive failures through actual requests so the consent test also covers
+  // how a public and an authenticated request attach to a shared prompt.
+  let renderedWarning = "";
+  const render = () => { renderedWarning = requestSandbox.renderBgmApiRelayPrompt(); };
+  Object.assign(requestSandbox, {
+    API_RELAY_ID: "relay", document: { addEventListener() {}, removeEventListener() {}, getElementById: () => null },
+    render, mountBgmApiRelayPrompt: render, handleBgmApiRelayKeydown() {}, escapeHtml: String,
+  });
   vm.runInContext([
-    extractFunction(userscriptSource, "createBgmApiRelayScope"),
-    extractFunction(userscriptSource, "requestBgmApiFallbackChoice"),
-    "globalThis.api = { createBgmApiRelayScope, requestBgmApiFallbackChoice };",
-  ].join("\n"), scopeSandbox);
-  const loadScope = scopeSandbox.api.createBgmApiRelayScope();
-  loadScope.choice = "api.bgmapi.com";
-  assert.equal(
-    await scopeSandbox.api.requestBgmApiFallbackChoice({ authenticated: true, relayScope: loadScope }),
-    "api.bgmapi.com",
-    "later requests in one load batch must reuse the explicit choice without mounting a second dialog",
-  );
-  loadScope.choice = "official";
-  assert.equal(
-    await scopeSandbox.api.requestBgmApiFallbackChoice({ relayScope: loadScope }),
-    "official",
-    "retry-official choice must also be reused for the rest of one load batch",
-  );
+    "createBgmApiRelayScope", "requestBgmApiFallbackChoice", "settleBgmApiRelayPrompt",
+    "renderBgmApiRelayPrompt", "removeBgmApiRelayPrompt", "pruneBgmApiRelayPrompt", "getCurrentBgmApiRelayRetryNotice",
+  ].map((name) => extractFunction(userscriptSource, name)).join("\n"), requestSandbox);
+  const offline = Object.assign(new Error("offline"), { status: 0, transportKind: "timeout", isTransportFailure: true });
+  for (const [choice, host] of [["official", "api.bgm.tv"], ["api.bgmapi.com", "api.bgmapi.com"]]) {
+    const attempts = [];
+    let officialOnline = false;
+    requestSandbox.bgmRequestWithRetry = async (method, url) => {
+      attempts.push(new URL(url).hostname);
+      if (!officialOnline && url.startsWith(requestSandbox.API_BASE)) throw offline;
+      return new URL(url).hostname;
+    };
+    const relayScope = requestSandbox.createBgmApiRelayScope();
+    const first = requestSandbox.api.bgmRequest("/v0/subjects/1", { relayScope });
+    await new Promise(setImmediate);
+    assert.match(renderedWarning, /本次请求可能不需要认证/);
+    const sibling = requestSandbox.api.bgmRequest("/v0/me", { auth: true, relayScope });
+    await new Promise(setImmediate);
+    assert.match(renderedWarning, /本次失败的请求需要认证/, "the shared warning must visibly upgrade before consent");
+    officialOnline = true;
+    requestSandbox.settleBgmApiRelayPrompt(choice);
+    assert.deepEqual(await Promise.all([first, sibling]), [host, host], "both failed requests honor the user's choice");
+    attempts.length = 0;
+    officialOnline = false;
+    const later = requestSandbox.api.bgmRequest("/v0/subjects/2", { relayScope }).catch((error) => error);
+    await new Promise(setImmediate);
+    assert.equal(renderedWarning, "", "later failures in the same batch must not reopen the choice");
+    assert.deepEqual(attempts, [host]);
+    assert.equal(await later, choice === "official" ? offline : host);
+  }
 
-  console.log("Bangumi API relay tests passed");
-})().catch((error) => {
-  console.error(error);
-  process.exitCode = 1;
 });

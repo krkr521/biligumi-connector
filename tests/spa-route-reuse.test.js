@@ -144,9 +144,13 @@ function assertReloaded(scope, message) {
 }
 
 function bundleHarness(source, extension) {
-  const scope = routeHarness(source, extension, ["loadSubjectBundle", "loadSubjectBundleFresh", "loadSubjectBundlePreservingLocal"]);
+  const scope = routeHarness(source, extension, [
+    "loadSubjectBundle", "loadSubjectBundleFresh", "loadSubjectBundlePreservingLocal",
+    "createBgmApiRelayScope", "replaceBgmApiRelayScope", "isBgmApiRelayScopeActive", "finishBgmApiRelayScope",
+  ]);
   scope.setBusy = (message) => { scope.state.busy = true; scope.state.message = message; };
-  scope.createBgmApiRelayScope = () => ({});
+  scope.bgmApiRetryRequests = new Map();
+  scope.pendingRequests = new Map();
   scope.getCollectionReadPath = async () => "/v0/users/account-a/collections/101";
   scope.beginPanelLoad = () => 2;
   scope.advancePanelLoad = noop;
@@ -738,7 +742,9 @@ for (const [label, file, extension] of [["userscript", USERSCRIPT_PATH, false], 
       ["POST", "/v0/search/subjects", false, false],
     ];
     for (const [method, path, auth, tracked] of cases) {
-      const scope = routeHarness(source, extension, ["bgmRequest", "applyBgmApiRequestScope", "captureBgmApiRetryContext"]);
+      const scope = routeHarness(source, extension, [
+        "bgmRequest", "applyBgmApiRequestScope", "captureBgmApiRetryContext", "isBgmApiRetryContextCurrent", "isBgmApiRelayScopeActive",
+      ]);
       const gate = deferred();
       const context = scope.state.subjectBundleContext;
       scope.API_BASE = "https://example.invalid";

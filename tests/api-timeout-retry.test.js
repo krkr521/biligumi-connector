@@ -51,11 +51,96 @@ function setup(source) {
   };
   runInSandbox([
     "bgmRequest", "applyBgmApiRequestScope", "buildBgmApiUrl", "isRelayEligibleTransportError", "renderPanelNoticeSlot",
-    "renderBgmApiRetryNotice", "isBgmApiRetryContextCurrent", "captureBgmApiRetryContext", "isRetryableApiError", "isSubjectDataLoading",
+    "renderBgmApiRetryNotice", "isBgmApiRelayConsumerCurrent", "isBgmApiRelayScopeActive", "isBgmApiRetryContextCurrent",
+    "captureBgmApiRetryContext", "isRetryableApiError", "isSubjectDataLoading",
   ].map((name) => extractFunction(source, name)).concat(
     extractFunction(source, "bgmRequestWithRetry", { async: true }),
   ).join("\n"), api);
   return api;
+}
+
+// Exercise the same click handler, loader, request map and notice renderers as
+// the panel. Subject and search lookups use the controllable transport.
+function setupRelayPanel(source) {
+  const api = setup(source);
+  const noop = () => {};
+  const panel = { contains: () => true };
+  const expiryTimers = [];
+  Object.assign(api, {
+    PANEL_ID: "panel", SETTINGS_ID: "settings", API_RELAY_ID: "relay", STORAGE: {}, inputValue: "",
+    location: { href: "https://www.bilibili.com/video/BVA" },
+    subjectBundleRequests: new Map(), nonMainPreviewRequests: new Map(),
+    document: {
+      getElementById(id) { return id === "panel" ? panel : null; },
+      querySelector(selector) {
+        return !api.state.panelCollapsed && selector === "#panel [data-role='search-keyword']"
+          ? { value: api.inputValue } : null;
+      },
+      addEventListener: noop, removeEventListener: noop,
+    },
+    window: { setTimeout: (callback) => expiryTimers.push(callback) },
+    expireRequests() { expiryTimers.splice(0).forEach((callback) => callback()); },
+    render() {
+      if (api.state.panelCollapsed) api.inputValue = "";
+      api.markup = api.state.panelCollapsed ? "" : api.renderPanelNoticeSlot();
+    },
+    renderScriptUpdateBanner: () => "", renderExtensionUpdateBanner: () => "",
+    shouldRenderFullPanel: () => true, isScriptUpdateCheckActive: () => false,
+    isExtensionUpdateCheckActive: () => false, writeValue: noop, refreshBangumiStatus: noop,
+    beginPanelLoad: () => 1, advancePanelLoad: noop, finishPanelLoad: noop,
+    bgmRequestPagedData: async () => ({ data: [] }),
+    loadSubjectCharacters: async () => ({ characters: [], error: "" }),
+    rememberBindingSubject: async () => {}, mergePendingCollection: (value) => value,
+    refreshSubjectInfoLinksInBackground: noop, refreshStandaloneEpisodeInference: async () => {},
+    clearLongVideoBindingPrompt: noop, suggestSearchKeyword: () => "example",
+    displaySubjectName: (subject) => subject.name, requestBindSubject: async () => {},
+    checkAutoWatchProgress: async () => {},
+    getNonMainPreviewKeyword: () => "example",
+    respond: () => Promise.reject(timeout()),
+  });
+  Object.assign(api.state, {
+    token: "", panelCollapsed: false, apiRelayPrompt: null, apiRelayRetryNotice: null,
+    collectionDeleteConfirmSubjectId: null,
+  });
+  const names = [
+    "handlePanelClick", "shouldHandleModalAction", "togglePanelCollapsed",
+    "createBgmApiRelayScope", "replaceBgmApiRelayScope", "requestBgmApiFallbackChoice", "settleBgmApiRelayPrompt",
+    "pruneBgmApiRelayPrompt", "getCurrentBgmApiRelayRetryNotice", "finishBgmApiRelayScope",
+    "mountBgmApiRelayPrompt", "removeBgmApiRelayPrompt", "handleBgmApiRelayKeydown",
+    "renderBgmApiRelayPrompt", "renderBgmApiRelayRetryNotice", "retryBgmApiRelayNotice",
+    "loadSubjectBundle", "loadSubjectBundleFresh", "setBusy", "showError", "searchSubjects",
+    "getSearchKeywordFromInput", "renderSearchForm", "renderNonMainPreviewStatus",
+    "parseBangumiSubjectId", "bindSubjectFromDirectInput",
+    "retryNonMainPreviewSearch", "ensureNonMainPreviewSearch", "loadNonMainPreviewCandidates",
+    ...(source.includes("  function captureRouteContext(")
+      ? ["captureRouteContext", "isRouteContextCurrent", "ensureRouteContext"] : ["isCurrentPageContext", "blockPanelEvent"]),
+  ];
+  runInSandbox(names.map((name) => extractFunction(source, name, {
+    async: source.includes(`  async function ${name}(`),
+  })).join("\n"), api);
+  api.click = (action, relay) => {
+    if (action !== "refresh" && action !== "toggle-panel") {
+      let actions = api.markup;
+      if (action === "search") actions = api.renderSearchForm({ value: api.inputValue });
+      if (action === "refresh-non-main") actions = api.renderNonMainPreviewStatus("");
+      assert.ok(actions.includes(`data-action="${action}"`), `${action} button is visible`);
+    }
+    const target = { dataset: { action, relay }, closest() { return this; } };
+    api.handlePanelClick({ target, isTrusted: true, preventDefault: noop, stopPropagation: noop });
+  };
+  return api;
+}
+
+const flushPanel = () => new Promise((resolve) => setImmediate(resolve));
+
+async function keepCollapsedWarning(api, start = () => api.loadSubjectBundle()) {
+  start().catch(api.showError);
+  await flushPanel();
+  assert.match(api.markup, /data-action="retry-official-api"/);
+  api.click("toggle-panel");
+  await flushPanel();
+  api.click("toggle-panel");
+  assert.match(api.markup, /data-action="retry-official-api-notice"/);
 }
 
 test("retry implementation and notice remain identical across both builds", () => {
@@ -216,4 +301,407 @@ for (const [label, source] of sources) {
     gate.resolve();
     await request;
   });
+
+  test(`${label}: header refresh recovers a subject load waiting for a relay decision`, async () => {
+    const api = setupRelayPanel(source);
+    api.loadSubjectBundle().catch(api.showError);
+    await flushPanel();
+    assert.match(api.markup, /data-action="retry-official-api"/);
+    api.respond = async () => ({ id: 100 });
+    await api.bgmRequest("/v0/subjects/999");
+    assert.match(api.markup, /data-action="retry-official-api"/, "an unrelated success cannot resolve the pending load");
+    api.click("refresh");
+    await flushPanel();
+    assert.equal(api.state.subject?.id, 100, "refresh must make progress without a second button click");
+    assert.equal(api.markup, "");
+    assert.equal(api.state.error, "");
+  });
+
+  test(`${label}: a late transport failure cannot open a relay card over the recovered next page`, async () => {
+    const api = setupRelayPanel(source);
+    const gate = deferred();
+    const failure = timeout();
+    api.respond = () => gate.promise.then(() => { throw failure; });
+    const previous = api.bgmRequest("/v0/subjects/100", { maxRetries: 0 }).catch((error) => error);
+    api.state.pageKey = "video:B";
+    api.state.subjectId = 200;
+    api.routeRefreshSeq += 1;
+    api.routeKey = "/video/BVB:p1";
+    api.location.href = "https://www.bilibili.com/video/BVB";
+    api.respond = async () => ({ id: 200 });
+    api.click("refresh");
+    await flushPanel();
+    assert.equal(api.state.subject?.id, 200);
+    gate.resolve();
+    await flushPanel();
+    assert.equal(api.markup, "", "the superseded request cannot ask the user to retry on this page");
+    assert.equal(await previous, failure);
+  });
+
+  test(`${label}: a new page sharing an in-flight GET can choose the relay when it fails`, async () => {
+    const api = setupRelayPanel(source);
+    const gate = deferred();
+    api.respond = () => gate.promise.then(() => { throw timeout(); });
+    const previous = api.bgmRequest("/v0/subjects/100", { maxRetries: 0, relayScope: api.createBgmApiRelayScope() })
+      .catch((error) => error);
+    api.state.pageKey = "video:B";
+    api.routeRefreshSeq += 1;
+    api.routeKey = "/video/BVB:p1";
+    api.location.href = "https://www.bilibili.com/video/BVB";
+    api.click("refresh");
+    assert.equal(api.calls.length, 1, "the second page adopts the same transport request");
+    gate.resolve();
+    await flushPanel();
+    api.respond = async () => ({ id: 100 });
+    api.click("use-api-relay", "api.bgmapi.com");
+    await flushPanel();
+    assert.equal((await previous).id, 100);
+    assert.equal(api.state.subject?.id, 100);
+    assert.equal(api.state.subjectImageRelayBase, "https://api.bgmapi.com");
+    assert.equal(api.markup, "");
+  });
+
+  for (const expirePrevious of [false, true]) {
+    test(`${label}: header refresh clears a retained warning with the previous GET ${expirePrevious ? "expired" : "still cached"}`, async () => {
+      const api = setupRelayPanel(source);
+      await keepCollapsedWarning(api);
+      if (expirePrevious) api.expireRequests();
+      api.respond = async () => ({ id: 100 });
+      api.click("refresh");
+      await flushPanel();
+      assert.equal(api.state.subject?.id, 100);
+      assert.equal(api.markup, "", "the retained red card must leave the notice slot after recovery");
+      assert.equal(api.state.error, "");
+    });
+  }
+
+  for (const [action, host] of [["retry-official-api", "api.bgm.tv"], ["use-api-relay", "api.bgmapi.com"]]) {
+    test(`${label}: ${action} succeeds without revealing an older collapsed warning`, async () => {
+      const api = setupRelayPanel(source);
+      await keepCollapsedWarning(api);
+      api.expireRequests();
+      api.loadSubjectBundle().catch(api.showError);
+      await flushPanel();
+      const before = api.calls.length;
+      api.respond = async () => ({ id: 100 });
+      api.click(action, "api.bgmapi.com");
+      await flushPanel();
+      assert.deepEqual(api.calls.slice(before).map(({ url }) => new URL(url).hostname), [host]);
+      assert.equal(api.state.subject?.id, 100);
+      assert.equal(api.markup, "");
+    });
+  }
+
+  test(`${label}: another failure during recovery reports the new error`, async () => {
+    const api = setupRelayPanel(source);
+    await keepCollapsedWarning(api);
+    api.respond = async () => { throw Object.assign(new Error("current request denied"), { status: 403 }); };
+    api.click("refresh");
+    await flushPanel();
+    assert.equal(api.state.error, "current request denied", "the new failure reaches the panel");
+    assert.equal(api.state.subject, null);
+  });
+
+  for (const sharedWithRead of [false, true]) {
+    test(`${label}: header refresh does not replay a collection write ${sharedWithRead ? "sharing a read prompt" : "waiting alone"}`, async () => {
+      const api = setupRelayPanel(source);
+      if (sharedWithRead) api.loadSubjectBundle().catch(api.showError);
+      api.bgmRequest("/v0/users/-/collections/100", {
+        method: "PATCH", auth: true, body: { rate: 8 },
+      }).catch(() => {});
+      await flushPanel();
+      assert.match(api.markup, /data-action="retry-official-api"/);
+      const before = api.calls.length;
+      api.respond = async () => ({ id: 100 });
+      api.click("refresh");
+      await flushPanel();
+      assert.equal(api.state.subject?.id, 100);
+      assert.ok(api.calls.slice(before).every(({ method }) => method === "GET"), "refresh only reloads data");
+    });
+  }
+
+  for (const mode of ["search", "preview"]) {
+    const retryAction = mode === "search" ? "search" : "refresh-non-main";
+    for (const [action, host] of [["use-api-relay-notice", "api.bgmapi.com"], [retryAction, "api.bgm.tv"]]) {
+      test(`${label}: ${mode} recovery via ${action} reaches ${host} and removes the retained warning`, async () => {
+        const api = setupRelayPanel(source);
+        api.state.subjectId = null;
+        await keepCollapsedWarning(api, mode === "search"
+          ? () => api.searchSubjects() : async () => api.ensureNonMainPreviewSearch("example"));
+        if (action === retryAction) api.expireRequests();
+        const before = api.calls.length;
+        api.respond = async () => ({ data: [{ id: 100 }] });
+        api.click(action, "api.bgmapi.com");
+        await flushPanel();
+        assert.deepEqual(api.calls.slice(before).map(({ url }) => new URL(url).hostname), [host]);
+        const results = mode === "search" ? api.state.searchResults : api.state.nonMainResults;
+        assert.equal(results?.[0]?.id, 100);
+        assert.equal(api.markup, "");
+      });
+    }
+  }
+
+  for (const [input, lookup] of [["Manual title", "/v0/search/subjects?limit=8"], ["100", "/v0/subjects/100"]]) {
+    test(`${label}: retrying a search for ${input} does not rerun an already successful inline preview`, async () => {
+      const api = setupRelayPanel(source);
+      api.state.subjectId = null;
+      api.respond = async () => ({ data: [{ id: 7 }] });
+      api.ensureNonMainPreviewSearch("previous auto match");
+      await flushPanel();
+      assert.equal(api.state.nonMainResults[0].id, 7);
+      api.inputValue = input;
+      api.respond = () => Promise.reject(timeout());
+      await keepCollapsedWarning(api, () => api.searchSubjects());
+      assert.equal(api.getSearchKeywordFromInput(), "example", "after expanding, the field offers the page title again");
+      const before = api.calls.length;
+      const subject = { id: 100, name: "Manual title" };
+      api.respond = async () => input === "100" ? subject : { data: [subject] };
+      api.click("use-api-relay-notice", "api.bgmapi.com");
+      await flushPanel();
+      assert.deepEqual(api.calls.slice(before).map(({ url }) => url), [`https://api.bgmapi.com${lookup}`]);
+      if (input !== "100") assert.equal(JSON.parse(api.calls[before].data).keyword, input, "retry the failed search text");
+      assert.equal(api.state.searchResults[0].id, 100);
+      assert.equal(api.state.nonMainResults[0].id, 7);
+      assert.equal(api.markup, "");
+    });
+  }
+
+  for (const previewWaiting of [false, true]) {
+    test(`${label}: replacing a failed search settles it ${previewWaiting ? "while a concurrent preview can still retry" : "and dismisses its card"}`, async () => {
+      const api = setupRelayPanel(source);
+      api.state.subjectId = null;
+      api.inputValue = "A";
+      let firstSettled = false;
+      api.searchSubjects().catch(api.showError).finally(() => { firstSettled = true; });
+      await flushPanel();
+      assert.match(api.markup, /data-action="retry-official-api"/);
+      if (previewWaiting) {
+        api.ensureNonMainPreviewSearch("preview");
+        await flushPanel();
+        assert.ok(api.state.nonMainBusy);
+      }
+
+      api.inputValue = "B";
+      const before = api.calls.length;
+      api.respond = async ({ data }) => ({ data: [{ name: JSON.parse(data).keyword }] });
+      api.click("search");
+      await flushPanel();
+      assert.equal(api.state.searchResults[0].name, "B");
+      assert.ok(firstSettled, "A should stop waiting when B replaces it");
+      assert.equal(api.state.error, "");
+      if (previewWaiting) {
+        api.click("use-api-relay", "api.bgmapi.com");
+        await flushPanel();
+        assert.equal(api.state.nonMainResults[0].name, "preview");
+        assert.equal(api.state.nonMainError, "");
+      }
+      assert.deepEqual(api.calls.slice(before).map(({ data }) => JSON.parse(data).keyword),
+        previewWaiting ? ["B", "preview"] : ["B"]);
+      assert.equal(api.markup, "");
+    });
+  }
+}
+
+const collectionReadPath = "/v0/users/account/collections/100";
+function authenticatedRelayPanel(source) {
+  const api = setupRelayPanel(source);
+  api.state.token = "test-token";
+  api.getCollectionReadPath = async (id) => `/v0/users/account/collections/${id}`;
+  return api;
+}
+
+function paginatedRelayPanel(source) {
+  const api = authenticatedRelayPanel(source);
+  runInSandbox([
+    extractFunction(source, "appendQuery"),
+    extractFunction(source, "bgmRequestPagedData", { async: true }),
+  ].join("\n"), api);
+  return api;
+}
+
+for (const [label, source] of sources) {
+  test(`${label}: a finished bundle cannot send another authenticated page through its old relay choice`, async () => {
+    const api = paginatedRelayPanel(source);
+    const firstPage = deferred();
+    const progressPath = "/v0/users/-/collections/100/episodes";
+    api.respond = async ({ url }) => {
+      const { pathname, searchParams } = new URL(url);
+      if (pathname === "/v0/subjects/100") throw Object.assign(new Error("subject denied"), { status: 403 });
+      if (pathname === progressPath && searchParams.get("offset") === "0") {
+        await firstPage.promise;
+        return { data: Array.from({ length: 200 }, (_, id) => ({ id })), total: 201, limit: 200, offset: 0 };
+      }
+      if (pathname === progressPath) return { data: [{ id: 201 }], total: 201, limit: 200, offset: 200 };
+      return { data: [] };
+    };
+    await api.loadSubjectBundle(api.createBgmApiRelayScope("api.bgmapi.com")).catch(api.showError);
+    assert.equal(api.state.error, "subject denied");
+    const progressReads = () => api.calls.filter(call => new URL(call.url).pathname === progressPath);
+    assert.equal(progressReads().length, 1);
+    assert.equal(progressReads()[0].options.auth, true);
+    assert.equal(new URL(progressReads()[0].url).hostname, "api.bgmapi.com");
+    firstPage.resolve();
+    await flushPanel();
+    assert.equal(progressReads().length, 1, "the retired scope cannot start the next page with the account token");
+  });
+
+  for (const change of ["account", "route"]) {
+    test(`${label}: a pending bundle keeps its original ${change} when requesting another page`, async () => {
+      const api = paginatedRelayPanel(source);
+      const firstPage = deferred();
+      const oldToken = api.state.token;
+      const oldProgressPath = "/v0/users/-/collections/100/episodes";
+      const oldProgress = (call) => new URL(call.url).pathname === oldProgressPath && call.options.authToken === oldToken;
+      api.respond = async (call) => {
+        const { pathname, searchParams } = new URL(call.url);
+        if (oldProgress(call)) {
+          if (searchParams.get("offset") === "0") {
+            await firstPage.promise;
+            return { data: Array.from({ length: 200 }, (_, id) => ({ id })), total: 201, limit: 200, offset: 0 };
+          }
+          if (change === "route") throw timeout();
+          return { data: [{ id: 201 }], total: 201, limit: 200, offset: 200 };
+        }
+        if (/^\/v0\/subjects\/\d+$/.test(pathname)) return { id: Number(pathname.split("/").at(-1)) };
+        return { data: [], total: 0 };
+      };
+      // The account case starts with an explicit relay choice. The route case
+      // would open a new official retry card if an old second page were sent.
+      const scope = api.createBgmApiRelayScope(change === "account" ? "api.bgmapi.com" : "");
+      const oldBundle = api.loadSubjectBundle(scope).catch(api.showError);
+      await flushPanel();
+      assert.equal(api.calls.filter(oldProgress).length, 1);
+      if (change === "account") {
+        api.state.token = "replacement-token";
+        api.pendingRequests.clear();
+      } else {
+        api.state.subjectId = 200;
+        api.state.pageKey = "video:B";
+        api.routeRefreshSeq += 1;
+        api.routeKey = "/video/BVB:p1";
+        api.location.href = "https://www.bilibili.com/video/BVB";
+      }
+      api.click("refresh");
+      await flushPanel();
+      assert.equal(api.state.subject?.id, api.state.subjectId);
+      firstPage.resolve();
+      await flushPanel();
+      assert.equal(api.calls.filter(oldProgress).length, 1, "the remaining page belongs to the previous panel");
+      assert.equal(api.markup, "");
+      await oldBundle;
+    });
+  }
+
+  test(`${label}: a finished bundle's late private read cannot reopen the recovered same-page panel`, async () => {
+    const api = authenticatedRelayPanel(source);
+    const endFirstBundle = deferred(), oldFinalAttempt = deferred();
+    let subjectReads = 0, collectionReads = 0;
+    api.respond = async ({ url }) => {
+      const path = new URL(url).pathname;
+      if (path === collectionReadPath) {
+        collectionReads += 1;
+        if (collectionReads <= api.REQUEST_MAX_RETRIES) throw timeout();
+        if (collectionReads === api.REQUEST_MAX_RETRIES + 1) {
+          await oldFinalAttempt.promise;
+          throw timeout();
+        }
+        return { type: 3 };
+      }
+      if (++subjectReads === 1) {
+        await endFirstBundle.promise;
+        throw Object.assign(new Error("first bundle failed"), { status: 403 });
+      }
+      return { id: 100 };
+    };
+    const first = api.loadSubjectBundle().catch(api.showError);
+    await flushPanel();
+    assert.equal(collectionReads, api.REQUEST_MAX_RETRIES + 1);
+    endFirstBundle.resolve();
+    await first;
+    assert.equal(api.state.error, "first bundle failed");
+    api.click("refresh");
+    await flushPanel();
+    assert.equal(api.state.subject?.id, 100);
+    assert.equal(api.state.collection?.type, 3);
+    const retryingAfterRecovery = api.renderBgmApiRetryNotice();
+    oldFinalAttempt.resolve();
+    await flushPanel();
+    assert.equal(api.markup, "", "the old private request must not open a card on the same subject");
+    assert.equal(retryingAfterRecovery, "", "the retired batch must not report retry progress after recovery");
+    assert.equal(api.state.error, "");
+  });
+
+  test(`${label}: a finished bundle releases a private read already waiting for a choice`, async () => {
+    const api = authenticatedRelayPanel(source);
+    const endBundle = deferred();
+    const request = api.bgmRequest;
+    let privateReadSettled = false;
+    api.bgmRequest = (path, options) => {
+      const promise = request(path, options);
+      if (path === collectionReadPath) promise.catch(() => { privateReadSettled = true; });
+      return promise;
+    };
+    api.respond = async ({ url }) => {
+      if (new URL(url).pathname === collectionReadPath) throw timeout();
+      await endBundle.promise;
+      throw Object.assign(new Error("subject denied"), { status: 403 });
+    };
+    const load = api.loadSubjectBundle().catch(api.showError);
+    await flushPanel();
+    assert.match(api.markup, /data-action="retry-official-api"/);
+    assert.equal(privateReadSettled, false);
+    endBundle.resolve();
+    await load;
+    await flushPanel();
+    assert.ok(privateReadSettled, "the orphaned private read must finish without another click");
+    assert.equal(api.markup, "");
+    assert.equal(api.state.error, "subject denied");
+  });
+
+  for (const alreadyWaiting of [false, true]) {
+    test(`${label}: a replacement bundle retains the shared GET ${alreadyWaiting ? "already waiting for a choice" : "that fails after its first consumer finishes"}`, async () => {
+      const api = authenticatedRelayPanel(source);
+      const failOfficialSubject = deferred(), endFirstBundle = deferred();
+      let officialSubjectReads = 0, collectionReads = 0;
+      api.respond = async ({ url }) => {
+        const { pathname, hostname } = new URL(url);
+        if (pathname === collectionReadPath) {
+          if (++collectionReads === 1) {
+            await endFirstBundle.promise;
+            throw Object.assign(new Error("old private read denied"), { status: 403 });
+          }
+          return { type: 3 };
+        }
+        if (hostname === "api.bgm.tv") {
+          officialSubjectReads += 1;
+          await failOfficialSubject.promise;
+          throw timeout();
+        }
+        return { id: 100 };
+      };
+
+      const first = api.loadSubjectBundle().catch(api.showError);
+      if (alreadyWaiting) failOfficialSubject.resolve();
+      await flushPanel();
+      if (alreadyWaiting) assert.match(api.markup, /data-action="retry-official-api"/);
+      const beforeAdoption = officialSubjectReads;
+      // A collection edit invalidates the bundle, while its public GET remains shareable.
+      api.state.collectionRefreshContext = {};
+      const replacement = api.loadSubjectBundle().catch(api.showError);
+      await flushPanel();
+      assert.equal(collectionReads, 2, "both batches read their own collection");
+      assert.equal(officialSubjectReads, beforeAdoption, "the replacement shared the public GET");
+      endFirstBundle.resolve();
+      await first;
+      failOfficialSubject.resolve();
+      await flushPanel();
+      assert.match(api.markup, /data-action="use-api-relay"/, "the live consumer still needs a choice");
+      api.click("use-api-relay", "api.bgmapi.com");
+      await replacement;
+      assert.equal(api.state.subject?.id, 100);
+      assert.equal(api.state.subjectImageRelayBase, "https://api.bgmapi.com");
+      assert.equal(api.state.error, "");
+      assert.equal(api.markup, "");
+    });
+  }
 }

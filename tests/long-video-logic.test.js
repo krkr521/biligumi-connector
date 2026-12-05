@@ -72,7 +72,7 @@ assert.ok(
 function readBindingKeyBlock(filePath) {
   const source = fs.readFileSync(filePath, "utf8");
   const start = source.indexOf("  function getBindingKeysForCurrentPage()");
-  const end = source.indexOf("\n  async function loadSubjectBundle()", start);
+  const end = source.indexOf("\n  async function loadSubjectBundle(", start);
   assert.notEqual(start, -1, `Missing binding-key logic in ${filePath}`);
   assert.notEqual(end, -1, `Missing binding-key logic end in ${filePath}`);
   return source.slice(start, end).replace(/\r\n/g, "\n");
