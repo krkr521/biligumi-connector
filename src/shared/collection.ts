@@ -1,3 +1,4 @@
+import type { Platform } from "../types/platform";
 import type { BgmAccount, CollectionOperationContext, CollectionPatch, CollectionState, PendingCollection, RelayScope } from "../types/collection";
 
 export type {
@@ -13,12 +14,10 @@ declare const getRateLevel: typeof import("./episodes").getRateLevel;
 declare function render(): void;
 declare const showError: typeof import("./relay").showError;
 declare function setBusy(message: string): void;
-declare function captureCollectionOperationContext(): CollectionOperationContext;
-declare function isCollectionOperationContextCurrent(
-  context: CollectionOperationContext | null,
-): context is CollectionOperationContext;
-declare function loadSubjectBundle(): Promise<void>;
-declare function loadSubjectBundlePreservingLocal(collection: CollectionPatch | null): Promise<void>;
+declare const captureCollectionOperationContext: Platform["captureCollectionOperationContext"];
+declare const isCollectionOperationContextCurrent: Platform["isCollectionOperationContextCurrent"];
+declare const loadSubjectBundle: Platform["loadSubjectBundle"];
+declare const loadSubjectBundlePreservingLocal: Platform["loadSubjectBundlePreservingLocal"];
 declare const trackCollectionWrite: typeof import("./api").trackCollectionWrite;
 declare function requestBangumiFirstPartyDelete(
   subjectId: number, username: string, token: string, context: CollectionOperationContext,

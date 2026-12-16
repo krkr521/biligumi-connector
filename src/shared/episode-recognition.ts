@@ -1,3 +1,4 @@
+import type { Platform } from "../types/platform";
 import type { CollectionState } from "../types/collection";
 import type { EpisodeListState, LongVideoGuess } from "../types/episodes";
 import type { MappingProposal, MappingRule, MappingTable } from "../types/mapping";
@@ -56,7 +57,7 @@ declare function removeSubjectInfoPanel(): void;
 declare function removeCharacterStrip(): void;
 declare const refreshCurrentEpisodeRecognitionState: typeof import("./long-video").refreshCurrentEpisodeRecognitionState;
 declare function shouldRenderFullPanel(): boolean;
-declare function loadSubjectBundle(): Promise<void>;
+declare const loadSubjectBundle: Platform["loadSubjectBundle"];
 declare const showError: typeof import("./relay").showError;
 
   function refreshEpisodeContextIfChanged(seq: number) {

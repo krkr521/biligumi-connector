@@ -1,3 +1,4 @@
+import type { Platform } from "../types/platform";
 import type { CollectionPatch } from "../types/collection";
 import type { Episode, EpisodeListState } from "../types/episodes";
 
@@ -49,8 +50,8 @@ declare const isNonMainEpisodeTitle: typeof import("./titles").isNonMainEpisodeT
 declare const detectEpisodeNo: typeof import("./titles").detectEpisodeNo;
 declare const getEpisodeDisplayDurationSeconds: typeof import("./timeline").getEpisodeDisplayDurationSeconds;
 declare const formatTimecode: typeof import("./timeline").formatTimecode;
-declare function readValue(key: string, fallback: string): string;
-declare function writeValue(key: string, value: string): void;
+declare const readValue: Platform["readValue"];
+declare const writeValue: Platform["writeValue"];
 
   function getOfficialBangumiProgressEpisodeNo(): number | null {
     if (!isOfficialBangumiPage()) return null;

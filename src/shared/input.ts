@@ -1,3 +1,4 @@
+import type { Platform } from "../types/platform";
 export type {
   parseList,
   parseTags,
@@ -7,8 +8,8 @@ export type {
   type Labels = Record<string, string>;
   declare const STORAGE: { readonly whitelist: string; readonly whitelistLabels: string };
   declare const state: { whitelist: string[]; whitelistLabels: Labels };
-  declare function readValue(key: string, fallback: string): string;
-  declare function writeValue(key: string, value: string): void;
+  declare const readValue: Platform["readValue"];
+  declare const writeValue: Platform["writeValue"];
   declare const writeJsonValue: typeof import("./episodes").writeJsonValue;
   declare const tryParseJson: typeof import("./episodes").tryParseJson;
   declare function cleanOwnerName(text: string): string;

@@ -1,3 +1,4 @@
+import type { Platform } from "../types/platform";
 import type { BgmPage, CollectionState } from "../types/collection";
 import type { ActiveDetection, Episode, EpisodeListState, LongVideoDetection, LongVideoGuess } from "../types/episodes";
 import type { BilibiliPageState, InferenceSubject } from "../types/inference";
@@ -74,9 +75,9 @@ declare const getLongVideoOwnerKey: typeof import("./parts").getLongVideoOwnerKe
 declare const getLongVideoOwnerLabel: typeof import("./parts").getLongVideoOwnerLabel;
 declare const normalizeLongVideoOffsetSeconds: typeof import("./timeline").normalizeLongVideoOffsetSeconds;
 declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBangumiPage;
-declare function writeJsonValueAsync(key: string, value: unknown): Promise<void>;
-declare function readJsonValueFresh(key: string, fallback: VideoFlags): VideoFlags | Promise<VideoFlags>;
-declare function withBindingsLock<T>(callback: () => Promise<T>): Promise<T>;
+declare const writeJsonValueAsync: Platform["writeJsonValueAsync"];
+declare const readJsonValueFresh: Platform["readJsonValueFresh"];
+declare const withBindingsLock: Platform["withBindingsLock"];
 declare const resetAutoWatchObservationState: typeof import("./skip-controls").resetAutoWatchObservationState;
 declare const getActiveVideoElement: typeof import("./auto-watch").getActiveVideoElement;
 declare function render(): void;

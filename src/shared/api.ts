@@ -1,3 +1,4 @@
+import type { Platform } from "../types/platform";
 import type { BgmAccount, BgmApiError, BgmMethod, BgmPage, BgmRequestOptions, BgmTransportOptions, CollectionBody, CollectionPatch, CollectionState, RelayHost, RetryContext, RetryNotice } from "../types/collection";
 import type { Episode, EpisodeCollection } from "../types/episodes";
 
@@ -50,12 +51,10 @@ declare const REQUEST_MAX_RETRIES: number;
 declare const REQUEST_RETRY_BASE_MS: number;
 declare const bgmApiRetryRequests: Map<object, RetryNotice>;
 declare const bgmRequest: typeof import("./relay").bgmRequest;
-declare function bgmRequestOnce(
-  method: BgmMethod, url: string, data: string | undefined, options: BgmTransportOptions,
-): Promise<unknown>;
+declare const bgmRequestOnce: Platform["bgmRequestOnce"];
 declare function GM_xmlhttpRequest(options: WebRequest): void;
 declare const tryParseJson: typeof import("./episodes").tryParseJson;
-declare function readValueFresh(key: string, fallback: string): string | Promise<string>;
+declare const readValueFresh: Platform["readValueFresh"];
 declare const hasAutomaticRelayConsent: typeof import("./relay").hasAutomaticRelayConsent;
 declare const isBgmApiRelayScopeActive: typeof import("./relay").isBgmApiRelayScopeActive;
 declare function captureBgmApiRetryContext(): RetryContext;

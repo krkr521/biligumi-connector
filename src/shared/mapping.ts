@@ -1,3 +1,4 @@
+import type { Platform } from "../types/platform";
 import type { BgmPage, CollectionState } from "../types/collection";
 import type { Episode, LongVideoGuess } from "../types/episodes";
 import type { InferenceSubject } from "../types/inference";
@@ -36,7 +37,6 @@ type GroupProposal = RangeGroup & {
   declaredTotalEpisodes: number;
   alreadyBound: boolean;
 };
-type SegmentRecords = Record<string, SegmentProgress>;
 
 declare const state: Pick<CollectionState, "accountId" | "subjectId"> & {
   subject: InferenceSubject | null;
@@ -66,9 +66,7 @@ declare const readJsonValue: typeof import("./episodes").readJsonValue;
 declare const bgmRequest: typeof import("./relay").bgmRequest;
 
 declare const bgmRequestPagedData: typeof import("./api").bgmRequestPagedData;
-declare function updateStoredCollectionSegmentProgress(
-  mutator: (progress: SegmentRecords) => boolean,
-): Promise<SegmentRecords>;
+declare const updateStoredCollectionSegmentProgress: Platform["updateStoredCollectionSegmentProgress"];
 
   async function buildCollectionRangeBindingProposal(subjectId: number, options: { isCurrent?: () => boolean } = {}): Promise<RangeProposal | null> {
     const isCurrent = typeof options.isCurrent === 'function' ? options.isCurrent : () => true;

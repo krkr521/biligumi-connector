@@ -1,3 +1,4 @@
+import type { Platform } from "../types/platform";
 import type { CollectionState, CollectionWriteScope } from "../types/collection";
 import type { EpisodeListState, AutoWatchObservation } from "../types/episodes";
 import type { MappingTable, SegmentProgress } from "../types/mapping";
@@ -5,8 +6,8 @@ import type { MappingTable, SegmentProgress } from "../types/mapping";
 declare const STORAGE: Readonly<Record<string, string>>;
 declare const DEFAULT_OPED_SKIP_SECONDS: number;
 declare const DEFAULT_OPED_SKIP_HOTKEY: string;
-declare function readValue(key: string, fallback: string): string;
-declare function readValue(key: string, fallback: number): string | number;
+declare const readValue: Platform["readValue"];
+
 declare function normalizeDanmakuFavorites(raw: unknown): { id: string; text: string }[];
 declare function normalizeScoreDetailMode(mode: string): "simple" | "complex";
 declare function normalizeOpedSkipSeconds(seconds: string | number): number;

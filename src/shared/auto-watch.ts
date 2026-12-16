@@ -1,4 +1,5 @@
-import type { CollectionOperationContext, CollectionState } from "../types/collection";
+import type { Platform } from "../types/platform";
+import type { CollectionState } from "../types/collection";
 import type { AutoWatchObservation, AutoWatchSample, Episode, LongVideoGuess } from "../types/episodes";
 
 export type {
@@ -38,18 +39,18 @@ declare function getAutoWatchThreshold(): number;
 declare const isCurrentCollectionPartAutoMarkEligible: typeof import("./mapping").isCurrentCollectionPartAutoMarkEligible;
 declare const getCurrentNormalEpisode: typeof import("./skip-controls").getCurrentNormalEpisode;
 declare const getEpisodeCollectionType: typeof import("./episodes").getEpisodeCollectionType;
-declare function captureCollectionOperationContext(): CollectionOperationContext;
+declare const captureCollectionOperationContext: Platform["captureCollectionOperationContext"];
 declare function getAutoWatchScopeKey(): string;
 declare const updateAutoWatchJumpState: typeof import("./skip-controls").updateAutoWatchJumpState;
 declare const recordCurrentCollectionSegmentProgressIfNeeded: typeof import("./mapping").recordCurrentCollectionSegmentProgressIfNeeded;
-declare function isCollectionOperationContextCurrent(context: CollectionOperationContext): boolean;
+declare const isCollectionOperationContextCurrent: Platform["isCollectionOperationContextCurrent"];
 declare const patchEpisodes: typeof import("./deletion").patchEpisodes;
 declare const applySingleEpisodeProgress: typeof import("./skip-controls").applySingleEpisodeProgress;
 declare const clearCurrentCollectionSegmentProgress: typeof import("./mapping").clearCurrentCollectionSegmentProgress;
 declare const getEpisodeDisplayNo: typeof import("./episodes").getEpisodeDisplayNo;
 declare const formatEpisodeSort: typeof import("./episodes").formatEpisodeSort;
 declare function render(): void;
-declare function loadSubjectBundle(): Promise<void>;
+declare const loadSubjectBundle: Platform["loadSubjectBundle"];
 declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
 
   function bindAutoWatchProgressEvents(): void {

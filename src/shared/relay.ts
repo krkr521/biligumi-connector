@@ -1,3 +1,4 @@
+import type { Platform } from "../types/platform";
 import type { BgmRequestBody, BgmRequestOptions, BgmTransportOptions, CollectionState, CollectionWriteScope, RelayConsumer, RelayDecision, RelayHost, RelayMode, RelayScope, RetryContext, RetryNotice } from "../types/collection";
 
 export type {
@@ -55,13 +56,13 @@ declare const REQUEST_DEDUP_TTL: number;
 declare const STORAGE: { apiRelayAutoFallback: string };
 declare function captureBgmApiRetryContext(): RetryContext;
 declare function isBgmApiRetryContextCurrent(context: RetryContext, mode: RelayMode): boolean;
-declare function readValueFresh(key: string, fallback: string): string | Promise<string>;
+declare const readValueFresh: Platform["readValueFresh"];
 declare function render(): void;
 declare const escapeHtml: typeof import("./episodes").escapeHtml;
 declare function shouldRenderFullPanel(): boolean;
 declare function retryNonMainPreviewSearch(relayScope: RelayScope, keyword?: string): void;
 declare function searchSubjects(options: { relayScope: RelayScope; keyword?: string }): Promise<void>;
-declare function loadSubjectBundle(relayScope: RelayScope): Promise<void>;
+declare const loadSubjectBundle: Platform["loadSubjectBundle"];
 declare const buildBgmApiUrl: typeof import("./api").buildBgmApiUrl;
 declare const isRelayEligibleTransportError: typeof import("./api").isRelayEligibleTransportError;
 declare const bgmRequestWithRetry: typeof import("./api").bgmRequestWithRetry;

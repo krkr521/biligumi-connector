@@ -1,4 +1,5 @@
-import type { CollectionOperationContext, CollectionState } from "../types/collection";
+import type { Platform } from "../types/platform";
+import type { CollectionState } from "../types/collection";
 import type {
   ActiveDeleteTask, ClaimableDeleteTask, DeleteBridgeError, DeleteBridgeNonce,
   DeleteBridgePatch, DeleteBridgeTab, DeleteBridgeTask,
@@ -34,10 +35,10 @@ declare function GM_openInTab(
   url: string, options: { active: boolean; insert: boolean; setParent: boolean },
 ): DeleteBridgeTab | undefined;
 declare const readJsonValue: typeof import("./episodes").readJsonValue;
-declare function readJsonValueFresh(key: string, fallback: unknown): unknown;
-declare function writeJsonValueAsync(key: DeleteBridgeKey, task: DeleteBridgeTask): Promise<void>;
+declare const readJsonValueFresh: Platform["readJsonValueFresh"];
+declare const writeJsonValueAsync: Platform["writeJsonValueAsync"];
 declare const writeJsonValue: typeof import("./episodes").writeJsonValue;
-declare function withBindingsLock<T>(work: () => Promise<T>): Promise<T>;
+declare const withBindingsLock: Platform["withBindingsLock"];
 declare const getCollectionReadPath: typeof import("./collection").getCollectionReadPath;
 declare const bgmRequest: typeof import("./relay").bgmRequest;
 
@@ -46,13 +47,13 @@ declare const parseBangumiWebUsername: typeof import("./api").parseBangumiWebUse
 declare const parseSubjectRemoveHash: typeof import("./api").parseSubjectRemoveHash;
 declare function ensureToken(): void;
 declare const ensureCollectionForEpisodeSync: typeof import("./episodes").ensureCollectionForEpisodeSync;
-declare function captureCollectionOperationContext(): CollectionOperationContext;
-declare function isCollectionOperationContextCurrent(context: CollectionOperationContext): boolean;
+declare const captureCollectionOperationContext: Platform["captureCollectionOperationContext"];
+declare const isCollectionOperationContextCurrent: Platform["isCollectionOperationContextCurrent"];
 declare const getNormalEpisodes: typeof import("./episodes").getNormalEpisodes;
 declare const getEpisodeCollectionType: typeof import("./episodes").getEpisodeCollectionType;
 declare function render(): void;
 declare function setBusy(message: string): void;
-declare function loadSubjectBundle(): Promise<void>;
+declare const loadSubjectBundle: Platform["loadSubjectBundle"];
 declare const showError: typeof import("./relay").showError;
 declare const displaySubjectName: typeof import("./episodes").displaySubjectName;
 
