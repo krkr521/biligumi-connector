@@ -47,23 +47,32 @@ const sections = [
   "episodes.ts", "input.ts",
 ];
 
+function insert(text, slot, body) {
+  if (text.split(slot).length !== 2) throw new Error("Expected a single " + slot);
+  // Script bodies may contain replacement patterns such as $& or $1.
+  return text.replace(slot, () => body);
+}
+
 function connector(target) {
   let host = source(target + "/host.js");
+  const version = target === "extension"
+    ? JSON.parse(read("extension/manifest.json")).version
+    : host.match(/^\/\/ @version\s+(\S+)/m)?.[1];
+  if (!version || !/^\d+(?:\.\d+){2,3}$/.test(version)) throw new Error("Invalid version for " + target);
+  host = insert(host, "__BUILD_VERSION__", version);
   if (target === "extension") {
-    host = host.replace("  // @runtime", () => source("extension/runtime.ts"));
+    host = insert(host, "  // @runtime", source("extension/runtime.ts"));
   }
-  const slot = "  // @connector";
-  if (host.split(slot).length !== 2) throw new Error("Expected one connector slot in " + target);
   const shared = [
     source("shared/constants.js"),
     source("shared/initial-state.ts"),
-    source("shared/styles.js").replace("    /* @platform settings.css */", () => source(target + "/settings.css")),
+    insert(source("shared/styles.js"), "    /* @platform settings.css */", source(target + "/settings.css")),
     source(target + "/startup.js"),
     ...sections.map(name => source("shared/" + name)),
   ].join("\n\n");
   const body = shared.replace(/^  \/\/ @(platform|userscript|extension) ([\w-]+\.[jt]s)(\n\n?|$)/gm,
     (_, scope, file, gap) => scope === "platform" || scope === target ? source(target + "/" + file) + gap : "");
-  return host.replace(slot, () => body.trimEnd()) + "\n";
+  return insert(host, "  // @connector", body.trimEnd()) + "\n";
 }
 
 const outputs = {
@@ -74,11 +83,17 @@ const outputs = {
 };
 for (const dir of ["shared", "userscript", "extension", "worker"]) {
   for (const file of readdirSync(resolve(root, "src", dir))) {
-    if (!used.has(dir + "/" + file)) throw new Error("Unused source " + dir + "/" + file);
+    if (/\.(?:js|ts|css)$/.test(file) && !used.has(dir + "/" + file)) throw new Error("Unused source " + dir + "/" + file);
   }
 }
+// Validate every output before writing any file.
 for (const [path, code] of Object.entries(outputs)) {
+  if (/^\s*\/\/ @(connector|platform|runtime|extension|userscript)\b/m.test(code)) {
+    throw new Error("Unresolved source slot in " + path);
+  }
   new Script(code, { filename: path });
+}
+for (const [path, code] of Object.entries(outputs)) {
   if (existsSync(resolve(root, path)) && code === read(path)) continue;
   if (check) {
     console.error("Out of date: " + path + ". Run npm run build.");

@@ -18,8 +18,6 @@ declare const normalizeCollectionMappings: typeof import("./episode-recognition"
 declare const normalizeCollectionSegmentProgress: typeof import("./collection-layout").normalizeCollectionSegmentProgress;
 declare const normalizeAnimeMovieClassifications: typeof import("./long-video").normalizeAnimeMovieClassifications;
 
-// Validate the startup values against the same contracts used by the request,
-// mapping and playback code. The remaining keys belong to the JS presentation layer.
 type CoreState = CollectionState & EpisodeListState & AutoWatchObservation & {
   pageKey: string;
   routeSelectionKey: string;

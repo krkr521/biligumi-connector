@@ -2,7 +2,7 @@
 
 把 Bangumi 的收藏状态、评分、观看进度和条目补充信息嵌入 Bilibili 网页端播放页。
 
-当前版本：油猴 `0.7.35` · 浏览器扩展 `0.3.35`。
+当前分支的测试版为油猴 `0.7.36` 和浏览器扩展 `0.3.36`。
 
 这是一个非官方 Biligumi Connector 原型，现在提供两种安装形态：
 
@@ -95,7 +95,21 @@ Access Token 可以在 Bangumi 官方页面生成：
 - 油猴版和插件版建议二选一使用，同时启用可能出现重复界面。
 - 当前插件版按“加载已解压的扩展程序”分发，浏览器不会替它自动覆盖本地文件；内置更新功能只负责版本检测和打开下载页。
 
-## 测试
+## 开发与测试
+
+直接安装只需要上面的油猴脚本或扩展目录。开发时使用 Node.js 22.18+ 或 24，在仓库根目录运行以下命令。
+
+```sh
+npm ci
+npm run build
+npm run check
+```
+
+- [共享源码](./src/shared/) 维护账号、请求、收藏、标题、分集和长视频等逻辑。核心模块使用严格模式的 TypeScript，面板渲染、样式和部分事件处理仍使用 JavaScript。
+- [油猴适配](./src/userscript/) 和 [扩展适配](./src/extension/) 处理各自的存储、请求、更新和页面通信。[扩展后台和选项页](./src/worker/) 独立构建。
+- [构建脚本](./scripts/build.mjs) 按初始化顺序组合共享模块，为 `// @platform` 标记选择对应实现。跨模块通过 `export type` 与 `typeof import(...)` 引用类型，浏览器只需加载生成的普通脚本。
+- 修改 `src/` 后运行 `npm run build`，将油猴脚本及扩展目录中的三份 JS 与源码一起提交。版本号分别取自 [油猴元数据](./src/userscript/host.js) 和 [扩展清单](./extension/manifest.json)。
+- `npm run check` 执行类型检查、生成结果校验和自动测试。[浏览器回归与手工验收步骤](./tests/README.md) 另列。
 
 [测试用例与运行方法](./tests/README.md)列出本次修复的触发条件、预期结果、自动化回归文件，以及需要真实浏览器验证的场景。GitHub Actions 会执行 `tests/*.test.js` 中的全部测试。
 
