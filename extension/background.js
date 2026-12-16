@@ -41,6 +41,11 @@
   let runtimeStateUpdateQueue = Promise.resolve();
   let pendingUpdateQueue = Promise.resolve();
 
+
+
+
+
+
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message && message.type === MSG_OPEN_DELETE_BRIDGE) {
       openDeleteBridgeTab(message.url, message.active, sender).then(
@@ -184,7 +189,7 @@
   }
 
   function collectBilibiliPublicPageState() {
-    const initial = window.__INITIAL_STATE__;
+    const initial = (window).__INITIAL_STATE__;
     if (!initial || typeof initial !== "object") {
       return { schemaVersion: 1, href: location.href };
     }
@@ -538,9 +543,9 @@
         finalUrl: response.url,
       };
     } catch (error) {
-      if (error && error.name === "AbortError") throw makeHttpProxyError("Extension HTTP request timed out", "timeout");
-      if (error && error.errorKind) throw error;
-      throw makeHttpProxyError(String(error && error.message || error), "network");
+      if (error && typeof error === "object" && "name" in error && error.name === "AbortError") throw makeHttpProxyError("Extension HTTP request timed out", "timeout");
+      if (error && typeof error === "object" && "errorKind" in error && error.errorKind) throw error;
+      throw makeHttpProxyError(String(error && typeof error === "object" && "message" in error && error.message || error), "network");
     } finally {
       clearTimeout(timeoutId);
     }
@@ -833,7 +838,7 @@
       const response = await tabsSendMessage(tabId, { type: MSG_EXECUTE_SKIP, source: "command" });
       return response && typeof response === "object" ? { delivered: true, ...response } : { delivered: true, ok: false, reason: "empty-response" };
     } catch (error) {
-      return { delivered: false, ok: false, reason: "message-failed", error: String(error && error.message || error) };
+      return { delivered: false, ok: false, reason: "message-failed", error: String(error && typeof error === "object" && "message" in error && error.message || error) };
     }
   }
 

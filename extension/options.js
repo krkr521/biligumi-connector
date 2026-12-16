@@ -1,6 +1,7 @@
 (() => {
   "use strict";
 
+
   const shortcutNode = document.getElementById("shortcut");
   const updateStatusNode = document.getElementById("update-status");
   const checkUpdateButton = document.getElementById("check-update");

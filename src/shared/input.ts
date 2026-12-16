@@ -1,4 +1,14 @@
-  function readListValue(key, fallback) {
+  type Labels = Record<string, string>;
+  declare const STORAGE: { readonly whitelist: string; readonly whitelistLabels: string };
+  declare const state: { whitelist: string[]; whitelistLabels: Labels };
+  declare function readValue(key: string, fallback: string): string;
+  declare function writeValue(key: string, value: string): void;
+  declare function writeJsonValue(key: string, value: unknown): void;
+  declare function tryParseJson(text: string): unknown;
+  declare function cleanOwnerName(text: string): string;
+  declare function pruneWhitelistLabels(labels: Labels, items: string[]): Labels;
+
+  function readListValue(key: string, fallback: string[]): string[] {
     const value = readValue(key, "");
     if (!value) return fallback;
     const parsed = tryParseJson(value);
@@ -6,11 +16,11 @@
     return parseList(value);
   }
 
-  function writeListValue(key, value) {
+  function writeListValue(key: string, value: readonly string[]): void {
     writeValue(key, JSON.stringify(parseList(value.join("\n"))));
   }
 
-  function parseList(value) {
+  function parseList(value: unknown): string[] {
     return String(value || "")
       .split(/[\n,，;；]+/)
       .map(stripWhitelistComment)
@@ -19,8 +29,8 @@
       .filter((item, index, list) => list.indexOf(item) === index);
   }
 
-  function parseWhitelistInput(value) {
-    const labels = {};
+  function parseWhitelistInput(value: unknown): { items: string[]; labels: Labels } {
+    const labels: Labels = {};
     const items = String(value || "")
       .split(/[\n,，;；]+/)
       .map((rawItem) => {
@@ -35,24 +45,24 @@
     return { items, labels };
   }
 
-  function stripWhitelistComment(value) {
+  function stripWhitelistComment(value: unknown): string {
     return String(value || "").replace(/\s*#.*$/, "").trim();
   }
 
-  function sanitizeWhitelistToken(value) {
+  function sanitizeWhitelistToken(value: unknown): string {
     const token = String(value || "").trim();
     if (!token || isSuspiciousWhitelistToken(token)) return "";
     return token;
   }
 
-  function isSuspiciousWhitelistToken(value) {
+  function isSuspiciousWhitelistToken(value: unknown): boolean {
     const token = String(value || "").trim();
     return token.length > 120
       || /[{};]/.test(token)
       || /\b(?:window|document|function|var|let|const|performance|playerInfo|embedPlayer)\b/i.test(token);
   }
 
-  function normalizeStoredWhitelist() {
+  function normalizeStoredWhitelist(): void {
     const rawWhitelist = readValue(STORAGE.whitelist, "");
     const parsedRaw = tryParseJson(rawWhitelist);
     const rawWhitelistText = Array.isArray(parsedRaw) ? parsedRaw.join("\n") : rawWhitelist;
@@ -65,12 +75,12 @@
     writeJsonValue(STORAGE.whitelistLabels, state.whitelistLabels);
   }
 
-  function getWhitelistComment(value) {
+  function getWhitelistComment(value: unknown): string {
     const match = String(value || "").match(/#\s*(.+)$/);
     return match ? cleanOwnerName(match[1]) : "";
   }
 
-  function parseTags(value) {
+  function parseTags(value: unknown): string[] {
     return String(value || "")
       .split(/[\s,，;；]+/)
       .map((item) => item.trim())
