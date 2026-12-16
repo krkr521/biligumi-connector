@@ -13759,7 +13759,7 @@
       const readEvidence = async (id) => {
         const [subject, episodes] = await Promise.all([
           bgmRequest("/v0/subjects/" + id),
-          bgmRequestPagedData("/v0/episodes?subject_id=" + id + "&type=0", { pageSize: 200 }),
+          bgmRequestPagedData(`/v0/episodes?subject_id=${id}&type=0`, { pageSize: 200 }),
         ]);
         if (!isCurrent() || Number(subject && subject.id) !== id) return null;
         return getCollectionInferenceEpisodeEvidence(subject, episodes);
@@ -14820,7 +14820,7 @@
           return false;
         }
         const total = Number(response && response.total);
-        const data = Array.isArray(response && response.data) ? response.data : [];
+        const data = Array.isArray(response?.data) ? response.data : [];
         if (!Number.isInteger(total) || total < 0 || (total === 1 && data.length !== 1)) return false;
         episodes = total === 1 ? data : [];
         const isMovie = total === 1 && isSingleEpisodeAnimeMovie(episodes);

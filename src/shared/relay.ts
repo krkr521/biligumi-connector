@@ -1,8 +1,11 @@
-import type {
-  BgmMethod, BgmRequestBody, BgmRequestOptions, BgmTransportOptions, CollectionState,
-  CollectionWriteScope, RelayConsumer, RelayDecision, RelayHost, RelayMode, RelayScope,
-  RetryContext, RetryNotice,
-} from "../types/collection";
+import type { BgmRequestBody, BgmRequestOptions, BgmTransportOptions, CollectionState, CollectionWriteScope, RelayConsumer, RelayDecision, RelayHost, RelayMode, RelayScope, RetryContext, RetryNotice } from "../types/collection";
+
+export type {
+  bgmRequest,
+  hasAutomaticRelayConsent,
+  isBgmApiRelayScopeActive,
+  showError,
+};
 
 interface PendingRequest {
   promise: Promise<unknown> | null;
@@ -51,17 +54,15 @@ declare function captureBgmApiRetryContext(): RetryContext;
 declare function isBgmApiRetryContextCurrent(context: RetryContext, mode: RelayMode): boolean;
 declare function readValueFresh(key: string, fallback: string): string | Promise<string>;
 declare function render(): void;
-declare function escapeHtml(value: string): string;
+declare const escapeHtml: typeof import("./episodes").escapeHtml;
 declare function shouldRenderFullPanel(): boolean;
 declare function retryNonMainPreviewSearch(relayScope: RelayScope, keyword?: string): void;
 declare function searchSubjects(options: { relayScope: RelayScope; keyword?: string }): Promise<void>;
 declare function loadSubjectBundle(relayScope: RelayScope): Promise<void>;
-declare function buildBgmApiUrl(path: string, baseUrl: string): string;
-declare function isRelayEligibleTransportError(error: unknown): boolean;
-declare function bgmRequestWithRetry(
-  method: BgmMethod, url: string, data: string | undefined, options: BgmTransportOptions,
-): Promise<unknown>;
-declare function trackCollectionWrite(promise: Promise<unknown>): Promise<unknown>;
+declare const buildBgmApiUrl: typeof import("./api").buildBgmApiUrl;
+declare const isRelayEligibleTransportError: typeof import("./api").isRelayEligibleTransportError;
+declare const bgmRequestWithRetry: typeof import("./api").bgmRequestWithRetry;
+declare const trackCollectionWrite: typeof import("./api").trackCollectionWrite;
 
   function showError(error: unknown): void {
     state.busy = false;

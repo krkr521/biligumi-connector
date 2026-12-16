@@ -1,6 +1,11 @@
 import type { CollectionOperationContext, CollectionState } from "../types/collection";
 import type { AutoWatchObservation, AutoWatchSample, Episode, LongVideoGuess } from "../types/episodes";
 
+export type {
+  getActiveVideoElement,
+  getAutoWatchProgressSample,
+};
+
 type AutoWatchFailure = { count: number; retryAt: number; circuitOpen: boolean };
 
 declare const window: Window & { __biligumiAutoWatchEventsBound?: boolean };
@@ -19,32 +24,32 @@ declare const AUTO_WATCH_RATE_LIMIT_DEFAULT_SECONDS: number;
 declare const AUTO_WATCH_MAX_FAILURE_ROUNDS: number;
 declare const AUTO_WATCH_FAILURE_COOLDOWN_BASE_MS: number;
 declare let autoWatchTimeupdateLastRunAt: number;
-declare function showError(error: unknown): void;
-declare function handleAutoWatchSeekEnd(video: HTMLVideoElement): void;
-declare function isVideoCollectionSelectionAheadOfRoute(): boolean;
-declare function isSupportedWatchPage(): boolean;
-declare function isCurrentVideoAutoProgressDisabled(): boolean;
+declare const showError: typeof import("./relay").showError;
+declare const handleAutoWatchSeekEnd: typeof import("./skip-controls").handleAutoWatchSeekEnd;
+declare const isVideoCollectionSelectionAheadOfRoute: typeof import("./episode-recognition").isVideoCollectionSelectionAheadOfRoute;
+declare const isSupportedWatchPage: typeof import("./api").isSupportedWatchPage;
+declare const isCurrentVideoAutoProgressDisabled: typeof import("./long-video").isCurrentVideoAutoProgressDisabled;
 declare function maybeOfferLongVideoAutoIdentify(video: HTMLVideoElement | null): boolean;
-declare function refreshLongVideoEpisodeGuess(video: HTMLVideoElement): LongVideoGuess | null;
-declare function getLongVideoEpisodeModeDecision(): boolean | null;
-declare function hasCollection(): boolean;
+declare const refreshLongVideoEpisodeGuess: typeof import("./timeline").refreshLongVideoEpisodeGuess;
+declare const getLongVideoEpisodeModeDecision: typeof import("./long-video").getLongVideoEpisodeModeDecision;
+declare const hasCollection: typeof import("./episodes").hasCollection;
 declare function getAutoWatchThreshold(): number;
-declare function isCurrentCollectionPartAutoMarkEligible(guess: LongVideoGuess | null): boolean;
-declare function getCurrentNormalEpisode(): Episode | null;
-declare function getEpisodeCollectionType(episodeId: number): number;
+declare const isCurrentCollectionPartAutoMarkEligible: typeof import("./mapping").isCurrentCollectionPartAutoMarkEligible;
+declare const getCurrentNormalEpisode: typeof import("./skip-controls").getCurrentNormalEpisode;
+declare const getEpisodeCollectionType: typeof import("./episodes").getEpisodeCollectionType;
 declare function captureCollectionOperationContext(): CollectionOperationContext;
 declare function getAutoWatchScopeKey(): string;
-declare function updateAutoWatchJumpState(video: HTMLVideoElement, syncKey: string, watchedPercent: number): void;
-declare function recordCurrentCollectionSegmentProgressIfNeeded(): Promise<boolean>;
+declare const updateAutoWatchJumpState: typeof import("./skip-controls").updateAutoWatchJumpState;
+declare const recordCurrentCollectionSegmentProgressIfNeeded: typeof import("./mapping").recordCurrentCollectionSegmentProgressIfNeeded;
 declare function isCollectionOperationContextCurrent(context: CollectionOperationContext): boolean;
-declare function patchEpisodes(ids: number[], type: 0 | 2, message: string, reload: boolean, context: CollectionOperationContext): Promise<boolean>;
-declare function applySingleEpisodeProgress(episodeId: number, type: number): void;
-declare function clearCurrentCollectionSegmentProgress(): Promise<void>;
-declare function getEpisodeDisplayNo(episode: Episode): number;
-declare function formatEpisodeSort(sort: number): string;
+declare const patchEpisodes: typeof import("./deletion").patchEpisodes;
+declare const applySingleEpisodeProgress: typeof import("./skip-controls").applySingleEpisodeProgress;
+declare const clearCurrentCollectionSegmentProgress: typeof import("./mapping").clearCurrentCollectionSegmentProgress;
+declare const getEpisodeDisplayNo: typeof import("./episodes").getEpisodeDisplayNo;
+declare const formatEpisodeSort: typeof import("./episodes").formatEpisodeSort;
 declare function render(): void;
 declare function loadSubjectBundle(): Promise<void>;
-declare function isRetryableApiError(error: unknown): boolean;
+declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
 
   function bindAutoWatchProgressEvents(): void {
     if (window.__biligumiAutoWatchEventsBound) return;

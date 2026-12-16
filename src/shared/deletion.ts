@@ -1,11 +1,13 @@
-import type {
-  BgmRequestOptions, CollectionOperationContext, CollectionState,
-} from "../types/collection";
+import type { CollectionOperationContext, CollectionState } from "../types/collection";
 import type {
   ActiveDeleteTask, ClaimableDeleteTask, DeleteBridgeError, DeleteBridgeNonce,
   DeleteBridgePatch, DeleteBridgeTab, DeleteBridgeTask,
 } from "../types/deletion";
 import type { Episode } from "../types/episodes";
+
+export type {
+  patchEpisodes,
+};
 
 type SubjectName = { id: number; name?: string; name_cn?: string };
 type SyncHistory = Record<string, {
@@ -31,33 +33,28 @@ declare const GM_closeTab: (() => void) | undefined;
 declare function GM_openInTab(
   url: string, options: { active: boolean; insert: boolean; setParent: boolean },
 ): DeleteBridgeTab | undefined;
-declare function readJsonValue(key: string, fallback: unknown): unknown;
+declare const readJsonValue: typeof import("./episodes").readJsonValue;
 declare function readJsonValueFresh(key: string, fallback: unknown): unknown;
 declare function writeJsonValueAsync(key: DeleteBridgeKey, task: DeleteBridgeTask): Promise<void>;
-declare function writeJsonValue(key: "biligumi.syncHistory", history: SyncHistory): void;
+declare const writeJsonValue: typeof import("./episodes").writeJsonValue;
 declare function withBindingsLock<T>(work: () => Promise<T>): Promise<T>;
-declare function getCollectionReadPath(subjectId: number, token: string): Promise<string>;
-declare function bgmRequest(path: string, options: BgmRequestOptions & {
-  auth: true; authToken: string; allow404: true;
-}): Promise<unknown>;
-declare function bgmRequest(path: `/v0/users/-/collections/${number}/episodes`, options: BgmRequestOptions & {
-  auth: true; authToken: string; method: "PATCH"; expectNoContent: true;
-  body: { episode_id: number[]; type: WatchedStatus };
-}): Promise<unknown>;
-declare function sleep(ms: number): Promise<void>;
-declare function parseBangumiWebUsername(html: string): string;
-declare function parseSubjectRemoveHash(html: string, subjectId: number): string;
+declare const getCollectionReadPath: typeof import("./collection").getCollectionReadPath;
+declare const bgmRequest: typeof import("./relay").bgmRequest;
+
+declare const sleep: typeof import("./episodes").sleep;
+declare const parseBangumiWebUsername: typeof import("./api").parseBangumiWebUsername;
+declare const parseSubjectRemoveHash: typeof import("./api").parseSubjectRemoveHash;
 declare function ensureToken(): void;
-declare function ensureCollectionForEpisodeSync(): void;
+declare const ensureCollectionForEpisodeSync: typeof import("./episodes").ensureCollectionForEpisodeSync;
 declare function captureCollectionOperationContext(): CollectionOperationContext;
 declare function isCollectionOperationContextCurrent(context: CollectionOperationContext): boolean;
-declare function getNormalEpisodes(): Episode[];
-declare function getEpisodeCollectionType(episodeId: number): number;
+declare const getNormalEpisodes: typeof import("./episodes").getNormalEpisodes;
+declare const getEpisodeCollectionType: typeof import("./episodes").getEpisodeCollectionType;
 declare function render(): void;
 declare function setBusy(message: string): void;
 declare function loadSubjectBundle(): Promise<void>;
-declare function showError(error: unknown): void;
-declare function displaySubjectName(subject: SubjectName): string;
+declare const showError: typeof import("./relay").showError;
+declare const displaySubjectName: typeof import("./episodes").displaySubjectName;
 
   // @platform request-bangumi-first-party-delete.js
 

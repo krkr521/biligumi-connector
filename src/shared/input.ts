@@ -3,8 +3,8 @@
   declare const state: { whitelist: string[]; whitelistLabels: Labels };
   declare function readValue(key: string, fallback: string): string;
   declare function writeValue(key: string, value: string): void;
-  declare function writeJsonValue(key: string, value: unknown): void;
-  declare function tryParseJson(text: string): unknown;
+  declare const writeJsonValue: typeof import("./episodes").writeJsonValue;
+  declare const tryParseJson: typeof import("./episodes").tryParseJson;
   declare function cleanOwnerName(text: string): string;
   declare function pruneWhitelistLabels(labels: Labels, items: string[]): Labels;
 

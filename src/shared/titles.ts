@@ -1,9 +1,22 @@
-import type { EpisodeListState, VideoPart } from "../types/episodes";
+import type { EpisodeListState } from "../types/episodes";
+
+export type {
+  detectCurrentEpisodeNo,
+  detectEpisodeNo,
+  extractAnimeWorkTitle,
+  extractQuotedWorkTitle,
+  getNonMainPreviewTitleToken,
+  getOfficialBangumiContextTitle,
+  getOfficialBangumiDistinctSectionTitle,
+  hasEpisodeRangeMarker,
+  isNonMainEpisodeTitle,
+  isNonMainPreviewPage,
+  normalizeTitleText,
+  resolveCurrentPageTitle,
+  shouldUseRawTitleForPreview,
+};
 
 type SubjectName = { id: number; name?: string; name_cn?: string };
-type CollectionPart = VideoPart & { episodeNo: number; seasonKey: string };
-type MappingRule = { subjectId: number; sourceStart: number; targetStart: number | null };
-type CollectionLayout = { currentKind: "episode" | "long-range" | "unmapped" };
 type EpisodeDetectionOptions = { allowBare?: boolean; allowZero?: boolean };
 type EpisodeNumberSource = Exclude<EpisodeListState["currentEpisodeNumberSource"], "">;
 
@@ -35,23 +48,23 @@ declare function getSeriesTitle(): string;
 declare function getOfficialBangumiSectionTitle(): string;
 declare function stripOfficialBangumiProgressSuffix(value: string): string;
 declare function getBilibiliCollectionTitle(): string;
-declare function getTitleSeasonNumber(title: string): number;
-declare function normalizeBindingToken(value: string): string;
-declare function isOfficialBangumiPage(): boolean;
-declare function isWhitelistedPage(): boolean;
+declare const getTitleSeasonNumber: typeof import("./video-page").getTitleSeasonNumber;
+declare const normalizeBindingToken: typeof import("./video-page").normalizeBindingToken;
+declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBangumiPage;
+declare const isWhitelistedPage: typeof import("./video-page").isWhitelistedPage;
 declare function shouldAutoShowOfficialBangumiPanel(): boolean;
-declare function displaySubjectName(subject: SubjectName): string;
-declare function getCurrentVideoPartContext(): VideoPart | null;
-declare function getCurrentCollectionPartContext(): CollectionPart | null;
-declare function getCurrentCollectionLayoutContext(): CollectionLayout | null;
-declare function isCurrentOrdinaryEpisodeCollection(context: CollectionPart): boolean;
-declare function getCollectionMappingRule(context: CollectionPart): MappingRule | null;
-declare function getCollectionMappedEpisodeNo(context: CollectionPart, rule: MappingRule): number | null;
-declare function getOfficialBangumiProgressEpisodeNo(): number | null;
-declare function getCurrentVideoPartEpisodeNo(): number | null;
-declare function parseChineseNumber(text: string): number;
-declare function getActiveEpisodeText(): string;
-declare function refreshEpisodeContextIfChanged(seq: number): void;
+declare const displaySubjectName: typeof import("./episodes").displaySubjectName;
+declare const getCurrentVideoPartContext: typeof import("./parts").getCurrentVideoPartContext;
+declare const getCurrentCollectionPartContext: typeof import("./collection-layout").getCurrentCollectionPartContext;
+declare const getCurrentCollectionLayoutContext: typeof import("./collection-layout").getCurrentCollectionLayoutContext;
+declare const isCurrentOrdinaryEpisodeCollection: typeof import("./collection-layout").isCurrentOrdinaryEpisodeCollection;
+declare const getCollectionMappingRule: typeof import("./collection-layout").getCollectionMappingRule;
+declare const getCollectionMappedEpisodeNo: typeof import("./collection-layout").getCollectionMappedEpisodeNo;
+declare const getOfficialBangumiProgressEpisodeNo: typeof import("./episodes").getOfficialBangumiProgressEpisodeNo;
+declare const getCurrentVideoPartEpisodeNo: typeof import("./episodes").getCurrentVideoPartEpisodeNo;
+declare const parseChineseNumber: typeof import("./collection-layout").parseChineseNumber;
+declare const getActiveEpisodeText: typeof import("./timeline").getActiveEpisodeText;
+declare const refreshEpisodeContextIfChanged: typeof import("./episode-recognition").refreshEpisodeContextIfChanged;
 
   function normalizeOfficialBangumiSectionTitle(value: string): string {
     return cleanTitle(stripOfficialBangumiProgressSuffix(value)).replace(/\s*(?:动画|動畫)\s*$/i, "").trim();

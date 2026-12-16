@@ -1,5 +1,15 @@
 import type { BilibiliPageState, InfoboxValue, InferenceSubject } from "../types/inference";
 
+export type {
+  getOfficialBangumiSectionBindingKey,
+  getStableBiliSubjectKey,
+  getTitleSeasonNumber,
+  isOfficialBangumiPage,
+  isWhitelistedPage,
+  normalizeBindingToken,
+  rememberBindingSubject,
+};
+
 type BiliPrefix = "ss" | "md";
 type SubjectId = string | number;
 type TitleBindingInfo = {
@@ -26,21 +36,21 @@ declare const state: {
 };
 declare function getPageInitialState(): BilibiliPageState;
 declare function getPageOwnerInfo(): { mid?: number | string; uid?: number | string; name?: string };
-declare function getOfficialBangumiDistinctSectionTitle(): string;
-declare function getOfficialBangumiContextTitle(): string;
+declare const getOfficialBangumiDistinctSectionTitle: typeof import("./titles").getOfficialBangumiDistinctSectionTitle;
+declare const getOfficialBangumiContextTitle: typeof import("./titles").getOfficialBangumiContextTitle;
 declare function getSeriesTitle(): string;
 declare function getPageTitle(): string;
-declare function shouldUseRawTitleForPreview(rawTitle: string): boolean;
-declare function resolveCurrentPageTitle(rawTitle: string): string;
-declare function normalizeTitleText(title: string): string;
-declare function extractAnimeWorkTitle(title: string): string;
-declare function extractQuotedWorkTitle(title: string): string;
+declare const shouldUseRawTitleForPreview: typeof import("./titles").shouldUseRawTitleForPreview;
+declare const resolveCurrentPageTitle: typeof import("./titles").resolveCurrentPageTitle;
+declare const normalizeTitleText: typeof import("./titles").normalizeTitleText;
+declare const extractAnimeWorkTitle: typeof import("./titles").extractAnimeWorkTitle;
+declare const extractQuotedWorkTitle: typeof import("./titles").extractQuotedWorkTitle;
 declare function getDeclaredTotalEpisodeCount(subject: InferenceSubject): number | null;
 declare function updateStoredBindingSubjects(update: (subjects: BindingSubjects) => boolean): Promise<BindingSubjects>;
 declare function normalizeSubjectInfoKey(key: string): string;
 declare function isWhitelistedOwner(): boolean;
-declare function isNonMainPreviewPage(): boolean;
-declare function getNonMainPreviewTitleToken(): string;
+declare const isNonMainPreviewPage: typeof import("./titles").isNonMainPreviewPage;
+declare const getNonMainPreviewTitleToken: typeof import("./titles").getNonMainPreviewTitleToken;
 declare function getWhitelistCandidates(): string[];
 declare function normalizeWhitelistToken(value: string): string;
 

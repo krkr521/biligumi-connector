@@ -5,6 +5,12 @@ import type {
   CollectionPart, MappingDraft, MappingProposal, MappingRule, SegmentProgress,
 } from "../types/mapping";
 
+export type {
+  clearCurrentCollectionSegmentProgress,
+  isCurrentCollectionPartAutoMarkEligible,
+  recordCurrentCollectionSegmentProgressIfNeeded,
+};
+
 type SourceSuggestion = { sourceStart: number; reason: string };
 type EpisodeInfo = { episodeCount: number; hasEpisodeZero: boolean };
 type RangeProposal = MappingProposal & EpisodeInfo & {
@@ -37,33 +43,29 @@ declare const state: Pick<CollectionState, "accountId" | "subjectId"> & {
   longVideoEpisodeGuess: LongVideoGuess | null;
 };
 declare const STORAGE: { bindings: string };
-declare function getCurrentCollectionPartContext(): CollectionPart | null;
-declare function getCurrentCollectionLayoutContext(): { currentKind: "episode" | "long-range" | "unmapped" } | null;
-declare function getCollectionMappingResolution(context: CollectionPart): { ambiguous: boolean; rule: MappingRule | null };
-declare function getCollectionMappingRule(context: CollectionPart): MappingRule | null;
-declare function getCollectionMappingRules(bvid: string): MappingRule[];
-declare function getCollectionMappedEpisodeNo(context: CollectionPart, rule: MappingRule): number | null;
-declare function isCollectionRangeMappingEligible(context: CollectionPart, declaredCount: number): boolean;
-declare function isCurrentOrdinaryEpisodeCollection(context: CollectionPart): boolean;
-declare function inferCollectionRangeBindingStart(
-  context: CollectionPart, subjectId: number, options: { isCurrent: () => boolean },
-): Promise<SourceSuggestion | null>;
+declare const getCurrentCollectionPartContext: typeof import("./collection-layout").getCurrentCollectionPartContext;
+declare const getCurrentCollectionLayoutContext: typeof import("./collection-layout").getCurrentCollectionLayoutContext;
+declare const getCollectionMappingResolution: typeof import("./collection-layout").getCollectionMappingResolution;
+declare const getCollectionMappingRule: typeof import("./collection-layout").getCollectionMappingRule;
+declare const getCollectionMappingRules: typeof import("./collection-layout").getCollectionMappingRules;
+declare const getCollectionMappedEpisodeNo: typeof import("./collection-layout").getCollectionMappedEpisodeNo;
+declare const isCollectionRangeMappingEligible: typeof import("./collection-layout").isCollectionRangeMappingEligible;
+declare const isCurrentOrdinaryEpisodeCollection: typeof import("./collection-layout").isCurrentOrdinaryEpisodeCollection;
+declare const inferCollectionRangeBindingStart: typeof import("./inference").inferCollectionRangeBindingStart;
 declare function getCollectionBindingStartOptions(context: CollectionPart): { sourceStart: number }[];
 declare function reviseCollectionRangeBindingProposal(proposal: RangeProposal, sourceStart: number): RangeProposal;
-declare function getCurrentLongVideoRangeGroupContext(): RangeGroup | null;
-declare function getLongVideoEpisodeModeDecision(): boolean | null;
-declare function getNormalEpisodes(): Episode[];
+declare const getCurrentLongVideoRangeGroupContext: typeof import("./parts").getCurrentLongVideoRangeGroupContext;
+declare const getLongVideoEpisodeModeDecision: typeof import("./long-video").getLongVideoEpisodeModeDecision;
+declare const getNormalEpisodes: typeof import("./episodes").getNormalEpisodes;
 declare function getDeclaredTotalEpisodeCount(subject: InferenceSubject): number | null;
-declare function rememberBindingSubject(subject: InferenceSubject): Promise<void>;
+declare const rememberBindingSubject: typeof import("./video-page").rememberBindingSubject;
 declare function resolveLongVideoBindingSubject(subjectId: number): InferenceSubject | null;
-declare function displaySubjectName(subject: InferenceSubject): string;
-declare function formatEpisodeSort(sort: number): string;
-declare function readJsonValue(key: string, fallback: Record<string, number>): Record<string, number>;
-declare function bgmRequest(path: `/v0/subjects/${number}`): Promise<InferenceSubject>;
-declare function bgmRequest(path: `/v0/episodes?subject_id=${number}&type=0&limit=1&offset=0`): Promise<BgmPage<Episode>>;
-declare function bgmRequestPagedData(
-  path: `/v0/episodes?subject_id=${number}&type=0`, options: { pageSize: number },
-): Promise<BgmPage<Episode>>;
+declare const displaySubjectName: typeof import("./episodes").displaySubjectName;
+declare const formatEpisodeSort: typeof import("./episodes").formatEpisodeSort;
+declare const readJsonValue: typeof import("./episodes").readJsonValue;
+declare const bgmRequest: typeof import("./relay").bgmRequest;
+
+declare const bgmRequestPagedData: typeof import("./api").bgmRequestPagedData;
 declare function updateStoredCollectionSegmentProgress(
   mutator: (progress: SegmentRecords) => boolean,
 ): Promise<SegmentRecords>;
@@ -151,7 +153,7 @@ declare function updateStoredCollectionSegmentProgress(
     const context = getCurrentLongVideoRangeGroupContext();
     const safeSubjectId = Number(subjectId);
     if (!context || !Number.isFinite(safeSubjectId) || safeSubjectId <= 0) return null;
-    const bindings = readJsonValue(STORAGE.bindings, {});
+    const bindings = readJsonValue(STORAGE.bindings, {}) as Record<string, number>;
     const existingSubjectId = Number(bindings && bindings[context.key]) || null;
     if (existingSubjectId && existingSubjectId !== safeSubjectId) return null;
     let declaredTotalEpisodes = 0;
@@ -194,7 +196,7 @@ declare function updateStoredCollectionSegmentProgress(
       if (localCount > 0) return localCount;
     }
     // Never trust search-result eps/total_episodes; they are often stale or include specials.
-    const response = await bgmRequest(`/v0/episodes?subject_id=${safeSubjectId}&type=0&limit=1&offset=0`);
+    const response = await bgmRequest(`/v0/episodes?subject_id=${safeSubjectId}&type=0&limit=1&offset=0`) as Partial<BgmPage<Episode>> | null;
     const total = Number(response && response.total);
     if (Number.isFinite(total) && total > 0) return Math.round(total);
     // This request intentionally uses limit=1, so data.length is not a total.
@@ -206,7 +208,7 @@ declare function updateStoredCollectionSegmentProgress(
     if (!Number.isFinite(safeSubjectId) || safeSubjectId <= 0) return 0;
     let subject = state.subject && Number(state.subject.id) === safeSubjectId ? state.subject : null;
     if (!subject || getDeclaredTotalEpisodeCount(subject) == null) {
-      subject = await bgmRequest(`/v0/subjects/${safeSubjectId}`);
+      subject = await bgmRequest(`/v0/subjects/${safeSubjectId}`) as InferenceSubject;
     }
     const total = getDeclaredTotalEpisodeCount(subject);
     // A full subject response without this field is authoritative unfinished

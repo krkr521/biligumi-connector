@@ -3,6 +3,16 @@ import type {
   LongVideoDetection, LongVideoGuess,
 } from "../types/episodes";
 
+export type {
+  buildLongVideoEpisodeTimeline,
+  formatTimecode,
+  getActiveEpisodeText,
+  getEpisodeDisplayDurationSeconds,
+  normalizeLongVideoOffsetSeconds,
+  refreshLongVideoEpisodeGuess,
+  resetLongVideoEpisodeGuess,
+};
+
 type DurationRange = { minSeconds: number; maxSeconds: number };
 type InitialEpisode = { long_title?: string; title?: string; share_copy?: string };
 type PageInfo = { epInfo?: InitialEpisode; ep_info?: InitialEpisode; epInfoV2?: InitialEpisode };
@@ -20,26 +30,26 @@ declare const DEFAULT_EPISODE_DURATION_SECONDS: number;
 declare const DEFAULT_LONG_VIDEO_EPISODE_OFFSET_SECONDS: number;
 declare const LONG_VIDEO_DETECTION_KEY_MEMO_MS: number;
 declare const LONG_VIDEO_MIN_DURATION_SECONDS: number;
-declare function getLongVideoDurationSeconds(video: HTMLVideoElement | null): number;
-declare function getLongVideoPartCacheKey(): string;
-declare function getLongVideoEpisodeModeDecision(): boolean | null;
-declare function getEffectiveLongVideoOffsetSeconds(): number;
-declare function isCurrentVideoAutoProgressDisabled(): boolean;
-declare function getLongVideoDetection(video: HTMLVideoElement | null): LongVideoDetection;
+declare const getLongVideoDurationSeconds: typeof import("./long-video").getLongVideoDurationSeconds;
+declare const getLongVideoPartCacheKey: typeof import("./parts").getLongVideoPartCacheKey;
+declare const getLongVideoEpisodeModeDecision: typeof import("./long-video").getLongVideoEpisodeModeDecision;
+declare const getEffectiveLongVideoOffsetSeconds: typeof import("./long-video").getEffectiveLongVideoOffsetSeconds;
+declare const isCurrentVideoAutoProgressDisabled: typeof import("./long-video").isCurrentVideoAutoProgressDisabled;
+declare const getLongVideoDetection: typeof import("./long-video").getLongVideoDetection;
 declare function render(): void;
-declare function resetAutoWatchObservationState(): void;
-declare function detectCurrentEpisodeNo(title: string): number | null;
+declare const resetAutoWatchObservationState: typeof import("./skip-controls").resetAutoWatchObservationState;
+declare const detectCurrentEpisodeNo: typeof import("./titles").detectCurrentEpisodeNo;
 declare function getPageTitle(): string;
-declare function getLongVideoVideoOffsetSeconds(): { seconds: number } | null;
-declare function getCurrentVideoProgressKey(): string;
-declare function getLongVideoDecisionKey(): string;
-declare function getActiveVideoElement(): HTMLVideoElement | null;
+declare const getLongVideoVideoOffsetSeconds: typeof import("./long-video").getLongVideoVideoOffsetSeconds;
+declare const getCurrentVideoProgressKey: typeof import("./long-video").getCurrentVideoProgressKey;
+declare const getLongVideoDecisionKey: typeof import("./long-video").getLongVideoDecisionKey;
+declare const getActiveVideoElement: typeof import("./auto-watch").getActiveVideoElement;
 declare function getAutoWatchThreshold(): number;
-declare function getEpisodeDisplayNo(episode: Episode, localNo: number): number;
-declare function escapeHtml(value: unknown): string;
-declare function pad2(value: number): string;
-declare function getActiveEpisodeNodeText(el: Element | null, requireVisible?: boolean): string;
-declare function getOfficialBangumiProgressEpisodeNo(): number | null;
+declare const getEpisodeDisplayNo: typeof import("./episodes").getEpisodeDisplayNo;
+declare const escapeHtml: typeof import("./episodes").escapeHtml;
+declare const pad2: typeof import("./episodes").pad2;
+declare const getActiveEpisodeNodeText: typeof import("./episodes").getActiveEpisodeNodeText;
+declare const getOfficialBangumiProgressEpisodeNo: typeof import("./episodes").getOfficialBangumiProgressEpisodeNo;
 declare function getPageInitialState(): PageInfo;
 
   function buildLongVideoEpisodeTimeline(episodes: Episode[], offsetSeconds: number, firstEpisodeNo = 1): EpisodeTimeline {

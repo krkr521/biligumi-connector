@@ -1,4 +1,8 @@
-import type { BgmRequestOptions, CollectionPatch, CollectionState, RelayScope } from "../types/collection";
+import type { CollectionPatch, CollectionState, RelayScope } from "../types/collection";
+
+export type {
+  collectionMatchesPatch,
+};
 
 interface CharacterActor {
   id: number;
@@ -41,10 +45,8 @@ declare const state: Pick<CollectionState, "pendingCollection" | "subjectId"> & 
 };
 declare const subjectInfoLinkCache: Map<string, SubjectSupplement>;
 declare const subjectInfoLinkRequests: Map<string, Promise<SubjectSupplement>>;
-declare function bgmRequest(
-  path: `/v0/subjects/${number}/characters`, options: BgmRequestOptions,
-): Promise<unknown>;
-declare function bgmWebRequest(path: string): Promise<string>;
+declare const bgmRequest: typeof import("./relay").bgmRequest;
+declare const bgmWebRequest: typeof import("./api").bgmWebRequest;
 declare function syncCharacterStrip(): void;
 declare function syncSubjectInfoPanel(): void;
 declare function normalizeSubjectInfoLinkText(value: string): string;

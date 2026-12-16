@@ -1,12 +1,34 @@
 import type { CollectionPatch } from "../types/collection";
-import type { Episode, EpisodeListState, VideoPart } from "../types/episodes";
+import type { Episode, EpisodeListState } from "../types/episodes";
+
+export type {
+  displaySubjectName,
+  ensureCollectionForEpisodeSync,
+  escapeHtml,
+  formatEpisodeSort,
+  getActiveEpisodeNodeText,
+  getCollectionType,
+  getCurrentPartNoFromUrl,
+  getCurrentVideoPartEpisodeNo,
+  getEpisodeCollectionType,
+  getEpisodeDisplayNo,
+  getNormalEpisodes,
+  getOfficialBangumiProgressEpisodeNo,
+  getRateLevel,
+  hasCollection,
+  isCurrentEpisodeNumber,
+  pad2,
+  readJsonValue,
+  sleep,
+  stripTrailingDurationText,
+  tryParseJson,
+  writeJsonValue,
+};
 
 type EpisodeAirState = "aired" | "onair" | "unaired" | "unknown";
 type EpisodeButton = Element & { dataset?: DOMStringMap };
 type EpisodeProgress = { total: number; watched: number; percent: number; summary: string };
 type SubjectName = { id: number; name?: string; name_cn?: string };
-type CollectionPart = VideoPart & { episodeNo: number; seasonKey: string };
-type MappingRule = { subjectId: number; sourceStart: number; targetStart: number | null };
 
 declare const state: EpisodeListState & {
   collection: (CollectionPatch & { updated_at?: string | number }) | null;
@@ -16,17 +38,17 @@ declare const BGM_WEB_BASE: string;
 declare const EPISODE_TOOLTIP_ID: string;
 declare const episodeTooltipPointer: { x: number; y: number };
 declare let episodeTooltipViewportBound: boolean;
-declare function isOfficialBangumiPage(): boolean;
+declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBangumiPage;
 declare function isVisible(element: Element): boolean;
-declare function getCurrentCollectionPartContext(): CollectionPart | null;
-declare function isCurrentOrdinaryEpisodeCollection(context: CollectionPart): boolean;
-declare function getCollectionMappingRule(context: CollectionPart): MappingRule | null;
-declare function getCollectionMappedEpisodeNo(context: CollectionPart, rule: MappingRule): number | null;
-declare function getCurrentVideoPartContext(): VideoPart | null;
-declare function isNonMainEpisodeTitle(title: string): boolean;
-declare function detectEpisodeNo(title: string, options: { allowBare?: boolean; allowZero?: boolean }): number | null;
-declare function getEpisodeDisplayDurationSeconds(episode: Episode): number;
-declare function formatTimecode(seconds: number): string;
+declare const getCurrentCollectionPartContext: typeof import("./collection-layout").getCurrentCollectionPartContext;
+declare const isCurrentOrdinaryEpisodeCollection: typeof import("./collection-layout").isCurrentOrdinaryEpisodeCollection;
+declare const getCollectionMappingRule: typeof import("./collection-layout").getCollectionMappingRule;
+declare const getCollectionMappedEpisodeNo: typeof import("./collection-layout").getCollectionMappedEpisodeNo;
+declare const getCurrentVideoPartContext: typeof import("./parts").getCurrentVideoPartContext;
+declare const isNonMainEpisodeTitle: typeof import("./titles").isNonMainEpisodeTitle;
+declare const detectEpisodeNo: typeof import("./titles").detectEpisodeNo;
+declare const getEpisodeDisplayDurationSeconds: typeof import("./timeline").getEpisodeDisplayDurationSeconds;
+declare const formatTimecode: typeof import("./timeline").formatTimecode;
 declare function readValue(key: string, fallback: string): string;
 declare function writeValue(key: string, value: string): void;
 

@@ -1,6 +1,12 @@
 import type { BgmPage } from "../types/collection";
-import type { Episode, EpisodeListState, LongVideoGuess, VideoPart } from "../types/episodes";
+import type { Episode, EpisodeListState, LongVideoGuess } from "../types/episodes";
 import type { BilibiliPageState, InferenceSubject } from "../types/inference";
+
+export type {
+  getStandaloneEpisodeInferenceResult,
+  inferCollectionRangeBindingStart,
+  refreshStandaloneEpisodeInference,
+};
 
 type SeasonInfo = { seasonNo: number; base: string };
 type SubjectIdentity = { seasonNo: number; bases: string[]; sourceBases: string[] };
@@ -71,22 +77,22 @@ declare const state: Pick<EpisodeListState, "currentEpisodeNo" | "currentEpisode
   standaloneEpisodeInference: StandaloneCache | null;
 };
 declare let routeRefreshSeq: number;
-declare function getCollectionInferenceSeasonInfo(title: string): SeasonInfo | null;
-declare function bgmRequest<Result extends InferenceSubject | SubjectRelation[]>(path: string): Promise<Result>;
-declare function bgmRequestPagedData(path: string, options: { pageSize: number }): Promise<EpisodePage>;
-declare function getEpisodeLabelLocalNo(label: number, episodes?: Episode[]): number | null;
+declare const getCollectionInferenceSeasonInfo: typeof import("./collection-layout").getCollectionInferenceSeasonInfo;
+declare const bgmRequest: typeof import("./relay").bgmRequest;
+declare const bgmRequestPagedData: typeof import("./api").bgmRequestPagedData;
+declare const getEpisodeLabelLocalNo: typeof import("./parts").getEpisodeLabelLocalNo;
 declare function getPageTitle(): string;
 declare function getBvIdFromUrl(): string;
-declare function isOfficialBangumiPage(): boolean;
-declare function isCurrentVideoAutoProgressDisabled(): boolean;
-declare function getLongVideoEpisodeModeDecision(): boolean | null;
-declare function hasEpisodeRangeMarker(title: string): boolean;
-declare function isNonMainEpisodeTitle(title: string): boolean;
-declare function getVideoPartListNodes(): Element[];
-declare function getCurrentCollectionLayoutContext(): { currentKind: "episode" | "long-range" | "unmapped" } | null;
-declare function getCurrentVideoPartContext(): VideoPart | null;
+declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBangumiPage;
+declare const isCurrentVideoAutoProgressDisabled: typeof import("./long-video").isCurrentVideoAutoProgressDisabled;
+declare const getLongVideoEpisodeModeDecision: typeof import("./long-video").getLongVideoEpisodeModeDecision;
+declare const hasEpisodeRangeMarker: typeof import("./titles").hasEpisodeRangeMarker;
+declare const isNonMainEpisodeTitle: typeof import("./titles").isNonMainEpisodeTitle;
+declare const getVideoPartListNodes: typeof import("./parts").getVideoPartListNodes;
+declare const getCurrentCollectionLayoutContext: typeof import("./collection-layout").getCurrentCollectionLayoutContext;
+declare const getCurrentVideoPartContext: typeof import("./parts").getCurrentVideoPartContext;
 declare function getPageInitialState(): BilibiliPageState;
-declare function detectEpisodeNo(title: string, options: { allowZero: boolean }): number | null;
+declare const detectEpisodeNo: typeof import("./titles").detectEpisodeNo;
 declare function render(): void;
 
   function getCollectionInferenceSubjectTitles(subject: InferenceSubject): string[] {
@@ -277,8 +283,8 @@ declare function render(): void;
     try {
       const readEvidence = async (id: number) => {
         const [subject, episodes] = await Promise.all([
-          bgmRequest<InferenceSubject>("/v0/subjects/" + id),
-          bgmRequestPagedData("/v0/episodes?subject_id=" + id + "&type=0", { pageSize: 200 }),
+          bgmRequest("/v0/subjects/" + id) as Promise<InferenceSubject>,
+          bgmRequestPagedData(`/v0/episodes?subject_id=${id}&type=0`, { pageSize: 200 }),
         ]);
         if (!isCurrent() || Number(subject && subject.id) !== id) return null;
         return getCollectionInferenceEpisodeEvidence(subject, episodes);
@@ -290,7 +296,7 @@ declare function render(): void;
       const relationCache = new Map<number, SubjectRelation[]>();
       const readRelations = async (id: number) => {
         if (relationCache.has(id)) return relationCache.get(id);
-        const relations = await bgmRequest<SubjectRelation[]>("/v0/subjects/" + id + "/subjects");
+        const relations = await bgmRequest("/v0/subjects/" + id + "/subjects") as SubjectRelation[];
         if (!isCurrent() || !Array.isArray(relations)) return null;
         relationCache.set(id, relations);
         return relations;

@@ -1,9 +1,18 @@
-import type {
-  BgmAccount, BgmApiError, BgmMethod, BgmPage, BgmRequestOptions, BgmTransportOptions,
-  CollectionBody, CollectionPatch, CollectionState, RelayHost,
-  RelayScope, RetryContext, RetryNotice,
-} from "../types/collection";
+import type { BgmAccount, BgmApiError, BgmMethod, BgmPage, BgmRequestOptions, BgmTransportOptions, CollectionBody, CollectionPatch, CollectionState, RelayHost, RetryContext, RetryNotice } from "../types/collection";
 import type { Episode, EpisodeCollection } from "../types/episodes";
+
+export type {
+  bgmRequestPagedData,
+  bgmRequestWithRetry,
+  bgmWebRequest,
+  buildBgmApiUrl,
+  isRelayEligibleTransportError,
+  isRetryableApiError,
+  isSupportedWatchPage,
+  parseBangumiWebUsername,
+  parseSubjectRemoveHash,
+  trackCollectionWrite,
+};
 
 type EpisodeItem = EpisodeCollection | Episode;
 type ApiErrorBody = { description?: string; title?: string; message?: string };
@@ -37,23 +46,23 @@ declare const SCRIPT_VERSION: string;
 declare const REQUEST_MAX_RETRIES: number;
 declare const REQUEST_RETRY_BASE_MS: number;
 declare const bgmApiRetryRequests: Map<object, RetryNotice>;
-declare function bgmRequest(path: string, options?: BgmRequestOptions): Promise<unknown>;
+declare const bgmRequest: typeof import("./relay").bgmRequest;
 declare function bgmRequestOnce(
   method: BgmMethod, url: string, data: string | undefined, options: BgmTransportOptions,
 ): Promise<unknown>;
 declare function GM_xmlhttpRequest(options: WebRequest): void;
-declare function tryParseJson(value: string): unknown;
+declare const tryParseJson: typeof import("./episodes").tryParseJson;
 declare function readValueFresh(key: string, fallback: string): string | Promise<string>;
-declare function hasAutomaticRelayConsent(): Promise<boolean>;
-declare function isBgmApiRelayScopeActive(scope: RelayScope | null): boolean;
+declare const hasAutomaticRelayConsent: typeof import("./relay").hasAutomaticRelayConsent;
+declare const isBgmApiRelayScopeActive: typeof import("./relay").isBgmApiRelayScopeActive;
 declare function captureBgmApiRetryContext(): RetryContext;
-declare function collectionMatchesPatch(collection: CollectionPatch | null, patch: CollectionPatch): boolean | null;
+declare const collectionMatchesPatch: typeof import("./subject-data").collectionMatchesPatch;
 declare function render(): void;
-declare function sleep(ms: number): Promise<void>;
-declare function getOfficialBangumiSectionBindingKey(): string;
-declare function getStableBiliSubjectKey(): string;
-declare function getCurrentPartNoFromUrl(): number | null;
-declare function isOfficialBangumiPage(): boolean;
+declare const sleep: typeof import("./episodes").sleep;
+declare const getOfficialBangumiSectionBindingKey: typeof import("./video-page").getOfficialBangumiSectionBindingKey;
+declare const getStableBiliSubjectKey: typeof import("./video-page").getStableBiliSubjectKey;
+declare const getCurrentPartNoFromUrl: typeof import("./episodes").getCurrentPartNoFromUrl;
+declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBangumiPage;
 
   function buildBgmApiUrl(path: string, baseUrl = API_BASE): string {
     const normalizedPath = String(path || "");
@@ -76,6 +85,8 @@ declare function isOfficialBangumiPage(): boolean;
     });
   }
 
+  function bgmRequestPagedData(path: `/v0/episodes?${string}`, options?: BgmRequestOptions & { pageSize?: number }): Promise<BgmPage<Episode>>;
+  function bgmRequestPagedData(path: string, options?: BgmRequestOptions & { pageSize?: number }): Promise<BgmPage<EpisodeItem>>;
   async function bgmRequestPagedData(path: string, options: BgmRequestOptions & { pageSize?: number } = {}): Promise<BgmPage<EpisodeItem>> {
     const { pageSize = 100, ...requestOptions } = options;
     const limit = Math.max(1, Math.min(1000, Number(pageSize) || 100));

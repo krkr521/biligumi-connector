@@ -1,5 +1,20 @@
 import type { Episode, EpisodeSegment, VideoPart, VideoPartRange } from "../types/episodes";
 
+export type {
+  getCurrentLongVideoRangeGroupContext,
+  getCurrentVideoPartContext,
+  getEpisodeLabelLocalNo,
+  getLongVideoEpisodeSegment,
+  getLongVideoOwnerKey,
+  getLongVideoOwnerLabel,
+  getLongVideoPartCacheKey,
+  getVideoPartListNodes,
+  getVideoPartNodeTitle,
+  isActiveVideoPartNode,
+  isExplicitLongVideoPartRange,
+  parseLongVideoPartTitle,
+};
+
 type ParsedPart = VideoPartRange & { seasonNo: number; rangeLabel: string };
 type RangeGroup = {
   key: string;
@@ -10,17 +25,16 @@ type RangeGroup = {
   partCount: number;
 };
 type InitialVideo = { bvid?: string; pages?: unknown[]; videos?: number };
-type Owner = { mid?: string | number; uid?: string | number; name?: string };
 
 declare const state: { bindings: Record<string, number> };
-declare function parseChineseNumber(text: string): number;
+declare const parseChineseNumber: typeof import("./collection-layout").parseChineseNumber;
 declare function getBvIdFromUrl(): string;
 declare function getPageInitialState(): { videoData?: InitialVideo };
-declare function stripTrailingDurationText(text: string): string;
-declare function getCurrentPartNoFromUrl(): number | null;
-declare function getLongVideoEpisodeModeDecision(): boolean | null;
-declare function getNormalEpisodes(): Episode[];
-declare function getLongVideoOwnerInfo(): Owner;
+declare const stripTrailingDurationText: typeof import("./episodes").stripTrailingDurationText;
+declare const getCurrentPartNoFromUrl: typeof import("./episodes").getCurrentPartNoFromUrl;
+declare const getLongVideoEpisodeModeDecision: typeof import("./long-video").getLongVideoEpisodeModeDecision;
+declare const getNormalEpisodes: typeof import("./episodes").getNormalEpisodes;
+declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoOwnerInfo;
 
   function parseLongVideoPartTitle(value: string): ParsedPart | null {
     const text = String(value || "").replace(/\s+/g, " ").trim();

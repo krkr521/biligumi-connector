@@ -1,16 +1,17 @@
-import type {
-  BgmAccount, BgmRequestOptions, CollectionOperationContext, CollectionPatch,
-  CollectionState, PendingCollection, RelayScope,
-} from "../types/collection";
+import type { BgmAccount, CollectionOperationContext, CollectionPatch, CollectionState, PendingCollection, RelayScope } from "../types/collection";
+
+export type {
+  getCollectionReadPath,
+};
 
 declare const state: CollectionState;
 declare const PANEL_ID: string;
 declare function ensureToken(): void;
-declare function hasCollection(): boolean;
-declare function getCollectionType(): number;
-declare function getRateLevel(rate: number): string;
+declare const hasCollection: typeof import("./episodes").hasCollection;
+declare const getCollectionType: typeof import("./episodes").getCollectionType;
+declare const getRateLevel: typeof import("./episodes").getRateLevel;
 declare function render(): void;
-declare function showError(error: unknown): void;
+declare const showError: typeof import("./relay").showError;
 declare function setBusy(message: string): void;
 declare function captureCollectionOperationContext(): CollectionOperationContext;
 declare function isCollectionOperationContextCurrent(
@@ -18,16 +19,12 @@ declare function isCollectionOperationContextCurrent(
 ): context is CollectionOperationContext;
 declare function loadSubjectBundle(): Promise<void>;
 declare function loadSubjectBundlePreservingLocal(collection: CollectionPatch | null): Promise<void>;
-declare function trackCollectionWrite(promise: Promise<unknown>): Promise<unknown>;
+declare const trackCollectionWrite: typeof import("./api").trackCollectionWrite;
 declare function requestBangumiFirstPartyDelete(
   subjectId: number, username: string, token: string, context: CollectionOperationContext,
 ): Promise<void>;
-declare function bgmRequest(path: "/v0/me", options: BgmRequestOptions & {
-  auth: true; authToken: string;
-}): Promise<unknown>;
-declare function bgmRequest(path: `/v0/users/-/collections/${number}`, options: BgmRequestOptions & {
-  method: "PATCH" | "POST"; auth: true; authToken: string; body: CollectionPatch; expectNoContent: true;
-}): Promise<unknown>;
+declare const bgmRequest: typeof import("./relay").bgmRequest;
+
 
   async function getCollectionReadPath(subjectId = state.subjectId, tokenSnapshot = state.token || "", relayScope: RelayScope | null = null): Promise<string> {
     const username = await getCurrentUsername(tokenSnapshot, relayScope);

@@ -1,9 +1,19 @@
 import type { BgmPage, CollectionState } from "../types/collection";
-import type {
-  ActiveDetection, Episode, EpisodeListState, EpisodeSegment, EpisodeTimeline,
-  LongVideoDetection, LongVideoGuess, VideoPart,
-} from "../types/episodes";
+import type { ActiveDetection, Episode, EpisodeListState, LongVideoDetection, LongVideoGuess } from "../types/episodes";
 import type { BilibiliPageState, InferenceSubject } from "../types/inference";
+
+export type {
+  getCurrentVideoProgressKey,
+  getEffectiveLongVideoOffsetSeconds,
+  getLongVideoDecisionKey,
+  getLongVideoDetection,
+  getLongVideoDurationSeconds,
+  getLongVideoEpisodeModeDecision,
+  getLongVideoOwnerInfo,
+  getLongVideoVideoOffsetSeconds,
+  isCurrentVideoAutoProgressDisabled,
+  refreshCurrentEpisodeRecognitionState,
+};
 
 type Owner = { mid?: number | string; uid?: number | string; name?: string; username?: string };
 type VideoInfo = { bvid?: string; duration?: number; owner?: Owner };
@@ -57,31 +67,31 @@ declare const animeMovieClassificationRequests: Map<string, Promise<boolean>>;
 declare function getPrimaryDomOwnerInfo(): Owner;
 declare function getPageInitialState(): VideoPage;
 declare function getInitialOwnerInfo(initial: VideoPage, videoData: VideoInfo): Owner;
-declare function getLongVideoOwnerKey(): string;
-declare function getLongVideoOwnerLabel(): string;
-declare function normalizeLongVideoOffsetSeconds(value: number | string): number;
-declare function isOfficialBangumiPage(): boolean;
+declare const getLongVideoOwnerKey: typeof import("./parts").getLongVideoOwnerKey;
+declare const getLongVideoOwnerLabel: typeof import("./parts").getLongVideoOwnerLabel;
+declare const normalizeLongVideoOffsetSeconds: typeof import("./timeline").normalizeLongVideoOffsetSeconds;
+declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBangumiPage;
 declare function writeJsonValueAsync(key: string, value: unknown): Promise<void>;
 declare function readJsonValueFresh(key: string, fallback: VideoFlags): VideoFlags | Promise<VideoFlags>;
 declare function withBindingsLock<T>(callback: () => Promise<T>): Promise<T>;
-declare function resetAutoWatchObservationState(): void;
-declare function getActiveVideoElement(): HTMLVideoElement | null;
+declare const resetAutoWatchObservationState: typeof import("./skip-controls").resetAutoWatchObservationState;
+declare const getActiveVideoElement: typeof import("./auto-watch").getActiveVideoElement;
 declare function render(): void;
-declare function formatTimecode(value: number): string;
-declare function refreshLongVideoEpisodeGuess(video: HTMLVideoElement): LongVideoGuess | null;
-declare function resetLongVideoEpisodeGuess(shouldRender: boolean): void;
+declare const formatTimecode: typeof import("./timeline").formatTimecode;
+declare const refreshLongVideoEpisodeGuess: typeof import("./timeline").refreshLongVideoEpisodeGuess;
+declare const resetLongVideoEpisodeGuess: typeof import("./timeline").resetLongVideoEpisodeGuess;
 declare function remountSettingsDialog(): void;
-declare function detectCurrentEpisodeNo(title: string): number | null;
+declare const detectCurrentEpisodeNo: typeof import("./titles").detectCurrentEpisodeNo;
 declare function getPageTitle(): string;
-declare function refreshStandaloneEpisodeInference(): Promise<unknown>;
-declare function getCurrentVideoPartContext(): VideoPart | null;
-declare function isExplicitLongVideoPartRange(part: VideoPart | null): boolean;
-declare function getEpisodeDisplayDurationSeconds(episode: Episode): number;
-declare function getNormalEpisodes(): Episode[];
+declare const refreshStandaloneEpisodeInference: typeof import("./inference").refreshStandaloneEpisodeInference;
+declare const getCurrentVideoPartContext: typeof import("./parts").getCurrentVideoPartContext;
+declare const isExplicitLongVideoPartRange: typeof import("./parts").isExplicitLongVideoPartRange;
+declare const getEpisodeDisplayDurationSeconds: typeof import("./timeline").getEpisodeDisplayDurationSeconds;
+declare const getNormalEpisodes: typeof import("./episodes").getNormalEpisodes;
 declare function resolveLongVideoBindingSubject(subjectId: number | null): MovieSubject | null;
-declare function bgmRequest(path: `/v0/episodes?subject_id=${number}&type=0&limit=2&offset=0`): Promise<BgmPage<Episode>>;
-declare function getLongVideoEpisodeSegment(episodes: Episode[]): EpisodeSegment;
-declare function buildLongVideoEpisodeTimeline(episodes: Episode[], startOffset: number, firstEpisodeNo: number): EpisodeTimeline;
+declare const bgmRequest: typeof import("./relay").bgmRequest;
+declare const getLongVideoEpisodeSegment: typeof import("./parts").getLongVideoEpisodeSegment;
+declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLongVideoEpisodeTimeline;
 
   function getLongVideoOwnerInfo(): Owner {
     const domOwner = getPrimaryDomOwnerInfo();
@@ -364,12 +374,12 @@ declare function buildLongVideoEpisodeTimeline(episodes: Episode[], startOffset:
       if (!episodes.length) {
         let response;
         try {
-          response = await bgmRequest(`/v0/episodes?subject_id=${safeSubjectId}&type=0&limit=2&offset=0`);
+          response = await bgmRequest(`/v0/episodes?subject_id=${safeSubjectId}&type=0&limit=2&offset=0`) as Partial<BgmPage<Episode>> | null;
         } catch (_) {
           return false;
         }
         const total = Number(response && response.total);
-        const data = Array.isArray(response && response.data) ? response.data : [];
+        const data = Array.isArray(response?.data) ? response.data : [];
         if (!Number.isInteger(total) || total < 0 || (total === 1 && data.length !== 1)) return false;
         episodes = total === 1 ? data : [];
         const isMovie = total === 1 && isSingleEpisodeAnimeMovie(episodes);

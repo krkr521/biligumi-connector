@@ -1,7 +1,19 @@
-import type { VideoPart, VideoPartRange } from "../types/episodes";
 import type {
   CollectionPart, MappingRule, MappingTable, ParsedRow, PartLabel, PartRow, SegmentProgress, MappingDraft,
 } from "../types/mapping";
+
+export type {
+  getCollectionInferenceSeasonInfo,
+  getCollectionMappedEpisodeNo,
+  getCollectionMappingResolution,
+  getCollectionMappingRule,
+  getCollectionMappingRules,
+  getCurrentCollectionLayoutContext,
+  getCurrentCollectionPartContext,
+  isCollectionRangeMappingEligible,
+  isCurrentOrdinaryEpisodeCollection,
+  parseChineseNumber,
+};
 
 declare namespace getCollectionPartRows {
   let cache: {
@@ -26,18 +38,18 @@ declare const state: {
   bindings: Record<string, number>;
   collectionMappings: MappingTable;
 };
-declare function stripTrailingDurationText(value: string): string;
-declare function isNonMainEpisodeTitle(value: string): boolean;
+declare const stripTrailingDurationText: typeof import("./episodes").stripTrailingDurationText;
+declare const isNonMainEpisodeTitle: typeof import("./titles").isNonMainEpisodeTitle;
 declare function getBvIdFromUrl(): string;
-declare function getVideoPartNodeTitle(node: Element): string;
-declare function isActiveVideoPartNode(node: Element): boolean;
-declare function getVideoPartListNodes(): Element[];
-declare function parseLongVideoPartTitle(value: string): VideoPartRange | null;
-declare function getCurrentVideoPartContext(nodes: Element[]): VideoPart | null;
+declare const getVideoPartNodeTitle: typeof import("./parts").getVideoPartNodeTitle;
+declare const isActiveVideoPartNode: typeof import("./parts").isActiveVideoPartNode;
+declare const getVideoPartListNodes: typeof import("./parts").getVideoPartListNodes;
+declare const parseLongVideoPartTitle: typeof import("./parts").parseLongVideoPartTitle;
+declare const getCurrentVideoPartContext: typeof import("./parts").getCurrentVideoPartContext;
 declare function getPageTitle(): string;
 declare function getDirectBindingKeysForCurrentPage(): string[];
 declare function getDeclaredTotalEpisodeCount(subject: NonNullable<typeof state.subject>): number | null;
-declare function normalizeCollectionMappingRule(rule: unknown): MappingRule | null;
+declare const normalizeCollectionMappingRule: typeof import("./episode-recognition").normalizeCollectionMappingRule;
 
   function normalizeCollectionSegmentProgress(value: unknown): Record<string, SegmentProgress> {
     const source = value && typeof value === "object" && !Array.isArray(value) ? value : {};

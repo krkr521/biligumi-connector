@@ -2,6 +2,12 @@ import type { CollectionState } from "../types/collection";
 import type { EpisodeListState, LongVideoGuess } from "../types/episodes";
 import type { MappingProposal, MappingRule, MappingTable } from "../types/mapping";
 
+export type {
+  isVideoCollectionSelectionAheadOfRoute,
+  normalizeCollectionMappingRule,
+  refreshEpisodeContextIfChanged,
+};
+
 declare const state: CollectionState & EpisodeListState & {
   routeRefreshPending: boolean;
   rawTitle: string;
@@ -33,24 +39,24 @@ declare const MAX_COLLECTION_SEGMENTS: number;
 declare const episodeContextRefreshSeq: number;
 declare let routeRefreshSeq: number;
 declare function getPageTitle(): string;
-declare function refreshStandaloneEpisodeInference(): Promise<unknown>;
-declare function isCurrentVideoAutoProgressDisabled(): boolean;
+declare const refreshStandaloneEpisodeInference: typeof import("./inference").refreshStandaloneEpisodeInference;
+declare const isCurrentVideoAutoProgressDisabled: typeof import("./long-video").isCurrentVideoAutoProgressDisabled;
 declare function render(preserveFocus?: boolean): void;
-declare function getLongVideoEpisodeModeDecision(): boolean | null;
-declare function detectCurrentEpisodeNo(title: string): number | null;
-declare function getCurrentCollectionLayoutContext(): { currentKind: "episode" | "unmapped" | "long-range" } | null;
+declare const getLongVideoEpisodeModeDecision: typeof import("./long-video").getLongVideoEpisodeModeDecision;
+declare const detectCurrentEpisodeNo: typeof import("./titles").detectCurrentEpisodeNo;
+declare const getCurrentCollectionLayoutContext: typeof import("./collection-layout").getCurrentCollectionLayoutContext;
 declare function getBvIdFromUrl(): string;
-declare function isActiveVideoPartNode(node: Element): boolean;
-declare function getCurrentPartNoFromUrl(): number | null;
+declare const isActiveVideoPartNode: typeof import("./parts").isActiveVideoPartNode;
+declare const getCurrentPartNoFromUrl: typeof import("./episodes").getCurrentPartNoFromUrl;
 declare function getCurrentBinding(): number | null;
 declare function clearLongVideoBindingPrompt(): void;
 declare function finishPanelLoad(): void;
 declare function removeSubjectInfoPanel(): void;
 declare function removeCharacterStrip(): void;
-declare function refreshCurrentEpisodeRecognitionState(): void;
+declare const refreshCurrentEpisodeRecognitionState: typeof import("./long-video").refreshCurrentEpisodeRecognitionState;
 declare function shouldRenderFullPanel(): boolean;
 declare function loadSubjectBundle(): Promise<void>;
-declare function showError(error: unknown): void;
+declare const showError: typeof import("./relay").showError;
 
   function refreshEpisodeContextIfChanged(seq: number) {
     if (state.routeRefreshPending || seq !== episodeContextRefreshSeq) return;
