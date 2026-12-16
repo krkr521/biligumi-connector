@@ -159,6 +159,8 @@ const sandbox = {
   mainEpisodeCount: 24,
   declaredEpisodeTotal: 24,
   readJsonValue: (key, fallback) => key === SRC_STORAGE.bindings ? sandbox.state.bindings : fallback,
+  readJsonValueFresh: async (key, fallback) => key === SRC_STORAGE.disabledAutoProgressVideos ? sandbox.state.disabledAutoProgressVideos : fallback,
+  withBindingsLock: callback => callback(),
   getSubjectMainEpisodeCountForMapping: async () => sandbox.mainEpisodeCount,
   getSubjectDeclaredTotalEpisodeCountForMapping: async () => sandbox.declaredEpisodeTotal,
   autoWatchThreshold: 50,

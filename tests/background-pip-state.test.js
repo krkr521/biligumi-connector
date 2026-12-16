@@ -11,7 +11,7 @@ const backgroundSource = fs.readFileSync(path.join(repoRoot, "extension", "backg
 const pipTab = { id: 1, url: "https://www.bilibili.com/video/BV1234567890", active: false, lastAccessed: 20 };
 const recentTab = { id: 2, url: "https://www.bilibili.com/video/BV2234567890", active: false, lastAccessed: 10 };
 
-function createBackground(initialState = { lastActiveBilibiliTabId: recentTab.id }) {
+function createBackground(initialState = { lastActiveBilibiliTabId: recentTab.id }, respond = () => ({ ok: true })) {
   let storedState = { ...initialState };
   let failNextRead = false;
   const sentTargets = [];
@@ -54,7 +54,7 @@ function createBackground(initialState = { lastActiveBilibiliTabId: recentTab.id
         },
         sendMessage(id, _message, callback) {
           sentTargets.push(id);
-          queueMicrotask(() => callback({ ok: true }));
+          queueMicrotask(() => callback(respond(id)));
         },
       },
       windows: { WINDOW_ID_NONE: -1, onFocusChanged: event() },
@@ -118,4 +118,21 @@ test("a newly initialized worker selects the persisted PiP tab", async () => {
   const worker = createBackground({ lastPiPTabId: pipTab.id, lastActiveBilibiliTabId: recentTab.id });
   await worker.executeSkipCommand();
   assert.deepEqual(worker.sentTargets, [pipTab.id]);
+});
+
+test("an explicit refusal stops skip-command delivery to other videos", async () => {
+  const worker = createBackground({ lastActiveBilibiliTabId: recentTab.id }, (id) =>
+    id === recentTab.id ? { ok: false, handled: true, reason: "disabled" } : { ok: true });
+  const result = await worker.executeSkipCommand();
+  assert.equal(result.reason, "disabled");
+  assert.deepEqual(worker.sentTargets, [recentTab.id]);
+});
+
+test("another video can handle the command if no player or receiver is available", async () => {
+  for (const response of [undefined, { ok: false, reason: "no-video" }]) {
+    const worker = createBackground({ lastActiveBilibiliTabId: recentTab.id }, (id) =>
+      id === recentTab.id ? response : { ok: true });
+    assert.equal((await worker.executeSkipCommand()).ok, true);
+    assert.deepEqual(worker.sentTargets, [recentTab.id, pipTab.id]);
+  }
 });

@@ -237,6 +237,7 @@
     whitelistLabels: readJsonValue(STORAGE.whitelistLabels, {}),
     subjectId: null,
     subject: null,
+    subjectSearchOpen: false,
     subjectBundleContext: null,
     collectionWriteCount: 0,
     collectionWriteVersion: 0,
@@ -3320,6 +3321,7 @@
     state.routeSubjectReuse = null;
     if (!reuseSubject) {
       state.subject = null;
+      state.subjectSearchOpen = false;
       state.subjectImageRelayBase = "";
       state.subjectBundleContext = null;
       state.subjectInfoLinks = {};
@@ -4839,8 +4841,8 @@
   }
 
   function renderSearchOrSubject() {
-    if (!state.subjectId || !state.subject) {
-      if (state.subjectId && !state.error) {
+    if (!state.subjectId || !state.subject || state.subjectSearchOpen) {
+      if (state.subjectId && !state.subjectSearchOpen && !state.error) {
         return `${renderPanelNoticeSlot()}${renderSubjectLoadingSkeleton()}`;
       }
       return `
@@ -6128,6 +6130,9 @@
     clearLongVideoBindingPrompt();
     const keyword = options.keyword ?? getSearchKeywordFromInput({ allowFallback: options.allowFallback !== false });
     if (!keyword) throw new Error("请输入番名再搜索");
+    // Keep replacement controls mounted when setBusy clears an earlier load error,
+    // even if the old subject data arrives after the search.
+    if (state.subjectId && !state.subject) state.subjectSearchOpen = true;
     if (state.apiRelayRetryNotice?.mode === "search") state.apiRelayRetryNotice = null;
     if (options.openWeb) openBangumiSearch(keyword);
 
@@ -6166,6 +6171,7 @@
 
   function clearSearchResults() {
     subjectSearchSeq += 1;
+    if (state.subject) state.subjectSearchOpen = false;
     state.searchResults = [];
     clearLongVideoBindingPrompt();
     state.message = "";
@@ -6888,6 +6894,7 @@
     state.subjectId = null;
     state.collectionDeleteConfirmContext = null;
     state.subject = null;
+    state.subjectSearchOpen = false;
     state.subjectImageRelayBase = "";
     state.subjectInfoLinks = {};
     state.subjectInfoWebRows = [];
@@ -6986,6 +6993,7 @@
   }
 
   async function loadSubjectBundle(relayScope = null) {
+    state.subjectSearchOpen = false;
     if (!state.subjectId) {
       state.message = "还没有绑定 Bangumi 条目。";
       state.error = "";
@@ -8370,7 +8378,7 @@
         }
       } else if (action === "danmaku-favorite") {
         const text = await getDanmakuActionText(target, action);
-        addDanmakuFavorite(text);
+        await addDanmakuFavorite(text);
       } else if (action === "danmaku-send-favorite") {
         const text = await getDanmakuActionText(target, action);
         await sendBilibiliDanmaku(text, { restoreOnBlocked: true });
@@ -8379,9 +8387,9 @@
         setBilibiliDanmakuInputText(text);
         showDanmakuToast("已填入弹幕输入框。");
       } else if (action === "danmaku-delete-favorite") {
-        deleteDanmakuFavorite(target.dataset.favoriteId);
+        await deleteDanmakuFavorite(target.dataset.favoriteId);
       } else if (action === "danmaku-add-current") {
-        addCurrentDanmakuInputToFavorites();
+        await addCurrentDanmakuInputToFavorites();
       } else if (action === "danmaku-close-favorites") {
         closeDanmakuFavoritesDialog();
       }
@@ -8814,34 +8822,40 @@
     const input = findVisibleElement([".bpx-player-dm-input", ".bpx-player-dm-root input", ".bpx-player-sending-area input", ".bpx-player-sending-area textarea"]);
     const text = normalizeDanmakuText(input && (input.value || input.textContent));
     if (!text) throw new Error("当前弹幕输入框为空。");
-    addDanmakuFavorite(text);
-    renderDanmakuFavoritesList();
+    return addDanmakuFavorite(text);
   }
 
-  function addDanmakuFavorite(text) {
-    const value = normalizeDanmakuText(text);
-    if (!value) throw new Error("弹幕内容为空。");
-    const next = normalizeDanmakuFavorites(state.danmakuFavorites).filter((item) => item.text !== value);
-    next.unshift({
-      id: String(Date.now()),
-      text: value,
-      title: state.rawTitle || document.title || "",
-      url: location.href,
-      createdAt: Date.now(),
+  async function updateStoredDanmakuFavorites(update) {
+    return withBindingsLock(async () => {
+      const items = normalizeDanmakuFavorites(await readJsonValueFresh(STORAGE.danmakuFavorites, []));
+      const next = update(items);
+      if (next) await writeJsonValueAsync(STORAGE.danmakuFavorites, next);
+      state.danmakuFavorites = next || items;
+      renderDanmakuFavoritesList();
+      return Boolean(next);
     });
-    state.danmakuFavorites = next.slice(0, 300);
-    writeJsonValue(STORAGE.danmakuFavorites, state.danmakuFavorites);
-    renderDanmakuFavoritesList();
+  }
+
+  async function addDanmakuFavorite(text) {
+    const value = normalizeStoredDanmakuFavoriteText(text);
+    if (!value) throw new Error("弹幕内容为空。");
+    const title = state.rawTitle || document.title || "";
+    const url = location.href;
+    const createdAt = Date.now();
+    // A stale delete must not match a newer item, even within one clock tick.
+    const id = `${createdAt}-${crypto.getRandomValues(new Uint32Array(2)).join("-")}`;
+    const entry = { id, text: value, title, url, createdAt };
+    await updateStoredDanmakuFavorites((items) =>
+      [entry, ...items.filter((item) => item.text !== value)].slice(0, 300));
     showDanmakuToast("已收藏弹幕。");
   }
 
-  function deleteDanmakuFavorite(id) {
-    const before = state.danmakuFavorites.length;
-    state.danmakuFavorites = normalizeDanmakuFavorites(state.danmakuFavorites).filter((item) => item.id !== String(id || ""));
-    if (state.danmakuFavorites.length === before) return;
-    writeJsonValue(STORAGE.danmakuFavorites, state.danmakuFavorites);
-    renderDanmakuFavoritesList();
-    showDanmakuToast("已删除收藏。");
+  async function deleteDanmakuFavorite(id) {
+    const deleted = await updateStoredDanmakuFavorites((items) => {
+      const next = items.filter((item) => item.id !== String(id || ""));
+      return next.length === items.length ? null : next;
+    });
+    if (deleted) showDanmakuToast("已删除收藏。");
   }
 
   function getDanmakuActionRowText(target) {
@@ -10190,7 +10204,7 @@
   }
 
   function isSubjectDataLoading() {
-    return Boolean(state.subjectId && !state.subject && !state.error);
+    return Boolean(state.subjectId && !state.subject && !state.subjectSearchOpen && !state.error);
   }
 
   function isPanelLoadActive() {
@@ -12542,6 +12556,7 @@
     routeRefreshSeq += 1;
     state.subjectId = nextSubjectId;
     state.subject = null;
+    state.subjectSearchOpen = false;
     state.subjectImageRelayBase = "";
     state.subjectInfoLinks = {};
     state.subjectInfoWebRows = [];
@@ -14365,17 +14380,19 @@
   async function setCurrentVideoAutoProgressDisabled(disabled) {
     const key = getCurrentVideoProgressKey();
     if (!key) return;
-    const next = {
-      ...(state.disabledAutoProgressVideos && typeof state.disabledAutoProgressVideos === "object" ? state.disabledAutoProgressVideos : {}),
-    };
-    if (disabled) next[key] = true;
-    else {
-      delete next[key];
-      const legacyKey = getLongVideoLegacyDecisionKey();
-      if (legacyKey && legacyKey !== key) delete next[legacyKey];
-    }
-    state.disabledAutoProgressVideos = next;
-    await writeJsonValueAsync(STORAGE.disabledAutoProgressVideos, state.disabledAutoProgressVideos);
+    const legacyKey = getLongVideoLegacyDecisionKey();
+    await withBindingsLock(async () => {
+      const stored = await readJsonValueFresh(STORAGE.disabledAutoProgressVideos, {});
+      const next = stored && typeof stored === "object" && !Array.isArray(stored) ? { ...stored } : {};
+      if (disabled) next[key] = true;
+      else {
+        delete next[key];
+        if (legacyKey && legacyKey !== key) delete next[legacyKey];
+      }
+      await writeJsonValueAsync(STORAGE.disabledAutoProgressVideos, next);
+      state.disabledAutoProgressVideos = next;
+    });
+    if (key !== getCurrentVideoProgressKey()) return;
     state.longVideoDetectionCache = null;
     if (disabled) {
       if (state.longVideoEpisodeGuess) resetLongVideoEpisodeGuess(false);
