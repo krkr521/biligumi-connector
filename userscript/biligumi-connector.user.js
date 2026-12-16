@@ -12808,7 +12808,7 @@
     if (!routeBvid || !document || typeof document.querySelectorAll !== "function") return false;
     const selectedItems = Array.from(document.querySelectorAll(
       ".video-pod__list .video-pod__item[data-key] .simple-base-item.active:is(.head, .normal)"
-    )).map((node) => node.closest(".video-pod__item[data-key]")).filter(Boolean);
+    )).map((node) => node.closest(".video-pod__item[data-key]")).filter((item) => Boolean(item));
     const selectedBvids = new Set(selectedItems.map((item) => String(item.getAttribute("data-key") || "").toUpperCase())
       .filter((value) => /^BV[\w]+$/i.test(value)));
     if (selectedBvids.size !== 1) return false;
@@ -12915,7 +12915,7 @@
     for (const [rawBvid, rawRules] of Object.entries(source)) {
       const bvid = String(rawBvid || "").toUpperCase();
       if (!/^BV[\w]+$/i.test(bvid) || !Array.isArray(rawRules)) continue;
-      const rules = rawRules.map(normalizeCollectionMappingRule).filter(Boolean);
+      const rules = rawRules.map(normalizeCollectionMappingRule).filter((item) => item !== null);
       if (rules.length) result[bvid] = rules;
     }
     return result;
@@ -13272,7 +13272,7 @@
       ordered.forEach((row) => qualifiedHierarchicalPartNos.add(row.partNo));
     });
     const decimalRows = rows.filter((row) => (
-      row.parsed
+      !!row.parsed
       && !row.bareNumeric
       && !row.parsed.hierarchical
       && /^(?:(?:EPISODE|EP|E)\s*|第\s*)?[\d零〇一二两兩三四五六七八九十百]+\s*[.．]\s*0*[1-8](?:\s|[:：]|$)/i.test(String(row.parsed.label || row.title || ""))
@@ -13297,7 +13297,7 @@
         }
       });
     }
-    return rows.filter((row) => row.parsed && (
+    return rows.filter((row) => !!row.parsed && (
       row.bareNumeric
         ? qualifiedBarePartNos.has(row.partNo)
         : row.parsed.hierarchical

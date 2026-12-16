@@ -1,10 +1,51 @@
-  function normalizeCollectionSegmentProgress(value) {
+import type { VideoPart, VideoPartRange } from "../types/episodes";
+import type {
+  CollectionPart, MappingRule, MappingTable, ParsedRow, PartLabel, PartRow, SegmentProgress, MappingDraft,
+} from "../types/mapping";
+
+declare namespace getCollectionPartRows {
+  let cache: {
+    bvid: string;
+    count: number;
+    firstNode?: Element;
+    lastNode?: Element;
+    rows: PartRow[];
+    updatedAt: number;
+  } | undefined;
+}
+
+declare const MIN_COLLECTION_PARSED_PARTS: number;
+declare const MAX_COLLECTION_SEGMENTS: number;
+declare const COLLECTION_SEGMENT_PROGRESS_MAX_AGE_MS: number;
+declare const COLLECTION_SEGMENT_PROGRESS_MAX_ENTRIES: number;
+declare const COLLECTION_PART_ROWS_CACHE_MS: number;
+declare const state: {
+  subjectId: number | null;
+  subject: { id: number; eps?: number; total_episodes?: number } | null;
+  bindingSubjects: Record<string, { totalEpisodes?: number }>;
+  bindings: Record<string, number>;
+  collectionMappings: MappingTable;
+};
+declare function stripTrailingDurationText(value: string): string;
+declare function isNonMainEpisodeTitle(value: string): boolean;
+declare function getBvIdFromUrl(): string;
+declare function getVideoPartNodeTitle(node: Element): string;
+declare function isActiveVideoPartNode(node: Element): boolean;
+declare function getVideoPartListNodes(): Element[];
+declare function parseLongVideoPartTitle(value: string): VideoPartRange | null;
+declare function getCurrentVideoPartContext(nodes: Element[]): VideoPart | null;
+declare function getPageTitle(): string;
+declare function getDirectBindingKeysForCurrentPage(): string[];
+declare function getDeclaredTotalEpisodeCount(subject: NonNullable<typeof state.subject>): number | null;
+declare function normalizeCollectionMappingRule(rule: unknown): MappingRule | null;
+
+  function normalizeCollectionSegmentProgress(value: unknown): Record<string, SegmentProgress> {
     const source = value && typeof value === "object" && !Array.isArray(value) ? value : {};
     const now = Date.now();
     const cutoff = now - COLLECTION_SEGMENT_PROGRESS_MAX_AGE_MS;
-    const entries = [];
+    const entries: [string, SegmentProgress][] = [];
     for (const [key, rawEntry] of Object.entries(source)) {
-      const entry = rawEntry && typeof rawEntry === "object" ? rawEntry : {};
+      const entry: { completed?: unknown; updatedAt?: unknown } = rawEntry && typeof rawEntry === "object" ? rawEntry : {};
       const completed = Array.from(new Set((Array.isArray(entry.completed) ? entry.completed : [])
         .map(Number)
         .filter((part) => Number.isInteger(part) && part > 0 && part <= MAX_COLLECTION_SEGMENTS)))
@@ -21,7 +62,7 @@
     );
   }
 
-  function parseCollectionPartTitle(value) {
+  function parseCollectionPartTitle(value: unknown): PartLabel | null {
     const raw = String(value || "");
     const normalized = typeof raw.normalize === "function" ? raw.normalize("NFKC") : raw;
     const text = stripTrailingDurationText(normalized.replace(/\s+/g, " ").trim())
@@ -31,11 +72,11 @@
       .trim();
     if (!text || isNonMainEpisodeTitle(text)) return null;
 
-    const makeResult = (seasonNo, episodeNo, fragmentIndex = null, hierarchical = false) => {
+    const makeResult = (seasonNo: number | null, episodeNo: number, fragmentIndex: number | null = null, hierarchical = false) => {
       if (seasonNo != null && (!Number.isInteger(seasonNo) || seasonNo <= 0 || seasonNo > 99)) return null;
       if (!Number.isInteger(episodeNo) || episodeNo < 0 || episodeNo > 999) return null;
       if (fragmentIndex != null && (!Number.isInteger(fragmentIndex) || fragmentIndex < 1 || fragmentIndex > MAX_COLLECTION_SEGMENTS)) return null;
-      const result = {
+      const result: PartLabel = {
         seasonKey: seasonNo == null ? "default" : "season:" + seasonNo,
         seasonNo,
         episodeNo,
@@ -46,8 +87,8 @@
       result.label = text;
       return result;
     };
-    const hasDescriptionBoundary = (tail) => !tail || /^(?:\s+|[:：]\s*)\S/.test(tail);
-    const parseEpisodeTail = (tail) => {
+    const hasDescriptionBoundary = (tail: string) => !tail || /^(?:\s+|[:：]\s*)\S/.test(tail);
+    const parseEpisodeTail = (tail: string) => {
       const match = String(tail || "").match(/^(?:(?:EPISODE|EP|E)\s*|第\s*)?([\d零〇一二两兩三四五六七八九十百]+)(?:\s*[话話集])?(.*)$/i);
       if (!match) return null;
       const episodeNo = parseChineseNumber(match[1]);
@@ -67,9 +108,9 @@
       if (/^\s*(?:[._]\s*\d|[-_.]?\s*(?:(?:PART|PT\.?)(?:\s|[\d.]|$)|(?:第\s*)?[\d零〇一二两兩三四五六七八九十百]+\s*(?:段|部分)|[上中下前后後](?:半|篇|段|部分|部|中|下|$|\s)))/i.test(rest)) return null;
       return hasDescriptionBoundary(rest) ? { episodeNo, fragmentIndex: null } : null;
     };
-    const romanNumber = (value) => {
+    const romanNumber = (value: string) => {
       const token = String(value || "").toUpperCase();
-      const digits = { I: 1, V: 5, X: 10, L: 50, C: 100 };
+      const digits: Record<string, number> = { I: 1, V: 5, X: 10, L: 50, C: 100 };
       if (!/^[IVXLC]+$/.test(token)) return NaN;
       let total = 0;
       for (let index = 0; index < token.length; index += 1) {
@@ -78,7 +119,7 @@
       }
       let remaining = total;
       let canonical = "";
-      for (const [amount, symbol] of [[90, "XC"], [50, "L"], [40, "XL"], [10, "X"], [9, "IX"], [5, "V"], [4, "IV"], [1, "I"]]) {
+      for (const [amount, symbol] of [[90, "XC"], [50, "L"], [40, "XL"], [10, "X"], [9, "IX"], [5, "V"], [4, "IV"], [1, "I"]] as const) {
         while (remaining >= amount) {
           canonical += symbol;
           remaining -= amount;
@@ -87,7 +128,7 @@
       return total > 0 && total <= 99 && canonical === token ? total : NaN;
     };
 
-    const seasonWords = { one: 1, first: 1, two: 2, second: 2, three: 3, third: 3, four: 4, fourth: 4, five: 5, fifth: 5, six: 6, sixth: 6, seven: 7, seventh: 7, eight: 8, eighth: 8, nine: 9, ninth: 9, ten: 10, tenth: 10, eleven: 11, eleventh: 11, twelve: 12, twelfth: 12 };
+    const seasonWords: Record<string, number> = { one: 1, first: 1, two: 2, second: 2, three: 3, third: 3, four: 4, fourth: 4, five: 5, fifth: 5, six: 6, sixth: 6, seven: 7, seventh: 7, eight: 8, eighth: 8, nine: 9, ninth: 9, ten: 10, tenth: 10, eleven: 11, eleventh: 11, twelve: 12, twelfth: 12 };
     const wordPattern = Object.keys(seasonWords).join("|");
     const ordinalWords = "first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth";
     const chineseSeasonNumber = "[\\d零〇一二两兩三四五六七八九十百]+";
@@ -105,8 +146,8 @@
 
     // Explicit season markers must end before the episode token: S412 is never
     // split into season 41 / episode 2. Part/cour and 上下篇 are not season markers.
-    const seasonMatches = [];
-    const wordNumber = (token) => seasonWords[String(token || "").toLowerCase()];
+    const seasonMatches: { seasonNo: number; start: number; end: number }[] = [];
+    const wordNumber = (token: string) => seasonWords[String(token || "").toLowerCase()];
     const markerPatterns = [
       { pattern: /(?:第\s*)?([\d零〇一二两兩三四五六七八九十百]+)\s*(?:季|期|シーズン)/g, parse: parseChineseNumber },
       { pattern: /(?<![a-z0-9])(?:SEASON|シーズン|S)\s*[:._-]?\s*0*(\d{1,2})(?!\d)/gi, parse: Number },
@@ -125,7 +166,7 @@
     }
     // Numeric season notation cannot override a contradictory season marker or
     // a second episode label elsewhere in the same title.
-    const matchesNumericSeason = (seasonNo, prefix) => seasonMatches.every((marker) => (
+    const matchesNumericSeason = (seasonNo: number, prefix: string) => seasonMatches.every((marker) => (
       marker.seasonNo === seasonNo && marker.end <= prefix.length
       && /^[\s:._-]*$/.test(prefix.slice(marker.end))
     ));
@@ -165,7 +206,7 @@
     return result && episode.explicitFragment ? { ...result, explicitFragment: true } : result;
   }
 
-  function parseBareCollectionEpisodeTitle(value) {
+  function parseBareCollectionEpisodeTitle(value: unknown): PartLabel | null {
     const text = stripTrailingDurationText(String(value || "").replace(/\s+/g, " ").trim());
     const match = text.match(/^(?:0*(\d{1,3})|\(\s*0*(\d{1,3})\s*\)|（\s*0*(\d{1,3})\s*）)$/);
     if (!match) return null;
@@ -181,10 +222,10 @@
     };
   }
 
-  function parseChineseNumber(value) {
+  function parseChineseNumber(value: string): number {
     const text = String(value || "").trim();
     if (/^\d+$/.test(text)) return Number(text);
-    const digits = { 零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 兩: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+    const digits: Record<string, number> = { 零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 兩: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
     if (!text || !/^[零〇一二两兩三四五六七八九十百]+$/.test(text)) return NaN;
     let total = 0;
     let current = 0;
@@ -202,7 +243,7 @@
     return total + current;
   }
 
-  function parseCollectionFragment(value) {
+  function parseCollectionFragment(value: string) {
     const token = String(value || "").trim().toUpperCase();
     if (!token) return { index: 1, count: 1 };
     if (["上", "前", "A", "1"].includes(token)) return { index: 1, count: 2 };
@@ -210,7 +251,7 @@
     return { index: 1, count: 1 };
   }
 
-  function getCollectionPartRows(nodes = getVideoPartListNodes()) {
+  function getCollectionPartRows(nodes = getVideoPartListNodes()): PartRow[] {
     const now = Date.now();
     const bvid = String(getBvIdFromUrl() || "").toUpperCase();
     const cache = getCollectionPartRows.cache;
@@ -246,12 +287,12 @@
     return rows;
   }
 
-  function getQualifiedCollectionPartRows(rows) {
-    const qualifiedBarePartNos = new Set();
-    const qualifiedHierarchicalPartNos = new Set();
-    const decimalPartNos = new Set();
-    const qualifiedDecimalPartNos = new Set();
-    let run = [];
+  function getQualifiedCollectionPartRows(rows: PartRow[]): ParsedRow[] {
+    const qualifiedBarePartNos = new Set<number>();
+    const qualifiedHierarchicalPartNos = new Set<number>();
+    const decimalPartNos = new Set<number>();
+    const qualifiedDecimalPartNos = new Set<number>();
+    let run: PartRow[] = [];
     const finishRun = () => {
       if (run.length >= MIN_COLLECTION_PARSED_PARTS) {
         run.forEach((row) => qualifiedBarePartNos.add(row.partNo));
@@ -266,7 +307,7 @@
       const previous = run[run.length - 1] || null;
       if (previous
         && row.partNo === previous.partNo + 1
-        && row.parsed.episodeNo === previous.parsed.episodeNo + 1) {
+        && row.parsed.episodeNo === previous.parsed!.episodeNo + 1) {
         run.push(row);
         return;
       }
@@ -274,24 +315,24 @@
       run.push(row);
     });
     finishRun();
-    const hierarchicalGroups = new Map();
+    const hierarchicalGroups = new Map<string, ParsedRow[]>();
     const hierarchicalSeasons = new Set(rows.filter((row) => row.parsed && row.parsed.hierarchical)
-      .map((row) => row.parsed.seasonKey));
+      .map((row) => row.parsed!.seasonKey));
     rows.forEach((row) => {
       // Explicit S4E12-style rows can establish continuity for 4.12.1 rows
       // in the same season when an uploader mixes equivalent notations.
       if (!row.parsed || !hierarchicalSeasons.has(row.parsed.seasonKey)) return;
       const key = row.parsed.seasonKey;
       if (!hierarchicalGroups.has(key)) hierarchicalGroups.set(key, []);
-      hierarchicalGroups.get(key).push(row);
+      hierarchicalGroups.get(key)!.push(row as ParsedRow);
     });
     hierarchicalGroups.forEach((group) => {
       const ordered = group.slice().sort((left, right) => left.partNo - right.partNo);
-      const fragmentsByEpisode = new Map();
+      const fragmentsByEpisode = new Map<number, Set<number>>();
       ordered.forEach((row) => {
         const episodeNo = row.parsed.episodeNo;
         if (!fragmentsByEpisode.has(episodeNo)) fragmentsByEpisode.set(episodeNo, new Set());
-        fragmentsByEpisode.get(episodeNo).add(row.parsed.fragmentIndex);
+        fragmentsByEpisode.get(episodeNo)!.add(row.parsed.fragmentIndex);
       });
       const episodes = Array.from(fragmentsByEpisode.keys()).sort((left, right) => left - right);
       const consecutiveEpisodes = episodes.every((episodeNo, index) => index === 0 || episodeNo === episodes[index - 1] + 1);
@@ -313,7 +354,7 @@
         const previous = ordered[index - 1];
         return row.parsed.episodeNo === previous.parsed.episodeNo
           ? row.parsed.fragmentIndex === previous.parsed.fragmentIndex + 1
-          : row.parsed.episodeNo === previous.parsed.episodeNo + 1 && row.parsed.fragmentIndex === 1;
+          : row.parsed.episodeNo === previous.parsed!.episodeNo + 1 && row.parsed.fragmentIndex === 1;
       });
       if (
         episodes.length < MIN_COLLECTION_PARSED_PARTS
@@ -324,24 +365,24 @@
       ) return;
       ordered.forEach((row) => qualifiedHierarchicalPartNos.add(row.partNo));
     });
-    const decimalRows = rows.filter((row) => (
-      row.parsed
+    const decimalRows = rows.filter((row): row is ParsedRow => (
+      !!row.parsed
       && !row.bareNumeric
       && !row.parsed.hierarchical
       && /^(?:(?:EPISODE|EP|E)\s*|第\s*)?[\d零〇一二两兩三四五六七八九十百]+\s*[.．]\s*0*[1-8](?:\s|[:：]|$)/i.test(String(row.parsed.label || row.title || ""))
     ));
-    const decimalFragmentsByEpisode = new Map();
+    const decimalFragmentsByEpisode = new Map<number, Set<number>>();
     decimalRows.forEach((row) => {
       decimalPartNos.add(row.partNo);
       const episodeNo = Number(row.parsed.episodeNo);
       if (!decimalFragmentsByEpisode.has(episodeNo)) decimalFragmentsByEpisode.set(episodeNo, new Set());
-      decimalFragmentsByEpisode.get(episodeNo).add(Number(row.parsed.fragmentIndex));
+      decimalFragmentsByEpisode.get(episodeNo)!.add(Number(row.parsed.fragmentIndex));
     });
     const hasDecimalSplitEvidence = Array.from(decimalFragmentsByEpisode.values())
       .some((fragments) => fragments.size >= 2 && fragments.has(1));
     if (hasDecimalSplitEvidence) {
       decimalRows.forEach((row) => {
-        const fragments = decimalFragmentsByEpisode.get(Number(row.parsed.episodeNo)) || new Set();
+        const fragments = decimalFragmentsByEpisode.get(Number(row.parsed.episodeNo)) || new Set<number>();
         // A lone ".1" can be an unsplit episode inside an otherwise split collection.
         // Higher fragments need evidence from their own episode; this keeps an isolated
         // Bangumi-style 2.5 special episode from becoming "episode 2, fragment 5".
@@ -350,7 +391,7 @@
         }
       });
     }
-    return rows.filter((row) => row.parsed && (
+    return rows.filter((row): row is ParsedRow => !!row.parsed && (
       row.bareNumeric
         ? qualifiedBarePartNos.has(row.partNo)
         : row.parsed.hierarchical
@@ -391,7 +432,7 @@
     };
   }
 
-  function getCurrentCollectionPartContext() {
+  function getCurrentCollectionPartContext(): CollectionPart | null {
     const layout = getCurrentCollectionLayoutContext();
     if (!layout || layout.currentKind !== "episode" || !layout.currentParsed) return null;
     const { part, parsedRows } = layout;
@@ -401,11 +442,11 @@
     if (logicalEpisodes.length < 2) return null;
     // A lone "2.1" may be a whole episode. Explicit labels such as "第 2 集上"
     // always declare a split, even without a season number.
-    const fragmentsByEpisode = new Map();
+    const fragmentsByEpisode = new Map<number, Set<number>>();
     groupRows.forEach((row) => {
       const key = row.parsed.episodeNo;
       if (!fragmentsByEpisode.has(key)) fragmentsByEpisode.set(key, new Set());
-      fragmentsByEpisode.get(key).add(Math.max(1, Number(row.parsed.fragmentIndex) || 1));
+      fragmentsByEpisode.get(key)!.add(Math.max(1, Number(row.parsed.fragmentIndex) || 1));
     });
     const actualFragments = fragmentsByEpisode.get(parsed.episodeNo);
     const currentEpisodeRows = groupRows.filter((row) => row.parsed.episodeNo === parsed.episodeNo);
@@ -418,7 +459,7 @@
     // A tail episode is still being uploaded. Do not lower an established split
     // count until a following episode establishes its end; explicit whole episodes
     // (without a fragment suffix) are unaffected.
-    const fragmentMinimum = (row) => row.parsed.seasonKey !== "default"
+    const fragmentMinimum = (row: ParsedRow) => row.parsed.seasonKey !== "default"
       && row.parsed.episodeNo === groupEnd && Number(row.parsed.fragmentCount) > 1
       ? Math.max(knownFragmentCount, Number(row.parsed.fragmentCount)) : Number(row.parsed.fragmentCount) || 1;
     const declaredFragments = currentEpisodeRows.reduce((count, row) => (
@@ -448,7 +489,7 @@
     };
   }
 
-  function getCollectionLogicalEpisodeCount(context) {
+  function getCollectionLogicalEpisodeCount(context: CollectionPart | null): number {
     const explicitCount = Number(context && context.groupLogicalEpisodeCount);
     if (Number.isInteger(explicitCount) && explicitCount > 0) return explicitCount;
     const start = Number(context && context.groupStart);
@@ -456,7 +497,7 @@
     return Number.isInteger(start) && Number.isInteger(end) && end >= start ? end - start + 1 : 0;
   }
 
-  function isCollectionRangeMappingEligible(context, declaredTotalEpisodes) {
+  function isCollectionRangeMappingEligible(context: CollectionPart | null, declaredTotalEpisodes: number | null): boolean {
     const total = Number(declaredTotalEpisodes);
     if (!context || !Number.isInteger(total) || total <= 0) return false;
     const logicalCount = getCollectionLogicalEpisodeCount(context);
@@ -470,7 +511,7 @@
     );
   }
 
-  function isOrdinaryEpisodeCollectionForTotal(context, declaredTotalEpisodes) {
+  function isOrdinaryEpisodeCollectionForTotal(context: CollectionPart | null, declaredTotalEpisodes: number | null): boolean {
     if (!context || context.seasonKey !== "default" || Number(context.groupStart) !== 1) return false;
     if (context.hasSplitEpisodes || Number(context.segmentCount) > 1) return false;
     const logicalCount = getCollectionLogicalEpisodeCount(context);
@@ -479,7 +520,7 @@
     return Number.isInteger(total) && (total <= 0 || logicalCount <= total);
   }
 
-  function getStoredSubjectDeclaredTotalEpisodeCount(subjectId) {
+  function getStoredSubjectDeclaredTotalEpisodeCount(subjectId: number | null): number | null {
     const safeSubjectId = Number(subjectId);
     if (!safeSubjectId) return null;
     if (state.subject && Number(state.subject.id) === safeSubjectId) {
@@ -505,7 +546,7 @@
   }
 
   function getCurrentDirectBindingSubjectId() {
-    const bindings = state.bindings && typeof state.bindings === "object" ? state.bindings : {};
+    const bindings: Record<string, number> = state.bindings && typeof state.bindings === "object" ? state.bindings : {};
     for (const key of getDirectBindingKeysForCurrentPage()) {
       const subjectId = Number(bindings[key]);
       if (subjectId > 0) return subjectId;
@@ -521,9 +562,9 @@
       && isOrdinaryEpisodeCollectionForTotal(context, declaredTotalEpisodes);
   }
 
-  function getCollectionMappingRules(bvid) {
+  function getCollectionMappingRules(bvid: string): MappingRule[] {
     const key = String(bvid || "").toUpperCase();
-    const mappings = state.collectionMappings && typeof state.collectionMappings === "object" ? state.collectionMappings : {};
+    const mappings: MappingTable = state.collectionMappings && typeof state.collectionMappings === "object" ? state.collectionMappings : {};
     return Array.isArray(mappings[key]) ? mappings[key] : [];
   }
 
@@ -541,13 +582,13 @@
     return getCollectionMappingResolution(context).rule;
   }
 
-  function getCollectionMappedEpisodeNo(context, rule = getCollectionMappingRule(context)) {
+  function getCollectionMappedEpisodeNo(context: CollectionPart | null, rule = getCollectionMappingRule(context)): number | null {
     if (!context || !rule || rule.targetStart == null) return null;
     const target = Number(rule.targetStart) + Number(context.episodeNo) - Number(rule.sourceStart);
     return Number.isFinite(target) && target > 0 ? target : null;
   }
 
-  function putCollectionMappingRule(mappings, rule) {
+  function putCollectionMappingRule(mappings: MappingTable, rule: MappingDraft): MappingRule {
     const normalized = normalizeCollectionMappingRule(rule);
     if (!normalized) throw new Error("合集映射范围无效");
     const bvid = String(rule.bvid || getBvIdFromUrl() || "").toUpperCase();
@@ -564,7 +605,7 @@
     return normalized;
   }
 
-  function removeCollectionMappingRule(mappings, bvid, ruleId) {
+  function removeCollectionMappingRule(mappings: MappingTable, bvid: string, ruleId: string): boolean {
     const key = String(bvid || "").toUpperCase();
     const rules = Array.isArray(mappings[key]) ? mappings[key] : [];
     const next = rules.filter((rule) => rule.id !== ruleId);
@@ -574,21 +615,21 @@
     return true;
   }
 
-  function getCollectionInferenceSeasonInfo(value) {
+  function getCollectionInferenceSeasonInfo(value: string): { seasonNo: number; base: string } | null {
     const text = String(value || "").normalize("NFKC").toLowerCase();
-    const words = { one: 1, first: 1, two: 2, second: 2, three: 3, third: 3, four: 4, fourth: 4, five: 5, fifth: 5, six: 6, sixth: 6, seven: 7, seventh: 7, eight: 8, eighth: 8, nine: 9, ninth: 9, ten: 10, tenth: 10, eleven: 11, eleventh: 11, twelve: 12, twelfth: 12 };
+    const words: Record<string, number> = { one: 1, first: 1, two: 2, second: 2, three: 3, third: 3, four: 4, fourth: 4, five: 5, fifth: 5, six: 6, sixth: 6, seven: 7, seventh: 7, eight: 8, eighth: 8, nine: 9, ninth: 9, ten: 10, tenth: 10, eleven: 11, eleventh: 11, twelve: 12, twelfth: 12 };
     const cn = "(?:\\d{1,2}|[零〇一二两兩三四五六七八九十]{1,3})";
     const en = "(?:\\d{1,2}(?:st|nd|rd|th)?|" + Object.keys(words).join("|") + "|[ivxlcdm]+)";
     const ordinal = "(?:\\d{1,2}(?:st|nd|rd|th)|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|[ivxlcdm]+)";
-    const number = (token) => {
+    const number = (token: string) => {
       const raw = String(token || "").replace(/^(\d+)(?:st|nd|rd|th)$/, "$1");
       if (/^\d+$/.test(raw)) return Number(raw);
       if (words[raw]) return words[raw];
       if (/^(?=.+)(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})$/.test(raw)) {
-        const values = { i: 1, v: 5, x: 10, l: 50, c: 100 };
+        const values: Record<string, number> = { i: 1, v: 5, x: 10, l: 50, c: 100 };
         return [...raw].reduce((total, char, index) => total + (values[char] < (values[raw[index + 1]] || 0) ? -values[char] : values[char]), 0);
       }
-      const digits = { 一: 1, 二: 2, 两: 2, 兩: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+      const digits: Record<string, number> = { 一: 1, 二: 2, 两: 2, 兩: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
       if (raw === "十") return 10;
       const parts = raw.split("十");
       return parts.length === 2 ? (digits[parts[0]] || 1) * 10 + (digits[parts[1]] || 0) : digits[raw] || 0;

@@ -1,4 +1,58 @@
-  function refreshEpisodeContextIfChanged(seq) {
+import type { CollectionState } from "../types/collection";
+import type { EpisodeListState, LongVideoGuess } from "../types/episodes";
+import type { MappingProposal, MappingRule, MappingTable } from "../types/mapping";
+
+declare const state: CollectionState & EpisodeListState & {
+  routeRefreshPending: boolean;
+  rawTitle: string;
+  subject: object | null;
+  subjectSearchOpen: boolean;
+  subjectImageRelayBase: string;
+  subjectInfoLinks: Record<string, string>;
+  subjectInfoWebRows: unknown[];
+  characters: unknown[];
+  characterError: string;
+  previewSubject: object | null;
+  previewImageRelayBase: string;
+  previewCharacters: unknown[];
+  previewCharacterError: string;
+  previewCharacterKey: string;
+  previewCharacterBusy: boolean;
+  searchResults: unknown[];
+  bindingGuardMessage: string;
+  autoEpisodeSyncing: boolean;
+  autoEpisodeSyncLastKey: string;
+  autoWatchFailures: Record<string, unknown>;
+  longVideoEpisodeGuess: LongVideoGuess | null;
+  longVideoEpisodeRenderKey: string;
+  longVideoDetectionCache: object | null;
+  longVideoDetectionKeyMemo: object | null;
+  longVideoIdentifyDismissedKey: string;
+};
+declare const MAX_COLLECTION_SEGMENTS: number;
+declare const episodeContextRefreshSeq: number;
+declare let routeRefreshSeq: number;
+declare function getPageTitle(): string;
+declare function refreshStandaloneEpisodeInference(): Promise<unknown>;
+declare function isCurrentVideoAutoProgressDisabled(): boolean;
+declare function render(preserveFocus?: boolean): void;
+declare function getLongVideoEpisodeModeDecision(): boolean | null;
+declare function detectCurrentEpisodeNo(title: string): number | null;
+declare function getCurrentCollectionLayoutContext(): { currentKind: "episode" | "unmapped" | "long-range" } | null;
+declare function getBvIdFromUrl(): string;
+declare function isActiveVideoPartNode(node: Element): boolean;
+declare function getCurrentPartNoFromUrl(): number | null;
+declare function getCurrentBinding(): number | null;
+declare function clearLongVideoBindingPrompt(): void;
+declare function finishPanelLoad(): void;
+declare function removeSubjectInfoPanel(): void;
+declare function removeCharacterStrip(): void;
+declare function refreshCurrentEpisodeRecognitionState(): void;
+declare function shouldRenderFullPanel(): boolean;
+declare function loadSubjectBundle(): Promise<void>;
+declare function showError(error: unknown): void;
+
+  function refreshEpisodeContextIfChanged(seq: number) {
     if (state.routeRefreshPending || seq !== episodeContextRefreshSeq) return;
     // A collection click can select the next BV or P in the sidebar more than a
     // second before Bilibili changes the URL. The old page must not adopt that
@@ -44,7 +98,7 @@
     if (!routeBvid || !document || typeof document.querySelectorAll !== "function") return false;
     const selectedItems = Array.from(document.querySelectorAll(
       ".video-pod__list .video-pod__item[data-key] .simple-base-item.active:is(.head, .normal)"
-    )).map((node) => node.closest(".video-pod__item[data-key]")).filter(Boolean);
+    )).map((node) => node.closest(".video-pod__item[data-key]")).filter((item): item is Element => Boolean(item));
     const selectedBvids = new Set(selectedItems.map((item) => String(item.getAttribute("data-key") || "").toUpperCase())
       .filter((value) => /^BV[\w]+$/i.test(value)));
     if (selectedBvids.size !== 1) return false;
@@ -101,9 +155,9 @@
     return true;
   }
 
-  function validateCollectionRangeBindingWrite(mappings, proposal, bindings = {}) {
+  function validateCollectionRangeBindingWrite(mappings: MappingTable, proposal: MappingProposal, bindings: Record<string, number> = {}) {
     const rule = proposal && proposal.rule;
-    const context = proposal && proposal.context || {};
+    const context: Partial<MappingProposal["context"]> = proposal && proposal.context || {};
     const bvid = String(rule && rule.bvid || context.bvid || "").toUpperCase();
     if (!rule || !/^BV[\w]+$/i.test(bvid)
       || !Number.isInteger(Number(rule.sourceStart)) || Number(rule.sourceStart) < 0
@@ -113,8 +167,8 @@
     }
     const existing = mappings && Array.isArray(mappings[bvid]) ? mappings[bvid] : [];
     const replaced = proposal.replacesRule || null;
-    const replacementFields = ["id", "seasonKey", "sourceStart", "sourceEnd", "targetStart", "subjectId", "targetEpisodeZero", "segmentCount", "autoProgress"];
-    const sameRule = (left, right) => replacementFields.every((key) => {
+    const replacementFields: (keyof MappingRule)[] = ["id", "seasonKey", "sourceStart", "sourceEnd", "targetStart", "subjectId", "targetEpisodeZero", "segmentCount", "autoProgress"];
+    const sameRule = (left: MappingRule, right: MappingRule) => replacementFields.every((key) => {
       if (key === "id" || key === "seasonKey") return String(left[key] || "") === String(right[key] || "");
       if (key === "targetEpisodeZero") return (left[key] === true) === (right[key] === true);
       if (key === "autoProgress") return (left[key] !== false) === (right[key] !== false);
@@ -145,20 +199,20 @@
     return true;
   }
 
-  function normalizeCollectionMappings(value) {
+  function normalizeCollectionMappings(value: unknown): MappingTable {
     const source = value && typeof value === "object" && !Array.isArray(value) ? value : {};
-    const result = {};
+    const result: MappingTable = {};
     for (const [rawBvid, rawRules] of Object.entries(source)) {
       const bvid = String(rawBvid || "").toUpperCase();
       if (!/^BV[\w]+$/i.test(bvid) || !Array.isArray(rawRules)) continue;
-      const rules = rawRules.map(normalizeCollectionMappingRule).filter(Boolean);
+      const rules = rawRules.map(normalizeCollectionMappingRule).filter((item) => item !== null);
       if (rules.length) result[bvid] = rules;
     }
     return result;
   }
 
-  function normalizeCollectionMappingRule(value) {
-    const rule = value && typeof value === "object" ? value : {};
+  function normalizeCollectionMappingRule(value: unknown): MappingRule | null {
+    const rule = value && typeof value === "object" ? value as Record<string, unknown> : {};
     const seasonKey = String(rule.seasonKey || "").trim();
     const sourceStart = Number(rule.sourceStart);
     const sourceEnd = Number(rule.sourceEnd);
