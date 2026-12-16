@@ -407,6 +407,7 @@
       gap: 7px;
       margin-top: 12px;
     }
+    #${SETTINGS_ID} #${API_RELAY_ID} .biligumi-button,
     #${PANEL_ID} #${API_RELAY_ID} .biligumi-button {
       min-height: 30px;
       padding: 4px 10px;
@@ -419,33 +420,39 @@
       cursor: pointer;
       transition: background .16s, border-color .16s, color .16s;
     }
+    #${SETTINGS_ID} #${API_RELAY_ID} .biligumi-button:hover,
     #${PANEL_ID} #${API_RELAY_ID} .biligumi-button:hover {
       border-color: var(--bgm-pink);
       background: #fff7f9;
       color: var(--bgm-pink);
     }
+    #${SETTINGS_ID} #${API_RELAY_ID} .biligumi-button.primary,
     #${PANEL_ID} #${API_RELAY_ID} .biligumi-button.primary {
       border-color: var(--bgm-pink);
       background: var(--bgm-pink);
       color: #fff;
       font-weight: 600;
     }
+    #${SETTINGS_ID} #${API_RELAY_ID} .biligumi-button.primary:hover,
     #${PANEL_ID} #${API_RELAY_ID} .biligumi-button.primary:hover {
       border-color: #c25f75;
       background: #c25f75;
       color: #fff;
     }
+    #${SETTINGS_ID} #${API_RELAY_ID} .biligumi-button.danger,
     #${PANEL_ID} #${API_RELAY_ID} .biligumi-button.danger {
       border-color: #d96363;
       background: #d96363;
       color: #fff;
       font-weight: 600;
     }
+    #${SETTINGS_ID} #${API_RELAY_ID} .biligumi-button.danger:hover,
     #${PANEL_ID} #${API_RELAY_ID} .biligumi-button.danger:hover {
       border-color: #c94e4e;
       background: #c94e4e;
       color: #fff;
     }
+    #${SETTINGS_ID} #${API_RELAY_ID} .biligumi-button:disabled,
     #${PANEL_ID} #${API_RELAY_ID} .biligumi-button:disabled {
       cursor: not-allowed;
       opacity: .55;
@@ -2168,6 +2175,10 @@
       background: linear-gradient(#f7f7f7, #f0f0f0);
       color: #596a7a;
       font-size: 14px;
+    }
+    #${SETTINGS_ID} [data-role="collection-recovery"]:not(:empty) {
+      margin: 8px 12px;
+      color: #bd2441;
     }
     #${SETTINGS_ID} .biligumi-collection-dialog .biligumi-settings-title {
       color: #e9829a;
@@ -5351,6 +5362,7 @@
             <div class="biligumi-settings-help">最多 ${COLLECTION_COMMENT_MAX_LENGTH} 字。</div>
           </div>
         </div>
+        <div data-role="collection-recovery" aria-live="polite"></div>
         <div class="biligumi-settings-actions">
           <button class="biligumi-button primary" data-action="collection-save">保存</button>
           <label class="biligumi-edit-private"><input type="checkbox" data-role="edit-private" ${isPrivate ? "checked" : ""}> 仅自己可见</label>
@@ -8368,25 +8380,19 @@
   }
 
   function handleDanmakuEnhancementPointerDown(event) {
-    if (!event.isTrusted) return;
+    if (!event.isTrusted || event.button !== 0 || event.isPrimary === false) return;
     const target = event.target && event.target.closest ? event.target.closest(`.${DANMAKU_OFFICIAL_ACTION_CLASS}[data-action]`) : null;
     if (!target) return;
-    target.dataset.biligumiPointerActionAt = String(Date.now());
-    void runDanmakuEnhancementAction(event, target);
+    // Keep the player from taking focus or dismissing its tip. A press alone
+    // (including a cancelled drag) must never send or favorite anything.
+    event.preventDefault();
+    event.stopPropagation();
   }
 
   function handleDanmakuEnhancementClick(event) {
-    if (!event.isTrusted) return;
+    if (!event.isTrusted || event.button !== 0) return;
     const target = event.target && event.target.closest ? event.target.closest("[data-action]") : null;
-    if (!target) return;
-    const handledAt = Number(target.dataset && target.dataset.biligumiPointerActionAt) || 0;
-    if (handledAt && Date.now() - handledAt < 1200) {
-      event.preventDefault();
-      event.stopPropagation();
-      if (event.stopImmediatePropagation) event.stopImmediatePropagation();
-      return;
-    }
-    void runDanmakuEnhancementAction(event, target);
+    if (target) void runDanmakuEnhancementAction(event, target);
   }
 
   async function runDanmakuEnhancementAction(event, target) {
@@ -8403,7 +8409,9 @@
         if (!beginDanmakuRepeatAction()) return;
         let shouldKeepCooldown = false;
         try {
+          const route = routeRefreshSeq;
           const text = await getDanmakuActionText(target, action);
+          if (route !== routeRefreshSeq) return;
           shouldKeepCooldown = true;
           await sendBilibiliDanmaku(text, { restoreOnBlocked: true });
         } finally {
@@ -8720,17 +8728,29 @@
     ]);
     if (!sendButton) throw new Error("没有找到 B 站弹幕发送按钮。");
     if (isBilibiliDanmakuSendDisabled(sendButton)) throw new Error("B 站弹幕发送冷却中，等一下再试。");
-    setBilibiliDanmakuInputText(value, { focus: false, input });
-    sendButton.click();
-    if (!options.restoreOnBlocked) return;
-    await wait(320);
-    if (normalizeDanmakuText(getBilibiliDanmakuInputText(input)) !== value) return;
-    setBilibiliDanmakuInputText(previousValue, { allowEmpty: true, focus: false, input });
-    throw new Error("B 站弹幕发送冷却中，等一下再试。");
+    const route = routeRefreshSeq;
+    let edited = false;
+    const onEdit = (event) => { if (event.isTrusted) edited = true; };
+    input.addEventListener("input", onEdit);
+    try {
+      setBilibiliDanmakuInputText(value, { focus: false, input });
+      sendButton.click();
+      if (!options.restoreOnBlocked) return;
+      await wait(320);
+      if (edited || route !== routeRefreshSeq || findBilibiliDanmakuInput() !== input) return;
+      const current = getBilibiliDanmakuInputText(input);
+      if (current !== "" && current !== value) return;
+      if (current !== previousValue) {
+        setBilibiliDanmakuInputText(previousValue, { allowEmpty: true, preserveDraft: true, focus: false, input });
+      }
+      if (current === value) throw new Error("B 站弹幕发送冷却中，等一下再试。");
+    } finally {
+      input.removeEventListener("input", onEdit);
+    }
   }
 
   function setBilibiliDanmakuInputText(text, options = {}) {
-    const value = normalizeDanmakuText(text);
+    const value = options.preserveDraft ? String(text ?? "") : normalizeDanmakuText(text);
     if (!value && !options.allowEmpty) throw new Error("弹幕内容为空。");
     const input = options.input || findBilibiliDanmakuInput();
     if (!input) throw new Error("没有找到 B 站弹幕输入框。");
@@ -9916,9 +9936,11 @@
     state.settingsOpen = false;
     state.error = "";
     mountModal("collection-cancel", renderCollectionEditorDialog());
+    if (state.apiRelayPrompt) render();
   }
 
   function closeCollectionEditor() {
+    if (state.collectionEditorContext?.saving) return;
     state.collectionEditorOpen = false;
     state.collectionEditorContext = null;
     removeModal();
@@ -10281,7 +10303,15 @@
   function syncSettingsDialog() {
     const existing = document.getElementById(SETTINGS_ID);
     if (state.settingsOpen && !existing) mountModal("settings-cancel", renderSettingsDialog());
-    if (state.collectionEditorOpen && !existing) mountModal("collection-cancel", renderCollectionEditorDialog());
+    if (state.collectionEditorOpen) {
+      if (!existing) mountModal("collection-cancel", renderCollectionEditorDialog());
+      // Keep the form and draft intact. Only the recovery actions change during a retry.
+      const slot = document.getElementById(SETTINGS_ID)?.querySelector("[data-role='collection-recovery']");
+      if (slot) {
+        const html = renderBgmApiRelayPrompt(true) || renderBgmApiRetryNotice() || escapeHtml(state.error || "");
+        if (slot.innerHTML !== html) slot.innerHTML = html;
+      }
+    }
     if (!state.settingsOpen && !state.collectionEditorOpen && existing) removeModal();
   }
 
@@ -10496,7 +10526,8 @@
     return result;
   }
 
-  function renderBgmApiRelayPrompt() {
+  function renderBgmApiRelayPrompt(inEditor = false) {
+    if (Boolean(state.collectionEditorOpen) !== inEditor) return "";
     const pending = pruneBgmApiRelayPrompt();
     if (!pending) return "";
     const authDetail = pending.authenticated
