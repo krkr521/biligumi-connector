@@ -39,6 +39,8 @@ function setup(source) {
     isCurrentPageContext(context) { return context.pageKey === api.state.pageKey && context.routeSeq === api.routeRefreshSeq; },
     isRouteContextCurrent(context) { return api.isCurrentPageContext(context); },
     requestBgmApiFallbackChoice() { return Promise.resolve("api.bgmapi.com"); },
+    STORAGE: { apiRelayAutoFallback: "relay" },
+    readValueFresh: () => api.state.apiRelayAutoFallbackEnabled ? "1" : "0",
     bgmRequestWithRetry(method, url, data, options) {
       const call = { method, url, data, options };
       api.calls.push(call);
@@ -64,7 +66,7 @@ function setup(source) {
     getDisplayCharacterActorGroups: () => [], escapeHtml: (value) => String(value),
   };
   const names = [
-    "bgmRequest", "applyBgmApiRequestScope", "buildBgmApiUrl", "isRelayEligibleTransportError",
+    "bgmRequest", "hasAutomaticRelayConsent", "applyBgmApiRequestScope", "buildBgmApiUrl", "isRelayEligibleTransportError",
     "captureBgmApiRetryContext", "isBgmApiRetryContextCurrent",
     "createBgmApiRelayScope", "isBgmApiRelayScopeActive", "finishBgmApiRelayScope",
     "getBgmImageUrl", "getBestCharacterImage", "getBgmCharacterCoverUrl",

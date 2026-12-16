@@ -16,7 +16,7 @@ const names = [
   "getCollectionInferenceAirDay", "getCollectionInferenceEpisodeEvidence",
   "inferCollectionRangeBindingStartFromEvidence", "loadCollectionInferenceChain", "inferCollectionRangeBindingStart",
   "getCollectionBindingStartOptions", "reviseCollectionRangeBindingProposal", "buildCollectionRangeBindingProposal",
-  "getCollectionSegmentProgressKey", "recordCurrentCollectionSegmentProgressIfNeeded", "isCurrentCollectionPartAutoMarkEligible",
+  "getCollectionSegmentProgressKey", "clearCurrentCollectionSegmentProgress", "recordCurrentCollectionSegmentProgressIfNeeded", "isCurrentCollectionPartAutoMarkEligible",
 ];
 
 function setup(source, format = (episode, fragment) => `4.${episode}.${fragment}`, fragmentCount = 2) {
@@ -48,7 +48,7 @@ function setup(source, format = (episode, fragment) => `4.${episode}.${fragment}
   const api = {
     ...extractConstants(source, ["NON_MAIN_EPISODE_PATTERN", "NON_MAIN_KEYWORD_PATTERN", "MAX_COLLECTION_SEGMENTS", "MIN_COLLECTION_PARSED_PARTS"]),
     COLLECTION_PART_ROWS_CACHE_MS: 0, Date: FixedDate,
-    state: { collectionMappings: {} },
+    state: { accountId: 100, collectionMappings: {} },
     getBvIdFromUrl: () => "BVTEST", getVideoPartListNodes: () => nodes,
     getVideoPartNodeTitle: (node) => node.title, isActiveVideoPartNode: (node) => node === nodes[active - 1],
     getCurrentVideoPartContext: () => ({ bvid: "BVTEST", partCount: nodes.length, partNo: active, title: nodes[active - 1].title }),
@@ -86,6 +86,42 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.deepEqual(progress, {});
     api.getCurrentVideoPartContext = () => ({ bvid: "BVTEST", partCount: 1, partNo: 1, title: "ordinary video" });
     assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), true, "ordinary standalone videos retain their existing path");
+  });
+
+  test(label + ": split completion ignores unowned progress and never combines different accounts", async () => {
+    const { api, progress, move } = setup(source);
+    const { rule } = await api.buildCollectionRangeBindingProposal(200);
+    api.putCollectionMappingRule(api.state.collectionMappings, rule);
+    const key = () => api.getCollectionSegmentProgressKey(api.getCurrentCollectionPartContext(), rule);
+    const oldKey = ["BVTEST", rule.id, rule.subjectId, 3].join("|");
+    progress[oldKey] = { completed: [1], updatedAt: Date.now() };
+    api.state.token = "private-test-token";
+    api.state.username = "guest";
+    api.state.accountId = null;
+    move(32); // S4E14.2, mapped to episode 3
+    assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), false);
+    assert.deepEqual(Object.keys(progress), [oldKey]);
+
+    api.state.accountId = 101;
+    move(31);
+    const first = key();
+    assert.ok(first && !first.includes(api.state.token));
+    assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), false);
+    api.state.accountId = 202;
+    move(32);
+    const second = key();
+    assert.notEqual(first, second);
+    assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), false);
+    assert.deepEqual(Array.from(progress[second].completed), [2]);
+
+    api.state.accountId = 101;
+    api.state.token = "rotated-token";
+    assert.equal(key(), first);
+    assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), true);
+    await api.clearCurrentCollectionSegmentProgress();
+    assert.equal(progress[first], undefined);
+    assert.deepEqual(Array.from(progress[second].completed), [2]);
+    assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), false);
   });
 
   test(`${label}: one explicit logical episode split across several P never falls back to whole-video auto progress`, async () => {

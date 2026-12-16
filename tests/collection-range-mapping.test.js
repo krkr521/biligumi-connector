@@ -302,7 +302,7 @@ const sandbox = {
   getPageTitle: () => "测试合集",
   getPageInitialState: () => ({}),
   Date,
-  state: { collectionMappings: {}, longVideoEpisodeGuess: null },
+  state: { accountId: 100, collectionMappings: {}, longVideoEpisodeGuess: null },
   inferCollectionRangeBindingStart: async () => null,
   getCurrentCollectionLayoutContext: () => null,
   getLongVideoEpisodeModeDecision: () => null,

@@ -70,7 +70,7 @@ function createHarness(sourcePath, behavior = {}) {
     },
   };
   const names = [
-    "saveCollectionEditor", "setCollectionEditorSaving", "refreshCollectionAfterSave", "mergePendingCollection",
+    "saveCollectionEditor", "setCollectionEditorSaving", "refreshCollectionAfterSave", "collectionMatchesPatch", "mergePendingCollection",
     "captureCollectionOperationContext", "isCollectionOperationContextCurrent", "getCollectionReadPath", "getCurrentUsername",
     "ensureToken", "hasCollection", "getCollectionType", "isRetryableApiError",
     "createBgmApiRelayScope", "replaceBgmApiRelayScope", "isBgmApiRelayScopeActive", "finishBgmApiRelayScope",

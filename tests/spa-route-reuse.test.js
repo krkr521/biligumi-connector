@@ -44,7 +44,7 @@ function routeHarness(source, extension, extraNames = []) {
     episodeScheduleCount: 0,
     statusChecks: 0,
     state: {
-      pageKey: "video:A", routeSelectionKey: "video:A:p1", rawTitle: "Series episode 1", pageTitle: "Series",
+      collectionWriteScopes: new Map(), pageKey: "video:A", routeSelectionKey: "video:A:p1", rawTitle: "Series episode 1", pageTitle: "Series",
       subjectId: 101, token: "token-a", subject: { id: 101, name: "Series" },
       subjectBundleContext: bundle, collectionRefreshContext,
       subjectInfoLinks: { Studio: "/person/7" }, subjectInfoWebRows: [{ key: "Studio", value: "Studio" }],
@@ -106,7 +106,7 @@ function routeHarness(source, extension, extraNames = []) {
   scope.scheduleEpisodeContextRefresh = () => { scope.episodeScheduleCount += 1; };
   const names = [
     "scheduleRouteRefresh", "refreshAfterRouteChange", "schedulePanelReposition", "resetAutoWatchObservationState",
-    "refreshCurrentEpisodeRecognitionState", "trackCollectionWrite",
+    "refreshCurrentEpisodeRecognitionState", "trackCollectionWrite", "collectionMatchesPatch",
     "captureCollectionOperationContext", "isCollectionOperationContextCurrent",
     ...(extension ? ["captureRouteContext", "isRouteContextCurrent"] : ["capturePageContext", "isCurrentPageContext"]),
     ...extraNames,
@@ -743,7 +743,7 @@ for (const [label, file, extension] of [["userscript", USERSCRIPT_PATH, false], 
     ];
     for (const [method, path, auth, tracked] of cases) {
       const scope = routeHarness(source, extension, [
-        "bgmRequest", "applyBgmApiRequestScope", "captureBgmApiRetryContext", "isBgmApiRetryContextCurrent", "isBgmApiRelayScopeActive",
+        "bgmRequest", "beginCollectionWrite", "applyBgmApiRequestScope", "captureBgmApiRetryContext", "isBgmApiRetryContextCurrent", "isBgmApiRelayScopeActive",
       ]);
       const gate = deferred();
       const context = scope.state.subjectBundleContext;

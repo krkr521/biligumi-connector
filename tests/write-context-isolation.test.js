@@ -18,7 +18,7 @@ function sandbox(source, extension, names, extra = {}) {
   const state = {
     subjectId: 101, pageKey: "page-A", token: "TOKEN_A", username: "account_A",
     subject: { id: 101, name: "A" }, collection: { type: 3, rate: 4, comment: "A" },
-    pendingCollection: null, episodes: [{ id: 1001, type: 0, sort: 1 }, { id: 1002, type: 0, sort: 2 }],
+    collectionWriteScopes: new Map(), pendingCollection: null, episodes: [{ id: 1001, type: 0, sort: 1 }, { id: 1002, type: 0, sort: 2 }],
     episodeCollections: [], syncHistory: {},
   };
   const scope = {
@@ -36,7 +36,7 @@ function sandbox(source, extension, names, extra = {}) {
   const functions = [...new Set([
     "captureCollectionOperationContext", "isCollectionOperationContextCurrent", "setAccessTokenState", "trackCollectionWrite",
     "ensureToken", "hasCollection", "getCollectionType", "ensureCollectionForEpisodeSync",
-    "getNormalEpisodes", "getEpisodeCollectionType",
+    "getNormalEpisodes", "getEpisodeCollectionType", "collectionMatchesPatch",
     ...(extension ? ["captureRouteContext", "isRouteContextCurrent", "ensureRouteContext"] : ["capturePageContext", "isCurrentPageContext"]),
     ...names,
   ])];
@@ -266,7 +266,7 @@ async function testEditor(source, extension) {
 }
 
 function settingsSandbox(source, extension, store, tokenInput) {
-  const scope = sandbox(source, extension, ["applySettingsFromDialog", "setOpedSkipEnabled", "clearSavedAccessToken", "getApiRelayAutoFallbackSetting", "normalizeAccessTokenInput", "isValidAccessToken", "syncAccessTokenFromStorage", "bindAccessTokenChanges", ...(extension ? ["queueClearSavedAccessToken", "bindStorageMirrorUpdates"] : [])], {
+  const scope = sandbox(source, extension, ["applySettingsFromDialog", "setOpedSkipEnabled", "clearSavedAccessToken", "getApiRelayAutoFallbackSetting", "normalizeAccessTokenInput", "isValidAccessToken", "syncAccessTokenFromStorage", "syncApiRelayAutoFallbackFromStorage", "bindAccessTokenChanges", ...(extension ? ["queueClearSavedAccessToken", "bindStorageMirrorUpdates"] : [])], {
     BANGUMI_ACCESS_TOKEN_LENGTH: 40, requestInlineConfirm: async () => true,
     isSettingsDialogOpen: () => true, getLongVideoSettingsContext: () => ({ ownerKey: "" }),
     parseTimecode: () => 0, normalizeLongVideoOffsetSeconds: () => 0, normalizeAutoWatchThreshold: () => 80,
@@ -275,7 +275,7 @@ function settingsSandbox(source, extension, store, tokenInput) {
     syncSubjectInfoPanel: noop, syncCharacterStrip: noop, layoutPanelWithoutOwningBiliDom: noop, refreshOpedSkipButton: noop,
     writeValue: (key, value) => { store[key] = value; }, writeValueAsync: async (key, value) => { store[key] = value; },
     writeListValue: noop, writeListValueAsync: async () => {}, writeJsonValueAsync: async () => {},
-    settingsPersistQueue: Promise.resolve(),
+    settingsPersistQueue: Promise.resolve(), tokenStorageChangeHandler: null, relayStorageChangeHandler: null,
   });
   Object.assign(scope.state, { token: "A".repeat(40), subjectId: null, characterStripEnabled: true,
     subjectInfoPanelEnabled: false, longVideoEpisodeGuessEnabled: false, longVideoEpisodeOffsets: {}, whitelist: [], whitelistLabels: {} });
@@ -367,7 +367,7 @@ test("write, account and editor context isolation", { timeout: 15000 }, async ()
   for (const name of ["captureCollectionOperationContext", "isCollectionOperationContextCurrent"]) {
     assert.equal(canonicalizeAdapterSyntax(extractFunction(extensionSource, name)), canonicalizeAdapterSyntax(extractFunction(userscriptSource, name)), `${name}: keep account/subject/route guards aligned`);
   }
-  for (const name of ["updateCollection", "rateSubject", "deleteCollection", "saveProgressFromInput", "patchEpisodes", "checkAutoWatchProgress", "setAccessTokenState", "syncAccessTokenFromStorage", "setCollectionEditorSaving", "refreshCollectionAfterSave", "mergePendingCollection"]) {
+  for (const name of ["updateCollection", "rateSubject", "deleteCollection", "saveProgressFromInput", "patchEpisodes", "checkAutoWatchProgress", "setAccessTokenState", "syncAccessTokenFromStorage", "syncApiRelayAutoFallbackFromStorage", "showCollectionDeleteConfirmation", "confirmDeleteCollection", "getCurrentUsername", "setCollectionEditorSaving", "refreshCollectionAfterSave", "collectionMatchesPatch", "mergePendingCollection"]) {
     const options = { async: userscriptSource.includes(`  async function ${name}(`) };
     assert.equal(extractFunction(extensionSource, name, options), extractFunction(userscriptSource, name, options), `${name}: keep write behavior aligned across both builds`);
   }
@@ -386,3 +386,192 @@ test("write, account and editor context isolation", { timeout: 15000 }, async ()
   }
   console.log("write context isolation tests passed");
 });
+
+for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
+  const source = readSource(path);
+  const extension = label === "extension";
+
+  test(label + ": a revoked relay setting survives unrelated saves and reaches a second open tab", async () => {
+    const key = "biligumi.apiRelayAutoFallback";
+    const store = { [key]: "0" };
+    const b = settingsSandbox(source, extension, store, { value: "" });
+    const checkbox = { checked: true };
+    const dialog = b.document.getElementById("settings");
+    const original = dialog.querySelector;
+    dialog.querySelector = (query) => query.includes("api-relay-auto-fallback") ? checkbox : original(query);
+    b.state.apiRelayAutoFallbackEnabled = true;
+    await b.api.applySettingsFromDialog();
+    assert.equal(store[key], "0", "a stale settings page must not reauthorize the relay");
+    let update;
+    if (extension) {
+      b.storageCache = {};
+      b.isChromeStorageAvailable = () => true;
+      b.chrome = { storage: { onChanged: { addListener: (listener) => { update = (next) => listener({ [key]: { newValue: next } }, "local"); } } } };
+      b.api.bindAccessTokenChanges();
+      b.api.bindStorageMirrorUpdates();
+    } else {
+      b.GM_addValueChangeListener = (name, listener) => {
+        if (name === key) update = (next) => listener(key, undefined, next, true);
+      };
+      b.api.bindAccessTokenChanges();
+    }
+    for (const next of ["0", "1", undefined]) {
+      update(next);
+      assert.equal(b.state.apiRelayAutoFallbackEnabled, next === "1");
+      assert.equal(checkbox.checked, next === "1");
+    }
+  });
+
+  test(label + ": deletion confirmation belongs to the active account, subject and page", async () => {
+    for (const kind of ["token", "route", "subject", "token-failure"]) {
+      const gate = deferred();
+      let calls = 0;
+      const scope = sandbox(source, extension, ["showCollectionDeleteConfirmation", "confirmDeleteCollection"], {
+        document: { querySelector: () => null },
+        deleteCollection: async () => { calls += 1; if (calls === 1 && kind === "token-failure") await gate.promise; },
+      });
+      scope.api.showCollectionDeleteConfirmation();
+      const first = kind === "token-failure" ? scope.api.confirmDeleteCollection() : null;
+      if (kind === "subject") scope.state.subjectId = 202;
+      else if (kind === "route") {
+        changeContext(scope, "route");
+        scope.state.subjectId = 101;
+      } else changeContext(scope, "token");
+      if (first) {
+        gate.reject(new Error("stale failure"));
+        await first.catch(() => {});
+      }
+      await scope.api.confirmDeleteCollection();
+      assert.equal(calls, first ? 1 : 0, kind + ": old confirmation cannot issue a delete");
+      scope.api.showCollectionDeleteConfirmation();
+      await scope.api.confirmDeleteCollection();
+      assert.equal(calls, first ? 2 : 1, kind + ": the new account can confirm independently");
+    }
+  });
+
+  test(label + ": a rating preserves only recent pending fields from this subject", async () => {
+    for (const kind of ["same", "expired", "different"]) {
+      const scope = sandbox(source, extension, ["rateSubject", "mergePendingCollection"], {
+        getRateLevel: () => "", bgmRequest: async () => {},
+      });
+      scope.state.pendingCollection = {
+        subjectId: kind === "different" ? 202 : 101, createdAt: Date.now() - (kind === "expired" ? 360000 : 0),
+        comment: "previous", tags: ["old"], private: true, rate: 5, type: 3,
+      };
+      const remote = { type: 3, rate: 4, comment: "current", tags: ["new"], private: false };
+      scope.state.collection = remote;
+      await scope.api.rateSubject(9);
+      const merged = scope.api.mergePendingCollection(remote);
+      assert.equal(merged.rate, 9);
+      assert.equal(merged.comment, kind === "same" ? "previous" : "current");
+      assert.equal(merged.tags[0], kind === "same" ? "old" : "new");
+      assert.equal(merged.private, kind === "same");
+    }
+  });
+
+  test(label + ": invalid progress never clears episodes and an explicit zero still resets", async () => {
+    for (const value of [undefined, "", "   ", "-1", "1.5", "3", "NaN", "0", "1", "2"]) {
+      const writes = [];
+      const scope = sandbox(source, extension, ["saveProgressFromInput", "patchEpisodes", "applyLocalEpisodeProgress"], {
+        document: { querySelector: () => value === undefined ? null : { value } },
+        bgmRequest: async (_path, options) => { writes.push(options.body); },
+      });
+      scope.state.episodeCollections = scope.state.episodes.map((episode) => ({ episode, type: 2 }));
+      await scope.api.saveProgressFromInput();
+      assert.deepEqual(writes.flatMap((body) => Array.from(body.episode_id)), value === "0" ? [1001, 1002] : value === "1" ? [1002] : [], String(value));
+      if (!["0", "1", "2"].includes(value)) {
+        assert.match(scope.state.error, /整数/);
+        assert.equal(scope.timers.length, 0);
+      }
+    }
+  });
+
+  test(label + ": a late account lookup cannot replace the current user ID", async () => {
+    const gate = deferred();
+    const scope = sandbox(source, extension, ["getCurrentUsername"], {
+      bgmRequest: async (_path, options) => options.authToken === "TOKEN_A" ? gate.promise : { username: "B", id: 202 },
+    });
+    scope.state.username = "";
+    scope.state.autoWatchBoundary = { currentTime: 200 };
+    const oldLookup = scope.api.getCurrentUsername();
+    scope.api.setAccessTokenState("TOKEN_B");
+    assert.equal(scope.state.accountId, null);
+    assert.equal(scope.state.autoWatchBoundary, null);
+    assert.equal(await scope.api.getCurrentUsername(), "B");
+    gate.resolve({ username: "A", id: 101 });
+    assert.equal(await oldLookup, "");
+    assert.equal(scope.state.accountId, 202);
+    assert.equal(scope.state.username, "B");
+  });
+
+  test(label + ": a stale status write cannot refresh or report over a newer editor or rating", async () => {
+    for (const fail of [true, false]) {
+      const gate = deferred();
+      let refreshes = 0;
+      const scope = sandbox(source, extension, ["updateCollection", "rateSubject"], {
+        getRateLevel: () => "", bgmRequest: (_path, options) => options.body.rate === 9 ? Promise.resolve() : gate.promise,
+        loadSubjectBundle: async () => { refreshes += 1; },
+      });
+      const stale = scope.api.updateCollection({ type: 4 });
+      await scope.api.rateSubject(9);
+      if (fail) gate.reject(new Error("superseded"));
+      else gate.resolve();
+      await stale;
+      assert.equal(refreshes, 0);
+      assert.equal(scope.state.collection.rate, 9);
+    }
+  });
+
+  test(label + ": after switching subjects, the actual editor and its PATCH body use only current fields", async () => {
+    const inputs = { type: { value: "3" }, rate: { value: "8" }, tags: { value: "old" }, comment: { value: "A" }, private: { checked: true } };
+    const writes = [];
+    const scope = sandbox(source, extension, [
+      "saveCollectionEditor", "setCollectionEditorSaving", "mergePendingCollection", "rateSubject", "renderCollectionEditorDialog", "getRate",
+    ], {
+      getRateLevel: () => "", formatRatePreview: String, getCommonTags: () => [], escapeHtml: String,
+      SUBJECT_TYPES: { 3: "在看" }, COLLECTION_COMMENT_MAX_LENGTH: 380, parseTags: (value) => value.split(" "),
+      document: { querySelector: (query) => inputs[/edit-(type|rate|tags|comment|private)/.exec(query)?.[1]] || null },
+      bgmRequest: async (path, options) => writes.push({ path, body: options.body }),
+      removeModal: noop,
+    });
+    const open = () => {
+      scope.state.collectionEditorOpen = true;
+      scope.state.collectionEditorContext = { ...scope.api.captureCollectionOperationContext().pageContext, subjectId: scope.state.subjectId };
+    };
+    open();
+    await scope.api.saveCollectionEditor();
+    assert.equal(scope.state.pendingCollection.comment, "A");
+    changeContext(scope, "route");
+    const remote = { type: 3, rate: 4, tags: ["new"], comment: "B", private: false };
+    scope.state.collection = scope.api.mergePendingCollection(remote);
+    scope.loadSubjectBundlePreservingLocal = async () => { scope.state.collection = scope.api.mergePendingCollection(remote); };
+    await scope.api.rateSubject(9);
+    open();
+    const dialog = scope.api.renderCollectionEditorDialog();
+    inputs.tags.value = /data-role="edit-tags" value="([^"]*)"/.exec(dialog)[1];
+    inputs.comment.value = /data-role="edit-comment"[^>]*>([^<]*)</.exec(dialog)[1];
+    inputs.private.checked = /data-role="edit-private" checked/.test(dialog);
+    inputs.rate.value = /data-role="edit-rate" value="(\d+)"/.exec(dialog)[1];
+    await scope.api.saveCollectionEditor();
+    assert.equal(writes.length, 3);
+    assert.equal(writes[2].path, "/v0/users/-/collections/202");
+    assert.deepEqual(JSON.parse(JSON.stringify(writes[2].body)), { ...remote, rate: 9 });
+  });
+
+  test(label + ": a failed rating rolls back independently of a completed episode", async () => {
+    const gate = deferred();
+    const scope = sandbox(source, extension, ["rateSubject", "patchEpisodes", "applySingleEpisodeProgress", "mergePendingCollection", "showError"], {
+      getRateLevel: () => "", recordEpisodeSync: noop,
+      bgmRequest: async (_path, options) => { if (options.body.rate) await gate.promise; },
+    });
+    const rating = scope.api.rateSubject(8).catch(scope.api.showError);
+    assert.equal(await scope.api.patchEpisodes([1001], 2, "", false), true);
+    scope.api.applySingleEpisodeProgress(1001, 2);
+    gate.reject(Object.assign(new Error("rating denied"), { status: 403 }));
+    await rating;
+    assert.match(scope.state.error, /rating denied/);
+    assert.equal(scope.state.collection.rate, 4);
+    assert.equal(scope.api.mergePendingCollection({ type: 3, rate: 4 }).rate, 4);
+    assert.equal(scope.api.getEpisodeCollectionType(1001), 2);
+  });
+}

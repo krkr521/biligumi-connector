@@ -27,9 +27,13 @@ function setup(source) {
     API_BASE: "https://api.bgm.tv", BGM_API_RELAYS: { "api.bgmapi.com": "https://api.bgmapi.com" },
     state: {
       pageKey: "video:A", subjectId: 100, token: "test-token", nonMainSearchSeq: 1,
-      busy: true, error: "", subject: null, apiRelayAutoFallbackEnabled: false,
+      collectionWriteScopes: new Map(), busy: true, error: "", subject: null, apiRelayAutoFallbackEnabled: false,
     },
     routeRefreshSeq: 1, subjectSearchSeq: 1, routeKey: "/video/BVA:p1",
+    STORAGE: { apiRelayAutoFallback: "biligumi.apiRelayAutoFallback", token: "biligumi.token" },
+    readValueFresh(key) {
+      return key === api.STORAGE.token ? api.state.token : api.state.apiRelayAutoFallbackEnabled ? "1" : "0";
+    },
     bgmApiRetryRequests: new Map(), pendingRequests: new Map(),
     URL, calls: [], delays: [], notices: [],
     getCurrentRouteSelectionKey() { return api.routeKey; },
@@ -50,11 +54,14 @@ function setup(source) {
     respond() { return Promise.resolve({ ok: true }); },
   };
   runInSandbox([
-    "bgmRequest", "applyBgmApiRequestScope", "buildBgmApiUrl", "isRelayEligibleTransportError", "renderPanelNoticeSlot",
+    "bgmRequest", "beginCollectionWrite", "collectionMatchesPatch", "applyBgmApiRequestScope", "buildBgmApiUrl", "isRelayEligibleTransportError", "renderPanelNoticeSlot",
     "renderBgmApiRetryNotice", "isBgmApiRelayConsumerCurrent", "isBgmApiRelayScopeActive", "isBgmApiRetryContextCurrent",
     "captureBgmApiRetryContext", "isRetryableApiError", "isSubjectDataLoading",
   ].map((name) => extractFunction(source, name)).concat(
     extractFunction(source, "bgmRequestWithRetry", { async: true }),
+    extractFunction(source, "assertBgmReplayAllowed", { async: true }),
+    extractFunction(source, "hasAutomaticRelayConsent", { async: true }),
+    extractFunction(source, "verifyTimedOutCollectionWrite", { async: true }),
   ).join("\n"), api);
   return api;
 }
@@ -100,7 +107,7 @@ function setupRelayPanel(source) {
   });
   Object.assign(api.state, {
     token: "", panelCollapsed: false, apiRelayPrompt: null, apiRelayRetryNotice: null,
-    collectionDeleteConfirmSubjectId: null,
+    collectionDeleteConfirmContext: null,
   });
   const names = [
     "handlePanelClick", "shouldHandleModalAction", "togglePanelCollapsed",
@@ -704,4 +711,117 @@ for (const [label, source] of sources) {
       assert.equal(api.markup, "");
     });
   }
+}
+
+for (const [label, source] of sources) {
+  const path = "/v0/users/-/collections/100";
+  const rating = (rate) => ({ method: "PATCH", body: { type: 3, rate }, auth: true });
+  const episodes = (ids, type) => ({ method: "PATCH", body: { episode_id: ids, type }, auth: true });
+
+  test(label + ": recheck relay authorization before forwarding a credential and during relay backoff", async () => {
+    for (const when of ["before", "during", "unavailable"]) {
+      const api = setup(source);
+      api.state.apiRelayAutoFallbackEnabled = true;
+      api.readValueFresh = (key) => {
+        if (key === api.STORAGE.token) return api.state.token;
+        if (when === "unavailable") throw new Error("storage unavailable");
+        return when === "during" && api.calls.length === 1 ? "1" : "0";
+      };
+      api.requestBgmApiFallbackChoice = async () => "cancel";
+      api.respond = async () => { throw timeout(); };
+      await assert.rejects(api.bgmRequest("/v0/me", { auth: true }));
+      const destinations = api.calls.map((call) => new URL(call.url).hostname);
+      assert.deepEqual(destinations, when === "during" ? ["api.bgm.tv", "api.bgmapi.com"] : ["api.bgm.tv"]);
+    }
+  });
+
+  test(label + ": clearing credentials invalidates retries and fallback, even before the change notification", async () => {
+    for (const when of ["backoff", "fallback", "storage"]) {
+      const api = setup(source);
+      api.state.apiRelayAutoFallbackEnabled = when === "fallback";
+      api.respond = async () => { throw timeout(); };
+      api.sleep = async () => {
+        if (when === "backoff") api.state.token = "";
+        if (when === "storage") api.readValueFresh = () => "";
+      };
+      const request = api.bgmRequest(path, rating(6));
+      if (when === "fallback") api.state.token = "";
+      await assert.rejects(request);
+      assert.deepEqual(api.calls.map((call) => call.method), ["PATCH"], when);
+    }
+  });
+
+  test(label + ": a newer rating supersedes an old retry, preserving independent episode writes", async () => {
+    for (const kind of ["rating", "episode", "independent"]) {
+      const api = setup(source);
+      const gate = deferred();
+      const waiting = deferred();
+      const target = kind === "rating" ? path : path + "/episodes";
+      api.state.username = "account_A";
+      api.sleep = () => { waiting.resolve(); return gate.promise; };
+      api.respond = async ({ method }) => {
+        if (api.calls.length === 1) throw timeout();
+        return method === "GET" ? { data: [], total: 0 } : null;
+      };
+      const first = api.bgmRequest(target, kind === "rating" ? rating(6) : episodes([1001], 2)).catch(() => {});
+      await waiting.promise;
+      await api.bgmRequest(target, kind === "rating" ? rating(9) : episodes([kind === "episode" ? 1001 : 1002], 0));
+      gate.resolve();
+      await first;
+      const writes = api.calls.filter((call) => call.method === "PATCH").map((call) => JSON.parse(call.data));
+      assert.deepEqual(writes.map((body) => body.rate ?? body.type), kind === "rating" ? [6, 9] : kind === "episode" ? [2, 0] : [2, 0, 2]);
+    }
+  });
+
+  test(label + ": overlapping fields wait for an in-flight request and disjoint writes run immediately", async () => {
+    const api = setup(source);
+    const gate = deferred();
+    api.respond = async () => { if (api.calls.length === 1) await gate.promise; };
+    const first = api.bgmRequest(path, rating(6));
+    const second = api.bgmRequest(path, { method: "PATCH", auth: true, body: { rate: 9, comment: "final" } });
+    await api.bgmRequest(path + "/episodes", episodes([1001], 2));
+    assert.deepEqual(api.calls.map((call) => JSON.parse(call.data).rate ?? "episode"), [6, "episode"]);
+    gate.resolve();
+    await Promise.all([first, second]);
+    assert.equal(JSON.parse(api.calls[2].data).rate, 9);
+  });
+
+  test(label + ": remote verification follows short episode pages and refuses malformed responses", async () => {
+    for (const kind of ["short-page", "malformed", "incomplete"]) {
+      const api = setup(source);
+      api.respond = async ({ method, url }) => {
+        if (api.calls.length === 1) throw timeout();
+        if (method !== "GET") return null;
+        if (kind === "malformed") return {};
+        const offset = Number(new URL(url).searchParams.get("offset"));
+        if (kind === "incomplete" && offset) return { data: [], total: 2 };
+        return { data: [{ episode: { id: 1001 + offset }, type: 2 }], total: 2 };
+      };
+      const task = api.bgmRequest(path + "/episodes", episodes([1002], 2));
+      if (kind === "short-page") await task;
+      else await assert.rejects(task);
+      assert.deepEqual(api.calls.map((call) => call.method), kind === "malformed" ? ["PATCH", "GET"] : ["PATCH", "GET", "GET"]);
+    }
+  });
+
+  test(label + ": a timed-out write is verified remotely before any replay", async () => {
+    for (const kind of ["applied", "not-applied", "unavailable", "episode", "relay"]) {
+      const api = setup(source);
+      api.state.username = "account_A";
+      api.state.apiRelayAutoFallbackEnabled = kind === "relay";
+      api.respond = async ({ method }) => {
+        if (api.calls.length === 1 || kind === "unavailable") throw timeout();
+        if (method !== "GET") return null;
+        if (kind === "episode") return { total: 1, data: [{ episode: { id: 1001 }, type: 2 }] };
+        return { type: 3, rate: kind === "not-applied" ? 4 : 6 };
+      };
+      api.requestBgmApiFallbackChoice = async () => "cancel";
+      const result = kind === "episode" ? api.bgmRequest(path + "/episodes", episodes([1001], 2)) : api.bgmRequest(path, rating(6));
+      if (kind === "unavailable") await assert.rejects(result);
+      else await result;
+      const operations = api.calls.map((call) => call.method);
+      assert.equal(operations[1], "GET", kind);
+      assert.equal(operations.filter((method) => method === "PATCH").length, kind === "not-applied" ? 2 : 1, kind);
+    }
+  });
 }

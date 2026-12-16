@@ -145,6 +145,8 @@ const requestSandbox = {
   }),
   state: { pageKey: "video:A", subjectId: 1, token: "secret-token", nonMainSearchSeq: 0, apiRelayAutoFallbackEnabled: false },
   pendingRequests: new Map(), routeRefreshSeq: 1, subjectSearchSeq: 0,
+  STORAGE: { apiRelayAutoFallback: "relay" },
+  readValueFresh: () => requestSandbox.state.apiRelayAutoFallbackEnabled ? "1" : "0",
   REQUEST_DEDUP_TTL: 500,
   BGM_API_AUTO_FALLBACK_PROBE_TIMEOUT_MS: 2000,
   URL,
@@ -171,6 +173,7 @@ const requestSandbox = {
 vm.createContext(requestSandbox);
 vm.runInContext([
   extractFunction(userscriptSource, "bgmRequest"),
+  extractFunction(userscriptSource, "hasAutomaticRelayConsent", { async: true }),
   extractFunction(userscriptSource, "captureBgmApiRetryContext"),
   extractFunction(userscriptSource, "isBgmApiRetryContextCurrent"),
   extractFunction(userscriptSource, "isBgmApiRelayConsumerCurrent"),
