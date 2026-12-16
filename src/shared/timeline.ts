@@ -121,7 +121,7 @@ declare function getPageInitialState(): PageInfo;
     return Number.isFinite(seconds) && seconds >= minSeconds && seconds <= maxSeconds ? Math.round(seconds) : 0;
   }
 
-  function inferLongVideoEpisode(video: HTMLVideoElement, detection: LongVideoDetection | null): LongVideoGuess | null {
+  function inferLongVideoEpisode(video: HTMLVideoElement | null, detection: LongVideoDetection | null): LongVideoGuess | null {
     if (!detection || !detection.active || !detection.timeline) return null;
     const currentTime = Number(video && video.currentTime);
     if (!Number.isFinite(currentTime) || currentTime < 0) return null;
@@ -144,7 +144,7 @@ declare function getPageInitialState(): PageInfo;
     };
   }
 
-  function getLongVideoDetectionCacheKey(video: HTMLVideoElement): string {
+  function getLongVideoDetectionCacheKey(video: HTMLVideoElement | null): string {
     const now = Date.now();
     const cheapKey = [
       state.pageKey,
@@ -170,7 +170,7 @@ declare function getPageInitialState(): PageInfo;
     return fullKey;
   }
 
-  function refreshLongVideoEpisodeGuess(video: HTMLVideoElement): LongVideoGuess | null {
+  function refreshLongVideoEpisodeGuess(video: HTMLVideoElement | null): LongVideoGuess | null {
     if (isCurrentVideoAutoProgressDisabled()) {
       if (state.longVideoEpisodeGuess) resetLongVideoEpisodeGuess(true);
       return null;
@@ -294,7 +294,7 @@ declare function getPageInitialState(): PageInfo;
     return sorted.length % 2 ? sorted[middle] : Math.round((sorted[middle - 1] + sorted[middle]) / 2);
   }
 
-  // @extension binding-store.js
+  // @extension binding-store.ts
 
   function getActiveEpisodeText(): string {
     const selectors = [

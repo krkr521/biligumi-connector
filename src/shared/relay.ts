@@ -2,8 +2,11 @@ import type { BgmRequestBody, BgmRequestOptions, BgmTransportOptions, Collection
 
 export type {
   bgmRequest,
+  createBgmApiRelayScope,
+  finishBgmApiRelayScope,
   hasAutomaticRelayConsent,
   isBgmApiRelayScopeActive,
+  replaceBgmApiRelayScope,
   showError,
 };
 

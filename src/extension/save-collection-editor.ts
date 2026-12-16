@@ -1,4 +1,28 @@
-  async function saveCollectionEditor() {
+import type { CollectionOperationContext, CollectionPatch, PendingCollection } from "../types/collection";
+import type { CollectionEditorContext, EditorState, PageContext } from "../types/transport";
+
+export type { saveCollectionEditor };
+
+declare const state: EditorState;
+declare const SETTINGS_ID: string;
+declare const COLLECTION_COMMENT_MAX_LENGTH: number;
+declare let subjectSearchSeq: number;
+declare const captureCollectionOperationContext: typeof import("./capture-collection-operation-context").captureCollectionOperationContext;
+declare const isCollectionOperationContextCurrent: typeof import("./capture-collection-operation-context").isCollectionOperationContextCurrent;
+declare const getCollectionType: typeof import("../shared/episodes").getCollectionType;
+declare const hasCollection: typeof import("../shared/episodes").hasCollection;
+declare const bgmRequest: typeof import("../shared/relay").bgmRequest;
+declare function ensureRouteContext(context: PageContext, message: string): void;
+declare function ensureToken(): void;
+declare function removeModal(): void;
+declare const parseTags: typeof import("../shared/input").parseTags;
+declare function setCollectionEditorSaving(context: CollectionEditorContext, saving: boolean): void;
+declare function setBusy(message: string): void;
+declare function refreshCollectionAfterSave(
+  context: CollectionOperationContext, pending: PendingCollection, searchSeq?: number,
+): Promise<void>;
+
+  async function saveCollectionEditor(): Promise<void> {
     ensureToken();
     const editorContext = state.collectionEditorContext;
     if (editorContext && editorContext.saving) return;
@@ -10,16 +34,16 @@
     state.collectionRefreshContext = context;
     const searchSeq = subjectSearchSeq;
     const subjectId = Number(editorContext.subjectId);
-    const typeInput = document.querySelector(`#${SETTINGS_ID} [data-role='edit-type']:checked`);
-    const rateInput = document.querySelector(`#${SETTINGS_ID} [data-role='edit-rate']`);
-    const tagsInput = document.querySelector(`#${SETTINGS_ID} [data-role='edit-tags']`);
-    const commentInput = document.querySelector(`#${SETTINGS_ID} [data-role='edit-comment']`);
-    const privateInput = document.querySelector(`#${SETTINGS_ID} [data-role='edit-private']`);
+    const typeInput = document.querySelector<HTMLInputElement>(`#${SETTINGS_ID} [data-role='edit-type']:checked`);
+    const rateInput = document.querySelector<HTMLInputElement>(`#${SETTINGS_ID} [data-role='edit-rate']`);
+    const tagsInput = document.querySelector<HTMLInputElement>(`#${SETTINGS_ID} [data-role='edit-tags']`);
+    const commentInput = document.querySelector<HTMLTextAreaElement>(`#${SETTINGS_ID} [data-role='edit-comment']`);
+    const privateInput = document.querySelector<HTMLInputElement>(`#${SETTINGS_ID} [data-role='edit-private']`);
     const comment = String(commentInput && commentInput.value || "");
     if (comment.length > COLLECTION_COMMENT_MAX_LENGTH) {
       throw new Error(`吐槽最多 ${COLLECTION_COMMENT_MAX_LENGTH} 字，当前 ${comment.length} 字。`);
     }
-    const payload = {
+    const payload: Required<CollectionPatch> = {
       type: Number(typeInput && typeInput.value) || getCollectionType(),
       rate: Math.max(0, Math.min(10, Math.round(Number(rateInput && rateInput.value) || 0))),
       tags: parseTags(tagsInput && tagsInput.value),
@@ -31,7 +55,7 @@
     const previousPendingCollection = state.pendingCollection;
     setCollectionEditorSaving(editorContext, true);
     state.collection = { ...(state.collection || {}), ...payload };
-    const pendingCollection = { subjectId, ...payload, createdAt: Date.now() };
+    const pendingCollection: PendingCollection = { subjectId, ...payload, createdAt: Date.now() };
     state.pendingCollection = pendingCollection;
     setBusy("正在保存记录...");
     try {

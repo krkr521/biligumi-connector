@@ -2,6 +2,7 @@ import type { CollectionOperationContext, CollectionState } from "../types/colle
 import type { AutoWatchObservation, AutoWatchSample, Episode, LongVideoGuess } from "../types/episodes";
 
 export type {
+  checkAutoWatchProgress,
   getActiveVideoElement,
   getAutoWatchProgressSample,
 };

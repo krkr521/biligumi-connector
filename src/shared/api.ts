@@ -6,9 +6,12 @@ export type {
   bgmRequestWithRetry,
   bgmWebRequest,
   buildBgmApiUrl,
+  isExpectedBgmApiFinalUrl,
   isRelayEligibleTransportError,
   isRetryableApiError,
   isSupportedWatchPage,
+  makeApiError,
+  makeNetworkError,
   parseBangumiWebUsername,
   parseSubjectRemoveHash,
   trackCollectionWrite,
@@ -86,6 +89,7 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
   }
 
   function bgmRequestPagedData(path: `/v0/episodes?${string}`, options?: BgmRequestOptions & { pageSize?: number }): Promise<BgmPage<Episode>>;
+  function bgmRequestPagedData(path: `/v0/users/-/collections/${number}/episodes?${string}`, options?: BgmRequestOptions & { pageSize?: number }): Promise<BgmPage<EpisodeCollection>>;
   function bgmRequestPagedData(path: string, options?: BgmRequestOptions & { pageSize?: number }): Promise<BgmPage<EpisodeItem>>;
   async function bgmRequestPagedData(path: string, options: BgmRequestOptions & { pageSize?: number } = {}): Promise<BgmPage<EpisodeItem>> {
     const { pageSize = 100, ...requestOptions } = options;
@@ -214,7 +218,7 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
     }
   }
 
-  // @platform bgm-request-once.js
+  // @platform bgm-request-once.ts
 
   function bgmWebRequest(path: string): Promise<string> {
     const url = `${BGM_WEB_BASE}${path}`;

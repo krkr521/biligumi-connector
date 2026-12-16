@@ -5,6 +5,7 @@ import type { MappingProposal, MappingRule, MappingTable } from "../types/mappin
 export type {
   isVideoCollectionSelectionAheadOfRoute,
   normalizeCollectionMappingRule,
+  normalizeCollectionMappings,
   refreshEpisodeContextIfChanged,
 };
 

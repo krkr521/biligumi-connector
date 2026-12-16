@@ -1,4 +1,4 @@
-  // @platform binding-writes.js
+  // @platform binding-writes.ts
 
   function resolveLongVideoBindingSubject(subjectId) {
     return state.searchResults.find((item) => Number(item && item.id) === Number(subjectId))

@@ -1,5 +1,19 @@
-  function bgmRequestOnce(method, url, data, options) {
-    const headers = {
+import type { BgmMethod, BgmTransportOptions, CollectionState } from "../types/collection";
+import type { ApiErrorResponse, TransportRequest } from "../types/transport";
+
+export type { bgmRequestOnce };
+
+declare const state: Pick<CollectionState, "token">;
+declare const SCRIPT_VERSION: string;
+declare const BGM_API_REQUEST_TIMEOUT_MS: number;
+declare const tryParseJson: typeof import("../shared/episodes").tryParseJson;
+declare function GM_xmlhttpRequest(details: TransportRequest): void;
+declare const isExpectedBgmApiFinalUrl: typeof import("../shared/api").isExpectedBgmApiFinalUrl;
+declare const makeApiError: typeof import("../shared/api").makeApiError;
+declare const makeNetworkError: typeof import("../shared/api").makeNetworkError;
+
+  function bgmRequestOnce(method: BgmMethod, url: string, data: string | undefined, options: BgmTransportOptions): Promise<unknown> {
+    const headers: Record<string, string> = {
       "Accept": "application/json",
       "Content-Type": "application/json",
       "User-Agent": `biligumi-connector/${SCRIPT_VERSION} (https://github.com/krkr521/biligumi-connector)`,
@@ -28,7 +42,7 @@
             return;
           }
           if (response.status < 200 || response.status >= 300) {
-            reject(makeApiError(response));
+            reject(makeApiError(response as ApiErrorResponse));
             return;
           }
           resolve(response.response || tryParseJson(response.responseText) || {});

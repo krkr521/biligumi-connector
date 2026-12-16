@@ -1,8 +1,13 @@
-  function readValueFresh(key, fallback) {
+export type { readValueFresh, readValue, writeValue };
+
+declare function GM_getValue<T extends string | number>(key: string, fallback: T): string | T;
+declare function GM_setValue(key: string, value: string): void;
+
+  function readValueFresh<T extends string | number>(key: string, fallback: T): string | T {
     return readValue(key, fallback);
   }
 
-  function readValue(key, fallback) {
+  function readValue<T extends string | number>(key: string, fallback: T): string | T {
     try {
       return GM_getValue(key, fallback);
     } catch (_error) {
@@ -12,7 +17,7 @@
     }
   }
 
-  function writeValue(key, value) {
+  function writeValue(key: string, value: string): void {
     try {
       GM_setValue(key, value);
     } catch (_error) {

@@ -42,7 +42,7 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
     return state.username;
   }
 
-  // @platform capture-collection-operation-context.js
+  // @platform capture-collection-operation-context.ts
 
   async function updateCollection(patch: CollectionPatch): Promise<void> {
     ensureToken();

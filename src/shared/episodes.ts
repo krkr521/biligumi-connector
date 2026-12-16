@@ -417,7 +417,7 @@ declare function writeValue(key: string, value: string): void;
     }
   }
 
-  // @platform storage.js
+  // @platform storage.ts
 
   function readJsonValue(key: string, fallback: unknown): unknown {
     const value = readValue(key, "");
@@ -425,10 +425,10 @@ declare function writeValue(key: string, value: string): void;
     return tryParseJson(value) || fallback;
   }
 
-  // @userscript read-json-value-fresh.js
+  // @userscript read-json-value-fresh.ts
 
   function writeJsonValue(key: string, value: unknown): void {
     writeValue(key, JSON.stringify(value));
   }
 
-  // @userscript write-json-value-async.js
+  // @userscript write-json-value-async.ts

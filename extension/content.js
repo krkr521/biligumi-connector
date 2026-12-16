@@ -218,6 +218,9 @@
 
   const panelLoadProgress = { total: 0, done: 0, label: "", loadId: 0 };
 
+// Validate the startup values against the same contracts used by the request,
+// mapping and playback code. The remaining keys belong to the JS presentation layer.
+
   const state = {
     pageKey: "",
     routeSelectionKey: "",
@@ -6300,6 +6303,7 @@
       classificationTimeoutMs: LONG_VIDEO_BIND_WAIT_TIMEOUT_MS,
     }).catch(reportError);
     if (!isRouteContextCurrent(routeContext) || !isCurrentRequest()) return;
+    if (!readiness) return;
     if (readiness.action === "prompt") {
       showLongVideoBindingPrompt(safeSubjectId, routeContext, {
         phase: "prompt",
@@ -15017,7 +15021,7 @@
   }
 
   function isRouteContextCurrent(context) {
-    return Boolean(context)
+    return context != null
       && context.href === location.href
       && context.pageKey === state.pageKey
       && context.routeSeq === routeRefreshSeq;
@@ -15082,7 +15086,7 @@
 
   function withBindingsLock(callback) {
     if (navigator.locks && typeof navigator.locks.request === "function") {
-      return navigator.locks.request(BINDINGS_LOCK_NAME, { mode: "exclusive" }, callback);
+      return Promise.resolve(navigator.locks.request(BINDINGS_LOCK_NAME, { mode: "exclusive" }, callback));
     }
     const run = bindingsUpdateQueue.catch(() => {}).then(callback);
     bindingsUpdateQueue = run.catch(() => {});
@@ -15502,7 +15506,7 @@
     try {
       return GM_getValue(key, fallback);
     } catch (error) {
-      throw new Error(`扩展存储不可用，请刷新页面后重试：${error && error.message ? error.message : error}`);
+      throw new Error(`扩展存储不可用，请刷新页面后重试：${error && typeof error === "object" && "message" in error && error.message ? error.message : error}`);
     }
   }
 
@@ -15510,7 +15514,7 @@
     try {
       GM_setValue(key, value);
     } catch (error) {
-      throw new Error(`扩展存储不可用，请刷新页面后重试：${error && error.message ? error.message : error}`);
+      throw new Error(`扩展存储不可用，请刷新页面后重试：${error && typeof error === "object" && "message" in error && error.message ? error.message : error}`);
     }
   }
 

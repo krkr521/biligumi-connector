@@ -1,6 +1,6 @@
-import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { Script } from "node:vm";
 import { stripTypeScriptTypes } from "node:module";
 
@@ -37,26 +37,31 @@ function source(path) {
 // The installed scripts are classic scripts. Keep the connector in one private
 // scope and preserve initialization order, including the early bgm.tv return.
 const sections = [
-  "routing", "subject-info", "panel", "settings", "score-and-grid", "panel-events",
-  "bindings", "subject-data", "collection", "deletion", "auto-watch", "player",
-  "danmaku", "skip-controls", "preferences", "editor", "relay", "api", "video-page",
-  "owners", "titles", "episode-recognition", "collection-layout", "inference",
-  "mapping", "parts", "long-video", "timeline", "episodes", "input",
+  "routing.js", "subject-info.js", "panel.js", "settings.js",
+  "score-and-grid.js", "panel-events.js", "bindings.js", "subject-data.ts",
+  "collection.ts", "deletion.ts", "auto-watch.ts", "player.js",
+  "danmaku.js", "skip-controls.ts", "preferences.js", "editor.js",
+  "relay.ts", "api.ts", "video-page.ts", "owners.js",
+  "titles.ts", "episode-recognition.ts", "collection-layout.ts", "inference.ts",
+  "mapping.ts", "parts.ts", "long-video.ts", "timeline.ts",
+  "episodes.ts", "input.ts",
 ];
 
-const typed = new Set(["input", "collection", "subject-data", "api", "relay", "episodes", "parts", "timeline", "auto-watch", "skip-controls", "titles", "video-page", "deletion", "episode-recognition", "collection-layout", "inference", "long-video", "mapping"]);
-
 function connector(target) {
-  const host = source(target + "/host.js");
+  let host = source(target + "/host.js");
+  if (target === "extension") {
+    host = host.replace("  // @runtime", () => source("extension/runtime.ts"));
+  }
   const slot = "  // @connector";
   if (host.split(slot).length !== 2) throw new Error("Expected one connector slot in " + target);
   const shared = [
-    source("shared/state.js"),
+    source("shared/constants.js"),
+    source("shared/initial-state.ts"),
     source("shared/styles.js").replace("    /* @platform settings.css */", () => source(target + "/settings.css")),
     source(target + "/startup.js"),
-    ...sections.map(name => source("shared/" + name + (typed.has(name) ? ".ts" : ".js"))),
+    ...sections.map(name => source("shared/" + name)),
   ].join("\n\n");
-  const body = shared.replace(/^  \/\/ @(platform|userscript|extension) ([\w-]+\.js)(\n\n?|$)/gm,
+  const body = shared.replace(/^  \/\/ @(platform|userscript|extension) ([\w-]+\.[jt]s)(\n\n?|$)/gm,
     (_, scope, file, gap) => scope === "platform" || scope === target ? source(target + "/" + file) + gap : "");
   return host.replace(slot, () => body.trimEnd()) + "\n";
 }
@@ -74,11 +79,12 @@ for (const dir of ["shared", "userscript", "extension", "worker"]) {
 }
 for (const [path, code] of Object.entries(outputs)) {
   new Script(code, { filename: path });
-  if (code === read(path)) continue;
+  if (existsSync(resolve(root, path)) && code === read(path)) continue;
   if (check) {
     console.error("Out of date: " + path + ". Run npm run build.");
     process.exitCode = 1;
   } else {
+    mkdirSync(dirname(resolve(root, path)), { recursive: true });
     writeFileSync(resolve(root, path), code);
     console.log("Built " + path);
   }

@@ -5,6 +5,7 @@ import type { BilibiliPageState, InferenceSubject } from "../types/inference";
 export type {
   getCurrentVideoProgressKey,
   getEffectiveLongVideoOffsetSeconds,
+  getLongVideoBindReadinessForSubject,
   getLongVideoDecisionKey,
   getLongVideoDetection,
   getLongVideoDurationSeconds,
@@ -12,7 +13,9 @@ export type {
   getLongVideoOwnerInfo,
   getLongVideoVideoOffsetSeconds,
   isCurrentVideoAutoProgressDisabled,
+  normalizeAnimeMovieClassifications,
   refreshCurrentEpisodeRecognitionState,
+  setLongVideoEpisodeModeDecision,
 };
 
 type Owner = { mid?: number | string; uid?: number | string; name?: string; username?: string };

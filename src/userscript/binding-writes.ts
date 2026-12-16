@@ -1,4 +1,45 @@
-  function isCurrentPageContext(context) {
+import type { RelayScope } from "../types/collection";
+import type { InferenceSubject } from "../types/inference";
+import type { MappingTable } from "../types/mapping";
+import type {
+  BindingMode, BindingPrompt, BindingRequestState, IsCurrentRequest, PageContext,
+  BindingKeys, Bindings, BindingStore, BindingSubjects, SegmentRecords, Update, UpdateMappings,
+} from "../types/storage";
+
+export type {
+  bindSubjectFromDirectInput, requestBindSubject, applyLongVideoAutoAccept,
+  isCurrentPageContext, withBindingsLock, updateStoredBindings, updateStoredBindingSubjects,
+  updateStoredCollectionMappings, updateStoredCollectionSegmentProgress,
+};
+
+declare const state: BindingRequestState & BindingStore;
+declare const STORAGE: BindingKeys;
+declare const BINDINGS_LOCK_NAME: string;
+declare let bindingsUpdateQueue: Promise<unknown>;
+declare let routeRefreshSeq: number;
+declare const normalizeCollectionMappings: typeof import("../shared/episode-recognition").normalizeCollectionMappings;
+declare const normalizeCollectionSegmentProgress: typeof import("../shared/collection-layout").normalizeCollectionSegmentProgress;
+declare const readJsonValue: typeof import("../shared/episodes").readJsonValue;
+declare const writeJsonValue: typeof import("../shared/episodes").writeJsonValue;
+declare let subjectBindRequestSeq: number;
+declare let subjectSearchSeq: number;
+declare const LONG_VIDEO_BIND_WAIT_TIMEOUT_MS: number;
+declare function setBusy(message: string): void;
+declare function render(): void;
+declare const bgmRequest: typeof import("../shared/relay").bgmRequest;
+declare const rememberBindingSubject: typeof import("../shared/video-page").rememberBindingSubject;
+declare const displaySubjectName: typeof import("../shared/episodes").displaySubjectName;
+declare const getLongVideoBindReadinessForSubject: typeof import("../shared/long-video").getLongVideoBindReadinessForSubject;
+declare const setLongVideoEpisodeModeDecision: typeof import("../shared/long-video").setLongVideoEpisodeModeDecision;
+declare const getActiveVideoElement: typeof import("../shared/auto-watch").getActiveVideoElement;
+declare const refreshLongVideoEpisodeGuess: typeof import("../shared/timeline").refreshLongVideoEpisodeGuess;
+declare const checkAutoWatchProgress: typeof import("../shared/auto-watch").checkAutoWatchProgress;
+declare const showError: typeof import("../shared/relay").showError;
+declare function showLongVideoBindingPrompt(subjectId: number, context: PageContext, options: BindingPrompt): void;
+declare function beginLongVideoBindingWait(subjectId: number, context: PageContext, options: { isCurrentRequest: IsCurrentRequest }): void;
+declare function bindSubject(subjectId: number, context: PageContext, isCurrentRequest: IsCurrentRequest): Promise<void>;
+
+  function isCurrentPageContext(context: PageContext | null | undefined): context is PageContext {
     return Boolean(
       context
       && context.pageKey === state.pageKey
@@ -6,19 +47,19 @@
     );
   }
 
-  function withBindingsLock(callback) {
+  function withBindingsLock<T>(callback: () => Promise<T>): Promise<T> {
     if (navigator.locks && typeof navigator.locks.request === "function") {
-      return navigator.locks.request(BINDINGS_LOCK_NAME, { mode: "exclusive" }, callback);
+      return Promise.resolve(navigator.locks.request(BINDINGS_LOCK_NAME, { mode: "exclusive" }, callback));
     }
     const run = bindingsUpdateQueue.catch(() => {}).then(callback);
     bindingsUpdateQueue = run.catch(() => {});
     return run;
   }
 
-  function updateStoredBindings(mutator) {
+  function updateStoredBindings(mutator: Update<Bindings>): Promise<Bindings> {
     return withBindingsLock(async () => {
       const stored = readJsonValue(STORAGE.bindings, {});
-      const bindings = stored && typeof stored === "object" && !Array.isArray(stored) ? { ...stored } : {};
+      const bindings: Bindings = stored && typeof stored === "object" && !Array.isArray(stored) ? { ...stored } : {};
       const changed = mutator(bindings) !== false;
       state.bindings = bindings;
       if (changed) writeJsonValue(STORAGE.bindings, bindings);
@@ -26,10 +67,10 @@
     });
   }
 
-  function updateStoredBindingSubjects(mutator) {
+  function updateStoredBindingSubjects(mutator: Update<BindingSubjects>): Promise<BindingSubjects> {
     return withBindingsLock(async () => {
       const stored = readJsonValue(STORAGE.bindingSubjects, {});
-      const subjects = stored && typeof stored === "object" && !Array.isArray(stored) ? { ...stored } : {};
+      const subjects: BindingSubjects = stored && typeof stored === "object" && !Array.isArray(stored) ? { ...stored } : {};
       const changed = mutator(subjects) !== false;
       state.bindingSubjects = subjects;
       if (changed) writeJsonValue(STORAGE.bindingSubjects, subjects);
@@ -37,10 +78,10 @@
     });
   }
 
-  function updateStoredCollectionMappings(mutator) {
+  function updateStoredCollectionMappings(mutator: UpdateMappings): Promise<MappingTable> {
     return withBindingsLock(async () => {
       const mappings = normalizeCollectionMappings(readJsonValue(STORAGE.collectionMappings, {}));
-      const bindings = readJsonValue(STORAGE.bindings, {});
+      const bindings = readJsonValue(STORAGE.bindings, {}) as Bindings;
       const changed = mutator(mappings, bindings) !== false;
       state.collectionMappings = mappings;
       if (changed) writeJsonValue(STORAGE.collectionMappings, mappings);
@@ -48,7 +89,7 @@
     });
   }
 
-  function updateStoredCollectionSegmentProgress(mutator) {
+  function updateStoredCollectionSegmentProgress(mutator: Update<SegmentRecords>): Promise<SegmentRecords> {
     return withBindingsLock(async () => {
       const stored = readJsonValue(STORAGE.collectionSegmentProgress, {});
       const progress = normalizeCollectionSegmentProgress(stored);
@@ -60,12 +101,12 @@
     });
   }
 
-  async function bindSubjectFromDirectInput(subjectId, isCurrentRequest = () => true, relayScope = null) {
+  async function bindSubjectFromDirectInput(subjectId: number, isCurrentRequest: IsCurrentRequest = () => true, relayScope: RelayScope | null = null): Promise<void> {
     const origin = { pageKey: state.pageKey, routeSeq: routeRefreshSeq };
     setBusy(`正在读取 Bangumi 条目 ${subjectId}...`);
-    let subject;
+    let subject: InferenceSubject;
     try {
-      subject = await bgmRequest(`/v0/subjects/${subjectId}`, { relayMode: "search", relayKeyword: String(subjectId), relayScope });
+      subject = await bgmRequest(`/v0/subjects/${subjectId}`, { relayMode: "search", relayKeyword: String(subjectId), relayScope }) as InferenceSubject;
     } catch (error) {
       if (!isCurrentPageContext(origin) || !isCurrentRequest()) return;
       throw error;
@@ -79,14 +120,14 @@
     await requestBindSubject(subjectId, origin, isCurrentRequest);
   }
 
-  async function requestBindSubject(subjectId, context = { pageKey: state.pageKey, routeSeq: routeRefreshSeq }, isCurrentRequest = () => true) {
+  async function requestBindSubject(subjectId: number, context: PageContext = { pageKey: state.pageKey, routeSeq: routeRefreshSeq }, isCurrentRequest: IsCurrentRequest = () => true): Promise<void> {
     const callerIsCurrent = isCurrentRequest;
     const bindRequestSeq = ++subjectBindRequestSeq;
     const searchSeq = subjectSearchSeq;
     const tokenSnapshot = state.token;
     isCurrentRequest = () => callerIsCurrent() && bindRequestSeq === subjectBindRequestSeq
       && searchSeq === subjectSearchSeq && tokenSnapshot === state.token;
-    const reportError = (error) => {
+    const reportError = (error: unknown): void => {
       if (isCurrentPageContext(context) && isCurrentRequest()) throw error;
     };
     const safeSubjectId = Number(subjectId);
@@ -95,6 +136,7 @@
       classificationTimeoutMs: LONG_VIDEO_BIND_WAIT_TIMEOUT_MS,
     }).catch(reportError);
     if (!isCurrentPageContext(context) || !isCurrentRequest()) return;
+    if (!readiness) return;
     if (readiness.action === "prompt") {
       showLongVideoBindingPrompt(safeSubjectId, context, {
         phase: "prompt",
@@ -116,10 +158,10 @@
     await bindSubject(safeSubjectId, context, isCurrentRequest).catch(reportError);
   }
 
-  async function applyLongVideoAutoAccept(subjectId, routeContext, mode = "bind", isCurrentRequest = () => true) {
+  async function applyLongVideoAutoAccept(subjectId: number, routeContext: PageContext, mode: BindingMode = "bind", isCurrentRequest: IsCurrentRequest = () => true): Promise<void> {
     const isCurrent = () => isCurrentPageContext(routeContext) && isCurrentRequest()
       && (mode !== "identify" || Number(state.subjectId) === Number(subjectId));
-    const reportError = (error) => {
+    const reportError = (error: unknown): void => {
       if (isCurrent()) throw error;
     };
     if (!isCurrent()) return;

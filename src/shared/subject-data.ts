@@ -2,6 +2,9 @@ import type { CollectionPatch, CollectionState, RelayScope } from "../types/coll
 
 export type {
   collectionMatchesPatch,
+  loadSubjectCharacters,
+  mergePendingCollection,
+  refreshSubjectInfoLinksInBackground,
 };
 
 interface CharacterActor {
@@ -52,7 +55,7 @@ declare function syncSubjectInfoPanel(): void;
 declare function normalizeSubjectInfoLinkText(value: string): string;
 declare function getSubjectInfoHref(value: string): string;
 
-  // @platform load-subject-bundle.js
+  // @platform load-subject-bundle.ts
 
   async function loadSubjectCharacters(subjectId: number, relayScope: RelayScope | null = null): Promise<{ characters: SubjectCharacter[]; error: string }> {
     try {

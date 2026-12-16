@@ -231,6 +231,9 @@
 
   const panelLoadProgress = { total: 0, done: 0, label: "", loadId: 0 };
 
+// Validate the startup values against the same contracts used by the request,
+// mapping and playback code. The remaining keys belong to the JS presentation layer.
+
   const state = {
     pageKey: "",
     routeSelectionKey: "",
@@ -6310,7 +6313,7 @@
 
   function withBindingsLock(callback) {
     if (navigator.locks && typeof navigator.locks.request === "function") {
-      return navigator.locks.request(BINDINGS_LOCK_NAME, { mode: "exclusive" }, callback);
+      return Promise.resolve(navigator.locks.request(BINDINGS_LOCK_NAME, { mode: "exclusive" }, callback));
     }
     const run = bindingsUpdateQueue.catch(() => {}).then(callback);
     bindingsUpdateQueue = run.catch(() => {});
@@ -6397,6 +6400,7 @@
       classificationTimeoutMs: LONG_VIDEO_BIND_WAIT_TIMEOUT_MS,
     }).catch(reportError);
     if (!isCurrentPageContext(context) || !isCurrentRequest()) return;
+    if (!readiness) return;
     if (readiness.action === "prompt") {
       showLongVideoBindingPrompt(safeSubjectId, context, {
         phase: "prompt",

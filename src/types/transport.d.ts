@@ -1,0 +1,66 @@
+import type {
+  BgmMethod, CollectionOperationContext, CollectionState, RelayMode, RelayScope,
+} from "./collection";
+import type { EpisodeListState } from "./episodes";
+import type { InferenceSubject } from "./inference";
+
+export interface TransportResponse<Payload = unknown> {
+  status: number;
+  finalUrl?: string;
+  responseText: string;
+  responseHeaders?: string;
+  response?: Payload;
+}
+
+export type ApiErrorResponse = TransportResponse<{
+  description?: string;
+  title?: string;
+  message?: string;
+}>;
+
+export interface TransportRequest {
+  method: BgmMethod;
+  url: string;
+  headers: Record<string, string>;
+  data?: string;
+  responseType: "json";
+  timeout: number;
+  onload(response: TransportResponse): void;
+  onerror(response?: { error?: string; errorKind?: string }): void;
+  ontimeout(): void;
+}
+
+export type PageContext = CollectionOperationContext["pageContext"];
+export type ExtensionRouteContext = Required<PageContext>;
+export type CollectionEditorContext = PageContext & { subjectId: number | null; saving?: boolean };
+export type EditorState = Pick<CollectionState,
+  "subjectId" | "collection" | "pendingCollection" | "collectionEditContext" | "collectionRefreshContext" | "busy"
+> & { collectionEditorOpen: boolean; collectionEditorContext: CollectionEditorContext | null };
+
+export interface SubjectBundleRequest {
+  promise: Promise<void>;
+  uiContext: { searchSeq: number };
+  relayScope: RelayScope;
+  collectionRefreshContext: CollectionOperationContext | null;
+}
+
+export interface SubjectCharacters {
+  characters: { id: number; relation?: string }[];
+  error: string;
+}
+
+export type SubjectBundleState = Pick<CollectionState,
+  "subjectId" | "token" | "collection" | "episodeCollections" | "message" | "error" | "busy"
+  | "collectionRefreshContext" | "collectionWriteCount" | "collectionWriteVersion" | "subjectBundleContext"
+> & Pick<EpisodeListState, "episodes"> & {
+  pageKey: string;
+  subjectSearchOpen: boolean;
+  subject: InferenceSubject | null;
+  subjectImageRelayBase: string;
+  subjectInfoLinks: Record<string, string>;
+  subjectInfoWebRows: { key: string; value: string | { v: string; href: string }[] }[];
+  characters: SubjectCharacters["characters"];
+  characterError: string;
+  longVideoDetectionCache: object | null;
+  apiRelayRetryNotice: { mode: RelayMode } | null;
+};

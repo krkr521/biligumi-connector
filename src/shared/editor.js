@@ -18,7 +18,7 @@
     });
   }
 
-  // @platform save-collection-editor.js
+  // @platform save-collection-editor.ts
 
   async function refreshCollectionAfterSave(context, pendingCollection, searchSeq = subjectSearchSeq) {
     const isCurrent = () => isCollectionOperationContextCurrent(context)

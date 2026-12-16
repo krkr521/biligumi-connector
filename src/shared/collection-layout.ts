@@ -12,6 +12,7 @@ export type {
   getCurrentCollectionPartContext,
   isCollectionRangeMappingEligible,
   isCurrentOrdinaryEpisodeCollection,
+  normalizeCollectionSegmentProgress,
   parseChineseNumber,
 };
 
