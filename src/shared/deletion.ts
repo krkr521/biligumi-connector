@@ -1,12 +1,75 @@
+import type {
+  BgmRequestOptions, CollectionOperationContext, CollectionPatch, CollectionState,
+} from "../types/collection";
+import type {
+  ActiveDeleteTask, ClaimableDeleteTask, DeleteBridgeError, DeleteBridgeNonce,
+  DeleteBridgePatch, DeleteBridgeTab, DeleteBridgeTask,
+} from "../types/deletion";
+import type { Episode } from "../types/episodes";
+
+type SubjectName = { id: number; name?: string; name_cn?: string };
+type SyncHistory = Record<string, {
+  subjectId: number | null;
+  episodeId: number;
+  episodeSort: number | null;
+  subjectName: string;
+  syncedAt: number;
+}>;
+type DeleteBridgeKey = "biligumi.deleteBridge";
+type WatchedStatus = 0 | 2;
+
+declare const DELETE_VERIFY_ATTEMPTS: number;
+declare const DELETE_VERIFY_POLL_MS: number;
+declare const DELETE_BRIDGE_PARAM: string;
+declare const DELETE_BRIDGE_TTL_MS: number;
+declare const PANEL_ID: string;
+declare const STORAGE: { deleteBridge: DeleteBridgeKey; syncHistory: "biligumi.syncHistory" };
+declare const state: Pick<CollectionState,
+  "token" | "subjectId" | "busy" | "message" | "error" | "episodeCollections" | "collectionRefreshContext"
+> & { subject: SubjectName | null; syncHistory: SyncHistory };
+declare const GM_closeTab: (() => void) | undefined;
+declare function GM_openInTab(
+  url: string, options: { active: boolean; insert: boolean; setParent: boolean },
+): DeleteBridgeTab | undefined;
+declare function readJsonValue(key: DeleteBridgeKey, fallback: null): DeleteBridgeTask | null;
+declare function readJsonValueFresh(
+  key: DeleteBridgeKey, fallback: null,
+): DeleteBridgeTask | null | Promise<DeleteBridgeTask | null>;
+declare function writeJsonValueAsync(key: DeleteBridgeKey, task: DeleteBridgeTask): Promise<void>;
+declare function writeJsonValue(key: "biligumi.syncHistory", history: SyncHistory): void;
+declare function withBindingsLock<T>(work: () => Promise<T>): Promise<T>;
+declare function getCollectionReadPath(subjectId: number, token: string): Promise<string>;
+declare function bgmRequest(path: string, options: BgmRequestOptions & {
+  auth: true; authToken: string; allow404: true;
+}): Promise<CollectionPatch | null>;
+declare function bgmRequest(path: `/v0/users/-/collections/${number}/episodes`, options: BgmRequestOptions & {
+  auth: true; authToken: string; method: "PATCH"; expectNoContent: true;
+  body: { episode_id: number[]; type: WatchedStatus };
+}): Promise<unknown>;
+declare function sleep(ms: number): Promise<void>;
+declare function parseBangumiWebUsername(html: string): string;
+declare function parseSubjectRemoveHash(html: string, subjectId: number): string;
+declare function ensureToken(): void;
+declare function ensureCollectionForEpisodeSync(): void;
+declare function captureCollectionOperationContext(): CollectionOperationContext;
+declare function isCollectionOperationContextCurrent(context: CollectionOperationContext): boolean;
+declare function getNormalEpisodes(): Episode[];
+declare function getEpisodeCollectionType(episodeId: number): number;
+declare function render(): void;
+declare function setBusy(message: string): void;
+declare function loadSubjectBundle(): Promise<void>;
+declare function showError(error: unknown): void;
+declare function displaySubjectName(subject: SubjectName): string;
+
   // @platform request-bangumi-first-party-delete.js
 
-  async function confirmCollectionDeletedViaApi(subjectId, tokenSnapshot = state.token || "", expectedUsername = "") {
+  async function confirmCollectionDeletedViaApi(subjectId: number, tokenSnapshot = state.token || "", expectedUsername = ""): Promise<void> {
     if (!(await tryConfirmCollectionDeletedViaApi(subjectId, tokenSnapshot, expectedUsername))) {
       throw new Error("Bangumi 收藏删除未确认成功（接口仍可查询到收藏），请稍后刷新后重试。");
     }
   }
 
-  async function tryConfirmCollectionDeletedViaApi(subjectId, tokenSnapshot = state.token || "", expectedUsername = "") {
+  async function tryConfirmCollectionDeletedViaApi(subjectId: number, tokenSnapshot = state.token || "", expectedUsername = ""): Promise<boolean> {
     const path = expectedUsername
       ? `/v0/users/${encodeURIComponent(expectedUsername)}/collections/${subjectId}`
       : await getCollectionReadPath(subjectId, tokenSnapshot);
@@ -23,7 +86,7 @@
     return false;
   }
 
-  function bringDeleteBridgeToForeground(bridgeTab, bridgeUrl) {
+  function bringDeleteBridgeToForeground(bridgeTab: DeleteBridgeTab | undefined, bridgeUrl: string): DeleteBridgeTab | undefined {
     if (bridgeTab && typeof bridgeTab.focus === "function") {
       bridgeTab.focus();
       return bridgeTab;
@@ -37,22 +100,22 @@
     return GM_openInTab(bridgeUrl, { active: true, insert: true, setParent: true });
   }
 
-  function isActiveDeleteBridgeTask(task) {
+  function isActiveDeleteBridgeTask(task: DeleteBridgeTask | null): task is ActiveDeleteTask {
     if (!task || typeof task !== "object") return false;
     if (!Number.isFinite(Number(task.createdAt))) return false;
     if (Date.now() - Number(task.createdAt) > DELETE_BRIDGE_TTL_MS) return false;
     return ["pending", "awaiting-login", "processing"].includes(String(task.status || ""));
   }
 
-  function createDeleteBridgeNonce() {
+  function createDeleteBridgeNonce(): DeleteBridgeNonce {
     const bytes = new Uint8Array(16);
     crypto.getRandomValues(bytes);
-    return Array.from(bytes, (value) => value.toString(16).padStart(2, "0")).join("");
+    return Array.from(bytes, (value) => value.toString(16).padStart(2, "0")).join("") as DeleteBridgeNonce;
   }
 
   // @platform clear-delete-bridge-task.js
 
-  function getDeleteBridgeErrorMessage(task, expectedUsername) {
+  function getDeleteBridgeErrorMessage(task: DeleteBridgeError, expectedUsername: string): string {
     switch (String(task && task.errorCode || "")) {
       case "account-mismatch":
         return `Bangumi 网页登录账号（${String(task.actualUsername || "未知")}）和 Access Token 账号（${String(expectedUsername || "未知")}）不一致，已停止删除。`;
@@ -69,7 +132,7 @@
     }
   }
 
-  async function runBangumiDeleteBridgePage() {
+  async function runBangumiDeleteBridgePage(): Promise<void> {
     const match = location.pathname.match(/^\/subject\/(\d+)\/?$/);
     const nonce = new URLSearchParams(location.search).get(DELETE_BRIDGE_PARAM) || "";
     if (!match || !/^[a-f0-9]{32}$/.test(nonce)) return;
@@ -122,7 +185,7 @@
     }
 
     if (!await updateDeleteBridgeTask(task, { status: "processing", processingAt: Date.now() })) return;
-    let response;
+    let response: Response;
     try {
       response = await fetch(`/subject/${subjectId}/remove?gh=${encodeURIComponent(gh)}`, {
         method: "GET",
@@ -154,7 +217,7 @@
     window.setTimeout(closeBangumiDeleteBridgeTab, 250);
   }
 
-  function isValidDeleteBridgeTask(task, nonce, subjectId) {
+  function isValidDeleteBridgeTask(task: DeleteBridgeTask | null, nonce: string, subjectId: number): task is ClaimableDeleteTask {
     return Boolean(
       task
       && task.version === 1
@@ -166,7 +229,7 @@
     );
   }
 
-  async function updateDeleteBridgeTask(task, patch) {
+  async function updateDeleteBridgeTask(task: DeleteBridgeTask, patch: DeleteBridgePatch): Promise<boolean> {
     // Serialize claims from multiple bgm.tv pages. The opener runs on a
     // different origin, so also verify the saved nonce before each transition.
     return withBindingsLock(async () => {
@@ -180,14 +243,14 @@
     });
   }
 
-  async function failBangumiDeleteBridgeFromPage(errorCode) {
+  async function failBangumiDeleteBridgeFromPage(errorCode: "bridge-failed"): Promise<void> {
     const nonce = new URLSearchParams(location.search).get(DELETE_BRIDGE_PARAM) || "";
     const task = readJsonValue(STORAGE.deleteBridge, null);
     if (!task || task.nonce !== nonce || !isActiveDeleteBridgeTask(task)) return;
     await updateDeleteBridgeTask(task, { status: "error", errorCode, completedAt: Date.now() });
   }
 
-  function closeBangumiDeleteBridgeTab() {
+  function closeBangumiDeleteBridgeTab(): void {
     try {
       if (typeof GM_closeTab === "function") {
         GM_closeTab();
@@ -199,11 +262,11 @@
     window.close();
   }
 
-  async function saveProgressFromInput() {
+  async function saveProgressFromInput(): Promise<void> {
     ensureToken();
     ensureCollectionForEpisodeSync();
     const context = captureCollectionOperationContext();
-    const input = document.querySelector(`#${PANEL_ID} [data-role='progress']`);
+    const input = document.querySelector<HTMLInputElement>(`#${PANEL_ID} [data-role='progress']`);
     const episodes = getNormalEpisodes();
     const value = String(input?.value ?? "").trim();
     const count = Number(value);
@@ -213,8 +276,8 @@
       return;
     }
     const wantedDone = new Set(episodes.slice(0, count).map((ep) => Number(ep.id)));
-    const toDone = [];
-    const toUndone = [];
+    const toDone: number[] = [];
+    const toUndone: number[] = [];
 
     for (const ep of episodes) {
       const episodeId = Number(ep.id);
@@ -244,13 +307,13 @@
     }, 900);
   }
 
-  async function toggleEpisode(episodeId, isDone) {
+  async function toggleEpisode(episodeId: number, isDone: boolean): Promise<void> {
     ensureToken();
     ensureCollectionForEpisodeSync();
     await patchEpisodes([episodeId], isDone ? 0 : 2, isDone ? "正在取消章节标记..." : "正在标记章节看过...");
   }
 
-  async function patchEpisodes(episodeIds, type, message, reload = true, context = captureCollectionOperationContext()) {
+  async function patchEpisodes(episodeIds: number[], type: WatchedStatus, message: string, reload = true, context = captureCollectionOperationContext()): Promise<boolean> {
     if (!isCollectionOperationContextCurrent(context)) return false;
     if (!state.subjectId) throw new Error("请先绑定 Bangumi 条目");
     ensureCollectionForEpisodeSync();
@@ -278,7 +341,7 @@
     return isCollectionOperationContextCurrent(context);
   }
 
-  function recordEpisodeSync(episodeIds) {
+  function recordEpisodeSync(episodeIds: number[]): void {
     const byId = new Map(getNormalEpisodes().map((ep) => [Number(ep.id), ep]));
     const now = Date.now();
     let changed = false;
@@ -302,13 +365,13 @@
     }
   }
 
-  function pruneSyncHistory() {
+  function pruneSyncHistory(): void {
     const entries = Object.entries(state.syncHistory || {})
       .sort((a, b) => Number(b[1] && b[1].syncedAt || 0) - Number(a[1] && a[1].syncedAt || 0));
     state.syncHistory = Object.fromEntries(entries.slice(0, 300));
   }
 
-  function applyLocalEpisodeProgress(wantedDone) {
+  function applyLocalEpisodeProgress(wantedDone: ReadonlySet<number>): void {
     const byId = new Map(state.episodeCollections.map((entry) => [Number(entry.episode && entry.episode.id), entry]));
     for (const ep of getNormalEpisodes()) {
       const episodeId = Number(ep.id);

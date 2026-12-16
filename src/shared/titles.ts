@@ -1,8 +1,63 @@
-  function normalizeOfficialBangumiSectionTitle(value) {
+import type { EpisodeListState, VideoPart } from "../types/episodes";
+
+type SubjectName = { id: number; name?: string; name_cn?: string };
+type CollectionPart = VideoPart & { episodeNo: number; seasonKey: string };
+type MappingRule = { subjectId: number; sourceStart: number; targetStart: number | null };
+type CollectionLayout = { currentKind: "episode" | "long-range" | "unmapped" };
+type EpisodeDetectionOptions = { allowBare?: boolean; allowZero?: boolean };
+type EpisodeNumberSource = Exclude<EpisodeListState["currentEpisodeNumberSource"], "">;
+
+declare const state: Pick<EpisodeListState, "currentEpisodeNumberSource"> & {
+  rawTitle: string;
+  pageTitle: string;
+  subjectId: number | null;
+  subject: SubjectName | null;
+  nonMainPreviewEnabled: boolean;
+};
+declare const EPISODE_MARKER_SOURCE: string;
+declare const EPISODE_NUMBER_SOURCE: string;
+declare const EPISODE_RANGE_MARKER_SOURCE: string;
+declare const LABELED_EPISODE_RANGE_SOURCE: string;
+declare const EPISODE_PATTERNS: readonly RegExp[];
+declare const TITLE_PROPERTY_TAGS: readonly string[];
+declare const COMMON_RESOLUTIONS: ReadonlySet<number>;
+declare const NON_MAIN_KEYWORD_PATTERN: RegExp;
+declare const NON_MAIN_EPISODE_PATTERN: RegExp;
+declare const AUTO_PREVIEW_TITLE_PATTERN: RegExp;
+declare const WHITELIST_NEWS_NON_MAIN_PATTERN: RegExp;
+declare let episodeContextRefreshSeq: number;
+declare let episodeContextRefreshTimer: number;
+declare let episodeContextObserverStopTimer: number;
+declare let episodeContextObserver: MutationObserver | null;
+
+declare function getPageTitle(): string;
+declare function getSeriesTitle(): string;
+declare function getOfficialBangumiSectionTitle(): string;
+declare function stripOfficialBangumiProgressSuffix(value: string): string;
+declare function getBilibiliCollectionTitle(): string;
+declare function getTitleSeasonNumber(title: string): number;
+declare function normalizeBindingToken(value: string): string;
+declare function isOfficialBangumiPage(): boolean;
+declare function isWhitelistedPage(): boolean;
+declare function shouldAutoShowOfficialBangumiPanel(): boolean;
+declare function displaySubjectName(subject: SubjectName): string;
+declare function getCurrentVideoPartContext(): VideoPart | null;
+declare function getCurrentCollectionPartContext(): CollectionPart | null;
+declare function getCurrentCollectionLayoutContext(): CollectionLayout | null;
+declare function isCurrentOrdinaryEpisodeCollection(context: CollectionPart): boolean;
+declare function getCollectionMappingRule(context: CollectionPart): MappingRule | null;
+declare function getCollectionMappedEpisodeNo(context: CollectionPart, rule: MappingRule): number | null;
+declare function getOfficialBangumiProgressEpisodeNo(): number | null;
+declare function getCurrentVideoPartEpisodeNo(): number | null;
+declare function parseChineseNumber(text: string): number;
+declare function getActiveEpisodeText(): string;
+declare function refreshEpisodeContextIfChanged(seq: number): void;
+
+  function normalizeOfficialBangumiSectionTitle(value: string): string {
     return cleanTitle(stripOfficialBangumiProgressSuffix(value)).replace(/\s*(?:动画|動畫)\s*$/i, "").trim();
   }
 
-  function isOfficialBangumiSectionContainedInSeries(sectionTitle, seriesTitle = getSeriesTitle()) {
+  function isOfficialBangumiSectionContainedInSeries(sectionTitle: string, seriesTitle: string = getSeriesTitle()): boolean {
     const seriesToken = normalizeBindingToken(cleanTitle(seriesTitle));
     const sectionToken = normalizeBindingToken(sectionTitle);
     if (!sectionToken || !seriesToken) return false;
@@ -18,7 +73,7 @@
     return false;
   }
 
-  function getOfficialBangumiDistinctSectionTitle() {
+  function getOfficialBangumiDistinctSectionTitle(): string {
     const sectionTitle = normalizeOfficialBangumiSectionTitle(getOfficialBangumiSectionTitle());
     if (!sectionTitle || /^(?:正片|本篇|选集|選集|剧集|劇集|全部|全集)$/i.test(sectionTitle)) return "";
     const sectionToken = normalizeBindingToken(sectionTitle);
@@ -26,7 +81,7 @@
     return sectionTitle;
   }
 
-  function getOfficialBangumiContextTitle() {
+  function getOfficialBangumiContextTitle(): string {
     const seriesTitle = cleanTitle(getSeriesTitle());
     const sectionTitle = getOfficialBangumiDistinctSectionTitle();
     if (!sectionTitle) return seriesTitle;
@@ -34,12 +89,12 @@
     return `${seriesTitle} ${sectionTitle}`;
   }
 
-  function resolveCurrentPageTitle(rawTitle = getPageTitle()) {
+  function resolveCurrentPageTitle(rawTitle: string = getPageTitle()): string {
     if (shouldUseRawTitleForPreview(rawTitle)) return cleanTitle(rawTitle);
     return cleanTitle(getOfficialBangumiContextTitle() || getSeriesTitle() || rawTitle);
   }
 
-  function cleanTitle(title) {
+  function cleanTitle(title: string): string {
     const normalized = normalizeTitleText(title);
     const normalizedAnimeWorkTitle = extractAnimeWorkTitle(normalized);
     if (normalizedAnimeWorkTitle) return cleanupAnimeTitle(normalizedAnimeWorkTitle);
@@ -96,7 +151,7 @@
     return cleanupAnimeTitle(raw);
   }
 
-  function extractAnimeWorkTitle(title) {
+  function extractAnimeWorkTitle(title: string): string {
     const text = String(title || "");
     const patterns = [
       /(?:TV\s*)?(?:动画|動畫|アニメ|anime|ANIME|电视动画|電視動畫)[^「」『』《》【】"'“”]{0,18}[「『《【"'“]([^」』》】"'”]+)[」』》】"'”]/i,
@@ -109,7 +164,7 @@
     return "";
   }
 
-  function extractQuotedWorkTitle(title) {
+  function extractQuotedWorkTitle(title: string): string {
     const text = String(title || "");
     const patterns = [
       /《([^》]+)》/,
@@ -125,13 +180,13 @@
     return "";
   }
 
-  function getNonMainTitleSource(title) {
-    const withoutLeadingMeta = String(title || "").replace(/^[【\[]([^】\]]+)[】\]]\s*/i, (match, content) => (isTitleMetaTag(content) ? " " : match)).trim();
+  function getNonMainTitleSource(title: string): string {
+    const withoutLeadingMeta = String(title || "").replace(/^[【\[]([^】\]]+)[】\]]\s*/i, (match, content: string) => (isTitleMetaTag(content) ? " " : match)).trim();
     const parts = withoutLeadingMeta.split(/\s*[\/／]\s*/).map((part) => part.trim()).filter(Boolean);
     return parts.length > 1 ? parts[parts.length - 1] : withoutLeadingMeta;
   }
 
-  function extractTitleBeforeEpisodeMarker(title) {
+  function extractTitleBeforeEpisodeMarker(title: string): string {
     const text = String(title || "");
     const quotedSubtitle = "(?:《[^》]+》|「[^」]+」|『[^』]+』|“[^”]+”|\"[^\"]+\")";
     const leadingMeta = "(?:\\s*[【\\[][^\\]】]+[\\]】])?\\s*";
@@ -148,35 +203,35 @@
     return "";
   }
 
-  function extractTitleAfterJapaneseQuoteBeforeEpisode(title) {
+  function extractTitleAfterJapaneseQuoteBeforeEpisode(title: string): string {
     const text = String(title || "");
     const match = text.match(/^[\s【\[][^\]】]+[\]】]\s*[「『][^」』]+[」』]\s*(.+?)\s+(?:S\d+\s*)?0*\d{1,3}(?:\s*[\[【]|$)/i)
       || text.match(/^[「『][^」』]+[」』]\s*(.+?)\s+(?:S\d+\s*)?0*\d{1,3}(?:\s*[\[【]|$)/i);
     return match && match[1] ? match[1].trim() : "";
   }
 
-  function stripNonMainEdgeBracketTags(title) {
+  function stripNonMainEdgeBracketTags(title: string): string {
     return String(title || "")
       .replace(/^(?:\s*[【\[][^\]】]+[\]】])+\s*/i, " ")
       .replace(/\s*(?:[【\[][^\]】]+[\]】]\s*)+$/i, " ")
       .trim();
   }
 
-  function stripNonMainMarkerTail(title) {
+  function stripNonMainMarkerTail(title: string): string {
     return String(title || "")
       .replace(/\s*(?:(?:TV\s*)?(?:动画化|動畫化|アニメ化|anime化)\s*(?:决定|決定|确定|確定|企划|企劃|制作决定|制作決定|发表|發表|公布)|(?:剧场|劇場)?上映\s*(?:决定|決定|确定|確定)).*$/i, "")
       .replace(/(^|[^A-Za-z])(?:(?:正式|主|第\s*\d+\s*(?:[弹彈]|话|話|集)|先导|先導|定档|定檔|超|特报|特報|预告|預告)\s*)?(?:PV|CM|Blu\s*-?\s*ray\s*(?:[&＆/+]\s*DVD)?|DVD|(?:NC\s*[-_ ]?\s*)?OP|(?:NC\s*[-_ ]?\s*)?ED|番宣|预告|預告|预告片|預告片|正式预告|正式預告|主预告|主預告|先导预告|先導預告|先导|先導|特报|特報|告知|情报|情報|回顾|回顧|映像|插入曲|插入歌|主题曲|主題曲|片头曲|片頭曲|片尾曲|片头|片尾|无字幕OP|无字幕ED)\s*\d*(?:\.\d+)?.*$/, "$1")
       .trim();
   }
 
-  function stripNonMainPromoSuffix(title) {
+  function stripNonMainPromoSuffix(title: string): string {
     return String(title || "")
       .replace(/\s*(?:新|主|先导|先導)?\s*(?:视觉图|視覺圖|主视觉图|主視覺圖|视觉海报|視覺海報|海报|海報)\s*(?:公开|公開|解禁|释出|釋出)?\s*(?:[&＆+＋]\s*)?$/i, "")
       .replace(/\s*(?:公开|公開|解禁|释出|釋出)\s*(?:[&＆+＋]\s*)?$/i, "")
       .trim();
   }
 
-  function normalizeTitleText(title) {
+  function normalizeTitleText(title: string): string {
     return String(title || "")
       .replace(/_哔哩哔哩_bilibili.*$/i, "")
       .replace(/\s*-\s*(?:番剧|番劇|国创|國創|动漫|動畫|动画|全集|高清|独家|獨家|在线观看|線上觀看)(?:\s*-\s*[^-]+)*\s*-\s*(?:bilibili|哔哩哔哩|嗶哩嗶哩).*$/i, "")
@@ -186,22 +241,22 @@
       .trim();
   }
 
-  function cleanupAnimeTitle(title) {
+  function cleanupAnimeTitle(title: string): string {
     return stripEpisodeMarkersAtEdges(title)
       .replace(new RegExp(`\\s*${EPISODE_MARKER_SOURCE}\\s*`, "gi"), " ")
       // A leading total count is metadata, but the text after it is the work title.
       .replace(/^\s*全\s*\d+(?:\.\d+)?\s*[话話集]\s*/i, "")
       .replace(/\s*全\s*\d+(?:\.\d+)?\s*[话話集].*$/i, "")
       .replace(/\s*\d+(?:\.\d+)?(?:\s*[-~]\s*\d+(?:\.\d+)?)?\s*[话話集]\s*$/i, "")
-      .replace(new RegExp(`\\s*S(?:EASON)?\\s*0*(\\d+)\\s*(?:EPISODE|E(?:P)?\\.?)\\s*${EPISODE_NUMBER_SOURCE}\\s*[-~～〜－–—―至到]\\s*(?:(?:EPISODE|E(?:P)?\\.?)\\s*)?${EPISODE_NUMBER_SOURCE}\\s*$`, "i"), (_, season) => ` S${Number(season)}`)
+      .replace(new RegExp(`\\s*S(?:EASON)?\\s*0*(\\d+)\\s*(?:EPISODE|E(?:P)?\\.?)\\s*${EPISODE_NUMBER_SOURCE}\\s*[-~～〜－–—―至到]\\s*(?:(?:EPISODE|E(?:P)?\\.?)\\s*)?${EPISODE_NUMBER_SOURCE}\\s*$`, "i"), (_, season: string) => ` S${Number(season)}`)
       .replace(new RegExp(`\\s*(?:EPISODE|EP\\.?|#)\\s*${EPISODE_NUMBER_SOURCE}\\s*[-~～〜－–—―至到]\\s*(?:EPISODE|EP\\.?|#)?\\s*${EPISODE_NUMBER_SOURCE}\\s*$`, "i"), "")
-      .replace(/\s*S(?:EASON)?\s*0*(\d+)\s*(?:EPISODE|E(?:P)?\.?)\s*\d+(?:\.\d+)?\s*$/i, (_, season) => ` S${Number(season)}`)
+      .replace(/\s*S(?:EASON)?\s*0*(\d+)\s*(?:EPISODE|E(?:P)?\.?)\s*\d+(?:\.\d+)?\s*$/i, (_, season: string) => ` S${Number(season)}`)
       .replace(/\s*(?:EPISODE|EP\.?|#)\s*\d+(?:\.\d+)?\s*$/i, "")
       .replace(/\s*[\[【]\s*\d+(?:\.\d+)?\s*[\]】]\s*$/i, "")
-      .replace(/^[【\[]([^】\]]+)[】\]]\s*/i, (match, content) => (isTitleMetaTag(content) ? " " : match))
+      .replace(/^[【\[]([^】\]]+)[】\]]\s*/i, (match, content: string) => (isTitleMetaTag(content) ? " " : match))
       .replace(/【[^】]*(?:4K|1080P|720P|480P|HDR|SDR|BDRIP|WEBRIP|BD|WEB|简中|繁中|简体|繁体|中字|中日|中文字幕|中文|字幕组?|汉化组|漢化組|压制|超清|高清|标清|新番|完结|全集)[^】]*】/gi, " ")
       .replace(/\[[^\]]*(?:4K|1080P|720P|480P|HDR|SDR|BDRIP|WEBRIP|BD|WEB|简中|繁中|简体|繁体|中字|中日|中文字幕|中文|字幕组?|汉化组|漢化組|压制|超清|高清|标清|新番|完结|全集)[^\]]*\]/gi, " ")
-      .replace(/\s+0*([0-9]{1,3})\s*$/i, (match, value, _offset, whole) => (
+      .replace(/\s+0*([0-9]{1,3})\s*$/i, (match, value: string, _offset: number, whole: string) => (
         isCommonResolutionNumber(value) || getTitleSeasonNumber(whole) === Number(value) ? match : " "
       ))
       .replace(/\s+(?:NC\s*[-_ ]?\s*)?(?:OP|ED)\s*\d*(?:\s*[&＆/+]\s*(?:NC\s*[-_ ]?\s*)?(?:OP|ED)\s*\d*)+(?:\s*[【\[].*?[】\]])?\s*$/, "")
@@ -214,20 +269,20 @@
       .trim();
   }
 
-  function stripEpisodeMarkersAtEdges(title) {
+  function stripEpisodeMarkersAtEdges(title: string): string {
     return String(title || "")
       .replace(new RegExp(`^(?:\\s*[【\\[]\\s*)?${EPISODE_MARKER_SOURCE}(?:\\s*[】\\]])?[：:\\s]*`, "i"), " ")
       .replace(new RegExp(`\\s*(?:[【\\[]\\s*)?${EPISODE_MARKER_SOURCE}(?:\\s*[】\\]])?\\s*$`, "i"), " ")
       .trim();
   }
 
-  function isTitleMetaTag(value) {
+  function isTitleMetaTag(value: string): boolean {
     const text = String(value || "").trim();
     if (!text) return false;
     return isTitlePropertyTag(text) || isSeasonMarker(text) || isEpisodeMarkerToken(text) || isReleaseInfoTag(text);
   }
 
-  function isTitlePropertyTag(value) {
+  function isTitlePropertyTag(value: string): boolean {
     const raw = String(value || "").trim();
     const normalized = typeof raw.normalize === "function" ? raw.normalize("NFKC") : raw;
     const upper = normalized.toUpperCase();
@@ -242,7 +297,7 @@
     return remainder.length === 0;
   }
 
-  function isSeasonMarker(value) {
+  function isSeasonMarker(value: string): boolean {
     const text = String(value || "").normalize("NFKC").trim().toLowerCase();
     const word = "(?:one|first|two|second|three|third|four|fourth|five|fifth|six|sixth|seven|seventh|eight|eighth|nine|ninth|ten|tenth|eleven|eleventh|twelve|twelfth)";
     const roman = "(?=[ivxlc])(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})";
@@ -255,17 +310,17 @@
       || new RegExp("^" + englishNumber + "\\s*(?:season|シーズン|part|cour)$", "u").test(text);
   }
 
-  function isEpisodeMarkerToken(value) {
+  function isEpisodeMarkerToken(value: string): boolean {
     const text = String(value || "").trim();
     return new RegExp(`^${EPISODE_MARKER_SOURCE}$`, "i").test(text);
   }
 
-  function isCommonResolutionNumber(value) {
+  function isCommonResolutionNumber(value: number | string): boolean {
     const number = Number(String(value || "").trim());
     return Number.isInteger(number) && COMMON_RESOLUTIONS.has(number);
   }
 
-  function isReleaseInfoTag(value) {
+  function isReleaseInfoTag(value: string): boolean {
     const dateTag = /(?:\d{4}\s*年\s*)?\d{1,2}\s*(?:月|[/.])\s*\d{0,2}\s*(?:日|号|號)?/.source;
     const releaseTag = /(?:定档|定檔|放送|播出|开播|開播)\s*(?:\d{1,2}\s*月|\d{1,2}\s*(?:月|[/.])\s*\d{0,2}\s*(?:日|号|號)?)/.source;
     const broadcastTag = /(?:首日|初回|首播)?\s*(?:[一二两兩三四五六七八九十\d]+\s*)?(?:集|话|話)?\s*(?:连播|連播|连续放送|連續放送|连续播出|連續播出)/.source;
@@ -273,58 +328,58 @@
     return new RegExp(`^${infoTag}(?:\\s*[/／|｜-]\\s*${infoTag})*$`, "i").test(String(value || "").trim());
   }
 
-  function isNonMainEpisodeTitle(value) {
+  function isNonMainEpisodeTitle(value: string): boolean {
     const title = normalizeTitleText(value);
     return NON_MAIN_KEYWORD_PATTERN.test(title) || NON_MAIN_EPISODE_PATTERN.test(title);
   }
 
-  function isAutoPreviewTitle(value) {
+  function isAutoPreviewTitle(value: string): boolean {
     return AUTO_PREVIEW_TITLE_PATTERN.test(normalizeTitleText(value));
   }
 
-  function isWhitelistNewsNonMainTitle(value) {
+  function isWhitelistNewsNonMainTitle(value: string): boolean {
     return WHITELIST_NEWS_NON_MAIN_PATTERN.test(normalizeTitleText(value));
   }
 
-  function shouldUseRawTitleForPreview(rawTitle = state.rawTitle || getPageTitle()) {
+  function shouldUseRawTitleForPreview(rawTitle: string = state.rawTitle || getPageTitle()): boolean {
     return state.nonMainPreviewEnabled
       && (isNonMainEpisodeTitle(rawTitle) || (isWhitelistedPage() && isWhitelistNewsNonMainTitle(rawTitle)));
   }
 
-  function isNonMainPreviewPage() {
+  function isNonMainPreviewPage(): boolean {
     return shouldUseRawTitleForPreview();
   }
 
-  function getNonMainPreviewKeyword() {
+  function getNonMainPreviewKeyword(): string {
     const rawTitle = state.rawTitle || getPageTitle();
     if (!isNonMainPreviewPage() || !isAutoPreviewTitle(rawTitle)) return "";
     return cleanTitle(rawTitle);
   }
 
-  function getInlineAutoPreviewKeyword() {
+  function getInlineAutoPreviewKeyword(): string {
     if (!(isWhitelistedPage() || shouldAutoShowOfficialBangumiPanel()) || state.subjectId || state.subject) return "";
     return suggestSearchKeyword();
   }
 
-  function getNonMainPreviewTitleToken() {
+  function getNonMainPreviewTitleToken(): string {
     const keyword = getNonMainPreviewKeyword();
     return keyword ? normalizeBindingToken(keyword) : "";
   }
 
-  function suggestSearchKeyword() {
+  function suggestSearchKeyword(): string {
     return state.subject
       ? displaySubjectName(state.subject)
       : getCurrentSeasonSearchKeyword() || getCurrentPageSearchKeyword() || cleanTitle(getBilibiliCollectionTitle());
   }
 
-  function getCurrentPageSearchKeyword() {
+  function getCurrentPageSearchKeyword(): string {
     const keyword = String(state.pageTitle || "").trim();
     if (!keyword) return "";
     const rawTitle = String(state.rawTitle || getPageTitle() || "").trim();
     return isStandaloneBilibiliPartTitle(rawTitle) ? "" : keyword;
   }
 
-  function isStandaloneBilibiliPartTitle(value) {
+  function isStandaloneBilibiliPartTitle(value: string): boolean {
     const raw = String(value || "");
     const normalized = typeof raw.normalize === "function" ? raw.normalize("NFKC").trim() : raw.trim();
     if (!normalized) return false;
@@ -337,7 +392,7 @@
     return new RegExp(`^${EPISODE_MARKER_SOURCE}$`, "i").test(unwrapped);
   }
 
-  function getCurrentSeasonSearchKeyword() {
+  function getCurrentSeasonSearchKeyword(): string {
     const words = { one: 1, first: 1, two: 2, second: 2, three: 3, third: 3, four: 4, fourth: 4, five: 5, fifth: 5, six: 6, sixth: 6, seven: 7, seventh: 7, eight: 8, eighth: 8, nine: 9, ninth: 9, ten: 10, tenth: 10, eleven: 11, eleventh: 11, twelve: 12, twelfth: 12 };
     const cn = "(?:\\d{1,2}|[零〇一二两兩三四五六七八九十]{1,3})";
     const en = "(?:\\d{1,2}(?:st|nd|rd|th)?|" + Object.keys(words).join("|") + "|[ivxlcdm]+)";
@@ -368,7 +423,7 @@
     let sourceTitle = String(state.rawTitle || getPageTitle() || "").normalize("NFKC");
     for (const pattern of rangePatterns) sourceTitle = sourceTitle.replace(new RegExp(pattern, "giu"), " ");
     for (const [index, pattern] of patterns.entries()) {
-      sourceTitle = sourceTitle.replace(new RegExp(pattern.source, "giu"), (match, token, offset, title) =>
+      sourceTitle = sourceTitle.replace(new RegExp(pattern.source, "giu"), (match, token: string, offset: number, title: string) =>
         index === 3 && /(?<![a-z0-9])(?:part|cour|season|s|シーズン)\s*[:._-]?\s*$/iu.test(title.slice(0, offset)) ? match : " ");
     }
     let baseTitle = cleanTitle(sourceTitle.replace(/\s+/g, " ").trim());
@@ -380,7 +435,7 @@
     return seasonNo === 1 ? baseTitle : baseTitle + " 第" + seasonNo + "季";
   }
 
-  function detectEpisodeNo(text, options = {}) {
+  function detectEpisodeNo(text: string, options: EpisodeDetectionOptions = {}): number | null {
     const title = String(text || "");
     if (isNonMainEpisodeTitle(title)) return null;
     if (hasEpisodeRangeMarker(title)) return null;
@@ -405,7 +460,7 @@
     return null;
   }
 
-  function isTotalEpisodeCountMatch(title, match) {
+  function isTotalEpisodeCountMatch(title: string, match: RegExpMatchArray): boolean {
     const index = typeof match.index === "number" ? match.index : -1;
     if (index < 0) return false;
     const source = String(title || "");
@@ -415,11 +470,11 @@
       || /^\s*(?:[【\[(（]\s*)?(?:全|完|完结|完結|全集|已完结|已完結)(?:\s*[】\])）])?(?:\s|$|[【\[(（])/i.test(after);
   }
 
-  function isEpisodeRangeMatch(match) {
+  function isEpisodeRangeMatch(match: RegExpMatchArray): boolean {
     return /[0-9]+(?:\.[0-9]+)?\s*[-~～至到]\s*[0-9]+(?:\.[0-9]+)?/.test(String(match && match[0] || ""));
   }
 
-  function hasEpisodeRangeMarker(text) {
+  function hasEpisodeRangeMarker(text: string): boolean {
     const title = String(text || "");
     return new RegExp(EPISODE_RANGE_MARKER_SOURCE, "i").test(title)
       || new RegExp(LABELED_EPISODE_RANGE_SOURCE, "i").test(title)
@@ -427,8 +482,8 @@
       || /(?:^|[\s#\[])[0-9]+(?:\.[0-9]+)?\s*[-~～至到]\s*[0-9]+(?:\.[0-9]+)?\s*(?:话|話|集|]|$)/i.test(title);
   }
 
-  function detectCurrentEpisodeNo(rawTitle) {
-    const recognized = (value, source = "label") => {
+  function detectCurrentEpisodeNo(rawTitle: string): number | null {
+    const recognized = (value: number | null, source: EpisodeNumberSource = "label") => {
       if (value != null && typeof state !== "undefined") state.currentEpisodeNumberSource = source;
       return value;
     };
@@ -456,7 +511,7 @@
     return recognized(detectEpisodeNo(getActiveEpisodeText(), { allowBare: true, allowZero: true }) ?? getCurrentVideoPartEpisodeNo());
   }
 
-  function scheduleEpisodeContextRefresh() {
+  function scheduleEpisodeContextRefresh(): void {
     const seq = ++episodeContextRefreshSeq;
     [250, 800, 1600, 3000, 5000].forEach((delay) => {
       window.setTimeout(() => refreshEpisodeContextIfChanged(seq), delay);
@@ -464,7 +519,7 @@
     observeEpisodeContextUntilSettled(seq);
   }
 
-  function observeEpisodeContextUntilSettled(seq) {
+  function observeEpisodeContextUntilSettled(seq: number): void {
     if (!isOfficialBangumiPage()) return;
     if (episodeContextObserver) episodeContextObserver.disconnect();
     if (episodeContextObserverStopTimer) window.clearTimeout(episodeContextObserverStopTimer);

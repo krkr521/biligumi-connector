@@ -1,4 +1,36 @@
-  function getOfficialBangumiProgressEpisodeNo() {
+import type { CollectionPatch } from "../types/collection";
+import type { Episode, EpisodeListState, VideoPart } from "../types/episodes";
+
+type EpisodeAirState = "aired" | "onair" | "unaired" | "unknown";
+type EpisodeButton = Element & { dataset?: DOMStringMap };
+type EpisodeProgress = { total: number; watched: number; percent: number; summary: string };
+type SubjectName = { id: number; name?: string; name_cn?: string };
+type CollectionPart = VideoPart & { episodeNo: number; seasonKey: string };
+type MappingRule = { subjectId: number; sourceStart: number; targetStart: number | null };
+
+declare const state: EpisodeListState & {
+  collection: (CollectionPatch & { updated_at?: string | number }) | null;
+};
+declare const SUBJECT_TYPES: Readonly<Record<number, string>>;
+declare const BGM_WEB_BASE: string;
+declare const EPISODE_TOOLTIP_ID: string;
+declare const episodeTooltipPointer: { x: number; y: number };
+declare let episodeTooltipViewportBound: boolean;
+declare function isOfficialBangumiPage(): boolean;
+declare function isVisible(element: Element): boolean;
+declare function getCurrentCollectionPartContext(): CollectionPart | null;
+declare function isCurrentOrdinaryEpisodeCollection(context: CollectionPart): boolean;
+declare function getCollectionMappingRule(context: CollectionPart): MappingRule | null;
+declare function getCollectionMappedEpisodeNo(context: CollectionPart, rule: MappingRule): number | null;
+declare function getCurrentVideoPartContext(): VideoPart | null;
+declare function isNonMainEpisodeTitle(title: string): boolean;
+declare function detectEpisodeNo(title: string, options: { allowBare?: boolean; allowZero?: boolean }): number | null;
+declare function getEpisodeDisplayDurationSeconds(episode: Episode): number;
+declare function formatTimecode(seconds: number): string;
+declare function readValue(key: string, fallback: string): string;
+declare function writeValue(key: string, value: string): void;
+
+  function getOfficialBangumiProgressEpisodeNo(): number | null {
     if (!isOfficialBangumiPage()) return null;
     const selectors = [
       "#eplist_module [class*='eplist_ep_list_progress']",
@@ -16,7 +48,7 @@
     return null;
   }
 
-  function parseOfficialBangumiProgressEpisodeNo(text) {
+  function parseOfficialBangumiProgressEpisodeNo(text: string | null): number | null {
     const match = String(text || "").match(/[（(]\s*0*([0-9]{1,3}(?:\.[0-9]+)?)\s*\/\s*0*([0-9]{1,3}(?:\.[0-9]+)?)\s*[）)]/);
     if (!match) return null;
     const current = Number(match[1]);
@@ -26,7 +58,7 @@
     return current;
   }
 
-  function getCurrentPartNoFromUrl() {
+  function getCurrentPartNoFromUrl(): number | null {
     try {
       const value = Number(new URL(location.href).searchParams.get("p"));
       return Number.isFinite(value) && value > 0 ? value : null;
@@ -35,7 +67,7 @@
     }
   }
 
-  function getCurrentVideoPartEpisodeNo() {
+  function getCurrentVideoPartEpisodeNo(): number | null {
     const collectionContext = getCurrentCollectionPartContext();
     if (collectionContext && !isCurrentOrdinaryEpisodeCollection(collectionContext)) {
       const collectionRule = getCollectionMappingRule(collectionContext);
@@ -48,7 +80,7 @@
     return detectEpisodeNo(part.title, { allowZero: true });
   }
 
-  function getActiveEpisodeNodeText(el, requireVisible = true) {
+  function getActiveEpisodeNodeText(el: Element | null, requireVisible = true): string {
     if (!el || (requireVisible && !isVisible(el))) return "";
     const candidates = [
       el.getAttribute("title"),
@@ -74,52 +106,52 @@
       .find((text) => text && detectEpisodeNo(text, { allowBare: true, allowZero: true }) != null) || "";
   }
 
-  function stripTrailingDurationText(text) {
+  function stripTrailingDurationText(text: string): string {
     return String(text || "")
       .replace(/\s+\d{1,3}:\d{2}(?::\d{2})?\s*$/i, "")
       .replace(/\s+/g, " ")
       .trim();
   }
 
-  function displaySubjectName(subject) {
+  function displaySubjectName(subject: SubjectName): string {
     return subject.name_cn || subject.name || `subject ${subject.id}`;
   }
 
-  function getCollectionType() {
-    return hasCollection() ? Number(state.collection.type) : 3;
+  function getCollectionType(): number {
+    return hasCollection() ? Number(state.collection!.type) : 3;
   }
 
-  function hasCollection() {
+  function hasCollection(): boolean {
     return Boolean(state.collection && Number(state.collection.type));
   }
 
-  function ensureCollectionForEpisodeSync() {
+  function ensureCollectionForEpisodeSync(): void {
     if (!hasCollection()) {
       throw new Error("请先在收藏盒选择想看、看过、在看、搁置或抛弃，再同步章节进度。");
     }
   }
 
-  function getCollectionSentence() {
+  function getCollectionSentence(): string {
     const label = SUBJECT_TYPES[getCollectionType()] || "在看";
     const verb = label === "看过" ? "看过" : label === "想看" ? "想看" : label === "搁置" ? "搁置" : label === "抛弃" ? "抛弃" : "在看";
     return `我${verb}这部动画`;
   }
 
-  function getRate() {
+  function getRate(): number {
     return state.collection && Number(state.collection.rate) ? Number(state.collection.rate) : 0;
   }
 
-  function getRateLabel() {
+  function getRateLabel(): string {
     return getRateLevel(getRate());
   }
 
-  function formatRatePreview(score) {
+  function formatRatePreview(score: number): string {
     const safeScore = Math.max(0, Math.min(10, Number(score) || 0));
     return safeScore ? `${safeScore} ${getRateLevel(safeScore)}` : "未评价";
   }
 
-  function getRateLevel(score, showCaution = true) {
-    const labels = {
+  function getRateLevel(score: number, showCaution = true): string {
+    const labels: Record<number, string> = {
       1: "不忍直视",
       2: "很差",
       3: "差",
@@ -136,7 +168,7 @@
     return labels[value] ? `${labels[value]}${suffix}` : "未评价";
   }
 
-  function getCollectionUpdatedText() {
+  function getCollectionUpdatedText(): string {
     const raw = state.collection && state.collection.updated_at;
     if (!raw) return "尚未同步记录时间";
     const date = new Date(raw);
@@ -144,23 +176,23 @@
     return `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
   }
 
-  function getNormalEpisodes() {
+  function getNormalEpisodes(): Episode[] {
     return state.episodes
       .filter((ep) => Number(ep.type) === 0)
       .sort((a, b) => Number(a.sort) - Number(b.sort));
   }
 
-  function getLocalDateString(offsetDays) {
+  function getLocalDateString(offsetDays: number): string {
     const date = new Date();
     date.setDate(date.getDate() + offsetDays);
     return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
   }
 
-  function getTodayDateString() {
+  function getTodayDateString(): string {
     return getLocalDateString(0);
   }
 
-  function getTomorrowDateString() {
+  function getTomorrowDateString(): string {
     return getLocalDateString(1);
   }
 
@@ -170,7 +202,7 @@
   // later dates "unaired", earlier dates "aired". Missing or malformed dates
   // stay "unknown" so cells keep the default light blue.
 
-  function getEpisodeAirState(episode) {
+  function getEpisodeAirState(episode: Episode): EpisodeAirState {
     const airdate = String(episode && episode.airdate || "").trim();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(airdate)) return "unknown";
     if (airdate < getTodayDateString()) return "aired";
@@ -178,12 +210,12 @@
     return "unaired";
   }
 
-  function getEpisodeLocalNo(episode, episodes = getNormalEpisodes()) {
+  function getEpisodeLocalNo(episode: Episode, episodes = getNormalEpisodes()): number {
     const index = episodes.findIndex((ep) => Number(ep.id) === Number(episode && episode.id));
     return index >= 0 ? index + 1 : Number(episode && episode.sort) || 0;
   }
 
-  function getEpisodeDisplayNo(episode, localNo = getEpisodeLocalNo(episode), episodes = getNormalEpisodes()) {
+  function getEpisodeDisplayNo(episode: Episode, localNo = getEpisodeLocalNo(episode), episodes = getNormalEpisodes()): number {
     const rawSort = episode && episode.sort;
     const bangumiSort = rawSort == null || rawSort === "" ? NaN : Number(rawSort);
     if (!Number.isFinite(bangumiSort) || bangumiSort < 0) return localNo;
@@ -193,7 +225,7 @@
     return firstSort > 1 && bangumiSort >= firstSort ? bangumiSort - firstSort + 1 : bangumiSort;
   }
 
-  function isCurrentEpisodeNumber(episode, localNo, total) {
+  function isCurrentEpisodeNumber(episode: Episode, localNo: number, total: number): boolean {
     const currentNo = Number(state.currentEpisodeNo);
     if (!Number.isFinite(currentNo) || currentNo <= 0) return false;
     if (!Number.isInteger(currentNo)) return Number(episode && episode.sort) === currentNo;
@@ -201,13 +233,13 @@
     return Number(episode && episode.sort) === currentNo;
   }
 
-  function renderEpisodeTooltipContent(episode, localNo, done) {
+  function renderEpisodeTooltipContent(episode: Episode, localNo: number, done: boolean): string {
     const name = String(episode && episode.name || "").trim();
     const nameCn = String(episode && episode.name_cn || "").trim();
     const airdate = String(episode && episode.airdate || "").trim();
     const durationSeconds = getEpisodeDisplayDurationSeconds(episode);
     const bangumiSort = Number(episode && episode.sort);
-    const rows = [];
+    const rows: string[] = [];
     if (nameCn && nameCn !== name) rows.push(`<div class="biligumi-episode-tip-row">中文标题: ${escapeHtml(nameCn)}</div>`);
     if (Number.isFinite(bangumiSort) && bangumiSort !== Number(localNo)) {
       rows.push(`<div class="biligumi-episode-tip-row">Bangumi ep.${escapeHtml(formatEpisodeSort(bangumiSort))}</div>`);
@@ -221,7 +253,7 @@
     `;
   }
 
-  function ensureEpisodeTooltip() {
+  function ensureEpisodeTooltip(): HTMLElement {
     let tip = document.getElementById(EPISODE_TOOLTIP_ID);
     if (!tip) {
       tip = document.createElement("div");
@@ -237,12 +269,12 @@
     return tip;
   }
 
-  function hideEpisodeTooltip() {
+  function hideEpisodeTooltip(): void {
     const tip = document.getElementById(EPISODE_TOOLTIP_ID);
     if (tip) tip.style.display = "none";
   }
 
-  function showEpisodeTooltip(button) {
+  function showEpisodeTooltip(button: EpisodeButton): void {
     const episodeId = Number(button && button.dataset && button.dataset.episodeId) || 0;
     const episode = state.episodes.find((ep) => Number(ep.id) === episodeId);
     if (!episode) return;
@@ -259,7 +291,7 @@
     tip.style.top = `${Math.round(top)}px`;
   }
 
-  function restoreEpisodeTooltipIfNeeded(episodeGrid) {
+  function restoreEpisodeTooltipIfNeeded(episodeGrid: Element | null): void {
     if (!episodeGrid) return;
     const active = document.activeElement;
     if (active && episodeGrid.contains(active) && active.classList.contains("biligumi-episode")) {
@@ -278,20 +310,20 @@
     if (hovered) showEpisodeTooltip(hovered);
   }
 
-  function getEpisodeDiscussionUrl(episodeId) {
+  function getEpisodeDiscussionUrl(episodeId: number | string): string {
     const id = Number(episodeId);
     return Number.isFinite(id) && id > 0 ? `${BGM_WEB_BASE}/ep/${id}` : "";
   }
 
-  function getEpisodeCollectionType(episodeId) {
+  function getEpisodeCollectionType(episodeId: number): number {
     const item = state.episodeCollections.find((entry) => entry.episode && Number(entry.episode.id) === Number(episodeId));
     return item ? Number(item.type) : 0;
   }
 
-  function getEpisodeCollectionTypes() {
+  function getEpisodeCollectionTypes(): Map<number, number> {
     // Rebuild per render because local progress changes entries in place. Match
     // getEpisodeCollectionType's first-entry behavior for duplicate IDs.
-    const types = new Map();
+    const types = new Map<number, number>();
     for (const entry of state.episodeCollections) {
       if (!entry.episode) continue;
       const id = Number(entry.episode.id);
@@ -300,7 +332,7 @@
     return types;
   }
 
-  function getWatchedCount(episodes = getNormalEpisodes(), collectionTypes = getEpisodeCollectionTypes()) {
+  function getWatchedCount(episodes = getNormalEpisodes(), collectionTypes = getEpisodeCollectionTypes()): number {
     let watched = 0;
     for (const ep of episodes) {
       if (collectionTypes.get(Number(ep.id)) === 2) watched += 1;
@@ -308,7 +340,7 @@
     return watched;
   }
 
-  function getProgressInfo(episodes = getNormalEpisodes(), collectionTypes = getEpisodeCollectionTypes()) {
+  function getProgressInfo(episodes = getNormalEpisodes(), collectionTypes = getEpisodeCollectionTypes()): EpisodeProgress {
     const total = episodes.length;
     const watched = getWatchedCount(episodes, collectionTypes);
     const percent = total ? Math.min(100, Math.round((watched / total) * 100)) : 0;
@@ -320,33 +352,33 @@
     };
   }
 
-  function formatEpisodeSort(sort) {
+  function formatEpisodeSort(sort: number): string {
     if (!Number.isFinite(sort)) return "?";
     if (sort === 0) return "0";
     return sort < 10 ? `0${sort}` : String(sort);
   }
 
-  function formatScore(score) {
+  function formatScore(score: number): string {
     return Number(score) ? Number(score).toFixed(2) : "暂无";
   }
 
-  function formatRank(rank) {
+  function formatRank(rank: number): string {
     return Number(rank) ? `#${rank}` : "暂无";
   }
 
-  function formatNumber(value) {
+  function formatNumber(value: number): string {
     return Number(value) ? String(value) : "0";
   }
 
-  function pad2(value) {
+  function pad2(value: number): string {
     return String(value).padStart(2, "0");
   }
 
-  function sleep(ms) {
+  function sleep(ms: number): Promise<void> {
     return new Promise((resolve) => window.setTimeout(resolve, ms));
   }
 
-  function escapeHtml(value) {
+  function escapeHtml(value: unknown): string {
     return String(value == null ? "" : value)
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
@@ -355,7 +387,7 @@
       .replace(/'/g, "&#039;");
   }
 
-  function tryParseJson(value) {
+  function tryParseJson(value: string): unknown {
     try {
       return value ? JSON.parse(value) : null;
     } catch (_) {
@@ -365,7 +397,7 @@
 
   // @platform storage.js
 
-  function readJsonValue(key, fallback) {
+  function readJsonValue(key: string, fallback: unknown): unknown {
     const value = readValue(key, "");
     if (!value) return fallback;
     return tryParseJson(value) || fallback;
@@ -373,7 +405,7 @@
 
   // @userscript read-json-value-fresh.js
 
-  function writeJsonValue(key, value) {
+  function writeJsonValue(key: string, value: unknown): void {
     writeValue(key, JSON.stringify(value));
   }
 

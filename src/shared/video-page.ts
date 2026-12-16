@@ -1,8 +1,54 @@
-  function isOfficialBangumiPage() {
+import type { BilibiliPageState, InfoboxValue, InferenceSubject } from "../types/inference";
+
+type BiliPrefix = "ss" | "md";
+type SubjectId = string | number;
+type TitleBindingInfo = {
+  sourceTitle: string;
+  cleanedTitle: string;
+  token: string;
+  matchToken: string;
+  seasonNo: number;
+  confidence: number;
+  lowConfidence: boolean;
+  subdivisionTitles: string[];
+};
+type SubdivisionInfo = { explicit: boolean; number: number; ambiguous: boolean };
+type BindingEvidence = { names?: string[]; totalEpisodes?: number; updatedAt?: number };
+type BindingSubjects = Record<string, BindingEvidence | undefined>;
+
+declare const state: {
+  pageTitle: string;
+  bindings: Record<string, SubjectId>;
+  bindingSubjects: BindingSubjects;
+  bindingGuardMessage: string;
+  message: string;
+  whitelist: string[];
+};
+declare function getPageInitialState(): BilibiliPageState;
+declare function getPageOwnerInfo(): { mid?: number | string; uid?: number | string; name?: string };
+declare function getOfficialBangumiDistinctSectionTitle(): string;
+declare function getOfficialBangumiContextTitle(): string;
+declare function getSeriesTitle(): string;
+declare function getPageTitle(): string;
+declare function shouldUseRawTitleForPreview(rawTitle: string): boolean;
+declare function resolveCurrentPageTitle(rawTitle: string): string;
+declare function normalizeTitleText(title: string): string;
+declare function extractAnimeWorkTitle(title: string): string;
+declare function extractQuotedWorkTitle(title: string): string;
+declare function getDeclaredTotalEpisodeCount(subject: InferenceSubject): number | null;
+declare function updateStoredBindingSubjects(update: (subjects: BindingSubjects) => boolean): Promise<BindingSubjects>;
+declare function normalizeSubjectInfoKey(key: string): string;
+declare function isWhitelistedOwner(): boolean;
+declare function isNonMainPreviewPage(): boolean;
+declare function getNonMainPreviewTitleToken(): string;
+declare function getWhitelistCandidates(): string[];
+declare function normalizeWhitelistToken(value: string): string;
+
+  function isOfficialBangumiPage(): boolean {
     return /\/bangumi\/play\//i.test(location.pathname);
   }
 
-  function getStableBiliSubjectKey() {
+  function getStableBiliSubjectKey(): string {
     const initial = getPageInitialState();
     const mediaInfo = initial.mediaInfo || initial.media_info || {};
     const seasonId = initial.season_id || mediaInfo.season_id || mediaInfo.seasonId || mediaInfo.season_id_str;
@@ -30,7 +76,7 @@
     return "";
   }
 
-  function getOfficialBangumiMediaIdFromDom() {
+  function getOfficialBangumiMediaIdFromDom(): string {
     if (!isOfficialBangumiPage()) return "";
     const titleLink = document.querySelector("a[class*='mediainfo_mediaTitle'][href*='/bangumi/media/md']");
     const titleHref = String(titleLink && titleLink.getAttribute("href") || "");
@@ -46,11 +92,11 @@
     return unique.length === 1 ? unique[0] : "";
   }
 
-  function getOfficialBangumiSectionBindingKey() {
+  function getOfficialBangumiSectionBindingKey(): string {
     return getOfficialBangumiSectionBindingKeys()[0] || "";
   }
 
-  function getOfficialBangumiBaseBindingKeys() {
+  function getOfficialBangumiBaseBindingKeys(): string[] {
     if (!isOfficialBangumiPage()) return [];
     const liveKeys = [];
     const pathSeason = getPathToken("ss");
@@ -64,7 +110,7 @@
     return fallbackKey ? [fallbackKey] : [];
   }
 
-  function getOfficialBangumiSectionBindingKeys() {
+  function getOfficialBangumiSectionBindingKeys(): string[] {
     const sectionTitle = getOfficialBangumiDistinctSectionTitle();
     if (!sectionTitle) return [];
     const sectionToken = normalizeBindingToken(sectionTitle);
@@ -75,7 +121,7 @@
       .map((baseKey) => `${baseKey}|section:${sectionToken}`);
   }
 
-  function getTitleBindingKey() {
+  function getTitleBindingKey(): string {
     const titleToken = getTitleBindingTitleToken();
     if (!titleToken) return "";
     const owner = getPageOwnerInfo();
@@ -83,11 +129,11 @@
     return `title:${normalizeBindingToken(ownerKey)}|${titleToken}`;
   }
 
-  function getTitleBindingTitleToken() {
+  function getTitleBindingTitleToken(): string {
     return getTitleBindingInfo().token;
   }
 
-  function getTitleBindingInfo() {
+  function getTitleBindingInfo(): TitleBindingInfo {
     const rawTitle = getPageTitle();
     const sourceTitle = shouldUseRawTitleForPreview(rawTitle)
       ? rawTitle
@@ -113,7 +159,7 @@
       subdivisionTitles: [sourceTitle, getSeriesTitle(), rawTitle].filter(Boolean) };
   }
 
-  function canReuseTitleBinding(subjectId) {
+  function canReuseTitleBinding(subjectId: SubjectId): boolean {
     const titleInfo = getTitleBindingInfo();
     const evidence = state.bindingSubjects && state.bindingSubjects[String(subjectId)];
     const names = evidence && Array.isArray(evidence.names) ? evidence.names : [];
@@ -145,7 +191,7 @@
     return false;
   }
 
-  function doesCurrentTitleMatchSubjectEvidence(evidence, titleInfo = getTitleBindingInfo()) {
+  function doesCurrentTitleMatchSubjectEvidence(evidence: BindingEvidence | undefined, titleInfo = getTitleBindingInfo()): boolean {
     const names = evidence && Array.isArray(evidence.names) ? evidence.names : [];
     if (!names.length) return false;
     const rawTitle = getPageTitle();
@@ -167,7 +213,7 @@
     });
   }
 
-  function isTitleEvidenceMatch(candidate, subjectName) {
+  function isTitleEvidenceMatch(candidate: string, subjectName: string): boolean {
     if (!candidate || !subjectName) return false;
     if (hasTitleSeasonConflict(candidate, subjectName)) return false;
     if (candidate === subjectName) return true;
@@ -179,9 +225,9 @@
     return candidateLength >= 4 && nameLength >= 4 && lengthRatio >= 0.6 && getTitleBigramDice(candidate, subjectName) >= 0.78;
   }
 
-  function getTitleSubdivisionInfo(value) {
+  function getTitleSubdivisionInfo(value: string | string[]): SubdivisionInfo {
     const titles = Array.isArray(value) ? value : [value];
-    const words = { one: 1, first: 1, two: 2, second: 2, three: 3, third: 3, four: 4, fourth: 4, five: 5, fifth: 5, six: 6, sixth: 6, seven: 7, seventh: 7, eight: 8, eighth: 8, nine: 9, ninth: 9, ten: 10, tenth: 10, eleven: 11, eleventh: 11, twelve: 12, twelfth: 12 };
+    const words: Record<string, number> = { one: 1, first: 1, two: 2, second: 2, three: 3, third: 3, four: 4, fourth: 4, five: 5, fifth: 5, six: 6, sixth: 6, seven: 7, seventh: 7, eight: 8, eighth: 8, nine: 9, ninth: 9, ten: 10, tenth: 10, eleven: 11, eleventh: 11, twelve: 12, twelfth: 12 };
     const cn = "(?:\\d{1,2}|[一二两兩三四五六七八九十]{1,3})";
     const en = "(?:\\d{1,2}(?:st|nd|rd|th)?|" + Object.keys(words).join("|") + "|[ivxlcdm]+)";
     const ordinal = "(?:\\d{1,2}(?:st|nd|rd|th)|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|[ivxlcdm]+)";
@@ -190,12 +236,12 @@
       new RegExp("(?<![a-z0-9])(" + ordinal + ")\\s*(?:part|cour)\\b", "gu"),
       new RegExp("第\\s*(" + cn + ")\\s*部(?:分)?", "gu"),
     ];
-    const number = (token) => {
+    const number = (token: string): number => {
       const raw = String(token || "").replace(/^(\d+)(?:st|nd|rd|th)$/, "$1");
       if (/^\d+$/.test(raw)) return Number(raw);
       if (words[raw]) return words[raw];
       if (/^(?=.+)(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})$/.test(raw)) {
-        const roman = { i: 1, v: 5, x: 10, l: 50, c: 100 };
+        const roman: Record<string, number> = { i: 1, v: 5, x: 10, l: 50, c: 100 };
         return [...raw].reduce((total, char, index) => total + (roman[char] < (roman[raw[index + 1]] || 0) ? -roman[char] : roman[char]), 0);
       }
       return parseChineseTitleNumber(raw);
@@ -211,7 +257,7 @@
       ambiguous: numbers.length > 1 || parsed.some((item) => !Number.isInteger(item) || item <= 0 || item >= 100) };
   }
 
-  function hasTitleSubdivisionConflict(candidate, subjectName) {
+  function hasTitleSubdivisionConflict(candidate: string | string[], subjectName: string | string[]): boolean {
     const current = getTitleSubdivisionInfo(candidate);
     const stored = getTitleSubdivisionInfo(subjectName);
     if (current.ambiguous || stored.ambiguous) return true;
@@ -219,7 +265,7 @@
     return !current.explicit || !stored.explicit || current.number !== stored.number;
   }
 
-  function hasTitleSeasonConflict(candidate, subjectName) {
+  function hasTitleSeasonConflict(candidate: string, subjectName: string): boolean {
     if (hasTitleSubdivisionConflict(candidate, subjectName)) return true;
     const candidateSeason = getTitleSeasonNumber(candidate);
     const subjectSeason = getTitleSeasonNumber(subjectName);
@@ -227,18 +273,18 @@
     return candidateSeason > 1 && !subjectSeason;
   }
 
-  function getTitleSeasonNumber(value) {
+  function getTitleSeasonNumber(value: string): number {
     const text = String(value || "").normalize("NFKC").toLowerCase();
-    const words = { one: 1, first: 1, two: 2, second: 2, three: 3, third: 3, four: 4, fourth: 4, five: 5, fifth: 5, six: 6, sixth: 6, seven: 7, seventh: 7, eight: 8, eighth: 8, nine: 9, ninth: 9, ten: 10, tenth: 10, eleven: 11, eleventh: 11, twelve: 12, twelfth: 12 };
+    const words: Record<string, number> = { one: 1, first: 1, two: 2, second: 2, three: 3, third: 3, four: 4, fourth: 4, five: 5, fifth: 5, six: 6, sixth: 6, seven: 7, seventh: 7, eight: 8, eighth: 8, nine: 9, ninth: 9, ten: 10, tenth: 10, eleven: 11, eleventh: 11, twelve: 12, twelfth: 12 };
     const cn = "(?:\\d{1,2}|[零〇一二两兩三四五六七八九十]{1,3})";
     const en = "(?:\\d{1,2}(?:st|nd|rd|th)?|" + Object.keys(words).join("|") + "|[ivxlcdm]+)";
     const ordinal = "(?:\\d{1,2}(?:st|nd|rd|th)|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|[ivxlcdm]+)";
-    const number = (token) => {
+    const number = (token: string): number => {
       const raw = String(token || "").replace(/^(\d+)(?:st|nd|rd|th)$/, "$1");
       if (/^\d+$/.test(raw)) return Number(raw);
       if (words[raw]) return words[raw];
       if (/^(?=.+)(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})$/.test(raw)) {
-        const values = { i: 1, v: 5, x: 10, l: 50, c: 100 };
+        const values: Record<string, number> = { i: 1, v: 5, x: 10, l: 50, c: 100 };
         return [...raw].reduce((total, char, index) => total + (values[char] < (values[raw[index + 1]] || 0) ? -values[char] : values[char]), 0);
       }
       return parseChineseTitleNumber(raw);
@@ -272,8 +318,8 @@
     return subdivision ? number(subdivision[1]) : 0;
   }
 
-  function parseChineseTitleNumber(value) {
-    const digits = { 一: 1, 二: 2, 两: 2, 兩: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+  function parseChineseTitleNumber(value: string): number {
+    const digits: Record<string, number> = { 一: 1, 二: 2, 两: 2, 兩: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
     const text = String(value || "");
     if (text === "十") return 10;
     const parts = text.split("十");
@@ -281,11 +327,11 @@
     return digits[text] || 0;
   }
 
-  function getTitleBigramDice(left, right) {
+  function getTitleBigramDice(left: string, right: string): number {
     const leftChars = Array.from(left);
     const rightChars = Array.from(right);
     if (leftChars.length < 2 || rightChars.length < 2) return 0;
-    const rightPairs = new Map();
+    const rightPairs = new Map<string, number>();
     for (let index = 0; index < rightChars.length - 1; index += 1) {
       const pair = `${rightChars[index]}${rightChars[index + 1]}`;
       rightPairs.set(pair, (rightPairs.get(pair) || 0) + 1);
@@ -301,7 +347,7 @@
     return (2 * matches) / (leftChars.length + rightChars.length - 2);
   }
 
-  function normalizeTitleMatchToken(value) {
+  function normalizeTitleMatchToken(value: string): string {
     const text = String(value || "");
     const normalized = typeof text.normalize === "function" ? text.normalize("NFKC") : text;
     return normalized
@@ -311,7 +357,7 @@
       .trim();
   }
 
-  async function rememberBindingSubject(subject) {
+  async function rememberBindingSubject(subject: InferenceSubject): Promise<void> {
     const subjectId = Number(subject && subject.id);
     const extractedNames = extractSubjectBindingNames(subject);
     const declaredTotalEpisodes = getDeclaredTotalEpisodeCount(subject);
@@ -339,7 +385,7 @@
     });
   }
 
-  function extractSubjectBindingNames(subject) {
+  function extractSubjectBindingNames(subject: InferenceSubject): string[] {
     const values = [subject && subject.name_cn, subject && subject.name];
     const infobox = subject && Array.isArray(subject.infobox) ? subject.infobox : [];
     infobox.forEach((item) => {
@@ -349,7 +395,7 @@
     return uniqueSubjectBindingNames(values);
   }
 
-  function collectSubjectBindingNameValues(value, target) {
+  function collectSubjectBindingNameValues(value: InfoboxValue, target: (string | undefined)[]): void {
     if (Array.isArray(value)) {
       value.forEach((item) => collectSubjectBindingNameValues(item, target));
       return;
@@ -363,8 +409,8 @@
     }
   }
 
-  function uniqueSubjectBindingNames(values) {
-    const seen = new Set();
+  function uniqueSubjectBindingNames(values: (string | undefined)[]): string[] {
+    const seen = new Set<string>();
     return values.map((value) => String(value || "").trim()).filter((value) => {
       const token = normalizeTitleMatchToken(value);
       if (!token || seen.has(token)) return false;
@@ -373,24 +419,24 @@
     });
   }
 
-  function getCrossOwnerTitleBinding() {
+  function getCrossOwnerTitleBinding(): string | null {
     if (!isWhitelistedOwner()) return null;
     const titleToken = getTitleBindingTitleToken();
     return getUniqueTitleBindingByToken(titleToken, getTitleBindingKey());
   }
 
-  function getNonMainTitleBinding() {
+  function getNonMainTitleBinding(): string | null {
     if (!isNonMainPreviewPage()) return null;
     const titleToken = getNonMainPreviewTitleToken();
     return getUniqueTitleBindingByToken(titleToken, getTitleBindingKey());
   }
 
-  function getUniqueTitleBindingByToken(titleToken, excludeKey) {
+  function getUniqueTitleBindingByToken(titleToken: string, excludeKey: string): string | null {
     const uniqueSubjectIds = getTitleBindingSubjectIdsByToken(titleToken, excludeKey);
     return uniqueSubjectIds.length === 1 ? uniqueSubjectIds[0] : null;
   }
 
-  function getTitleBindingSubjectIdsByToken(titleToken, excludeKey = "") {
+  function getTitleBindingSubjectIdsByToken(titleToken: string, excludeKey = ""): string[] {
     if (!titleToken) return [];
     const titleSuffix = `|${titleToken}`;
     const subjectIds = Object.entries(state.bindings || {})
@@ -399,20 +445,20 @@
     return subjectIds.filter((subjectId, index, list) => list.indexOf(subjectId) === index);
   }
 
-  function getPathToken(prefix) {
+  function getPathToken(prefix: BiliPrefix): string {
     const match = location.pathname.match(new RegExp(`\\/${prefix}(\\d+)`, "i"));
     return match ? `${prefix}${match[1]}` : "";
   }
 
-  function stripBiliPrefix(value, prefix) {
+  function stripBiliPrefix(value: string | number, prefix: BiliPrefix): string {
     return String(value || "").replace(new RegExp(`^${prefix}`, "i"), "");
   }
 
-  function normalizeBindingToken(value) {
+  function normalizeBindingToken(value: string | number): string {
     return String(value || "").trim().toLowerCase().replace(/\s+/g, "");
   }
 
-  function parseBangumiSubjectId(value) {
+  function parseBangumiSubjectId(value: string): number | null {
     const text = String(value || "").trim();
     if (/^\d{1,9}$/.test(text)) return Number(text);
     const match = text.match(/(?:bgm\.tv|bangumi\.tv|chii\.in)\/subject\/(\d{1,9})/i)
@@ -420,7 +466,7 @@
     return match ? Number(match[1]) : null;
   }
 
-  function isWhitelistedPage() {
+  function isWhitelistedPage(): boolean {
     if (!state.whitelist.length) return false;
     const candidates = getWhitelistCandidates().map(normalizeWhitelistToken).filter(Boolean);
     return state.whitelist.some((entry) => {

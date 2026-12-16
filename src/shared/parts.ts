@@ -1,4 +1,28 @@
-  function parseLongVideoPartTitle(value) {
+import type { Episode, EpisodeSegment, VideoPart, VideoPartRange } from "../types/episodes";
+
+type ParsedPart = VideoPartRange & { seasonNo: number; rangeLabel: string };
+type RangeGroup = {
+  key: string;
+  bvid: string;
+  seasonNo: number;
+  groupStart: number;
+  groupEnd: number;
+  partCount: number;
+};
+type InitialVideo = { bvid?: string; pages?: unknown[]; videos?: number };
+type Owner = { mid?: string | number; uid?: string | number; name?: string };
+
+declare const state: { bindings: Record<string, number> };
+declare function parseChineseNumber(text: string): number;
+declare function getBvIdFromUrl(): string;
+declare function getPageInitialState(): { videoData?: InitialVideo };
+declare function stripTrailingDurationText(text: string): string;
+declare function getCurrentPartNoFromUrl(): number | null;
+declare function getLongVideoEpisodeModeDecision(): boolean | null;
+declare function getNormalEpisodes(): Episode[];
+declare function getLongVideoOwnerInfo(): Owner;
+
+  function parseLongVideoPartTitle(value: string): ParsedPart | null {
     const text = String(value || "").replace(/\s+/g, " ").trim();
     if (!text) return null;
     const chineseSeasonMatch = text.match(/(?:^|[^\d一二两兩三四五六七八九十百~～–—至到-])(?:第\s*)?([一二两兩三四五六七八九十百\d]{1,4})\s*季(.*)$/i);
@@ -11,7 +35,7 @@
 
     const chineseStyle = Boolean(chineseSeasonMatch);
     const rangeLabelPrefix = chineseStyle ? `第${seasonNo}季` : `S${seasonNo}`;
-    const remainder = String((chineseSeasonMatch || englishSeasonMatch)[2] || "").trim();
+    const remainder = String((chineseSeasonMatch || englishSeasonMatch)?.[2] || "").trim();
     const episodeToken = "([零〇一二两兩三四五六七八九十百\\d]{1,4})";
     const quantifiedRange = remainder.match(new RegExp(
       `^(?:第\\s*)?${episodeToken}\\s*(?:话|話|集)\\s*[-~～–—至到]\\s*(?:第\\s*)?${episodeToken}\\s*(?:话|話|集)`,
@@ -41,7 +65,7 @@
     return { seasonNo, episodeStart: null, episodeEnd: null, rangeLabel: rangeLabelPrefix };
   }
 
-  function getVideoPartListNodes() {
+  function getVideoPartListNodes(): Element[] {
     if (!document || typeof document.querySelectorAll !== "function") return [];
     const bvid = String(getBvIdFromUrl() || "").toUpperCase();
     const videoData = getPageInitialState().videoData || {};
@@ -51,7 +75,7 @@
       ? Math.max(Array.isArray(videoData.pages) ? videoData.pages.length : 0, Number(videoData.videos) || 0)
       : 0;
     if (pageCount === 1) return [];
-    const nodeBvid = (node) => {
+    const nodeBvid = (node: Element): string => {
       if (!node || typeof node.getAttribute !== "function") return "";
       for (const name of ["data-key", "data-bvid", "href"]) {
         const value = String(node.getAttribute(name) || "");
@@ -60,14 +84,14 @@
       }
       return "";
     };
-    const ownerBvid = (node) => {
-      for (let current = node; current; current = current.parentElement) {
+    const ownerBvid = (node: Element): string => {
+      for (let current: Element | null = node; current; current = current.parentElement) {
         const owner = nodeBvid(current);
         if (owner) return owner;
       }
       return "";
     };
-    const validList = (nodes, containerSelector) => {
+    const validList = (nodes: Element[], containerSelector: string): boolean => {
       if (nodes.length <= 1 || nodes.length > 500 || (pageCount && nodes.length > pageCount)) return false;
       if (containerSelector === ".video-pod__list" && nodes.some((node) => (
         typeof node.querySelector === "function" && node.querySelector(".single-p, .multi-p")
@@ -105,11 +129,11 @@
       [".bpx-player-ctrl-eplist-episodes-content > .bpx-player-ctrl-eplist-multi-menu-item", ".bpx-player-ctrl-eplist-episodes-content"],
     ];
     for (const [selector, containerSelector] of fallbackSelectors) {
-      const groups = new Map();
+      const groups = new Map<Element | null, Element[]>();
       for (const node of document.querySelectorAll(selector)) {
         const container = typeof node.closest === "function" ? node.closest(containerSelector) : node.parentElement;
         if (!groups.has(container)) groups.set(container, []);
-        groups.get(container).push(node);
+        groups.get(container)!.push(node);
       }
       const lists = Array.from(groups.values()).filter((nodes) => validList(nodes, containerSelector));
       const activeList = lists.find((nodes) => nodes.some(isActiveVideoPartNode));
@@ -119,14 +143,14 @@
     return [];
   }
 
-  function isActiveVideoPartNode(node) {
+  function isActiveVideoPartNode(node: Element): boolean {
     const className = String(node && node.className || "");
     return /(?:^|\s)(?:active|on|bpx-state-multi-active-item)(?:\s|$)/i.test(className)
       || Boolean(node && typeof node.querySelector === "function"
         && node.querySelector("[class*='base-item'].active, [class*='base-item'].on, .page-item.active, .page-item.on"));
   }
 
-  function getVideoPartNodeTitle(node) {
+  function getVideoPartNodeTitle(node: Element | null): string {
     if (!node) return "";
     const candidates = [node.getAttribute && node.getAttribute("title"), node.getAttribute && node.getAttribute("aria-label")];
     if (typeof node.querySelectorAll === "function") {
@@ -140,17 +164,17 @@
       .find(Boolean) || "";
   }
 
-  function getCurrentVideoPartContext(nodes = getVideoPartListNodes()) {
+  function getCurrentVideoPartContext(nodes = getVideoPartListNodes()): VideoPart | null {
     const bvid = String(getBvIdFromUrl() || "").toUpperCase();
     if (!bvid) return null;
     const activeNode = nodes.find(isActiveVideoPartNode) || null;
     const activeIndex = activeNode ? nodes.indexOf(activeNode) : -1;
     const urlPartNo = getCurrentPartNoFromUrl();
     const partNo = urlPartNo || (activeIndex >= 0 ? activeIndex + 1 : 1);
-    const urlNode = urlPartNo > 0 && urlPartNo <= nodes.length ? nodes[urlPartNo - 1] : null;
+    const urlNode = urlPartNo != null && urlPartNo > 0 && urlPartNo <= nodes.length ? nodes[urlPartNo - 1] : null;
     const selectedNode = urlNode || activeNode || (partNo > 0 && partNo <= nodes.length ? nodes[partNo - 1] : null);
     const title = getVideoPartNodeTitle(selectedNode);
-    const parsed = parseLongVideoPartTitle(title) || {};
+    const parsed: Partial<ParsedPart> = parseLongVideoPartTitle(title) || {};
     return {
       bvid,
       partNo,
@@ -163,7 +187,7 @@
     };
   }
 
-  function getCurrentLongVideoPartBindingKey() {
+  function getCurrentLongVideoPartBindingKey(): string {
     const part = getCurrentVideoPartContext();
     if (!part || part.partCount <= 1 || !part.seasonNo) return "";
     const key = `bili:${part.bvid}:p${part.partNo}`;
@@ -173,7 +197,7 @@
     return Number.isSafeInteger(savedSubjectId) && savedSubjectId > 0 ? key : "";
   }
 
-  function getCurrentLongVideoRangeGroupContext(part = getCurrentVideoPartContext(), nodes = getVideoPartListNodes()) {
+  function getCurrentLongVideoRangeGroupContext(part = getCurrentVideoPartContext(), nodes = getVideoPartListNodes()): RangeGroup | null {
     if (!part || !isExplicitLongVideoPartRange(part) || !Array.isArray(nodes) || nodes.length < 2) return null;
     const ranges = nodes
       .map((node, index) => {
@@ -187,7 +211,7 @@
       })
       .filter((range) => range.seasonNo === Number(part.seasonNo) && isExplicitLongVideoPartRange(range))
       .sort((left, right) => left.partNo - right.partNo);
-    const runs = [];
+    const runs: (typeof ranges)[] = [];
     ranges.forEach((range) => {
       const run = runs[runs.length - 1];
       const previous = run && run[run.length - 1];
@@ -215,18 +239,18 @@
     };
   }
 
-  function getCurrentLongVideoRangeGroupKey() {
+  function getCurrentLongVideoRangeGroupKey(): string {
     return getCurrentLongVideoRangeGroupContext()?.key || "";
   }
 
-  function isExplicitLongVideoPartRange(part = getCurrentVideoPartContext()) {
+  function isExplicitLongVideoPartRange(part: VideoPartRange | null = getCurrentVideoPartContext()): boolean {
     const start = Number(part && part.episodeStart);
     const end = Number(part && part.episodeEnd);
     return Boolean(part && part.seasonNo && part.episodeStart != null && part.episodeEnd != null
       && Number.isInteger(start) && Number.isInteger(end) && start >= 0 && end > start);
   }
 
-  function getEpisodeLabelLocalNo(label, episodes = getNormalEpisodes(), absoluteSort = false) {
+  function getEpisodeLabelLocalNo(label: number, episodes = getNormalEpisodes(), absoluteSort = false): number | null {
     const number = Number(label);
     if (!Number.isFinite(number) || number < 0 || !episodes.length) return null;
     const firstSort = Number(episodes[0].sort);
@@ -236,7 +260,7 @@
     const targetSort = !absoluteSort && firstSort > 1 && number > 0 && number <= episodes.length
       ? firstSort + number - 1
       : number;
-    let localNo = null;
+    let localNo: number | null = null;
     for (let index = 0; index < episodes.length; index += 1) {
       const sort = episodes[index].sort;
       if (sort == null || Number(sort) !== targetSort) continue;
@@ -246,7 +270,7 @@
     return localNo;
   }
 
-  function selectLongVideoEpisodeSegment(episodes, part) {
+  function selectLongVideoEpisodeSegment(episodes: Episode[], part: VideoPart | null): EpisodeSegment {
     const allEpisodes = Array.isArray(episodes) ? episodes : [];
     const start = Number(part && part.episodeStart);
     const end = Number(part && part.episodeEnd);
@@ -272,22 +296,22 @@
       : { ...base, rangeFallback: true };
   }
 
-  function getLongVideoEpisodeSegment(episodes = getNormalEpisodes()) {
+  function getLongVideoEpisodeSegment(episodes = getNormalEpisodes()): EpisodeSegment {
     return selectLongVideoEpisodeSegment(episodes, getCurrentVideoPartContext());
   }
 
-  function getLongVideoPartCacheKey() {
+  function getLongVideoPartCacheKey(): string {
     const part = getCurrentVideoPartContext();
     return part ? `${part.bvid}:p${part.partNo}:${part.title}` : "single";
   }
 
-  function getLongVideoOwnerKey() {
+  function getLongVideoOwnerKey(): string {
     const owner = getLongVideoOwnerInfo();
     const mid = String(owner && (owner.mid || owner.uid) || "").trim();
     return /^\d+$/.test(mid) ? `mid:${mid}` : "";
   }
 
-  function getLongVideoOwnerLabel() {
+  function getLongVideoOwnerLabel(): string {
     const owner = getLongVideoOwnerInfo();
     const mid = String(owner && (owner.mid || owner.uid) || "").trim();
     const name = String(owner && owner.name || "").trim();

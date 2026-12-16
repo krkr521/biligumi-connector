@@ -1,17 +1,48 @@
-  function handleOpedSkipButtonMouseDown(event) {
+import type { AutoWatchObservation, AutoWatchSample, Episode, EpisodeListState, LongVideoGuess } from "../types/episodes";
+
+type EpisodeInference = { episodeId: number };
+type SkipButtonPlacement = { host: HTMLElement; after: Element };
+
+declare const state: EpisodeListState & AutoWatchObservation & {
+  opedSkipHotkey: string;
+  standaloneEpisodeInference: { result: EpisodeInference | null } | null;
+};
+declare const AUTO_WATCH_LARGE_FORWARD_JUMP_SECONDS: number;
+declare function handleOpedSkipButtonClick(event: KeyboardEvent | MouseEvent): void;
+declare function isCapturingOpedSkipHotkey(target: EventTarget | null): boolean;
+declare function isEditableTarget(target: EventTarget | null): boolean;
+declare function getKeyboardEventHotkey(event: KeyboardEvent): string;
+declare function getOpedSkipConfig(): { enabled: boolean; seconds: number };
+declare function getActiveVideoElement(): HTMLVideoElement | null;
+declare function render(): void;
+declare function showError(error: unknown): void;
+declare function isVisible(element: Element): boolean;
+declare function isVideoCollectionSelectionAheadOfRoute(): boolean;
+declare function isCurrentVideoAutoProgressDisabled(): boolean;
+declare function refreshLongVideoEpisodeGuess(video: HTMLVideoElement): LongVideoGuess | null;
+declare function getLongVideoEpisodeModeDecision(): boolean | null;
+declare function getAutoWatchScopeKey(): string;
+declare function getAutoWatchProgressSample(video: HTMLVideoElement, guess: LongVideoGuess | null): AutoWatchSample | null;
+declare function getAutoWatchThreshold(): number;
+declare function getNormalEpisodes(): Episode[];
+declare function getEpisodeLabelLocalNo(label: number, episodes: Episode[]): number | null;
+declare function getStandaloneEpisodeInferenceResult(): EpisodeInference | null;
+declare function isCurrentEpisodeNumber(episode: Episode, localNo: number, total: number): boolean;
+
+  function handleOpedSkipButtonMouseDown(event: MouseEvent): void {
     event.preventDefault();
   }
 
-  function releaseOpedSkipButtonFocus(button) {
+  function releaseOpedSkipButtonFocus(button: HTMLElement | null): void {
     if (button && document.activeElement === button && typeof button.blur === "function") button.blur();
   }
 
-  function handleOpedSkipButtonKeydown(event) {
+  function handleOpedSkipButtonKeydown(event: KeyboardEvent): void {
     if (event.key !== "Enter" && event.key !== " ") return;
     handleOpedSkipButtonClick(event);
   }
 
-  function handleOpedSkipHotkey(event) {
+  function handleOpedSkipHotkey(event: KeyboardEvent): void {
     if (event.repeat) return;
     if (isCapturingOpedSkipHotkey(event.target) || isEditableTarget(event.target)) return;
     const hotkey = getKeyboardEventHotkey(event);
@@ -22,7 +53,7 @@
     skipOpedForActiveVideo();
   }
 
-  function skipOpedForActiveVideo() {
+  function skipOpedForActiveVideo(): void {
     const config = getOpedSkipConfig();
     if (!config.enabled) return;
     const video = getActiveVideoElement();
@@ -43,11 +74,11 @@
     }
   }
 
-  function shouldShowOpedSkipButton() {
+  function shouldShowOpedSkipButton(): boolean {
     return getOpedSkipConfig().enabled;
   }
 
-  function findOpedSkipButtonPlacement() {
+  function findOpedSkipButtonPlacement(): SkipButtonPlacement | null {
     // Only anchor to the rendered time label. Falling back to the bare
     // bottom-left container made the button flash at the video corner on
     // page load, before the control bar finished rendering.
@@ -58,7 +89,7 @@
     return null;
   }
 
-  function findOpedSkipTimeNode() {
+  function findOpedSkipTimeNode(): Element | null {
     const selectors = [
       ".bpx-player-control-wrap .bpx-player-ctrl-time",
       ".bpx-player-control-wrap [class*='ctrl-time']",
@@ -73,7 +104,7 @@
     return nodes[0] || findOpedSkipTimeNodeByText();
   }
 
-  function findOpedSkipTimeNodeByText() {
+  function findOpedSkipTimeNodeByText(): Element | null {
     const controlWrap = document.querySelector(".bpx-player-control-wrap");
     if (!controlWrap) return null;
     const nodes = Array.from(controlWrap.querySelectorAll("*"))
@@ -85,11 +116,11 @@
     })[0] || null;
   }
 
-  function isOpedSkipTimeText(value) {
+  function isOpedSkipTimeText(value: string | null): boolean {
     return /^\s*\d{1,2}:\d{2}(?::\d{2})?\s*\/\s*\d{1,2}:\d{2}(?::\d{2})?(?:\s*跳OP\/ED)?\s*$/.test(String(value || ""));
   }
 
-  function handleAutoWatchSeekEnd(video) {
+  function handleAutoWatchSeekEnd(video: HTMLVideoElement): void {
     state.autoWatchBoundary = null;
     if (state.routeRefreshPending || isVideoCollectionSelectionAheadOfRoute()) return;
     if (isCurrentVideoAutoProgressDisabled()) {
@@ -111,7 +142,7 @@
     }
   }
 
-  function isNaturalAutoWatchTimeAdvance(lastTime, currentTime, lastObservedAt, now) {
+  function isNaturalAutoWatchTimeAdvance(lastTime: number, currentTime: number, lastObservedAt: number, now: number): boolean {
     const videoDelta = currentTime - lastTime;
     if (!(videoDelta >= AUTO_WATCH_LARGE_FORWARD_JUMP_SECONDS)) return true;
     if (state.autoWatchSawHiddenSinceLastObservation) return true;
@@ -124,7 +155,7 @@
     return videoDelta <= wallDeltaSec * 4 + 30;
   }
 
-  function updateAutoWatchJumpState(video, syncKey, watchedPercent) {
+  function updateAutoWatchJumpState(video: HTMLVideoElement, syncKey: string, watchedPercent: number): void {
     const currentTime = Number(video.currentTime);
     if (!Number.isFinite(currentTime)) return;
     const now = Date.now();
@@ -162,7 +193,7 @@
     state.autoWatchSawHiddenSinceLastObservation = false;
   }
 
-  function resetAutoWatchObservationState() {
+  function resetAutoWatchObservationState(): void {
     state.autoWatchBoundary = null;
     state.autoWatchLastVideoKey = "";
     state.autoWatchLastVideoTime = 0;
@@ -172,7 +203,7 @@
     state.autoWatchBlockedKey = "";
   }
 
-  function getCurrentNormalEpisode(episodes = getNormalEpisodes()) {
+  function getCurrentNormalEpisode(episodes = getNormalEpisodes()): Episode | null {
     const currentNo = Number(state.currentEpisodeNo);
     if (!Number.isFinite(currentNo)) return null;
     if (state.currentEpisodeNo != null && state.currentEpisodeNumberSource === "label") {
@@ -184,7 +215,7 @@
     return episodes.find((ep, index) => isCurrentEpisodeNumber(ep, index + 1, episodes.length)) || null;
   }
 
-  function applySingleEpisodeProgress(episodeId, type) {
+  function applySingleEpisodeProgress(episodeId: number, type: number): void {
     const byId = new Map(getNormalEpisodes().map((ep) => [Number(ep.id), ep]));
     const episode = byId.get(Number(episodeId));
     if (!episode) return;

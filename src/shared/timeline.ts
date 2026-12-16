@@ -1,4 +1,48 @@
-  function buildLongVideoEpisodeTimeline(episodes, offsetSeconds, firstEpisodeNo = 1) {
+import type {
+  ActiveDetection, Episode, EpisodeListState, EpisodeTimeline,
+  LongVideoDetection, LongVideoGuess,
+} from "../types/episodes";
+
+type DurationRange = { minSeconds: number; maxSeconds: number };
+type InitialEpisode = { long_title?: string; title?: string; share_copy?: string };
+type PageInfo = { epInfo?: InitialEpisode; ep_info?: InitialEpisode; epInfoV2?: InitialEpisode };
+
+declare const state: EpisodeListState & {
+  pageKey: string;
+  rawTitle: string;
+  subjectId: number | null;
+  longVideoDetectionKeyMemo: { cheapKey: string; fullKey: string; stamp: number } | null;
+  longVideoDetectionCache: { key: string; value: ActiveDetection } | null;
+  longVideoEpisodeGuess: LongVideoGuess | null;
+  longVideoEpisodeRenderKey: string;
+};
+declare const DEFAULT_EPISODE_DURATION_SECONDS: number;
+declare const DEFAULT_LONG_VIDEO_EPISODE_OFFSET_SECONDS: number;
+declare const LONG_VIDEO_DETECTION_KEY_MEMO_MS: number;
+declare const LONG_VIDEO_MIN_DURATION_SECONDS: number;
+declare function getLongVideoDurationSeconds(video: HTMLVideoElement | null): number;
+declare function getLongVideoPartCacheKey(): string;
+declare function getLongVideoEpisodeModeDecision(): boolean | null;
+declare function getEffectiveLongVideoOffsetSeconds(): number;
+declare function isCurrentVideoAutoProgressDisabled(): boolean;
+declare function getLongVideoDetection(video: HTMLVideoElement | null): LongVideoDetection;
+declare function render(): void;
+declare function resetAutoWatchObservationState(): void;
+declare function detectCurrentEpisodeNo(title: string): number | null;
+declare function getPageTitle(): string;
+declare function getLongVideoVideoOffsetSeconds(): { seconds: number } | null;
+declare function getCurrentVideoProgressKey(): string;
+declare function getLongVideoDecisionKey(): string;
+declare function getActiveVideoElement(): HTMLVideoElement | null;
+declare function getAutoWatchThreshold(): number;
+declare function getEpisodeDisplayNo(episode: Episode, localNo: number): number;
+declare function escapeHtml(value: unknown): string;
+declare function pad2(value: number): string;
+declare function getActiveEpisodeNodeText(el: Element | null, requireVisible?: boolean): string;
+declare function getOfficialBangumiProgressEpisodeNo(): number | null;
+declare function getPageInitialState(): PageInfo;
+
+  function buildLongVideoEpisodeTimeline(episodes: Episode[], offsetSeconds: number, firstEpisodeNo = 1): EpisodeTimeline {
     const normalized = episodes.map((episode) => getEpisodeDurationSeconds(episode));
     const knownDurations = normalized.filter((value) => Number.isFinite(value) && value > 0);
     const fallbackDuration = knownDurations.length ? median(knownDurations) : DEFAULT_EPISODE_DURATION_SECONDS;
@@ -20,7 +64,7 @@
     };
   }
 
-  function getEpisodeDurationSeconds(episode) {
+  function getEpisodeDurationSeconds(episode: Episode): number {
     const parsed = Number(episode && episode.duration_seconds);
     if (Number.isFinite(parsed) && parsed >= 60 && parsed <= 3 * 60 * 60) return Math.round(parsed);
     return parseEpisodeDurationText(episode && episode.duration);
@@ -29,13 +73,13 @@
   // Display-only duration: same formats as the long-video parser, but without
   // the [60s, 3h] safety window so short specials / long films still show.
 
-  function getEpisodeDisplayDurationSeconds(episode) {
+  function getEpisodeDisplayDurationSeconds(episode: Episode): number {
     const parsed = Number(episode && episode.duration_seconds);
     if (Number.isFinite(parsed) && parsed > 0 && parsed <= 24 * 60 * 60) return Math.round(parsed);
     return parseEpisodeDurationText(episode && episode.duration, { minSeconds: 1, maxSeconds: 24 * 60 * 60 });
   }
 
-  function parseEpisodeDurationText(value, options) {
+  function parseEpisodeDurationText(value: string | undefined, options?: DurationRange): number {
     const minSeconds = options && Number.isFinite(options.minSeconds) ? options.minSeconds : 60;
     const maxSeconds = options && Number.isFinite(options.maxSeconds) ? options.maxSeconds : 3 * 60 * 60;
     const text = String(value || "").trim().toLowerCase();
@@ -51,7 +95,7 @@
     let seconds = 0;
     let cursor = 0;
     let matched = false;
-    const seenUnits = new Set();
+    const seenUnits = new Set<string>();
     for (const match of compact.matchAll(unitPattern)) {
       if (match.index !== cursor) return 0;
       const amount = Number(match[1]);
@@ -67,19 +111,18 @@
     return Number.isFinite(seconds) && seconds >= minSeconds && seconds <= maxSeconds ? Math.round(seconds) : 0;
   }
 
-  function inferLongVideoEpisode(video, detection) {
+  function inferLongVideoEpisode(video: HTMLVideoElement, detection: LongVideoDetection | null): LongVideoGuess | null {
     if (!detection || !detection.active || !detection.timeline) return null;
     const currentTime = Number(video && video.currentTime);
     if (!Number.isFinite(currentTime) || currentTime < 0) return null;
     const timeline = detection.timeline;
     if (currentTime < timeline.startTime) {
-      return { active: true, stage: "prelude", episode: null, currentTime, ...detection };
+      return { stage: "prelude", episode: null, currentTime, ...detection };
     }
     const item = timeline.items.find((entry) => currentTime < entry.endTime);
-    if (!item) return { active: true, stage: "outro", episode: null, currentTime, ...detection };
+    if (!item) return { stage: "outro", episode: null, currentTime, ...detection };
     const episodeElapsed = Math.max(0, currentTime - item.startTime);
     return {
-      active: true,
       stage: "episode",
       episode: item.episode,
       episodeNo: item.localNo,
@@ -91,7 +134,7 @@
     };
   }
 
-  function getLongVideoDetectionCacheKey(video) {
+  function getLongVideoDetectionCacheKey(video: HTMLVideoElement): string {
     const now = Date.now();
     const cheapKey = [
       state.pageKey,
@@ -117,7 +160,7 @@
     return fullKey;
   }
 
-  function refreshLongVideoEpisodeGuess(video) {
+  function refreshLongVideoEpisodeGuess(video: HTMLVideoElement): LongVideoGuess | null {
     if (isCurrentVideoAutoProgressDisabled()) {
       if (state.longVideoEpisodeGuess) resetLongVideoEpisodeGuess(true);
       return null;
@@ -147,7 +190,7 @@
     return guess;
   }
 
-  function resetLongVideoEpisodeGuess(shouldRender = false) {
+  function resetLongVideoEpisodeGuess(shouldRender = false): void {
     const hadGuess = Boolean(state.longVideoEpisodeGuess);
     state.longVideoEpisodeGuess = null;
     state.longVideoEpisodeRenderKey = "";
@@ -160,7 +203,7 @@
     if (shouldRender && hadGuess) render();
   }
 
-  function renderLongVideoOffsetActions() {
+  function renderLongVideoOffsetActions(): string {
     const videoOffset = getLongVideoVideoOffsetSeconds();
     const canCapture = Boolean(getCurrentVideoProgressKey() || getLongVideoDecisionKey());
     const captureButton = `<button type="button" class="biligumi-button" data-action="capture-long-video-video-offset" ${canCapture ? "" : "disabled"} title="把当前播放进度设为本视频首集起点">取当前进度为首集起点</button>`;
@@ -171,7 +214,7 @@
     return `<div class="biligumi-long-video-hint-actions">${captureButton}${meta}</div>`;
   }
 
-  function renderLongVideoEpisodeHint() {
+  function renderLongVideoEpisodeHint(): string {
     const longVideoModeEnabled = getLongVideoEpisodeModeDecision() === true;
     const video = getActiveVideoElement();
     const detection = longVideoModeEnabled ? getLongVideoDetection(video) : null;
@@ -181,7 +224,7 @@
       if (isCurrentVideoAutoProgressDisabled() || !longVideoModeEnabled) return "";
       const duration = getLongVideoDurationSeconds(video);
       if (!Number.isFinite(duration) || duration <= LONG_VIDEO_MIN_DURATION_SECONDS) return "";
-      if (detection.active) return "";
+      if (!detection || detection.active) return "";
       const reason = String(detection.reason || "当前参数无法推测分集。");
       const canCalibrateOffset = detection.canCalibrateOffset === true;
       const calibrationHelp = canCalibrateOffset ? " 请把播放进度移到第一集正片真正开始的位置，再设置起点。" : "";
@@ -207,7 +250,7 @@
     return `<div class="biligumi-long-video-hint"><div class="biligumi-long-video-hint-text">${text}</div>${actions}</div>`;
   }
 
-  function parseTimecode(value) {
+  function parseTimecode(value: string | number): number | null {
     const text = String(value || "").trim();
     if (!text) return null;
     if (/^\d+(?:\.\d+)?\s*(?:分钟|分鐘|分|min|mins|minute|minutes)$/i.test(text)) {
@@ -222,12 +265,12 @@
       : parts[0] * 60 + parts[1]);
   }
 
-  function normalizeLongVideoOffsetSeconds(value) {
+  function normalizeLongVideoOffsetSeconds(value: number | string): number {
     const seconds = Number(value);
     return Number.isFinite(seconds) ? Math.max(0, Math.min(24 * 60 * 60, Math.round(seconds))) : DEFAULT_LONG_VIDEO_EPISODE_OFFSET_SECONDS;
   }
 
-  function formatTimecode(value) {
+  function formatTimecode(value: number): string {
     const seconds = normalizeLongVideoOffsetSeconds(value);
     const hours = Math.floor(seconds / 3600);
     const minutes = Math.floor((seconds % 3600) / 60);
@@ -235,7 +278,7 @@
     return `${pad2(hours)}:${pad2(minutes)}:${pad2(rest)}`;
   }
 
-  function median(values) {
+  function median(values: number[]): number {
     const sorted = values.slice().sort((a, b) => a - b);
     const middle = Math.floor(sorted.length / 2);
     return sorted.length % 2 ? sorted[middle] : Math.round((sorted[middle - 1] + sorted[middle]) / 2);
@@ -243,7 +286,7 @@
 
   // @extension binding-store.js
 
-  function getActiveEpisodeText() {
+  function getActiveEpisodeText(): string {
     const selectors = [
       ".video-pod__item.active",
       ".video-pod [class*='video-pod__item'][class*='active']",
