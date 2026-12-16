@@ -310,6 +310,7 @@
     syncHistory: readJsonValue(STORAGE.syncHistory, {}),
     autoEpisodeSyncing: false,
     autoEpisodeSyncLastKey: "",
+    autoWatchBoundary: null,
     autoWatchLastVideoKey: "",
     autoWatchLastVideoTime: 0,
     autoWatchLastObservedAt: 0,
@@ -7950,14 +7951,18 @@
       autoWatchTimeupdateLastRunAt = now;
       checkAutoWatchProgress().catch(showError);
     }, true);
-    ["playing", "loadedmetadata", "durationchange"].forEach((eventName) => {
+    ["playing", "loadedmetadata", "durationchange", "ended"].forEach((eventName) => {
       document.addEventListener(eventName, () => {
         checkAutoWatchProgress().catch(showError);
       }, true);
     });
     document.addEventListener("seeking", (event) => {
       const video = event.target && event.target.tagName === "VIDEO" ? event.target : null;
-      if (video) state.autoWatchSeekStartTime = Number(video.currentTime) || 0;
+      if (video) {
+        // At "seeking", currentTime may already be the destination.
+        state.autoWatchSeekStartTime = state.autoWatchBoundary?.guess.currentTime ?? (Number(video.currentTime) || 0);
+        state.autoWatchBoundary = null;
+      }
     }, true);
     document.addEventListener("seeked", (event) => {
       const video = event.target && event.target.tagName === "VIDEO" ? event.target : null;
@@ -7975,28 +7980,48 @@
   }
 
   async function checkAutoWatchProgress() {
+    const previous = state.autoWatchBoundary;
+    state.autoWatchBoundary = null;
     if (state.routeRefreshPending || isVideoCollectionSelectionAheadOfRoute()) return;
     if (!isSupportedWatchPage()) return;
     if (isCurrentVideoAutoProgressDisabled()) return;
     const video = getActiveVideoElement();
     maybeOfferLongVideoAutoIdentify(video);
-    const longVideoGuess = video ? refreshLongVideoEpisodeGuess(video) : null;
+    let longVideoGuess = video ? refreshLongVideoEpisodeGuess(video) : null;
     const longVideoModeEnabled = getLongVideoEpisodeModeDecision() === true;
-    if (!state.token || !state.subjectId || !hasCollection() || state.autoEpisodeSyncing) return;
-    if (!isCurrentCollectionPartAutoMarkEligible()) return;
+    if (!video || !state.token || !state.subjectId || !hasCollection() || state.autoEpisodeSyncing) return;
+    const threshold = getAutoWatchThreshold();
+    const trackBoundary = longVideoModeEnabled && threshold === 100 && longVideoGuess?.active
+      && longVideoGuess.autoMarkSafe && longVideoGuess.timeline && !video.seeking && state.autoWatchSeekStartTime == null;
+    // At 100% inference already points at the next episode or the outro. Only
+    // complete the previous episode on a continuous advance in the same timeline.
+    let finishedEpisode = null;
+    if (trackBoundary && previous && previous.video === video && previous.guess.timeline === longVideoGuess.timeline
+        && previous.guess.episode !== longVideoGuess.episode && previous.syncKey === state.autoWatchLastVideoKey) {
+      const advance = longVideoGuess.currentTime - previous.guess.currentTime;
+      const elapsed = Math.max(0, (Date.now() - state.autoWatchLastObservedAt) / 1000);
+      if (advance > 0 && advance < AUTO_WATCH_LARGE_FORWARD_JUMP_SECONDS && advance <= elapsed * 4 + 2) {
+        finishedEpisode = previous.guess.episode;
+        longVideoGuess = { ...previous.guess, episodeElapsed: previous.guess.episodeDuration };
+      }
+    }
+    if (!isCurrentCollectionPartAutoMarkEligible(longVideoGuess)) return;
     if (longVideoModeEnabled && (!longVideoGuess || !longVideoGuess.active || !longVideoGuess.episode || !longVideoGuess.autoMarkSafe)) return;
-    const currentEpisode = getCurrentNormalEpisode();
+    const currentEpisode = finishedEpisode || getCurrentNormalEpisode();
     if (!currentEpisode || getEpisodeCollectionType(currentEpisode.id) === 2) return;
-    if (!video) return;
     if (longVideoGuess && longVideoGuess.active && (!longVideoGuess.episode || !longVideoGuess.autoMarkSafe)) return;
     const progress = getAutoWatchProgressSample(video, longVideoGuess);
     if (!progress) return;
     const watchedPercent = progress.watchedPercent;
     const context = captureCollectionOperationContext();
     const syncKey = `${state.subjectId}:${Number(currentEpisode.id)}:${getAutoWatchScopeKey()}`;
+    if (finishedEpisode && previous.syncKey !== syncKey) return;
     updateAutoWatchJumpState(video, syncKey, watchedPercent);
-    if (watchedPercent < getAutoWatchThreshold()) return;
     if (state.autoWatchBlockedKey === syncKey) return;
+    if (watchedPercent < threshold) {
+      if (trackBoundary) state.autoWatchBoundary = { video, guess: longVideoGuess, syncKey };
+      return;
+    }
     if (!(await recordCurrentCollectionSegmentProgressIfNeeded())) return;
     if (!isCollectionOperationContextCurrent(context) || state.autoEpisodeSyncing) return;
     if (state.autoEpisodeSyncLastKey === syncKey) return;
@@ -9056,6 +9081,7 @@
   }
 
   function handleAutoWatchSeekEnd(video) {
+    state.autoWatchBoundary = null;
     if (state.routeRefreshPending || isVideoCollectionSelectionAheadOfRoute()) return;
     if (isCurrentVideoAutoProgressDisabled()) {
       state.autoWatchSeekStartTime = null;
@@ -9128,6 +9154,7 @@
   }
 
   function resetAutoWatchObservationState() {
+    state.autoWatchBoundary = null;
     state.autoWatchLastVideoKey = "";
     state.autoWatchLastVideoTime = 0;
     state.autoWatchLastObservedAt = 0;
@@ -12693,7 +12720,7 @@
       if (fragment && hasDescriptionBoundary(fragment[5])) {
         const fragmentIndex = fragment[1] ? Number(fragment[1]) : fragment[4] ? Number(fragment[4])
           : fragment[3] ? parseChineseNumber(fragment[3]) : parseCollectionFragment(fragment[2].charAt(0)).index;
-        return { episodeNo, fragmentIndex };
+        return { episodeNo, fragmentIndex, explicitFragment: !fragment[1] };
       }
       // Explicit but invalid/ambiguous fragment labels must not become free-text
       // descriptions, which would incorrectly turn a partial upload into a full episode.
@@ -12793,7 +12820,9 @@
     }
 
     const episode = parseEpisodeTail(text);
-    return episode && episode.fragmentIndex != null ? makeResult(null, episode.episodeNo, episode.fragmentIndex) : null;
+    if (!episode || episode.fragmentIndex == null) return null;
+    const result = makeResult(null, episode.episodeNo, episode.fragmentIndex);
+    return result && episode.explicitFragment ? { ...result, explicitFragment: true } : result;
   }
 
   function parseBareCollectionEpisodeTitle(value) {
@@ -13030,9 +13059,8 @@
     const groupRows = parsedRows.filter((row) => row.parsed.seasonKey === parsed.seasonKey);
     const logicalEpisodes = Array.from(new Set(groupRows.map((row) => row.parsed.episodeNo))).sort((a, b) => a - b);
     if (logicalEpisodes.length < 2) return null;
-    // Plain decimal labels may describe a whole episode as "1.1". Explicit season
-    // splits also retain their declared minimum, so a newly uploaded first half
-    // cannot complete the episode before its second half is available.
+    // A lone "2.1" may be a whole episode. Explicit labels such as "第 2 集上"
+    // always declare a split, even without a season number.
     const fragmentsByEpisode = new Map();
     groupRows.forEach((row) => {
       const key = row.parsed.episodeNo;
@@ -13053,9 +13081,10 @@
     const fragmentMinimum = (row) => row.parsed.seasonKey !== "default"
       && row.parsed.episodeNo === groupEnd && Number(row.parsed.fragmentCount) > 1
       ? Math.max(knownFragmentCount, Number(row.parsed.fragmentCount)) : Number(row.parsed.fragmentCount) || 1;
-    const declaredFragments = parsed.seasonKey === "default" ? 1 : groupRows
-      .filter((row) => row.parsed.episodeNo === parsed.episodeNo)
-      .reduce((count, row) => Math.max(count, fragmentMinimum(row)), 1);
+    const declaredFragments = currentEpisodeRows.reduce((count, row) => (
+      row.parsed.seasonKey === "default" && !row.parsed.explicitFragment
+        ? count : Math.max(count, fragmentMinimum(row))
+    ), 1);
     const hasSplitEpisodes = Array.from(fragmentsByEpisode.values()).some((fragments) => fragments.size > 1);
     return {
       ...part,
@@ -13821,7 +13850,7 @@
     return `Bangumi 第${formatEpisodeSort(targetStart)}-${formatEpisodeSort(targetEnd)}集`;
   }
 
-  function isCurrentCollectionPartAutoMarkEligible() {
+  function isCurrentCollectionPartAutoMarkEligible(longVideoGuess) {
     const collectionContext = getCurrentCollectionPartContext();
     if (collectionContext && isCurrentOrdinaryEpisodeCollection(collectionContext)) return true;
     const layout = getCurrentCollectionLayoutContext();
@@ -13830,7 +13859,7 @@
       // Hybrid long-range parts must not auto-mark as a single episode unless
       // long-video mode is on and the current guess is safe.
       if (getLongVideoEpisodeModeDecision() !== true) return false;
-      const guess = state.longVideoEpisodeGuess;
+      const guess = longVideoGuess === undefined ? state.longVideoEpisodeGuess : longVideoGuess;
       if (!guess || !guess.active || !guess.episode || !guess.autoMarkSafe) return false;
       return true;
     }
@@ -14090,8 +14119,11 @@
   function getCurrentLongVideoPartBindingKey() {
     const part = getCurrentVideoPartContext();
     if (!part || part.partCount <= 1 || !part.seasonNo) return "";
-    if (getLongVideoEpisodeModeDecision() !== true && !isExplicitLongVideoPartRange(part)) return "";
-    return `bili:${part.bvid}:p${part.partNo}`;
+    const key = `bili:${part.bvid}:p${part.partNo}`;
+    if (getLongVideoEpisodeModeDecision() === true || isExplicitLongVideoPartRange(part)) return key;
+    // Unbinding a sibling resets mode choices for the BV, but leaves this part's own binding intact.
+    const savedSubjectId = Number(state.bindings && state.bindings[key]);
+    return Number.isSafeInteger(savedSubjectId) && savedSubjectId > 0 ? key : "";
   }
 
   function getCurrentLongVideoRangeGroupContext(part = getCurrentVideoPartContext(), nodes = getVideoPartListNodes()) {
@@ -15237,12 +15269,13 @@
   }
 
   function getEpisodeDisplayNo(episode, localNo = getEpisodeLocalNo(episode), episodes = getNormalEpisodes()) {
-    const hasEpisodeZero = episodes.some((ep) => ep && ep.sort != null && Number(ep.sort) === 0);
     const rawSort = episode && episode.sort;
     const bangumiSort = rawSort == null || rawSort === "" ? NaN : Number(rawSort);
-    return (hasEpisodeZero || !Number.isInteger(bangumiSort)) && Number.isFinite(bangumiSort) && bangumiSort >= 0
-      ? bangumiSort
-      : localNo;
+    if (!Number.isFinite(bangumiSort) || bangumiSort < 0) return localNo;
+    // Invert the season offset used by getEpisodeLabelLocalNo. A fractional
+    // chapter changes array positions without changing subsequent labels.
+    const firstSort = Number(episodes[0]?.sort);
+    return firstSort > 1 && bangumiSort >= firstSort ? bangumiSort - firstSort + 1 : bangumiSort;
   }
 
   function isCurrentEpisodeNumber(episode, localNo, total) {

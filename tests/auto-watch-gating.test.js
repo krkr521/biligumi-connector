@@ -34,6 +34,8 @@ const GATING_CONSTANTS = extractConstants(userscriptSource, [
 // ---------------------------------------------------------------------------
 
 const GATING_FUNCTIONS = [
+  ["bindAutoWatchProgressEvents"],
+  ["inferLongVideoEpisode"],
   ["checkAutoWatchProgress", { async: true }],
   ["getAutoWatchProgressSample"],
   ["getAutoWatchFailureRecord"],
@@ -94,6 +96,8 @@ const GATING_SOURCE = [
   extractFunction(userscriptSource, "isCollectionOperationContextCurrent"),
   extractFunction(userscriptSource, "capturePageContext"),
   extractFunction(userscriptSource, "isCurrentPageContext"),
+  extractFunction(userscriptSource, "bindAutoWatchProgressEvents"),
+  extractFunction(userscriptSource, "inferLongVideoEpisode"),
   extractFunction(userscriptSource, "checkAutoWatchProgress", { async: true }),
   extractFunction(userscriptSource, "getAutoWatchProgressSample"),
   extractFunction(userscriptSource, "getAutoWatchFailureRecord"),
@@ -194,6 +198,35 @@ function createSandbox() {
   return sandbox;
 }
 
+function createLongPlayback(threshold) {
+  const sandbox = createSandbox();
+  sandbox.longVideoMode = true;
+  sandbox.autoWatchThreshold = threshold;
+  sandbox.video.duration = 6 * 1440;
+  sandbox.video.tagName = "VIDEO";
+  const timeline = {
+    startTime: 0, endTime: sandbox.video.duration,
+    items: Array.from({ length: 6 }, (_, index) => ({
+      episode: { id: 11 + index, sort: index + 1 }, localNo: index + 1,
+      startTime: 1440 * index, endTime: 1440 * (index + 1), duration: 1440,
+    })),
+  };
+  const detection = { active: true, autoMarkSafe: true, timeline };
+  sandbox.refreshLongVideoEpisodeGuess = (video) => {
+    const guess = sandbox.inferLongVideoEpisode(video, detection);
+    sandbox.currentEpisode = guess.episode;
+    sandbox.state.longVideoEpisodeGuess = guess;
+    return guess;
+  };
+  const writes = [];
+  sandbox.patchImpl = async ([id]) => { writes.push(id); };
+  const listeners = {};
+  sandbox.window.setInterval = () => {};
+  sandbox.document.addEventListener = (type, callback) => { listeners[type] = callback; };
+  sandbox.bindAutoWatchProgressEvents();
+  return { sandbox, writes, detection, listeners };
+}
+
 async function playTo(sandbox, times) {
   for (const time of times) {
     sandbox.video.currentTime = time;
@@ -227,6 +260,45 @@ function rejectWith(status, extra = {}) {
     assert.equal(sandbox.state.autoEpisodeSyncLastKey, "7:11:scope");
     await playTo(sandbox, [7300, 7400, 7500]);
     assert.equal(sandbox.patchCalls, 1, "the same episode must never be marked twice");
+  }
+
+  // Sample actual inferred episode boundaries, including the outro with no active episode.
+  for (const threshold of [90, 100]) {
+    const { sandbox, writes } = createLongPlayback(threshold);
+    for (let second = 0; second <= sandbox.video.duration; second += 1) {
+      await playTo(sandbox, [second]);
+    }
+    await playTo(sandbox, [8640, 8640]);
+    assert.deepEqual(writes, [11, 12, 13, 14, 15, 16], "every episode must be written once at " + threshold + "%");
+    assert.equal(sandbox.currentEpisode, null);
+  }
+  {
+    const { sandbox, writes, listeners } = createLongPlayback(100);
+    await playTo(sandbox, [1438, 1439, 1440.25]);
+    assert.deepEqual(writes, [11]);
+    assert.equal(sandbox.currentEpisode.id, 12, "the UI stays on the newly playing episode");
+    await playTo(sandbox, [8638, 8639]);
+    sandbox.video.currentTime = sandbox.video.duration;
+    listeners.ended({ target: sandbox.video });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(writes, [11, 16], "ended samples the last boundary even if timeupdate was throttled");
+  }
+  for (const reason of ["jump", "seek", "reset", "unsafe", "blocked", "video", "subject", "timeline"]) {
+    const { sandbox, writes, listeners, detection } = createLongPlayback(100);
+    await playTo(sandbox, reason === "jump" ? [1, 2] : [8638, 8639]);
+    if (reason === "seek") {
+      listeners.seeking({ target: sandbox.video });
+      sandbox.video.currentTime = 8640;
+      listeners.seeked({ target: sandbox.video });
+    }
+    if (reason === "reset") sandbox.api.resetAutoWatchObservationState();
+    if (reason === "unsafe") detection.autoMarkSafe = false;
+    if (reason === "blocked") sandbox.state.autoWatchBlockedKey = "7:16:scope";
+    if (reason === "video") sandbox.video = { ...sandbox.video };
+    if (reason === "subject") sandbox.state.subjectId = 99;
+    if (reason === "timeline") detection.timeline = { ...detection.timeline };
+    await playTo(sandbox, [8640, 8640]);
+    assert.deepEqual(writes, [], "do not complete across " + reason);
   }
 
   // 1b) Long-video inference uses the current setting against the inferred

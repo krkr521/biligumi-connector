@@ -210,6 +210,26 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), true);
   });
 
+  test(label + ": a seasonless first half stays incomplete until the second half is watched", async () => {
+    for (const [first, second] of [["第3集上", "第3集下"], ["第3集上半", "第3集下半"], ["EP03-A", "EP03-B"]]) {
+      const { api } = setup(source);
+      const nodes = ["第1集上", "第1集下", "第2集上", "第2集下", first].map((title) => ({ title }));
+      let partNo = 5;
+      api.getVideoPartListNodes = () => nodes;
+      api.isActiveVideoPartNode = (node) => node === nodes[partNo - 1];
+      api.getCurrentVideoPartContext = () => ({ bvid: "BVTEST", partCount: nodes.length, partNo, title: nodes[partNo - 1].title });
+      api.putCollectionMappingRule(api.state.collectionMappings, {
+        seasonKey: "default", sourceStart: 1, sourceEnd: 3, targetStart: 1, subjectId: 200, segmentCount: 2,
+      });
+      assert.equal(api.getCurrentCollectionPartContext().segmentCount, 2, first);
+      assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), false);
+      nodes.push({ title: second });
+      assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), false, "uploading alone cannot complete an episode");
+      partNo = 6;
+      assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), true);
+    }
+  });
+
   test(`${label}: a later episode inherits the mapping and waits for its declared second fragment`, async () => {
     const { api, append } = setup(source);
     const proposal = await api.buildCollectionRangeBindingProposal(200);

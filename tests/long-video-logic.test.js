@@ -244,6 +244,42 @@ vm.runInContext(`${userscriptLogic}\n${userscriptBindingKeys}\n${rangeGroupPropo
 };`, sandbox);
 
 (async () => {
+// Unbinding resets the mode for the whole BV, but each season keeps its own subject.
+for (const titles of [["S1", "S2"], ["S1 1-6", "S2 1-6"]]) {
+  const storage = {
+    [SRC_STORAGE.bindings]: { "bili:BV1TEST:p1": 42, "bili:BV1TEST:p2": 43, BV1TEST: 99 },
+  };
+  const fixture = {
+    STORAGE: SRC_STORAGE, URL, location: new URL("https://www.bilibili.com/video/BV1TEST?p=1"),
+    state: { pageKey: "BV1TEST", subjectId: 42,
+      longVideoEpisodeModes: { "bvid:BV1TEST:p1": true, "bvid:BV1TEST:p2": true } },
+    routeRefreshSeq: 1, isCurrentPageContext: () => true,
+    getBvIdFromUrl: () => "BV1TEST",
+    getCurrentCollectionPartContext: () => null, getCurrentCollectionLayoutContext: () => null,
+    getCollectionPartBindingKey: () => "", getOfficialBangumiSectionBindingKeys: () => [],
+    getOfficialBangumiBaseBindingKeys: () => [], getStableBiliSubjectKey: () => "",
+    requestInlineConfirm: async () => true, removeSubjectInfoPanel() {}, removeCharacterStrip() {}, render() {},
+    migrateCurrentBindingKeys() {}, canReuseOfficialDirectBinding: () => true, normalizeCollectionMappings: () => ({}),
+    readJsonValue: (key, fallback) => structuredClone(storage[key] ?? fallback),
+    writeJsonValueAsync: async (key, value) => { storage[key] = structuredClone(value); },
+    updateStoredBindings: async (update) => update(storage[SRC_STORAGE.bindings]),
+    resetAutoWatchObservationState() {},
+  };
+  vm.runInNewContext([
+    userscriptLogic, userscriptBindingKeys, realHelpers,
+    extractFunction(userscriptSource, "getCurrentBinding"),
+    extractFunction(userscriptSource, "unbindSubject", { async: true }),
+  ].join("\n"), fixture);
+  fixture.getVideoPartListNodes = () => titles.map((textContent) => ({ textContent }));
+  assert.equal(fixture.getCurrentBinding(), 42);
+  await fixture.unbindSubject();
+  assert.deepEqual(storage[SRC_STORAGE.longVideoEpisodeModes], {});
+  assert.deepEqual(storage[SRC_STORAGE.bindings], { "bili:BV1TEST:p2": 43, BV1TEST: 99 });
+  fixture.location.search = "?p=2";
+  assert.equal(fixture.getLongVideoEpisodeModeDecision(), null);
+  assert.equal(fixture.getCurrentBinding(), 43, "S2 retains its own binding after S1 unbinds");
+}
+
 const logic = sandbox.logic;
 const timeline = logic.buildLongVideoEpisodeTimeline(episodes, 2 * 60 * 60);
 assert.equal(timeline.startTime, 7200);

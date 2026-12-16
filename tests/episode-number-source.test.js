@@ -2,7 +2,7 @@
 
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { USERSCRIPT_PATH, EXTENSION_PATH, readSource } = require("./_source");
+const { USERSCRIPT_PATH, EXTENSION_PATH, readSource, extractFunction, runInSandbox } = require("./_source");
 const { loadParsingFixture } = require("./_parsing-fixture");
 
 const constants = [
@@ -83,6 +83,34 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(api.getEpisodeDisplayNo(api.getCurrentNormalEpisode()), 1.5);
     assert.equal(currentSort(api, "番名 第3集"), 3);
     assert.equal(currentSort(api, "番名 第4集"), null, "an absent sort must not select another list position");
+  });
+
+  test(label + ": fractional labels, the current highlight and the clicked episode ID agree", async () => {
+    const api = setup(source);
+    api.state.episodes = episodes([1, 1.5, 2, 3]);
+    api.state.episodeCollections = [];
+    const writes = [];
+    Object.assign(api, {
+      renderLongVideoEpisodeHint: () => "", renderAutoProgressModeToggle: () => "",
+      getEpisodeAirState: () => "aired", escapeHtml: String,
+      ensureToken() {}, ensureCollectionForEpisodeSync() {},
+      patchEpisodes: async (ids, type) => writes.push([Array.from(ids), type]),
+    });
+    runInSandbox([
+      ...["renderEpisodeGrid", "getEpisodeCollectionType", "getWatchedCount", "getProgressInfo", "formatEpisodeSort"]
+        .map((name) => extractFunction(source, name)),
+      extractFunction(source, "toggleEpisode", { async: true }),
+    ].join("\n"), api);
+    assert.equal(currentSort(api, "番名 第2集"), 2);
+    const buttons = [...api.renderEpisodeGrid().matchAll(/class="biligumi-episode ([^"]*)"[^>]*data-episode-id="(\d+)"[^>]*>([^<]+)<\/button>/g)];
+    assert.deepEqual(buttons.map((match) => match[3]), ["01", "01.5", "02", "03"]);
+    assert.deepEqual(buttons.filter((match) => match[1].includes("current")).map((match) => match[3]), ["02"]);
+    const button = buttons.find((match) => match[3] === "03");
+    await api.toggleEpisode(Number(button[2]), false);
+    assert.deepEqual(writes, [[[api.state.episodes.find((ep) => ep.sort === 3).id], 2]]);
+
+    api.state.episodes = episodes([13, 14, 15]);
+    assert.deepEqual(api.state.episodes.map((ep) => api.getEpisodeDisplayNo(ep)), [1, 2, 3]);
   });
 
   test(`${label}: a late EP0 title refresh does not confuse zero with an unset number`, () => {
