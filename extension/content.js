@@ -90,6 +90,9 @@
     deleteBridge: "biligumi.deleteBridge",
   };
 
+  const BINDINGS_LOCK_NAME = "biligumi-connector-bindings-v1";
+  let bindingsUpdateQueue = Promise.resolve();
+
   if (location.hostname === "bgm.tv") {
     runBangumiDeleteBridgePage().catch(() => {
       failBangumiDeleteBridgeFromPage("bridge-failed");
@@ -165,8 +168,6 @@
   const subjectInfoLinkRequests = new Map();
   const subjectInfoLinkCache = new Map();
   const animeMovieClassificationRequests = new Map();
-  const BINDINGS_LOCK_NAME = "biligumi-connector-bindings-v1";
-  let bindingsUpdateQueue = Promise.resolve();
   const COLLECTION_COMMENT_MAX_LENGTH = 380;
   const REQUEST_DEDUP_TTL = 500;
   const REQUEST_MAX_RETRIES = 3;
@@ -7528,11 +7529,6 @@
   }
 
   async function requestBangumiFirstPartyDelete(subjectId, expectedUsername, tokenSnapshot = state.token || "", operationContext = null) {
-    const existing = readJsonValue(STORAGE.deleteBridge, null);
-    if (isActiveDeleteBridgeTask(existing)) {
-      throw new Error("已有一项 Bangumi 删除操作正在等待处理，请先完成或关闭已打开的 Bangumi 页面。");
-    }
-
     const nonce = createDeleteBridgeNonce();
     const createdAt = Date.now();
     const task = {
@@ -7543,12 +7539,33 @@
       createdAt,
       status: "pending",
     };
-    await writeJsonValueAsync(STORAGE.deleteBridge, task);
+    await withBindingsLock(async () => {
+      const existing = await readJsonValueFresh(STORAGE.deleteBridge, null);
+      if (isActiveDeleteBridgeTask(existing)) {
+        throw new Error("已有一项 Bangumi 删除操作正在等待处理，请先完成或关闭已打开的 Bangumi 页面。");
+      }
+      if (operationContext && !isCollectionOperationContextCurrent(operationContext)) return;
+      await writeJsonValueAsync(STORAGE.deleteBridge, task);
+    });
+    if (operationContext && !isCollectionOperationContextCurrent(operationContext)) {
+      await clearDeleteBridgeTask(nonce);
+      return;
+    }
 
     const bridgeUrl = `${BGM_WEB_BASE}/subject/${task.subjectId}?${DELETE_BRIDGE_PARAM}=${encodeURIComponent(nonce)}`;
     let bridgeTab;
+    let closedTab = null;
+    const watchClose = (tab) => {
+      if (!tab) return;
+      try {
+        tab.onclose = () => { closedTab = tab; };
+      } catch (_) {
+        // Some script managers only expose a read-only closed property.
+      }
+    };
     try {
       bridgeTab = GM_openInTab(bridgeUrl, { active: false, insert: true, setParent: true });
+      watchClose(bridgeTab);
       if (bridgeTab && bridgeTab.ready && typeof bridgeTab.ready.then === "function") await bridgeTab.ready;
     } catch (_) {
       await clearDeleteBridgeTask(nonce);
@@ -7556,6 +7573,7 @@
     }
 
     let loginNoticeShown = false;
+    let cancelled = false;
     try {
       while (Date.now() - createdAt <= DELETE_BRIDGE_TTL_MS) {
         const current = readJsonValue(STORAGE.deleteBridge, null);
@@ -7569,9 +7587,17 @@
         if (current.status === "error") {
           throw new Error(getDeleteBridgeErrorMessage(current, expectedUsername));
         }
-        if (current.status === "awaiting-login" && !loginNoticeShown) {
+        if (current.status === "awaiting-login" && bridgeTab && (closedTab === bridgeTab || bridgeTab.closed === true)) {
+          // A login redirect can finish and start the delete before the close
+          // notification arrives. Never cancel processing or skip verification.
+          cancelled = await clearDeleteBridgeTask(nonce, "awaiting-login");
+          if (cancelled) {
+            throw new Error("已关闭 Bangumi 登录页，已取消等待登录。可重新点击删除。");
+          }
+        } else if (current.status === "awaiting-login" && !loginNoticeShown) {
           loginNoticeShown = true;
           bridgeTab = bringDeleteBridgeToForeground(bridgeTab, bridgeUrl);
+          watchClose(bridgeTab);
           if (!operationContext || isCollectionOperationContextCurrent(operationContext)) {
             state.message = "请在已打开的 Bangumi 页面完成登录；登录成功后会自动删除并关闭该页面。";
             state.error = "";
@@ -7612,7 +7638,7 @@
       if (await tryConfirmCollectionDeletedViaApi(subjectId, tokenSnapshot, expectedUsername)) return;
       throw new Error("等待 Bangumi 登录或删除结果超时，请重新点击删除后再试。");
     } finally {
-      await clearDeleteBridgeTask(nonce);
+      if (!cancelled) await clearDeleteBridgeTask(nonce);
       if (bridgeTab && typeof bridgeTab.close === "function") {
         try {
           bridgeTab.close();
@@ -7673,14 +7699,20 @@
     return Array.from(bytes, (value) => value.toString(16).padStart(2, "0")).join("");
   }
 
-  async function clearDeleteBridgeTask(nonce) {
-    const current = readJsonValue(STORAGE.deleteBridge, null);
-    if (current && current.nonce !== nonce) return;
-    try {
-      await GM_deleteValueAsync(STORAGE.deleteBridge);
-    } catch (_) {
-      writeValue(STORAGE.deleteBridge, "");
-    }
+  async function clearDeleteBridgeTask(nonce, requiredStatus = "") {
+    const matches = (task) => task?.nonce === nonce && (!requiredStatus || task.status === requiredStatus);
+    return withBindingsLock(async () => {
+      const current = await readJsonValueFresh(STORAGE.deleteBridge, null);
+      if (!matches(current)) return false;
+      try {
+        await GM_deleteValueAsync(STORAGE.deleteBridge);
+      } catch (_) {
+        const latest = await readJsonValueFresh(STORAGE.deleteBridge, null);
+        if (!matches(latest)) return false;
+        await writeJsonValueAsync(STORAGE.deleteBridge, null);
+      }
+      return true;
+    });
   }
 
   function getDeleteBridgeErrorMessage(task, expectedUsername) {
@@ -7729,7 +7761,7 @@
     const pageHtml = document.documentElement.outerHTML;
     const webUsername = parseBangumiWebUsername(pageHtml);
     if (!webUsername) {
-      await updateDeleteBridgeTask(task, { status: "awaiting-login", loginRequestedAt: Date.now() });
+      if (!await updateDeleteBridgeTask(task, { status: "awaiting-login", loginRequestedAt: Date.now() })) return;
       // Pass the full subject URL (with the bridge nonce) as the return target so
       // Bangumi redirects back here after login even if the Referer header is stripped.
       const returnUrl = `${location.pathname}${location.search}`;
@@ -7752,7 +7784,7 @@
       return;
     }
 
-    await updateDeleteBridgeTask(task, { status: "processing", processingAt: Date.now() });
+    if (!await updateDeleteBridgeTask(task, { status: "processing", processingAt: Date.now() })) return;
     let response;
     try {
       response = await fetch(`/subject/${subjectId}/remove?gh=${encodeURIComponent(gh)}`, {
@@ -7798,13 +7830,17 @@
   }
 
   async function updateDeleteBridgeTask(task, patch) {
-    const current = readJsonValue(STORAGE.deleteBridge, null);
-    if (!current || current.nonce !== task.nonce) return false;
-    // Await the flush: terminal/success/error writes must reach storage before
-    // the bridge page navigates away (login redirect) or closes itself, or the
-    // parent can TTL-timeout after a delete that already succeeded.
-    await writeJsonValueAsync(STORAGE.deleteBridge, { ...current, ...patch });
-    return true;
+    // Serialize claims from multiple bgm.tv pages. The opener runs on a
+    // different origin, so also verify the saved nonce before each transition.
+    return withBindingsLock(async () => {
+      const current = await readJsonValueFresh(STORAGE.deleteBridge, null);
+      if (!current || current.nonce !== task.nonce) return false;
+      if (["processing", "awaiting-login"].includes(patch.status)
+        && !isValidDeleteBridgeTask(current, task.nonce, task.subjectId)) return false;
+      // Flush before navigation or close so the opener sees the result.
+      await writeJsonValueAsync(STORAGE.deleteBridge, { ...current, ...patch });
+      return true;
+    });
   }
 
   async function failBangumiDeleteBridgeFromPage(errorCode) {
@@ -15984,6 +16020,12 @@
     if (!isExtensionRuntimeAvailable()) throw new Error("扩展上下文已失效，请刷新页面后重试。");
     const active = Boolean(options && options.active);
     let bridgeTabId = null;
+    const onClosed = (message) => {
+      if (!message || message.type !== "biligumi-delete-bridge-closed" || message.tabId !== bridgeTabId) return;
+      chrome.runtime.onMessage.removeListener(onClosed);
+      handle.closed = true;
+      if (typeof handle.onclose === "function") handle.onclose();
+    };
     let resolveReady;
     let rejectReady;
     const ready = new Promise((resolve, reject) => {
@@ -15996,9 +16038,10 @@
         return;
       }
       bridgeTabId = Number.isInteger(result.tabId) ? result.tabId : null;
+      chrome.runtime.onMessage.addListener(onClosed);
       resolveReady();
     });
-    return {
+    const handle = {
       ready,
       closed: false,
       focus() {
@@ -16011,7 +16054,8 @@
         });
       },
       close() {
-        if (!bridgeTabId || !isExtensionRuntimeAvailable()) return;
+        chrome.runtime.onMessage.removeListener(onClosed);
+        if (handle.closed || !bridgeTabId || !isExtensionRuntimeAvailable()) return;
         chrome.runtime.sendMessage({ type: "biligumi-close-delete-bridge", tabId: bridgeTabId }, (result) => {
           void chrome.runtime.lastError;
           if (result && !result.ok) {
@@ -16020,6 +16064,7 @@
         });
       },
     };
+    return handle;
   }
 
   function GM_closeTab() {

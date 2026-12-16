@@ -8,6 +8,7 @@
   const MSG_OPEN_DELETE_BRIDGE = "biligumi-open-delete-bridge";
   const MSG_FOCUS_DELETE_BRIDGE = "biligumi-focus-delete-bridge";
   const MSG_CLOSE_DELETE_BRIDGE = "biligumi-close-delete-bridge";
+  const DELETE_BRIDGE_OPENER_PREFIX = "__biligumiDeleteBridgeOpener.";
   const MSG_READ_PAGE_STATE = "biligumi-read-page-state-v1";
   const MSG_CHECK_EXTENSION_UPDATE = "biligumi-check-extension-update";
   const MSG_OPEN_EXTENSION_UPDATE = "biligumi-open-extension-update";
@@ -124,7 +125,13 @@
     }
     const createProperties = { url, active: Boolean(active) };
     createProperties.openerTabId = sender.tab.id;
-    return tabsCreate(createProperties);
+    const tab = await tabsCreate(createProperties);
+    if (tab && Number.isInteger(tab.id)) {
+      // Keep the opener association across MV3 service-worker suspensions.
+      const key = DELETE_BRIDGE_OPENER_PREFIX + tab.id;
+      await new Promise((resolve) => getStorageArea().set({ [key]: sender.tab.id }, resolve));
+    }
+    return tab;
   }
 
   async function focusDeleteBridgeTab(sender, requestedTabId) {
@@ -765,6 +772,13 @@
   });
 
   chrome.tabs.onRemoved.addListener((tabId) => {
+    const storage = getStorageArea();
+    const key = DELETE_BRIDGE_OPENER_PREFIX + tabId;
+    storage.get(key, (items) => {
+      if (chrome.runtime.lastError || !Number.isInteger(items?.[key])) return;
+      storage.remove(key, () => { void chrome.runtime.lastError; });
+      tabsSendMessage(items[key], { type: "biligumi-delete-bridge-closed", tabId }).catch(() => {});
+    });
     queuePendingUpdateTask(() => removePendingUpdateTab(tabId)).catch(() => {});
   });
 
