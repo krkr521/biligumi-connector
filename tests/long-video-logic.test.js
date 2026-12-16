@@ -87,7 +87,7 @@ function readAutoWatchStateBlock(filePath) {
   const source = fs.readFileSync(filePath, "utf8");
   const startNatural = source.indexOf("  function isNaturalAutoWatchTimeAdvance(");
   const start = startNatural !== -1 ? startNatural : source.indexOf("  function updateAutoWatchJumpState(");
-  const end = source.indexOf("  function getCurrentNormalEpisode()", start);
+  const end = source.indexOf("  function getCurrentNormalEpisode(", start);
   assert.notEqual(start, -1, `Missing auto-watch state logic start in ${filePath}`);
   assert.notEqual(end, -1, `Missing auto-watch state logic end in ${filePath}`);
   return source.slice(start, end);

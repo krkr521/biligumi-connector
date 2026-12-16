@@ -15,7 +15,7 @@ const constants = [
 const functions = [
   "detectCurrentEpisodeNo", "detectEpisodeNo", "isNonMainEpisodeTitle", "normalizeTitleText", "isTotalEpisodeCountMatch",
   "isEpisodeRangeMatch", "hasEpisodeRangeMarker", "parseChineseNumber", "isCommonResolutionNumber",
-  "getNormalEpisodes", "getCurrentNormalEpisode", "isCurrentEpisodeNumber", "getEpisodeLabelLocalNo",
+  "getNormalEpisodes", "getCurrentNormalEpisode", "isCurrentEpisodeNumber", "getEpisodeLabelLocalNo", "getEpisodeCollectionTypes",
   "getCollectionMappedEpisodeNo", "parseLongVideoPartTitle", "isExplicitLongVideoPartRange",
   "selectLongVideoEpisodeSegment", "getLongVideoEpisodeSegment", "getLongVideoDetection",
   "getAnimeMoviePlatformDecision", "buildLongVideoEpisodeTimeline", "getEpisodeDurationSeconds",
@@ -60,6 +60,19 @@ function currentSort(api, title) {
   return api.getCurrentNormalEpisode()?.sort ?? null;
 }
 
+function setupGrid(source, sorts) {
+  const api = setup(source);
+  api.state.episodes = episodes(sorts);
+  api.state.episodeCollections = [];
+  Object.assign(api, {
+    renderLongVideoEpisodeHint: () => "", renderAutoProgressModeToggle: () => "",
+    getEpisodeAirState: () => "aired", escapeHtml: String,
+  });
+  const functions = ["renderEpisodeGrid", "getEpisodeCollectionType", "getWatchedCount", "getProgressInfo", "formatEpisodeSort"];
+  runInSandbox(functions.map((name) => extractFunction(source, name)).join("\n"), api);
+  return api;
+}
+
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
   const source = readSource(file);
   test(`${label}: ordinary labels and official ordinals select different EP0 positions`, () => {
@@ -85,22 +98,67 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(currentSort(api, "番名 第4集"), null, "an absent sort must not select another list position");
   });
 
+  for (const count of [12, 100, 500, 1000]) {
+    test(label + ": one episode sort and label lookup for a grid of " + count, () => {
+      const api = setupGrid(source, Array.from({ length: count }, (_, i) => count - i));
+      const normal = api.getNormalEpisodes;
+      const resolve = api.getEpisodeLabelLocalNo;
+      let sorts = 0;
+      let labels = 0;
+      let progressReads = 0;
+      api.getNormalEpisodes = () => { sorts += 1; return normal(); };
+      api.getEpisodeLabelLocalNo = (...args) => { labels += 1; return resolve(...args); };
+      api.state.episodeCollections = api.state.episodes.map((ep) => ({
+        type: ep.sort % 2 === 0 ? 2 : 0,
+        episode: { get id() { progressReads += 1; return ep.id; } },
+      }));
+      api.state.currentEpisodeNumberSource = "label";
+      api.state.currentEpisodeNo = count;
+      assert.equal(api.getCurrentNormalEpisode().sort, count);
+      const lookup = [sorts, labels];
+      sorts = labels = 0;
+      const html = api.renderEpisodeGrid();
+      assert.deepEqual({ lookup, grid: [sorts, labels] }, { lookup: [1, 1], grid: [1, 1] });
+      assert.ok(progressReads <= count * 2, "the grid and summary should reuse one progress lookup per ID");
+      assert.ok(html.includes(count / 2 + "/" + count + " 已看"));
+      assert.equal((html.match(/data-done="1"/g) || []).length, count / 2);
+      assert.match(html, /class="biligumi-episode [^"]*current"[^>]*data-episode-id="1000"[^>]*data-done="1"/);
+    });
+  }
+
+  test(label + ": grid indexes reflect in-place edits, replaced lists and ambiguous labels", () => {
+    const api = setupGrid(source, [0, 1, 1.5, 2, 2]);
+    const first = api.state.episodes[0];
+    api.state.episodeCollections = [
+      { episode: first, type: 0 }, { episode: first, type: 2 },
+      { episode: { id: 999 }, type: 2 }, { episode: null, type: 2 },
+    ];
+    assert.equal(currentSort(api, "番名 第2集"), null);
+    const original = api.renderEpisodeGrid();
+    assert.doesNotMatch(original, /class="biligumi-episode [^"]*current"/);
+    assert.ok(original.includes("0/5 已看"), "a duplicate collection entry follows the existing first-match rule");
+    api.state.episodeCollections[0].type = 2;
+    assert.equal(currentSort(api, "番名 第0集"), 0);
+    const edited = api.renderEpisodeGrid();
+    assert.match(edited, /class="biligumi-episode done [^"]*current"[^>]*data-done="1">0<\/button>/);
+    assert.ok(edited.includes("1/5 已看"));
+    api.state.episodes = episodes([13, 14, 15, 16, 17]);
+    api.state.episodeCollections = [{ episode: api.state.episodes[1], type: 2 }];
+    assert.equal(currentSort(api, "番名 第2集"), 14);
+    const replaced = api.renderEpisodeGrid();
+    assert.match(replaced, /data-episode-id="1000" data-done="0">01<\/button>/);
+    assert.match(replaced, /class="biligumi-episode done [^"]*current"[^>]*data-episode-id="1001" data-done="1">02<\/button>/);
+    assert.ok(replaced.includes("1/5 已看"));
+  });
+
   test(label + ": fractional labels, the current highlight and the clicked episode ID agree", async () => {
-    const api = setup(source);
-    api.state.episodes = episodes([1, 1.5, 2, 3]);
-    api.state.episodeCollections = [];
+    const api = setupGrid(source, [1, 1.5, 2, 3]);
     const writes = [];
     Object.assign(api, {
-      renderLongVideoEpisodeHint: () => "", renderAutoProgressModeToggle: () => "",
-      getEpisodeAirState: () => "aired", escapeHtml: String,
       ensureToken() {}, ensureCollectionForEpisodeSync() {},
       patchEpisodes: async (ids, type) => writes.push([Array.from(ids), type]),
     });
-    runInSandbox([
-      ...["renderEpisodeGrid", "getEpisodeCollectionType", "getWatchedCount", "getProgressInfo", "formatEpisodeSort"]
-        .map((name) => extractFunction(source, name)),
-      extractFunction(source, "toggleEpisode", { async: true }),
-    ].join("\n"), api);
+    runInSandbox(extractFunction(source, "toggleEpisode", { async: true }), api);
     assert.equal(currentSort(api, "番名 第2集"), 2);
     const buttons = [...api.renderEpisodeGrid().matchAll(/class="biligumi-episode ([^"]*)"[^>]*data-episode-id="(\d+)"[^>]*>([^<]+)<\/button>/g)];
     assert.deepEqual(buttons.map((match) => match[3]), ["01", "01.5", "02", "03"]);

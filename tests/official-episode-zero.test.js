@@ -157,9 +157,9 @@ function loadDisplayNo(episodes) {
     getProgressInfo: () => ({ total: 13, watched: 0, summary: "0/13 已看" }),
     renderLongVideoEpisodeHint: () => "",
     renderAutoProgressModeToggle: () => "",
-    getEpisodeCollectionType: () => 0,
+    getEpisodeCollectionTypes: () => new Map(),
     getEpisodeAirState: () => "aired",
-    isCurrentEpisodeNumber: (_episode, ordinal) => ordinal === 1,
+    getCurrentNormalEpisode: () => episodes[0],
     escapeHtml: (value) => String(value),
   };
   runInSandbox(extractFunction(userscriptSource, "formatEpisodeSort"), sandbox);

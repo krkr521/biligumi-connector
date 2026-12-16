@@ -5720,7 +5720,9 @@
 
   function renderEpisodeGrid() {
     const episodes = getNormalEpisodes();
-    const progress = getProgressInfo();
+    const collectionTypes = getEpisodeCollectionTypes();
+    const progress = getProgressInfo(episodes, collectionTypes);
+    const currentEpisode = getCurrentNormalEpisode(episodes);
     const longVideoHint = renderLongVideoEpisodeHint();
     const autoProgressToggle = renderAutoProgressModeToggle();
     if (!episodes.length) {
@@ -5744,10 +5746,10 @@
         <div class="biligumi-episode-grid">
           ${episodes.map((ep, index) => {
             const episodeId = Number(ep.id) || 0;
-            const done = getEpisodeCollectionType(ep.id) === 2;
+            const done = collectionTypes.get(episodeId) === 2;
             const localNo = index + 1;
             const displayNo = getEpisodeDisplayNo(ep, localNo, episodes);
-            const current = isCurrentEpisodeNumber(ep, localNo, episodes.length);
+            const current = ep === currentEpisode;
             const airState = done ? "watched" : getEpisodeAirState(ep);
             const airClass = airState === "unaired" ? "unaired" : airState === "onair" ? "onair" : "";
             return `<button class="biligumi-episode ${done ? "done" : ""} ${airClass} ${current ? "current" : ""}" data-action="toggle-episode" data-episode-id="${episodeId}" data-done="${done ? "1" : "0"}">${escapeHtml(formatEpisodeSort(displayNo))}</button>`;
@@ -9213,10 +9215,15 @@
     state.autoWatchBlockedKey = "";
   }
 
-  function getCurrentNormalEpisode() {
+  function getCurrentNormalEpisode(episodes = getNormalEpisodes()) {
     const currentNo = Number(state.currentEpisodeNo);
     if (!Number.isFinite(currentNo)) return null;
-    const episodes = getNormalEpisodes();
+    if (state.currentEpisodeNo != null && state.currentEpisodeNumberSource === "label") {
+      const directNo = getEpisodeLabelLocalNo(currentNo, episodes);
+      if (directNo != null) return episodes[directNo - 1];
+      const inferred = state.standaloneEpisodeInference?.result && getStandaloneEpisodeInferenceResult();
+      return inferred ? episodes.find((ep) => Number(ep.id) === inferred.episodeId) || null : null;
+    }
     return episodes.find((ep, index) => isCurrentEpisodeNumber(ep, index + 1, episodes.length)) || null;
   }
 
@@ -14240,9 +14247,14 @@
     const targetSort = !absoluteSort && firstSort > 1 && number > 0 && number <= episodes.length
       ? firstSort + number - 1
       : number;
-    const matches = episodes.map((episode, index) => ({ episode, index }))
-      .filter(({ episode }) => episode.sort != null && Number(episode.sort) === targetSort);
-    return matches.length === 1 ? matches[0].index + 1 : null;
+    let localNo = null;
+    for (let index = 0; index < episodes.length; index += 1) {
+      const sort = episodes[index].sort;
+      if (sort == null || Number(sort) !== targetSort) continue;
+      if (localNo != null) return null; // A duplicate label is ambiguous.
+      localNo = index + 1;
+    }
+    return localNo;
   }
 
   function selectLongVideoEpisodeSegment(episodes, part) {
@@ -15333,12 +15345,6 @@
 
   function isCurrentEpisodeNumber(episode, localNo, total) {
     const currentNo = Number(state.currentEpisodeNo);
-    if (state.currentEpisodeNo != null && state.currentEpisodeNumberSource === "label") {
-      const directNo = getEpisodeLabelLocalNo(currentNo);
-      if (directNo != null) return Number(localNo) === directNo;
-      const inferred = state.standaloneEpisodeInference?.result && getStandaloneEpisodeInferenceResult();
-      return Boolean(inferred && Number(episode && episode.id) === inferred.episodeId);
-    }
     if (!Number.isFinite(currentNo) || currentNo <= 0) return false;
     if (!Number.isInteger(currentNo)) return Number(episode && episode.sort) === currentNo;
     if (currentNo <= Number(total || 0)) return Number(localNo) === currentNo;
@@ -15432,13 +15438,29 @@
     return item ? Number(item.type) : 0;
   }
 
-  function getWatchedCount() {
-    return getNormalEpisodes().filter((ep) => getEpisodeCollectionType(ep.id) === 2).length;
+  function getEpisodeCollectionTypes() {
+    // Rebuild per render because local progress changes entries in place. Match
+    // getEpisodeCollectionType's first-entry behavior for duplicate IDs.
+    const types = new Map();
+    for (const entry of state.episodeCollections) {
+      if (!entry.episode) continue;
+      const id = Number(entry.episode.id);
+      if (Number.isFinite(id) && !types.has(id)) types.set(id, Number(entry.type));
+    }
+    return types;
   }
 
-  function getProgressInfo() {
-    const total = getNormalEpisodes().length;
-    const watched = getWatchedCount();
+  function getWatchedCount(episodes = getNormalEpisodes(), collectionTypes = getEpisodeCollectionTypes()) {
+    let watched = 0;
+    for (const ep of episodes) {
+      if (collectionTypes.get(Number(ep.id)) === 2) watched += 1;
+    }
+    return watched;
+  }
+
+  function getProgressInfo(episodes = getNormalEpisodes(), collectionTypes = getEpisodeCollectionTypes()) {
+    const total = episodes.length;
+    const watched = getWatchedCount(episodes, collectionTypes);
     const percent = total ? Math.min(100, Math.round((watched / total) * 100)) : 0;
     return {
       total,
