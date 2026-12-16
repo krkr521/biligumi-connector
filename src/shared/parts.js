@@ -1,0 +1,295 @@
+  function parseLongVideoPartTitle(value) {
+    const text = String(value || "").replace(/\s+/g, " ").trim();
+    if (!text) return null;
+    const chineseSeasonMatch = text.match(/(?:^|[^\d一二两兩三四五六七八九十百~～–—至到-])(?:第\s*)?([一二两兩三四五六七八九十百\d]{1,4})\s*季(.*)$/i);
+    const englishSeasonMatch = chineseSeasonMatch
+      ? null
+      : text.match(/(?:^|[^A-Z0-9])(?:S|SEASON)\s*0*(\d{1,2})(?=$|[^0-9])(.*)$/i);
+    const seasonToken = chineseSeasonMatch ? chineseSeasonMatch[1] : (englishSeasonMatch && englishSeasonMatch[1]);
+    const seasonNo = seasonToken ? parseChineseNumber(seasonToken) : 0;
+    if (!Number.isFinite(seasonNo) || seasonNo <= 0) return null;
+
+    const chineseStyle = Boolean(chineseSeasonMatch);
+    const rangeLabelPrefix = chineseStyle ? `第${seasonNo}季` : `S${seasonNo}`;
+    const remainder = String((chineseSeasonMatch || englishSeasonMatch)[2] || "").trim();
+    const episodeToken = "([零〇一二两兩三四五六七八九十百\\d]{1,4})";
+    const quantifiedRange = remainder.match(new RegExp(
+      `^(?:第\\s*)?${episodeToken}\\s*(?:话|話|集)\\s*[-~～–—至到]\\s*(?:第\\s*)?${episodeToken}\\s*(?:话|話|集)`,
+      "i",
+    ));
+    const compactRange = quantifiedRange ? null : remainder.match(new RegExp(
+      `^(?:(?:EPISODE|E|EP)\\.?\\s*|第\\s*)?${episodeToken}\\s*[-~～–—至到]\\s*(?:(?:EPISODE|E|EP)\\.?\\s*|第\\s*)?${episodeToken}(?:\\s*(?:话|話|集))?`,
+      "i",
+    ));
+    const rangeMatch = quantifiedRange || compactRange;
+    if (rangeMatch) {
+      const episodeStart = parseChineseNumber(rangeMatch[1]);
+      const episodeEnd = parseChineseNumber(rangeMatch[2]);
+      if (episodeStart >= 0 && episodeEnd >= episodeStart && episodeEnd <= 9999) {
+        return { seasonNo, episodeStart, episodeEnd, rangeLabel: `${rangeLabelPrefix} ${episodeStart}-${episodeEnd}` };
+      }
+    }
+
+    const explicitSingle = remainder.match(new RegExp(`^(?:第\\s*)?${episodeToken}\\s*(?:话|話|集)`, "i"))
+      || remainder.match(new RegExp(`^(?:EPISODE|E|EP)\\.?\\s*${episodeToken}(?!\\d)`, "i"));
+    if (explicitSingle) {
+      const episodeNo = parseChineseNumber(explicitSingle[1]);
+      if (episodeNo >= 0 && episodeNo <= 9999) {
+        return { seasonNo, episodeStart: episodeNo, episodeEnd: episodeNo, rangeLabel: `${rangeLabelPrefix} ${episodeNo}-${episodeNo}` };
+      }
+    }
+    return { seasonNo, episodeStart: null, episodeEnd: null, rangeLabel: rangeLabelPrefix };
+  }
+
+  function getVideoPartListNodes() {
+    if (!document || typeof document.querySelectorAll !== "function") return [];
+    const bvid = String(getBvIdFromUrl() || "").toUpperCase();
+    const videoData = getPageInitialState().videoData || {};
+    // An UGC collection contains separate BV archives, each with its own P list.
+    // Trust page counts only when the snapshot still belongs to the current route.
+    const pageCount = String(videoData.bvid || "").toUpperCase() === bvid
+      ? Math.max(Array.isArray(videoData.pages) ? videoData.pages.length : 0, Number(videoData.videos) || 0)
+      : 0;
+    if (pageCount === 1) return [];
+    const nodeBvid = (node) => {
+      if (!node || typeof node.getAttribute !== "function") return "";
+      for (const name of ["data-key", "data-bvid", "href"]) {
+        const value = String(node.getAttribute(name) || "");
+        const match = value.match(/^BV[\w]+$/i) || value.match(/\/video\/(BV[\w]+)(?:[/?#]|$)/i);
+        if (match) return String(match[1] || match[0]).toUpperCase();
+      }
+      return "";
+    };
+    const ownerBvid = (node) => {
+      for (let current = node; current; current = current.parentElement) {
+        const owner = nodeBvid(current);
+        if (owner) return owner;
+      }
+      return "";
+    };
+    const validList = (nodes, containerSelector) => {
+      if (nodes.length <= 1 || nodes.length > 500 || (pageCount && nodes.length > pageCount)) return false;
+      if (containerSelector === ".video-pod__list" && nodes.some((node) => (
+        typeof node.querySelector === "function" && node.querySelector(".single-p, .multi-p")
+      ))) return false;
+      // The player also keeps hidden menus for other UGC archives. Without an
+      // owner, those menus cannot be attributed to the currently playing BV.
+      const playerRequiresOwner = containerSelector === ".bpx-player-ctrl-eplist-episodes-content"
+        && Array.from(document.querySelectorAll(".video-pod__list .video-pod__item")).some((node) => {
+          const owner = nodeBvid(node);
+          return (owner && owner !== bvid)
+            || (typeof node.querySelector === "function" && node.querySelector(".single-p, .multi-p"));
+        });
+      return nodes.every((node) => {
+        const owner = ownerBvid(node);
+        return owner ? owner === bvid : !playerRequiresOwner;
+      });
+    };
+    const activeSelectors = [
+      [".multi-p .page-list .page-item.active, .multi-p .page-list .page-item.on", ".page-list"],
+      [".video-pod__list .video-pod__item.active, .video-pod__list [class*='base-item'].active", ".video-pod__list"],
+      [".bpx-player-ctrl-eplist-episodes-content > .bpx-state-multi-active-item", ".bpx-player-ctrl-eplist-episodes-content"],
+    ];
+    if (typeof document.querySelector === "function") {
+      for (const [selector, containerSelector] of activeSelectors) {
+        const active = document.querySelector(selector);
+        if (!active) continue;
+        const container = typeof active.closest === "function" ? active.closest(containerSelector) : active.parentElement;
+        const nodes = container && container.children ? Array.from(container.children) : [];
+        if (validList(nodes, containerSelector)) return nodes;
+      }
+    }
+    const fallbackSelectors = [
+      [".multi-p .page-list .page-item", ".page-list"],
+      [".video-pod__list .video-pod__item", ".video-pod__list"],
+      [".bpx-player-ctrl-eplist-episodes-content > .bpx-player-ctrl-eplist-multi-menu-item", ".bpx-player-ctrl-eplist-episodes-content"],
+    ];
+    for (const [selector, containerSelector] of fallbackSelectors) {
+      const groups = new Map();
+      for (const node of document.querySelectorAll(selector)) {
+        const container = typeof node.closest === "function" ? node.closest(containerSelector) : node.parentElement;
+        if (!groups.has(container)) groups.set(container, []);
+        groups.get(container).push(node);
+      }
+      const lists = Array.from(groups.values()).filter((nodes) => validList(nodes, containerSelector));
+      const activeList = lists.find((nodes) => nodes.some(isActiveVideoPartNode));
+      if (activeList) return activeList;
+      if (lists.length === 1) return lists[0];
+    }
+    return [];
+  }
+
+  function isActiveVideoPartNode(node) {
+    const className = String(node && node.className || "");
+    return /(?:^|\s)(?:active|on|bpx-state-multi-active-item)(?:\s|$)/i.test(className)
+      || Boolean(node && typeof node.querySelector === "function"
+        && node.querySelector("[class*='base-item'].active, [class*='base-item'].on, .page-item.active, .page-item.on"));
+  }
+
+  function getVideoPartNodeTitle(node) {
+    if (!node) return "";
+    const candidates = [node.getAttribute && node.getAttribute("title"), node.getAttribute && node.getAttribute("aria-label")];
+    if (typeof node.querySelectorAll === "function") {
+      Array.from(node.querySelectorAll("[title], [class*='title'], [class*='Title']")).slice(0, 6).forEach((child) => {
+        candidates.push(child.getAttribute("title"), child.getAttribute("aria-label"), child.textContent);
+      });
+    }
+    candidates.push(node.textContent);
+    return candidates
+      .map((text) => stripTrailingDurationText(String(text || "").replace(/\s+/g, " ").trim()))
+      .find(Boolean) || "";
+  }
+
+  function getCurrentVideoPartContext(nodes = getVideoPartListNodes()) {
+    const bvid = String(getBvIdFromUrl() || "").toUpperCase();
+    if (!bvid) return null;
+    const activeNode = nodes.find(isActiveVideoPartNode) || null;
+    const activeIndex = activeNode ? nodes.indexOf(activeNode) : -1;
+    const urlPartNo = getCurrentPartNoFromUrl();
+    const partNo = urlPartNo || (activeIndex >= 0 ? activeIndex + 1 : 1);
+    const urlNode = urlPartNo > 0 && urlPartNo <= nodes.length ? nodes[urlPartNo - 1] : null;
+    const selectedNode = urlNode || activeNode || (partNo > 0 && partNo <= nodes.length ? nodes[partNo - 1] : null);
+    const title = getVideoPartNodeTitle(selectedNode);
+    const parsed = parseLongVideoPartTitle(title) || {};
+    return {
+      bvid,
+      partNo,
+      partCount: Math.max(nodes.length, urlPartNo || 1),
+      title,
+      seasonNo: Number(parsed.seasonNo) || null,
+      episodeStart: parsed.episodeStart == null ? null : Number(parsed.episodeStart),
+      episodeEnd: parsed.episodeEnd == null ? null : Number(parsed.episodeEnd),
+      rangeLabel: parsed.rangeLabel || "",
+    };
+  }
+
+  function getCurrentLongVideoPartBindingKey() {
+    const part = getCurrentVideoPartContext();
+    if (!part || part.partCount <= 1 || !part.seasonNo) return "";
+    const key = `bili:${part.bvid}:p${part.partNo}`;
+    if (getLongVideoEpisodeModeDecision() === true || isExplicitLongVideoPartRange(part)) return key;
+    // Unbinding a sibling resets mode choices for the BV, but leaves this part's own binding intact.
+    const savedSubjectId = Number(state.bindings && state.bindings[key]);
+    return Number.isSafeInteger(savedSubjectId) && savedSubjectId > 0 ? key : "";
+  }
+
+  function getCurrentLongVideoRangeGroupContext(part = getCurrentVideoPartContext(), nodes = getVideoPartListNodes()) {
+    if (!part || !isExplicitLongVideoPartRange(part) || !Array.isArray(nodes) || nodes.length < 2) return null;
+    const ranges = nodes
+      .map((node, index) => {
+        const parsed = parseLongVideoPartTitle(getVideoPartNodeTitle(node));
+        return {
+          partNo: index + 1,
+          seasonNo: Number(parsed && parsed.seasonNo),
+          episodeStart: Number(parsed && parsed.episodeStart),
+          episodeEnd: Number(parsed && parsed.episodeEnd),
+        };
+      })
+      .filter((range) => range.seasonNo === Number(part.seasonNo) && isExplicitLongVideoPartRange(range))
+      .sort((left, right) => left.partNo - right.partNo);
+    const runs = [];
+    ranges.forEach((range) => {
+      const run = runs[runs.length - 1];
+      const previous = run && run[run.length - 1];
+      if (
+        previous
+        && range.partNo === previous.partNo + 1
+        && range.episodeStart === previous.episodeEnd + 1
+      ) {
+        run.push(range);
+      } else {
+        runs.push([range]);
+      }
+    });
+    const currentRun = runs.find((run) => run.some((range) => range.partNo === Number(part.partNo))) || null;
+    if (!currentRun || currentRun.length < 2) return null;
+    const groupStart = currentRun[0].episodeStart;
+    const groupEnd = currentRun[currentRun.length - 1].episodeEnd;
+    return {
+      key: `bili:${part.bvid}:range:s${part.seasonNo}:${groupStart}-${groupEnd}`,
+      bvid: part.bvid,
+      seasonNo: Number(part.seasonNo),
+      groupStart,
+      groupEnd,
+      partCount: currentRun.length,
+    };
+  }
+
+  function getCurrentLongVideoRangeGroupKey() {
+    return getCurrentLongVideoRangeGroupContext()?.key || "";
+  }
+
+  function isExplicitLongVideoPartRange(part = getCurrentVideoPartContext()) {
+    const start = Number(part && part.episodeStart);
+    const end = Number(part && part.episodeEnd);
+    return Boolean(part && part.seasonNo && part.episodeStart != null && part.episodeEnd != null
+      && Number.isInteger(start) && Number.isInteger(end) && start >= 0 && end > start);
+  }
+
+  function getEpisodeLabelLocalNo(label, episodes = getNormalEpisodes(), absoluteSort = false) {
+    const number = Number(label);
+    if (!Number.isFinite(number) || number < 0 || !episodes.length) return null;
+    const firstSort = Number(episodes[0].sort);
+    // A later season may retain global Bangumi numbering (13..24) while its
+    // videos use season-local labels (1..12). EP0 and fractional labels keep
+    // their explicit sort instead of shifting following episodes by position.
+    const targetSort = !absoluteSort && firstSort > 1 && number > 0 && number <= episodes.length
+      ? firstSort + number - 1
+      : number;
+    let localNo = null;
+    for (let index = 0; index < episodes.length; index += 1) {
+      const sort = episodes[index].sort;
+      if (sort == null || Number(sort) !== targetSort) continue;
+      if (localNo != null) return null; // A duplicate label is ambiguous.
+      localNo = index + 1;
+    }
+    return localNo;
+  }
+
+  function selectLongVideoEpisodeSegment(episodes, part) {
+    const allEpisodes = Array.isArray(episodes) ? episodes : [];
+    const start = Number(part && part.episodeStart);
+    const end = Number(part && part.episodeEnd);
+    const base = {
+      episodes: allEpisodes,
+      firstEpisodeNo: 1,
+      part: part || null,
+      rangeApplied: false,
+      rangeFallback: false,
+      rangeLabel: String(part && part.rangeLabel || ""),
+    };
+    if (!part || part.episodeStart == null || part.episodeEnd == null
+      || !Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < start) return base;
+    const absoluteSort = allEpisodes.length > 0 && start >= Number(allEpisodes[0].sort) && end > allEpisodes.length;
+    const localStart = getEpisodeLabelLocalNo(start, allEpisodes, absoluteSort);
+    const localEnd = getEpisodeLabelLocalNo(end, allEpisodes, absoluteSort);
+    if (localStart == null || localEnd == null || localEnd < localStart) {
+      return { ...base, rangeFallback: true };
+    }
+    const selected = allEpisodes.slice(localStart - 1, localEnd);
+    return selected.length
+      ? { ...base, episodes: selected, firstEpisodeNo: localStart, rangeApplied: true }
+      : { ...base, rangeFallback: true };
+  }
+
+  function getLongVideoEpisodeSegment(episodes = getNormalEpisodes()) {
+    return selectLongVideoEpisodeSegment(episodes, getCurrentVideoPartContext());
+  }
+
+  function getLongVideoPartCacheKey() {
+    const part = getCurrentVideoPartContext();
+    return part ? `${part.bvid}:p${part.partNo}:${part.title}` : "single";
+  }
+
+  function getLongVideoOwnerKey() {
+    const owner = getLongVideoOwnerInfo();
+    const mid = String(owner && (owner.mid || owner.uid) || "").trim();
+    return /^\d+$/.test(mid) ? `mid:${mid}` : "";
+  }
+
+  function getLongVideoOwnerLabel() {
+    const owner = getLongVideoOwnerInfo();
+    const mid = String(owner && (owner.mid || owner.uid) || "").trim();
+    const name = String(owner && owner.name || "").trim();
+    return name ? `${name}${mid ? `（UID ${mid}）` : ""}` : (mid ? `UID ${mid}` : "当前 UP");
+  }

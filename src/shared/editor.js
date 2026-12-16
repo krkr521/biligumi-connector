@@ -1,0 +1,275 @@
+  // @platform open-collection-editor.js
+
+  function closeCollectionEditor() {
+    if (state.collectionEditorContext?.saving) return;
+    state.collectionEditorOpen = false;
+    state.collectionEditorContext = null;
+    removeModal();
+    render();
+  }
+
+  function setCollectionEditorSaving(editorContext, saving) {
+    editorContext.saving = saving;
+    if (state.collectionEditorContext !== editorContext) return;
+    const editor = document.querySelector(`#${SETTINGS_ID} .biligumi-collection-dialog`);
+    if (!editor) return;
+    editor.querySelectorAll("input, textarea, button").forEach((input) => {
+      input.disabled = saving;
+    });
+  }
+
+  // @platform save-collection-editor.js
+
+  async function refreshCollectionAfterSave(context, pendingCollection, searchSeq = subjectSearchSeq) {
+    const isCurrent = () => isCollectionOperationContextCurrent(context)
+      && state.collectionRefreshContext === context
+      && (!state.pendingCollection || state.pendingCollection === pendingCollection);
+    const ownsStatus = () => isCurrent() && subjectSearchSeq === searchSeq;
+    if (!isCurrent()) return;
+    const relayScope = createBgmApiRelayScope();
+    if (ownsStatus()) {
+      state.message = "记录已保存，正在同步最新数据...";
+      state.error = "";
+      render();
+    }
+    let lastError = null;
+    let synchronized = false;
+    try {
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        if (attempt) await sleep(800 * Math.pow(2, attempt - 1));
+        if (!isCurrent()) return;
+        try {
+          const collectionPath = await getCollectionReadPath(context.subjectId, context.token, relayScope);
+          if (!isCurrent()) return;
+          if (!collectionPath) throw new Error("暂时无法确认收藏读取路径");
+          // Only mutable user data needs refreshing after an edit. Bypass reads
+          // cached before the write; retries here must never repeat the write.
+          const options = { auth: true, authToken: context.token, allow404: true, dedup: false, relayScope };
+          const [collection, episodeCollections] = await Promise.all([
+            bgmRequest(collectionPath, options),
+            bgmRequestPagedData(`/v0/users/-/collections/${context.subjectId}/episodes?episode_type=0`, { ...options, pageSize: 200 }),
+          ]);
+          if (!isCurrent()) return;
+          state.collection = mergePendingCollection(collection);
+          if (episodeCollections) state.episodeCollections = episodeCollections.data || [];
+          lastError = null;
+          synchronized = !state.pendingCollection;
+          if (synchronized) break;
+        } catch (error) {
+          if (!isCurrent()) return;
+          lastError = error;
+          if (!isRetryableApiError(error)) break;
+        }
+      }
+    } finally {
+      finishBgmApiRelayScope(relayScope);
+    }
+    if (!isCurrent()) return;
+    if (ownsStatus()) {
+      state.busy = false;
+      state.error = "";
+      state.message = lastError
+        ? `记录已保存，暂时无法刷新最新数据：${lastError.message || String(lastError)}`
+        : synchronized ? "记录已保存。" : "记录已保存，Bangumi 数据仍在同步，当前显示本次修改。";
+    }
+    render();
+  }
+
+  function mountModal(cancelAction, html) {
+    removeModal();
+    const wrapper = document.createElement("div");
+    wrapper.id = SETTINGS_ID;
+    wrapper.dataset.action = cancelAction;
+    wrapper.innerHTML = html;
+    document.body.appendChild(wrapper);
+    bindModalEvents(wrapper);
+  }
+
+  // @platform bind-modal-events.js
+
+  function isModalBackdropTarget(wrapper, target) {
+    return target === wrapper
+      || Boolean(target && target.classList && target.classList.contains("biligumi-settings-confirm-overlay"));
+  }
+
+  function handleModalPointerDown(event) {
+    const wrapper = event.currentTarget;
+    wrapper.dataset.backdropPointerStarted = isModalBackdropTarget(wrapper, event.target) ? "1" : "0";
+    wrapper.dataset.backdropPointerEnded = "0";
+  }
+
+  function handleModalPointerUp(event) {
+    const wrapper = event.currentTarget;
+    wrapper.dataset.backdropPointerEnded = isModalBackdropTarget(wrapper, event.target) ? "1" : "0";
+  }
+
+  function shouldHandleModalAction(event, settings, target, action) {
+    if (action !== "settings-cancel" && action !== "collection-cancel" && action !== "inline-confirm-cancel" && action !== "dismiss-api-relay") return true;
+    if (!isModalBackdropTarget(settings, target)) return true;
+    const closeFromBackdropClick = isModalBackdropTarget(settings, event.target)
+      && settings.dataset.backdropPointerStarted === "1"
+      && settings.dataset.backdropPointerEnded === "1";
+    settings.dataset.backdropPointerStarted = "0";
+    settings.dataset.backdropPointerEnded = "0";
+    return closeFromBackdropClick;
+  }
+
+  function updateCollectionCommentCounter(wrapper) {
+    const commentInput = wrapper.querySelector("[data-role='edit-comment']");
+    const count = wrapper.querySelector("[data-role='edit-comment-count']");
+    if (!commentInput || !count) return;
+    const remaining = COLLECTION_COMMENT_MAX_LENGTH - String(commentInput.value || "").length;
+    count.textContent = `剩余 ${remaining}`;
+    count.classList.toggle("warning", remaining <= 20);
+  }
+
+  function updateAutoWatchThresholdPreview(wrapper) {
+    const input = wrapper.querySelector("[data-role='settings-auto-watch-threshold']");
+    const value = wrapper.querySelector("[data-role='settings-auto-watch-threshold-value']");
+    if (!input || !value) return;
+    value.textContent = `${normalizeAutoWatchThreshold(input.value)}%`;
+  }
+
+  function removeModal() {
+    const existing = document.getElementById(SETTINGS_ID);
+    if (existing) existing.remove();
+  }
+
+  function syncSettingsDialog() {
+    const existing = document.getElementById(SETTINGS_ID);
+    if (state.settingsOpen && !existing) mountModal("settings-cancel", renderSettingsDialog());
+    if (state.collectionEditorOpen) {
+      if (!existing) mountModal("collection-cancel", renderCollectionEditorDialog());
+      // Keep the form and draft intact. Only the recovery actions change during a retry.
+      const slot = document.getElementById(SETTINGS_ID)?.querySelector("[data-role='collection-recovery']");
+      if (slot) {
+        const html = renderBgmApiRelayPrompt(true) || renderBgmApiRetryNotice() || escapeHtml(state.error || "");
+        if (slot.innerHTML !== html) slot.innerHTML = html;
+      }
+    }
+    if (!state.settingsOpen && !state.collectionEditorOpen && existing) removeModal();
+  }
+
+  function addCurrentPageToWhitelist() {
+    const candidate = getPreferredWhitelistCandidate();
+    if (!candidate) {
+      state.error = "没有找到可加入白名单的当前页面标识。";
+      render();
+      return;
+    }
+    if (!state.whitelist.includes(candidate)) {
+      state.whitelist.push(candidate);
+      state.whitelist = parseList(state.whitelist.join("\n"));
+      writeListValue(STORAGE.whitelist, state.whitelist);
+    }
+    updateCurrentWhitelistLabel(candidate);
+    state.message = `已加入白名单：${candidate}`;
+    state.error = "";
+    render();
+    if (state.subjectId) loadSubjectBundle().catch(showError);
+  }
+
+  function ensureToken() {
+    if (!state.token) throw new Error("请先点右上角设置 Bangumi Access Token");
+  }
+
+  function beginPanelLoad(total, label) {
+    panelLoadProgress.loadId += 1;
+    panelLoadProgress.total = total;
+    panelLoadProgress.done = 0;
+    panelLoadProgress.label = label || "";
+    updatePanelProgressBar();
+    return panelLoadProgress.loadId;
+  }
+
+  function advancePanelLoad(label, loadId) {
+    if (loadId !== undefined && loadId !== panelLoadProgress.loadId) return;
+    if (panelLoadProgress.total > 0 && panelLoadProgress.done < panelLoadProgress.total) {
+      panelLoadProgress.done += 1;
+    }
+    if (label) panelLoadProgress.label = label;
+    updatePanelProgressBar();
+  }
+
+  function finishPanelLoad(loadId) {
+    if (loadId !== undefined && loadId !== panelLoadProgress.loadId) return;
+    panelLoadProgress.total = 0;
+    panelLoadProgress.done = 0;
+    panelLoadProgress.label = "";
+    updatePanelProgressBar();
+  }
+
+  function isSubjectDataLoading() {
+    return Boolean(state.subjectId && !state.subject && !state.subjectSearchOpen && !state.error);
+  }
+
+  function isPanelLoadActive() {
+    // A saved binding can exist in search-only mode without loading subject data.
+    const fullPanelLoading = shouldRenderFullPanel()
+      && (isSubjectDataLoading() || Boolean(state.busy && state.subjectId));
+    return fullPanelLoading || Boolean(state.nonMainBusy);
+  }
+
+  function getPanelProgressState() {
+    const active = isPanelLoadActive();
+    const determinate = Boolean(state.subjectId) && panelLoadProgress.total > 0 && !state.nonMainBusy;
+    const percent = determinate
+      ? Math.max(6, Math.round((panelLoadProgress.done / panelLoadProgress.total) * 100))
+      : 0;
+    return { active, indeterminate: active && !determinate, percent };
+  }
+
+  function renderPanelProgressSlot() {
+    const progress = getPanelProgressState();
+    return `<div class="biligumi-progress-slot${progress.active ? " active" : ""}${progress.indeterminate ? " indeterminate" : ""}" aria-hidden="true"><div class="biligumi-load-bar" style="width:${progress.percent}%"></div></div>`;
+  }
+
+  function updatePanelProgressBar() {
+    const panel = document.getElementById(PANEL_ID);
+    if (!panel) return;
+    const progress = getPanelProgressState();
+    const slot = panel.querySelector(".biligumi-progress-slot");
+    if (slot) {
+      slot.classList.toggle("active", progress.active);
+      slot.classList.toggle("indeterminate", progress.indeterminate);
+      const bar = slot.querySelector(".biligumi-load-bar");
+      if (bar) bar.style.width = `${progress.percent}%`;
+    }
+    const note = panel.querySelector(".biligumi-skel-note");
+    if (note && panelLoadProgress.label) note.textContent = panelLoadProgress.label;
+  }
+
+  function renderSubjectLoadingSkeleton() {
+    const label = panelLoadProgress.label || state.message || "正在读取 Bangumi 数据...";
+    return `
+      <div class="biligumi-loading-skeleton${state.token ? " with-token" : ""}">
+        <div class="biligumi-skel-block biligumi-skel-line w-60"></div>
+        <div class="biligumi-skel-block biligumi-skel-line w-40"></div>
+        <div class="biligumi-skel-block biligumi-skel-buttons"></div>
+        <div class="biligumi-skel-block biligumi-skel-stars"></div>
+        <div class="biligumi-skel-grid">${Array.from({ length: 12 }, () => '<div class="biligumi-skel-block biligumi-skel-ep"></div>').join("")}</div>
+        <div class="biligumi-skel-block biligumi-skel-score"></div>
+        <div class="biligumi-skel-note">${escapeHtml(label)}</div>
+      </div>
+    `;
+  }
+
+  function stabilizePanelReserve(panel, measured) {
+    const loading = panel && panel.classList.contains("biligumi-panel-loading");
+    const collapsed = panel && panel.classList.contains("biligumi-panel-collapsed");
+    const last = Number(window.__biligumiStableReserve) || 0;
+    if (loading && !collapsed) {
+      const peak = Math.max(measured, last);
+      window.__biligumiStableReserve = peak;
+      return peak;
+    }
+    window.__biligumiStableReserve = measured;
+    return measured;
+  }
+
+  function setBusy(message) {
+    state.busy = true;
+    state.message = message;
+    state.error = "";
+    render();
+  }

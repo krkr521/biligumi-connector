@@ -1,0 +1,314 @@
+  async function buildCollectionRangeBindingProposal(subjectId, options = {}) {
+    const isCurrent = typeof options.isCurrent === 'function' ? options.isCurrent : () => true;
+    const context = getCurrentCollectionPartContext();
+    if (!context || !isCurrent()) return null;
+    const existingResolution = getCollectionMappingResolution(context);
+    if (existingResolution.ambiguous) throw new Error("当前分P命中多条合集规则，请先删除冲突规则");
+    const declaredTotalEpisodes = await getSubjectDeclaredTotalEpisodeCountForMapping(subjectId);
+    if (!isCurrent()) return null;
+    if (!isCollectionRangeMappingEligible(context, declaredTotalEpisodes)
+      && !(declaredTotalEpisodes > 0 && context.seasonKey !== 'default')) return null;
+    const inspectEpisodeZero = context.groupStart === 0
+      || Number(existingResolution.rule && existingResolution.rule.sourceStart) === 0;
+    const episodeInfo = await getSubjectMainEpisodeInfoForMapping(subjectId, inspectEpisodeZero);
+    if (!isCurrent()) return null;
+    const availableEpisodeCount = Number(episodeInfo && episodeInfo.episodeCount);
+    const episodeCount = Number(declaredTotalEpisodes);
+    if (!Number.isFinite(availableEpisodeCount) || availableEpisodeCount < episodeCount) {
+      throw new Error("无法读取该 Bangumi 条目的正片话数，未创建合集映射");
+    }
+    const coveringRule = existingResolution.rule || null;
+    const siblingRules = getCollectionMappingRules(context.bvid)
+      .filter((rule) => rule.seasonKey === context.seasonKey)
+      .filter((rule) => !coveringRule || rule.id !== coveringRule.id)
+      .sort((left, right) => left.sourceStart - right.sourceStart);
+    const priorForStart = siblingRules.filter((rule) => rule.sourceEnd < context.episodeNo).at(-1) || null;
+    const adjacentPrior = priorForStart && context.episodeNo <= priorForStart.sourceEnd + 1;
+    let suggestion = null;
+    if (!coveringRule) {
+      suggestion = await inferCollectionRangeBindingStart(context, subjectId, { isCurrent });
+      if (!isCurrent()) return null;
+    }
+    const sourceStart = coveringRule ? coveringRule.sourceStart
+      : suggestion ? suggestion.sourceStart
+        : adjacentPrior ? priorForStart.sourceEnd + 1 : context.episodeNo;
+    const priorRule = siblingRules.filter((rule) => rule.sourceEnd < sourceStart).at(-1) || null;
+    const continuesPriorSubject = Boolean(priorRule && priorRule.sourceEnd + 1 === sourceStart
+      && Number(priorRule.subjectId) === Number(subjectId) && priorRule.targetStart != null);
+    const targetStart = coveringRule && Number(coveringRule.subjectId) === Number(subjectId) && coveringRule.targetStart != null ? Number(coveringRule.targetStart)
+      : continuesPriorSubject ? Number(priorRule.targetStart) + sourceStart - Number(priorRule.sourceStart) : 1;
+    const targetEpisodeZero = coveringRule && Number(coveringRule.subjectId) === Number(subjectId) ? coveringRule.targetEpisodeZero === true
+      : continuesPriorSubject ? priorRule.targetEpisodeZero === true : episodeInfo.hasEpisodeZero === true;
+    const startConfirmed = Boolean(coveringRule || suggestion || adjacentPrior);
+    const proposal = {
+      context,
+      episodeCount,
+      hasEpisodeZero: targetEpisodeZero,
+      replacesRule: coveringRule,
+      siblingRules,
+      initialSourceStart: sourceStart,
+      initialTargetStart: targetStart,
+      extendToExpectedEnd: context.seasonKey !== 'default',
+      startConfirmed,
+      reason: coveringRule ? '沿用已保存的起点；可在下方修改。'
+        : suggestion ? suggestion.reason
+          : adjacentPrior ? '已按相邻的已保存范围预填起点。'
+            : '当前信息不足以确定起点，请选择本条目第一集对应的分P。',
+      rule: {
+        bvid: context.bvid,
+        id: context.seasonKey + ':' + sourceStart,
+        seasonKey: context.seasonKey,
+        sourceStart,
+        sourceEnd: sourceStart,
+        targetStart,
+        subjectId: Number(subjectId),
+        targetEpisodeZero,
+        segmentCount: context.segmentCount,
+        autoProgress: true,
+      },
+    };
+    // Missing/deleted first fragments must not prevent opening the manual editor.
+    // No range can be saved until the user selects a currently available first P.
+    if (!getCollectionBindingStartOptions(context).some((option) => option.sourceStart === sourceStart)) {
+      return { ...proposal, startConfirmed: false, reason: '建议起点的首个分P不在当前列表中，请重新选择本条目第一集对应的分P。' };
+    }
+    const revised = reviseCollectionRangeBindingProposal(proposal, sourceStart);
+    revised.startConfirmed = startConfirmed;
+    return revised;
+  }
+
+  async function buildLongVideoRangeGroupBindingProposal(subjectId) {
+    const context = getCurrentLongVideoRangeGroupContext();
+    const safeSubjectId = Number(subjectId);
+    if (!context || !Number.isFinite(safeSubjectId) || safeSubjectId <= 0) return null;
+    const bindings = readJsonValue(STORAGE.bindings, {});
+    const existingSubjectId = Number(bindings && bindings[context.key]) || null;
+    if (existingSubjectId && existingSubjectId !== safeSubjectId) return null;
+    let declaredTotalEpisodes = 0;
+    try {
+      declaredTotalEpisodes = await getSubjectDeclaredTotalEpisodeCountForMapping(safeSubjectId);
+    } catch (_) {
+      return null;
+    }
+    const coveredEpisodeCount = Number(context.groupEnd) - Number(context.groupStart) + 1;
+    if (
+      !Number.isInteger(declaredTotalEpisodes)
+      || declaredTotalEpisodes <= 0
+      || !Number.isInteger(coveredEpisodeCount)
+      || coveredEpisodeCount < declaredTotalEpisodes
+    ) return null;
+    let episodeCount = 0;
+    try {
+      episodeCount = await getSubjectMainEpisodeCountForMapping(safeSubjectId);
+    } catch (_) {
+      return null;
+    }
+    if (!Number.isFinite(episodeCount) || episodeCount < Math.max(context.groupEnd, declaredTotalEpisodes)) return null;
+    return {
+      ...context,
+      subjectId: safeSubjectId,
+      episodeCount,
+      declaredTotalEpisodes,
+      alreadyBound: existingSubjectId === safeSubjectId,
+    };
+  }
+
+  async function getSubjectMainEpisodeCountForMapping(subjectId) {
+    const safeSubjectId = Number(subjectId);
+    if (!Number.isFinite(safeSubjectId) || safeSubjectId <= 0) {
+      throw new Error("无法读取该 Bangumi 条目的正片话数");
+    }
+    // Prefer already-loaded type=0 main episodes for the current subject.
+    if (Number(state.subjectId) === safeSubjectId) {
+      const localCount = getNormalEpisodes().length;
+      if (localCount > 0) return localCount;
+    }
+    // Never trust search-result eps/total_episodes; they are often stale or include specials.
+    const response = await bgmRequest(`/v0/episodes?subject_id=${safeSubjectId}&type=0&limit=1&offset=0`);
+    const total = Number(response && response.total);
+    if (Number.isFinite(total) && total > 0) return Math.round(total);
+    // This request intentionally uses limit=1, so data.length is not a total.
+    throw new Error("无法读取该 Bangumi 条目的正片话数");
+  }
+
+  async function getSubjectDeclaredTotalEpisodeCountForMapping(subjectId) {
+    const safeSubjectId = Number(subjectId);
+    if (!Number.isFinite(safeSubjectId) || safeSubjectId <= 0) return 0;
+    let subject = state.subject && Number(state.subject.id) === safeSubjectId ? state.subject : null;
+    if (!subject || getDeclaredTotalEpisodeCount(subject) == null) {
+      subject = await bgmRequest(`/v0/subjects/${safeSubjectId}`);
+    }
+    const total = getDeclaredTotalEpisodeCount(subject);
+    // A full subject response without this field is authoritative unfinished
+    // evidence. Persist zero so an ordinary ongoing collection can reload its
+    // normal whole-BV binding without ever becoming range-eligible.
+    await rememberBindingSubject(total == null ? { ...subject, total_episodes: 0 } : subject);
+    return total == null ? 0 : total;
+  }
+
+  async function getSubjectMainEpisodeInfoForMapping(subjectId, inspectEpisodeZero = false) {
+    const safeSubjectId = Number(subjectId);
+    const localEpisodes = Number(state.subjectId) === safeSubjectId ? getNormalEpisodes() : [];
+    if (localEpisodes.length) {
+      return {
+        episodeCount: localEpisodes.length,
+        hasEpisodeZero: localEpisodes.some((episode) => Number(episode && episode.sort) === 0),
+      };
+    }
+    if (!inspectEpisodeZero) {
+      return {
+        episodeCount: await getSubjectMainEpisodeCountForMapping(safeSubjectId),
+        hasEpisodeZero: false,
+      };
+    }
+    const response = await bgmRequestPagedData(`/v0/episodes?subject_id=${safeSubjectId}&type=0`, { pageSize: 200 });
+    const episodes = Array.isArray(response && response.data) ? response.data : [];
+    const total = Number(response && response.total);
+    const episodeCount = Number.isFinite(total) && total > 0 ? Math.round(total) : episodes.length;
+    if (!Number.isFinite(episodeCount) || episodeCount <= 0) {
+      throw new Error("无法读取该 Bangumi 条目的正片话数");
+    }
+    return {
+      episodeCount,
+      hasEpisodeZero: episodes.some((episode) => Number(episode && episode.sort) === 0),
+    };
+  }
+
+  function formatCollectionRangeBindingPrompt(proposal, subjectId) {
+    const subject = resolveLongVideoBindingSubject(subjectId);
+    const subjectName = subject ? displaySubjectName(subject) : 'Bangumi subject ' + subjectId;
+    const replaceNote = proposal.replacesRule
+      ? '\n保存将替换已有映射「' + formatCollectionSourceRange(proposal.replacesRule) + '」。' : '';
+    const splitNote = proposal.rule.segmentCount > 1
+      ? '\n当前集按 ' + proposal.rule.segmentCount + ' 段核对，全部分段看完后才自动标记。' : '';
+    return '绑定到“' + subjectName + '”\n\n' + (proposal.reason || '请核对首集与当前播放集的对应关系。') + splitNote + replaceNote;
+  }
+
+  function formatLongVideoRangeGroupBindingPrompt(proposal, subjectId) {
+    const subject = resolveLongVideoBindingSubject(subjectId);
+    const subjectName = subject ? displaySubjectName(subject) : `Bangumi subject ${subjectId}`;
+    return `检测到同一季度被连续拆成 ${proposal.partCount} 个长视频分P（第${proposal.seasonNo}季 ${proposal.groupStart}-${proposal.groupEnd}集）。\n\n“${subjectName}”有 ${proposal.episodeCount} 集正片，可以让这些分P共用一次绑定；各分P的长视频起点和自动识别决定仍单独保存。\n\n确定应用到这一整组吗？\n\n取消只会绑定当前分P。`;
+  }
+
+  function formatCollectionSourceRange(rule) {
+    const season = rule.seasonKey === "default" ? "未标季" : `第${String(rule.seasonKey).replace(/^season:/, "")}季`;
+    return `${season} 第${rule.sourceStart}-${rule.sourceEnd}集`;
+  }
+
+  function formatCollectionTargetEpisodeLabel(targetNo, rule) {
+    const ordinal = Number(targetNo);
+    if (!Number.isFinite(ordinal) || ordinal <= 0) return "Bangumi 未知集数";
+    return rule && rule.targetEpisodeZero
+      ? `Bangumi EP${formatEpisodeSort(ordinal - 1)}`
+      : `Bangumi 第 ${formatEpisodeSort(ordinal)} 集`;
+  }
+
+  function formatCollectionTargetRange(rule) {
+    const targetStart = Number(rule && rule.targetStart);
+    const targetEnd = targetStart + Number(rule && rule.sourceEnd) - Number(rule && rule.sourceStart);
+    if (rule && rule.targetEpisodeZero) {
+      return `Bangumi EP${formatEpisodeSort(targetStart - 1)}-EP${formatEpisodeSort(targetEnd - 1)}`;
+    }
+    return `Bangumi 第${formatEpisodeSort(targetStart)}-${formatEpisodeSort(targetEnd)}集`;
+  }
+
+  function isCurrentCollectionPartAutoMarkEligible(longVideoGuess) {
+    const collectionContext = getCurrentCollectionPartContext();
+    if (collectionContext && isCurrentOrdinaryEpisodeCollection(collectionContext)) return true;
+    const layout = getCurrentCollectionLayoutContext();
+    if (layout && layout.currentKind === "unmapped") return false;
+    if (layout && layout.currentKind === "long-range") {
+      // Hybrid long-range parts must not auto-mark as a single episode unless
+      // long-video mode is on and the current guess is safe.
+      if (getLongVideoEpisodeModeDecision() !== true) return false;
+      const guess = longVideoGuess === undefined ? state.longVideoEpisodeGuess : longVideoGuess;
+      if (!guess || !guess.active || !guess.episode || !guess.autoMarkSafe) return false;
+      return true;
+    }
+    const context = collectionContext;
+    if (!context) return !layout;
+    const resolution = getCollectionMappingResolution(context);
+    if (resolution.ambiguous) return false;
+    const rule = resolution.rule;
+    if (!rule) return false;
+    if (!rule.autoProgress || getCollectionMappedEpisodeNo(context, rule) == null) return false;
+    return true;
+  }
+
+  async function clearCollectionSegmentProgressForRule(bvid, ruleId) {
+    const safeBvid = String(bvid || "").toUpperCase();
+    const safeRuleId = String(ruleId || "");
+    if (!safeBvid || !safeRuleId) return;
+    await updateStoredCollectionSegmentProgress((progress) => {
+      let changed = false;
+      for (const key of Object.keys(progress)) {
+        const parts = String(key).split("|");
+        if (parts[0] === safeBvid && parts[1] === safeRuleId) {
+          delete progress[key];
+          changed = true;
+        }
+      }
+      return changed;
+    });
+  }
+
+  function getCollectionSegmentProgressKey(context, rule) {
+    // Legacy records have no owner. Only combine fragments for a verified account.
+    if (!context || !rule || !Number.isSafeInteger(state.accountId) || state.accountId <= 0) return "";
+    const targetEpisodeNo = getCollectionMappedEpisodeNo(context, rule);
+    if (targetEpisodeNo == null) return "";
+    return [
+      String(context.bvid || "").toUpperCase(),
+      String(rule.id || ""),
+      Number(rule.subjectId),
+      Number(targetEpisodeNo),
+      state.accountId,
+    ].join("|");
+  }
+
+  async function recordCurrentCollectionSegmentProgressIfNeeded() {
+    const context = getCurrentCollectionPartContext();
+    if (!context) {
+      const layout = getCurrentCollectionLayoutContext();
+      return !layout || layout.currentKind === "long-range";
+    }
+    // Invalid numbering cannot contribute watched fragments: after an uploader
+    // repairs the labels, old indexes could otherwise stand for different parts.
+    if (context.fragmentSequenceValid === false) return false;
+    if (isCurrentOrdinaryEpisodeCollection(context)) return true;
+    const rule = getCollectionMappingRule(context);
+    if (!rule) return false;
+    if (!rule.autoProgress) return false;
+    const segmentCount = Math.max(1, Number(context.segmentCount) || Number(rule.segmentCount) || 1);
+    if (segmentCount <= 1) return context.fragmentSequenceValid !== false;
+    const fragmentIndex = Math.max(1, Number(context.fragmentIndex) || 1);
+    const key = getCollectionSegmentProgressKey(context, rule);
+    if (!key) return false;
+    let complete = false;
+    await updateStoredCollectionSegmentProgress((progress) => {
+      const previous = progress[key] && Array.isArray(progress[key].completed) ? progress[key].completed : [];
+      const completed = Array.from(new Set(previous.concat(fragmentIndex))).sort((left, right) => left - right);
+      progress[key] = { completed, updatedAt: Date.now() };
+      complete = true;
+      for (let part = 1; part <= segmentCount; part += 1) {
+        if (!completed.includes(part)) {
+          complete = false;
+          break;
+        }
+      }
+      return completed.length !== previous.length;
+    });
+    return complete && context.fragmentSequenceValid !== false;
+  }
+
+  async function clearCurrentCollectionSegmentProgress() {
+    const context = getCurrentCollectionPartContext();
+    const rule = context && getCollectionMappingRule(context);
+    const key = getCollectionSegmentProgressKey(context, rule);
+    if (!key || Math.max(1, Number(context && context.segmentCount) || Number(rule && rule.segmentCount) || 1) <= 1) return;
+    await updateStoredCollectionSegmentProgress((progress) => {
+      if (!Object.prototype.hasOwnProperty.call(progress, key)) return false;
+      delete progress[key];
+      return true;
+    });
+  }

@@ -1,0 +1,430 @@
+  function isOfficialBangumiPage() {
+    return /\/bangumi\/play\//i.test(location.pathname);
+  }
+
+  function getStableBiliSubjectKey() {
+    const initial = getPageInitialState();
+    const mediaInfo = initial.mediaInfo || initial.media_info || {};
+    const seasonId = initial.season_id || mediaInfo.season_id || mediaInfo.seasonId || mediaInfo.season_id_str;
+    const mediaId = initial.media_id || mediaInfo.media_id || mediaInfo.mediaId || mediaInfo.media_id_str;
+    const pathSeason = getPathToken("ss");
+    const pathMedia = getPathToken("md");
+    if (pathSeason) return `bili:ss${stripBiliPrefix(pathSeason, "ss")}`;
+    if (pathMedia) return `bili:md${stripBiliPrefix(pathMedia, "md")}`;
+    const liveMediaId = getOfficialBangumiMediaIdFromDom();
+    if (liveMediaId) return `bili:md${liveMediaId}`;
+    if (isOfficialBangumiPage()) {
+      const domMediaIds = Array.from(document.querySelectorAll("a[href*='/bangumi/media/md']"))
+        .map((node) => String(node.getAttribute("href") || "").match(/\/bangumi\/media\/md(\d+)/i)?.[1] || "")
+        .filter(Boolean)
+        .filter((value, index, list) => list.indexOf(value) === index);
+      // On EP routes __INITIAL_STATE__ can belong to the previously selected
+      // season. Multiple live media identities without a canonical title link
+      // are ambiguous, so do not fall back to that potentially stale state.
+      if (domMediaIds.length > 1) return "";
+    }
+    const season = seasonId;
+    const media = mediaId;
+    if (season) return `bili:ss${stripBiliPrefix(season, "ss")}`;
+    if (media) return `bili:md${stripBiliPrefix(media, "md")}`;
+    return "";
+  }
+
+  function getOfficialBangumiMediaIdFromDom() {
+    if (!isOfficialBangumiPage()) return "";
+    const titleLink = document.querySelector("a[class*='mediainfo_mediaTitle'][href*='/bangumi/media/md']");
+    const titleHref = String(titleLink && titleLink.getAttribute("href") || "");
+    const titleMatch = titleHref.match(/\/bangumi\/media\/md(\d+)/i);
+    if (titleMatch) return titleMatch[1];
+    const ids = [];
+    for (const node of Array.from(document.querySelectorAll("a[href*='/bangumi/media/md']"))) {
+      const match = String(node.getAttribute("href") || "").match(/\/bangumi\/media\/md(\d+)/i);
+      if (match) ids.push(match[1]);
+    }
+    const unique = ids.filter((value, index, list) => list.indexOf(value) === index);
+    // Multiple different media links: do not guess from document order.
+    return unique.length === 1 ? unique[0] : "";
+  }
+
+  function getOfficialBangumiSectionBindingKey() {
+    return getOfficialBangumiSectionBindingKeys()[0] || "";
+  }
+
+  function getOfficialBangumiBaseBindingKeys() {
+    if (!isOfficialBangumiPage()) return [];
+    const liveKeys = [];
+    const pathSeason = getPathToken("ss");
+    const pathMedia = getPathToken("md");
+    if (pathMedia) liveKeys.push(`bili:md${stripBiliPrefix(pathMedia, "md")}`);
+    const mediaId = getOfficialBangumiMediaIdFromDom();
+    if (mediaId) liveKeys.push(`bili:md${mediaId}`);
+    if (pathSeason) liveKeys.push(`bili:ss${stripBiliPrefix(pathSeason, "ss")}`);
+    if (liveKeys.length) return liveKeys.filter((value, index, list) => list.indexOf(value) === index);
+    const fallbackKey = getStableBiliSubjectKey();
+    return fallbackKey ? [fallbackKey] : [];
+  }
+
+  function getOfficialBangumiSectionBindingKeys() {
+    const sectionTitle = getOfficialBangumiDistinctSectionTitle();
+    if (!sectionTitle) return [];
+    const sectionToken = normalizeBindingToken(sectionTitle);
+    if (!sectionToken) return [];
+    // Only live URL/DOM bases participate when available. This prevents stale
+    // __INITIAL_STATE__ from carrying a previous season into a SPA switch.
+    return getOfficialBangumiBaseBindingKeys()
+      .map((baseKey) => `${baseKey}|section:${sectionToken}`);
+  }
+
+  function getTitleBindingKey() {
+    const titleToken = getTitleBindingTitleToken();
+    if (!titleToken) return "";
+    const owner = getPageOwnerInfo();
+    const ownerKey = owner.mid || owner.uid || owner.name || "";
+    return `title:${normalizeBindingToken(ownerKey)}|${titleToken}`;
+  }
+
+  function getTitleBindingTitleToken() {
+    return getTitleBindingInfo().token;
+  }
+
+  function getTitleBindingInfo() {
+    const rawTitle = getPageTitle();
+    const sourceTitle = shouldUseRawTitleForPreview(rawTitle)
+      ? rawTitle
+      : getOfficialBangumiContextTitle() || getSeriesTitle() || rawTitle;
+    const cleanedTitle = resolveCurrentPageTitle(rawTitle);
+    const seasonNo = getTitleSeasonNumber(sourceTitle)
+      || getTitleSeasonNumber(getSeriesTitle())
+      || getTitleSeasonNumber(rawTitle);
+    const sourceToken = normalizeTitleMatchToken(sourceTitle);
+    const token = normalizeBindingToken(cleanedTitle);
+    const matchToken = normalizeTitleMatchToken(cleanedTitle);
+    const suspiciousToken = /^(?:(?:第)?\d+(?:话|話|集)?|第|话|話|集|pv\d*|op\d*|ed\d*|预告|預告|番宣|动画|動畫|动漫|動漫|新番)$/i.test(matchToken);
+    const sourceLength = Array.from(sourceToken).length;
+    const cleanedLength = Array.from(matchToken).length;
+    const retainedRatio = sourceLength ? cleanedLength / sourceLength : 0;
+    let confidence = 1;
+    if (!matchToken) confidence = 0;
+    else if (suspiciousToken) confidence = 0.1;
+    else if (cleanedLength <= 2) confidence = 0.35;
+    else if (sourceLength >= 8 && cleanedLength <= 3) confidence = 0.4;
+    else if (sourceLength >= 12 && cleanedLength <= 6 && retainedRatio < 0.28) confidence = 0.5;
+    return { sourceTitle, cleanedTitle, token, matchToken, seasonNo, confidence, lowConfidence: confidence < 0.6,
+      subdivisionTitles: [sourceTitle, getSeriesTitle(), rawTitle].filter(Boolean) };
+  }
+
+  function canReuseTitleBinding(subjectId) {
+    const titleInfo = getTitleBindingInfo();
+    const evidence = state.bindingSubjects && state.bindingSubjects[String(subjectId)];
+    const names = evidence && Array.isArray(evidence.names) ? evidence.names : [];
+    const currentSeason = titleInfo.seasonNo || getTitleSeasonNumber(titleInfo.sourceTitle);
+    const evidenceSeasons = names.map(getTitleSeasonNumber).filter((value) => value > 0);
+    const seasonConflict = currentSeason > 1
+      ? !evidenceSeasons.includes(currentSeason)
+      : evidenceSeasons.length > 0 && !evidenceSeasons.includes(currentSeason || 1);
+    if (seasonConflict || hasTitleSubdivisionConflict(titleInfo.subdivisionTitles || titleInfo.sourceTitle, names)) {
+      state.bindingGuardMessage = "当前视频的季度或篇章与已有标题绑定不一致或缺少对应证据，已暂停自动绑定；请确认正确的 Bangumi 条目。";
+      state.message = state.bindingGuardMessage;
+      return false;
+    }
+    if (!titleInfo.lowConfidence) {
+      if (state.message === state.bindingGuardMessage) state.message = "";
+      state.bindingGuardMessage = "";
+      return true;
+    }
+    if (doesCurrentTitleMatchSubjectEvidence(evidence, titleInfo)) {
+      if (state.message === state.bindingGuardMessage) state.message = "";
+      state.bindingGuardMessage = "";
+      return true;
+    }
+    const hasEvidence = evidence && Array.isArray(evidence.names) && evidence.names.length;
+    state.bindingGuardMessage = hasEvidence
+      ? "检测到低置信度标题，且完整标题与已记录的 Bangumi 名称/别名不一致，已暂停自动绑定；请搜索并确认正确条目。"
+      : "检测到低置信度标题，但旧绑定缺少 Bangumi 名称/别名资料，已暂停自动绑定；请搜索并确认正确条目。";
+    state.message = state.bindingGuardMessage;
+    return false;
+  }
+
+  function doesCurrentTitleMatchSubjectEvidence(evidence, titleInfo = getTitleBindingInfo()) {
+    const names = evidence && Array.isArray(evidence.names) ? evidence.names : [];
+    if (!names.length) return false;
+    const rawTitle = getPageTitle();
+    const normalizedRawTitle = normalizeTitleText(rawTitle);
+    const fullTitles = [getOfficialBangumiContextTitle(), getSeriesTitle(), rawTitle].filter(Boolean);
+    const candidates = [
+      getOfficialBangumiContextTitle(),
+      getSeriesTitle(),
+      rawTitle,
+      titleInfo.cleanedTitle,
+      state.pageTitle,
+      extractAnimeWorkTitle(normalizedRawTitle),
+      extractQuotedWorkTitle(normalizedRawTitle),
+    ].map(normalizeTitleMatchToken).filter(Boolean);
+    return names.some((name) => {
+      const subjectName = normalizeTitleMatchToken(name);
+      if (fullTitles.some((fullTitle) => hasTitleSeasonConflict(fullTitle, name))) return false;
+      return candidates.some((candidate) => isTitleEvidenceMatch(candidate, subjectName));
+    });
+  }
+
+  function isTitleEvidenceMatch(candidate, subjectName) {
+    if (!candidate || !subjectName) return false;
+    if (hasTitleSeasonConflict(candidate, subjectName)) return false;
+    if (candidate === subjectName) return true;
+    const candidateLength = Array.from(candidate).length;
+    const nameLength = Array.from(subjectName).length;
+    if (nameLength >= 3 && candidate.includes(subjectName)) return true;
+    if (candidateLength >= 4 && subjectName.includes(candidate) && candidateLength / nameLength >= 0.65) return true;
+    const lengthRatio = Math.min(candidateLength, nameLength) / Math.max(candidateLength, nameLength);
+    return candidateLength >= 4 && nameLength >= 4 && lengthRatio >= 0.6 && getTitleBigramDice(candidate, subjectName) >= 0.78;
+  }
+
+  function getTitleSubdivisionInfo(value) {
+    const titles = Array.isArray(value) ? value : [value];
+    const words = { one: 1, first: 1, two: 2, second: 2, three: 3, third: 3, four: 4, fourth: 4, five: 5, fifth: 5, six: 6, sixth: 6, seven: 7, seventh: 7, eight: 8, eighth: 8, nine: 9, ninth: 9, ten: 10, tenth: 10, eleven: 11, eleventh: 11, twelve: 12, twelfth: 12 };
+    const cn = "(?:\\d{1,2}|[一二两兩三四五六七八九十]{1,3})";
+    const en = "(?:\\d{1,2}(?:st|nd|rd|th)?|" + Object.keys(words).join("|") + "|[ivxlcdm]+)";
+    const ordinal = "(?:\\d{1,2}(?:st|nd|rd|th)|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|[ivxlcdm]+)";
+    const patterns = [
+      new RegExp("(?<![a-z0-9])(?:part|cour)\\s*[:._-]?\\s*(" + en + ")(?=$|[^a-z0-9])", "gu"),
+      new RegExp("(?<![a-z0-9])(" + ordinal + ")\\s*(?:part|cour)\\b", "gu"),
+      new RegExp("第\\s*(" + cn + ")\\s*部(?:分)?", "gu"),
+    ];
+    const number = (token) => {
+      const raw = String(token || "").replace(/^(\d+)(?:st|nd|rd|th)$/, "$1");
+      if (/^\d+$/.test(raw)) return Number(raw);
+      if (words[raw]) return words[raw];
+      if (/^(?=.+)(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})$/.test(raw)) {
+        const roman = { i: 1, v: 5, x: 10, l: 50, c: 100 };
+        return [...raw].reduce((total, char, index) => total + (roman[char] < (roman[raw[index + 1]] || 0) ? -roman[char] : roman[char]), 0);
+      }
+      return parseChineseTitleNumber(raw);
+    };
+    const parsed = titles.flatMap((title) => {
+      const text = String(title || "").normalize("NFKC").toLowerCase();
+      return patterns.flatMap((pattern, index) => Array.from(text.matchAll(pattern))
+        .filter((match) => index !== 1 || !/(?<![a-z0-9])(?:season|s|シーズン)\s*[:._-]?\s*$/u.test(text.slice(0, match.index)))
+        .map((match) => number(match[1])));
+    });
+    const numbers = [...new Set(parsed.filter((item) => Number.isInteger(item) && item > 0 && item < 100))];
+    return { explicit: parsed.length > 0, number: numbers.length === 1 ? numbers[0] : 0,
+      ambiguous: numbers.length > 1 || parsed.some((item) => !Number.isInteger(item) || item <= 0 || item >= 100) };
+  }
+
+  function hasTitleSubdivisionConflict(candidate, subjectName) {
+    const current = getTitleSubdivisionInfo(candidate);
+    const stored = getTitleSubdivisionInfo(subjectName);
+    if (current.ambiguous || stored.ambiguous) return true;
+    if (!current.explicit && !stored.explicit) return false;
+    return !current.explicit || !stored.explicit || current.number !== stored.number;
+  }
+
+  function hasTitleSeasonConflict(candidate, subjectName) {
+    if (hasTitleSubdivisionConflict(candidate, subjectName)) return true;
+    const candidateSeason = getTitleSeasonNumber(candidate);
+    const subjectSeason = getTitleSeasonNumber(subjectName);
+    if (candidateSeason && subjectSeason) return candidateSeason !== subjectSeason;
+    return candidateSeason > 1 && !subjectSeason;
+  }
+
+  function getTitleSeasonNumber(value) {
+    const text = String(value || "").normalize("NFKC").toLowerCase();
+    const words = { one: 1, first: 1, two: 2, second: 2, three: 3, third: 3, four: 4, fourth: 4, five: 5, fifth: 5, six: 6, sixth: 6, seven: 7, seventh: 7, eight: 8, eighth: 8, nine: 9, ninth: 9, ten: 10, tenth: 10, eleven: 11, eleventh: 11, twelve: 12, twelfth: 12 };
+    const cn = "(?:\\d{1,2}|[零〇一二两兩三四五六七八九十]{1,3})";
+    const en = "(?:\\d{1,2}(?:st|nd|rd|th)?|" + Object.keys(words).join("|") + "|[ivxlcdm]+)";
+    const ordinal = "(?:\\d{1,2}(?:st|nd|rd|th)|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|[ivxlcdm]+)";
+    const number = (token) => {
+      const raw = String(token || "").replace(/^(\d+)(?:st|nd|rd|th)$/, "$1");
+      if (/^\d+$/.test(raw)) return Number(raw);
+      if (words[raw]) return words[raw];
+      if (/^(?=.+)(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})$/.test(raw)) {
+        const values = { i: 1, v: 5, x: 10, l: 50, c: 100 };
+        return [...raw].reduce((total, char, index) => total + (values[char] < (values[raw[index + 1]] || 0) ? -values[char] : values[char]), 0);
+      }
+      return parseChineseTitleNumber(raw);
+    };
+    const separator = "(?:[-~～–—/、,+&]|至|到|和|与|及|\\bto\\b|\\band\\b)";
+    const rangePatterns = [
+      "(?:全|共)\\s*(?:第\\s*)?" + cn + "\\s*(?:季|期)",
+      "(?:第\\s*)?" + cn + "\\s*(?:季|期)?\\s*(?:" + separator + "\\s*(?:第\\s*)?" + cn + "\\s*(?:季|期)?\\s*)+(?:季|期)",
+      "\\b(?:seasons?|s)\\s*" + en + "\\s*(?:" + separator + "\\s*(?:(?:seasons?|s)\\s*)?" + en + "\\b)",
+      "\\b" + ordinal + "\\s*(?:" + separator + "\\s*" + ordinal + "\\s*)+seasons?\\b",
+      "\\b(?:all|complete)\\s+" + en + "\\s+seasons?\\b",
+    ];
+    if (rangePatterns.some((pattern) => new RegExp(pattern, "iu").test(text))) return 0;
+    const patterns = [
+      new RegExp("第\\s*(" + cn + ")\\s*(?:季|期|シーズン)", "gu"),
+      new RegExp("(?:^|[^\\p{L}\\p{N}])(" + cn + ")\\s*(?:季|期)(?=$|[\\s\\p{P}\\p{S}])", "gu"),
+      /(?<!\d)(\d{1,2})\s*(?:季|期)(?=$|[\s\p{P}\p{S}])/gu,
+      new RegExp("(?<![a-z0-9])(" + ordinal + ")\\s*(?:season\\b|シーズン)", "gu"),
+      new RegExp("(?<![a-z0-9])(?:season|シーズン)\\s*[:._-]?\\s*(" + en + ")(?=$|[^a-z0-9])", "gu"),
+      /(?<![a-z0-9])s\s*[:._-]?\s*(\d{1,2})(?=$|[^a-z0-9]|e(?:p(?:isode)?)?\.?\s*\d)/gu,
+    ];
+    const seasons = [...new Set(patterns.flatMap((pattern, index) => Array.from(text.matchAll(pattern))
+      .filter((match) => index !== 3 || !/(?<![a-z0-9])(?:part|cour|season|s|シーズン)\s*[:._-]?\s*$/iu.test(text.slice(0, match.index)))
+      .map((match) => number(match[1]))).filter((season) => season > 0 && season < 100))];
+    if (seasons.length) return seasons.length === 1 ? seasons[0] : 0;
+    // Keep legacy part/cour evidence for title-binding isolation, but a real
+    // season marker above always takes precedence over these subdivisions.
+    const subdivision = text.match(new RegExp("(?<![a-z0-9])(?:part|cour)\\s*(" + en + ")(?=$|[^a-z0-9])", "u"))
+      || text.match(new RegExp("(?<![a-z0-9])(" + en + ")\\s*(?:part|cour)\\b", "u"))
+      || text.match(new RegExp("第\\s*(" + cn + ")\\s*部", "u"));
+    return subdivision ? number(subdivision[1]) : 0;
+  }
+
+  function parseChineseTitleNumber(value) {
+    const digits = { 一: 1, 二: 2, 两: 2, 兩: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+    const text = String(value || "");
+    if (text === "十") return 10;
+    const parts = text.split("十");
+    if (parts.length === 2) return (digits[parts[0]] || 1) * 10 + (digits[parts[1]] || 0);
+    return digits[text] || 0;
+  }
+
+  function getTitleBigramDice(left, right) {
+    const leftChars = Array.from(left);
+    const rightChars = Array.from(right);
+    if (leftChars.length < 2 || rightChars.length < 2) return 0;
+    const rightPairs = new Map();
+    for (let index = 0; index < rightChars.length - 1; index += 1) {
+      const pair = `${rightChars[index]}${rightChars[index + 1]}`;
+      rightPairs.set(pair, (rightPairs.get(pair) || 0) + 1);
+    }
+    let matches = 0;
+    for (let index = 0; index < leftChars.length - 1; index += 1) {
+      const pair = `${leftChars[index]}${leftChars[index + 1]}`;
+      const count = rightPairs.get(pair) || 0;
+      if (!count) continue;
+      matches += 1;
+      rightPairs.set(pair, count - 1);
+    }
+    return (2 * matches) / (leftChars.length + rightChars.length - 2);
+  }
+
+  function normalizeTitleMatchToken(value) {
+    const text = String(value || "");
+    const normalized = typeof text.normalize === "function" ? text.normalize("NFKC") : text;
+    return normalized
+      .toLowerCase()
+      .replace(/_哔哩哔哩_bilibili.*$/i, "")
+      .replace(/[\s\p{P}\p{S}]+/gu, "")
+      .trim();
+  }
+
+  async function rememberBindingSubject(subject) {
+    const subjectId = Number(subject && subject.id);
+    const extractedNames = extractSubjectBindingNames(subject);
+    const declaredTotalEpisodes = getDeclaredTotalEpisodeCount(subject);
+    if (!subjectId || (!extractedNames.length && declaredTotalEpisodes == null)) return;
+    await updateStoredBindingSubjects((subjects) => {
+      const key = String(subjectId);
+      const previous = subjects[key] && typeof subjects[key] === "object" ? subjects[key] : {};
+      const previousNames = Array.isArray(previous.names) ? previous.names : [];
+      const names = uniqueSubjectBindingNames([...extractedNames, ...previousNames]).slice(0, 40);
+      const previousTotalEpisodes = Object.prototype.hasOwnProperty.call(previous, "totalEpisodes")
+        ? Number(previous.totalEpisodes)
+        : null;
+      const nextTotalEpisodes = declaredTotalEpisodes == null ? previousTotalEpisodes : declaredTotalEpisodes;
+      if (
+        JSON.stringify(names) === JSON.stringify(previousNames)
+        && nextTotalEpisodes === previousTotalEpisodes
+      ) return false;
+      subjects[key] = {
+        ...previous,
+        names,
+        ...(nextTotalEpisodes == null ? {} : { totalEpisodes: nextTotalEpisodes }),
+        updatedAt: Date.now(),
+      };
+      return true;
+    });
+  }
+
+  function extractSubjectBindingNames(subject) {
+    const values = [subject && subject.name_cn, subject && subject.name];
+    const infobox = subject && Array.isArray(subject.infobox) ? subject.infobox : [];
+    infobox.forEach((item) => {
+      const key = normalizeSubjectInfoKey(item && item.key).toLowerCase();
+      if (["别名", "別名", "alias", "aliases"].includes(key)) collectSubjectBindingNameValues(item.value, values);
+    });
+    return uniqueSubjectBindingNames(values);
+  }
+
+  function collectSubjectBindingNameValues(value, target) {
+    if (Array.isArray(value)) {
+      value.forEach((item) => collectSubjectBindingNameValues(item, target));
+      return;
+    }
+    if (value && typeof value === "object") {
+      collectSubjectBindingNameValues(value.v || value.value || value.name || value.title, target);
+      return;
+    }
+    if (typeof value === "string") {
+      value.split(/[\r\n]+/).map((item) => item.trim()).filter(Boolean).forEach((item) => target.push(item));
+    }
+  }
+
+  function uniqueSubjectBindingNames(values) {
+    const seen = new Set();
+    return values.map((value) => String(value || "").trim()).filter((value) => {
+      const token = normalizeTitleMatchToken(value);
+      if (!token || seen.has(token)) return false;
+      seen.add(token);
+      return true;
+    });
+  }
+
+  function getCrossOwnerTitleBinding() {
+    if (!isWhitelistedOwner()) return null;
+    const titleToken = getTitleBindingTitleToken();
+    return getUniqueTitleBindingByToken(titleToken, getTitleBindingKey());
+  }
+
+  function getNonMainTitleBinding() {
+    if (!isNonMainPreviewPage()) return null;
+    const titleToken = getNonMainPreviewTitleToken();
+    return getUniqueTitleBindingByToken(titleToken, getTitleBindingKey());
+  }
+
+  function getUniqueTitleBindingByToken(titleToken, excludeKey) {
+    const uniqueSubjectIds = getTitleBindingSubjectIdsByToken(titleToken, excludeKey);
+    return uniqueSubjectIds.length === 1 ? uniqueSubjectIds[0] : null;
+  }
+
+  function getTitleBindingSubjectIdsByToken(titleToken, excludeKey = "") {
+    if (!titleToken) return [];
+    const titleSuffix = `|${titleToken}`;
+    const subjectIds = Object.entries(state.bindings || {})
+      .filter(([key, subjectId]) => key.startsWith("title:") && key.endsWith(titleSuffix) && key !== excludeKey && subjectId)
+      .map(([, subjectId]) => String(subjectId));
+    return subjectIds.filter((subjectId, index, list) => list.indexOf(subjectId) === index);
+  }
+
+  function getPathToken(prefix) {
+    const match = location.pathname.match(new RegExp(`\\/${prefix}(\\d+)`, "i"));
+    return match ? `${prefix}${match[1]}` : "";
+  }
+
+  function stripBiliPrefix(value, prefix) {
+    return String(value || "").replace(new RegExp(`^${prefix}`, "i"), "");
+  }
+
+  function normalizeBindingToken(value) {
+    return String(value || "").trim().toLowerCase().replace(/\s+/g, "");
+  }
+
+  function parseBangumiSubjectId(value) {
+    const text = String(value || "").trim();
+    if (/^\d{1,9}$/.test(text)) return Number(text);
+    const match = text.match(/(?:bgm\.tv|bangumi\.tv|chii\.in)\/subject\/(\d{1,9})/i)
+      || text.match(/\/subject\/(\d{1,9})/i);
+    return match ? Number(match[1]) : null;
+  }
+
+  function isWhitelistedPage() {
+    if (!state.whitelist.length) return false;
+    const candidates = getWhitelistCandidates().map(normalizeWhitelistToken).filter(Boolean);
+    return state.whitelist.some((entry) => {
+      const normalized = normalizeWhitelistToken(entry);
+      return normalized && candidates.some((candidate) => candidate === normalized || candidate.includes(normalized));
+    });
+  }

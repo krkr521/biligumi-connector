@@ -1,0 +1,120 @@
+  async function requestBangumiFirstPartyDelete(subjectId, expectedUsername, tokenSnapshot = state.token || "", operationContext = null) {
+    const nonce = createDeleteBridgeNonce();
+    const createdAt = Date.now();
+    const task = {
+      version: 1,
+      nonce,
+      subjectId: Number(subjectId),
+      expectedUsername: String(expectedUsername || ""),
+      createdAt,
+      status: "pending",
+    };
+    await withBindingsLock(async () => {
+      const existing = await readJsonValueFresh(STORAGE.deleteBridge, null);
+      if (isActiveDeleteBridgeTask(existing)) {
+        throw new Error("已有一项 Bangumi 删除操作正在等待处理，请先完成或关闭已打开的 Bangumi 页面。");
+      }
+      if (operationContext && !isCollectionOperationContextCurrent(operationContext)) return;
+      await writeJsonValueAsync(STORAGE.deleteBridge, task);
+    });
+    if (operationContext && !isCollectionOperationContextCurrent(operationContext)) {
+      await clearDeleteBridgeTask(nonce);
+      return;
+    }
+
+    const bridgeUrl = `${BGM_WEB_BASE}/subject/${task.subjectId}?${DELETE_BRIDGE_PARAM}=${encodeURIComponent(nonce)}`;
+    let bridgeTab;
+    let closedTab = null;
+    const watchClose = (tab) => {
+      if (!tab) return;
+      try {
+        tab.onclose = () => { closedTab = tab; };
+      } catch (_) {
+        // Some script managers only expose a read-only closed property.
+      }
+    };
+    try {
+      bridgeTab = GM_openInTab(bridgeUrl, { active: false, insert: true, setParent: true });
+      watchClose(bridgeTab);
+      if (bridgeTab && bridgeTab.ready && typeof bridgeTab.ready.then === "function") await bridgeTab.ready;
+    } catch (_) {
+      await clearDeleteBridgeTask(nonce);
+      throw new Error("无法打开 Bangumi 登录页面，请允许 Tampermonkey 打开新标签页后重试。");
+    }
+
+    let loginNoticeShown = false;
+    let cancelled = false;
+    try {
+      while (Date.now() - createdAt <= DELETE_BRIDGE_TTL_MS) {
+        const current = readJsonValue(STORAGE.deleteBridge, null);
+        if (!current || current.nonce !== nonce) {
+          throw new Error("Bangumi 删除任务已被替换或取消，请重试。");
+        }
+        if (current.status === "success") {
+          await confirmCollectionDeletedViaApi(subjectId, tokenSnapshot, expectedUsername);
+          return;
+        }
+        if (current.status === "error") {
+          throw new Error(getDeleteBridgeErrorMessage(current, expectedUsername));
+        }
+        if (current.status === "awaiting-login" && bridgeTab && (closedTab === bridgeTab || bridgeTab.closed === true)) {
+          // A login redirect can finish and start the delete before the close
+          // notification arrives. Never cancel processing or skip verification.
+          cancelled = await clearDeleteBridgeTask(nonce, "awaiting-login");
+          if (cancelled) {
+            throw new Error("已关闭 Bangumi 登录页，已取消等待登录。可重新点击删除。");
+          }
+        } else if (current.status === "awaiting-login" && !loginNoticeShown) {
+          loginNoticeShown = true;
+          bridgeTab = bringDeleteBridgeToForeground(bridgeTab, bridgeUrl);
+          watchClose(bridgeTab);
+          if (!operationContext || isCollectionOperationContextCurrent(operationContext)) {
+            state.message = "请在已打开的 Bangumi 页面完成登录；登录成功后会自动删除并关闭该页面。";
+            state.error = "";
+            render();
+          }
+        }
+        await sleep(DELETE_BRIDGE_POLL_MS);
+      }
+      // TTL reached: re-read once so a late pending→processing/success edge is
+      // not missed just because the last in-loop snapshot was stale.
+      const afterTtl = readJsonValue(STORAGE.deleteBridge, null);
+      if (afterTtl && afterTtl.nonce === nonce) {
+        if (afterTtl.status === "success") {
+          await confirmCollectionDeletedViaApi(subjectId, tokenSnapshot, expectedUsername);
+          return;
+        }
+        if (afterTtl.status === "error") {
+          throw new Error(getDeleteBridgeErrorMessage(afterTtl, expectedUsername));
+        }
+        if (afterTtl.status === "processing" || afterTtl.status === "pending") {
+          const graceDeadline = Date.now() + DELETE_BRIDGE_GRACE_MS;
+          while (Date.now() <= graceDeadline) {
+            const current = readJsonValue(STORAGE.deleteBridge, null);
+            if (current && current.nonce === nonce) {
+              if (current.status === "success") {
+                await confirmCollectionDeletedViaApi(subjectId, tokenSnapshot, expectedUsername);
+                return;
+              }
+              if (current.status === "error") {
+                throw new Error(getDeleteBridgeErrorMessage(current, expectedUsername));
+              }
+            }
+            await sleep(DELETE_BRIDGE_POLL_MS);
+          }
+        }
+      }
+      // Status channel may have been lost after a real delete — last chance via API.
+      if (await tryConfirmCollectionDeletedViaApi(subjectId, tokenSnapshot, expectedUsername)) return;
+      throw new Error("等待 Bangumi 登录或删除结果超时，请重新点击删除后再试。");
+    } finally {
+      if (!cancelled) await clearDeleteBridgeTask(nonce);
+      if (bridgeTab && typeof bridgeTab.close === "function") {
+        try {
+          bridgeTab.close();
+        } catch (_) {
+          // The first-party bridge normally closes itself after success.
+        }
+      }
+    }
+  }

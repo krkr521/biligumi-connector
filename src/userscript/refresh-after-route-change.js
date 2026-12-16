@@ -1,0 +1,85 @@
+  function refreshAfterRouteChange(seq, previousRawTitle, previousPageKey, force) {
+    if (seq !== routeRefreshSeq) return;
+    const currentRawTitle = getPageTitle();
+    const titleChanged = normalizeBindingToken(currentRawTitle) !== normalizeBindingToken(previousRawTitle);
+    // An unknown previous key (first load) must not force a refresh on its own.
+    const pageKeyChanged = Boolean(previousPageKey) && getPageKey() !== previousPageKey;
+    // The binding key deliberately ignores ?p=, but a same-BV part switch is
+    // still a new playback selection even when the archive's H1 stays fixed.
+    const routeSelectionKey = getCurrentRouteSelectionKey();
+    const routeSelectionChanged = routeSelectionKey !== state.routeSelectionKey;
+    const previousArchiveKey = state.routeSelectionKey.replace(/:p\d+$/i, "");
+    const currentArchiveKey = routeSelectionKey.replace(/:p\d+$/i, "");
+    const bothVideoRoutes = /:p\d+$/i.test(state.routeSelectionKey) && /:p\d+$/i.test(routeSelectionKey);
+    const videoChanged = bothVideoRoutes && previousArchiveKey !== currentArchiveKey;
+    const sameVideoPartChanged = bothVideoRoutes && previousArchiveKey === currentArchiveKey && routeSelectionChanged;
+    // Bilibili can update the BV route before replacing the old H1. Do not
+    // resolve the new binding against the previous archive's title.
+    if (!force && previousRawTitle && !titleChanged && (videoChanged || (!pageKeyChanged && !sameVideoPartChanged))) return;
+    routeRefreshSeq += 1;
+
+    if (routeSelectionChanged) refreshBangumiStatus();
+    refreshPageContext();
+    state.subjectId = getCurrentBinding();
+    const bundle = state.routeSubjectReuse;
+    const reuseSubject = Boolean(bundle && bundle === state.subjectBundleContext
+      && bundle.subjectId === Number(state.subjectId)
+      && bundle.token === String(state.token || "")
+      && bundle.collectionRefreshContext === state.collectionRefreshContext
+      && !state.collectionWriteCount && shouldRenderFullPanel());
+    state.routeRefreshPending = false;
+    state.routeSubjectReuse = null;
+    if (!reuseSubject) {
+      state.subject = null;
+      state.subjectSearchOpen = false;
+      state.subjectImageRelayBase = "";
+      state.subjectBundleContext = null;
+      state.subjectInfoLinks = {};
+      state.subjectInfoWebRows = [];
+      state.characters = [];
+      state.characterError = "";
+      state.collection = null;
+      state.episodes = [];
+      state.episodeCollections = [];
+    }
+    state.previewSubject = null;
+    state.previewImageRelayBase = "";
+    state.previewCharacters = [];
+    state.previewCharacterError = "";
+    state.previewCharacterKey = "";
+    state.previewCharacterBusy = false;
+    state.settingsOpen = false;
+    state.collectionEditorOpen = false;
+    state.collectionEditorContext = null;
+    state.collectionDeleteConfirmContext = null;
+    state.apiRelayRetryNotice = null;
+    removeModal();
+    if (typeof removeBgmApiRelayPrompt === "function") removeBgmApiRelayPrompt();
+    state.busy = false;
+    state.message = state.bindingGuardMessage || "";
+    state.standaloneSearchExpanded = false;
+    state.autoEpisodeSyncing = false;
+    state.autoEpisodeSyncLastKey = "";
+    state.autoWatchFailures = {};
+    resetAutoWatchObservationState();
+    state.longVideoEpisodeGuess = null;
+    state.longVideoEpisodeRenderKey = "";
+    state.longVideoDetectionCache = null;
+    state.longVideoDetectionKeyMemo = null;
+    clearLongVideoBindingPrompt();
+    settleInlineConfirm(false);
+    state.longVideoIdentifyDismissedKey = "";
+    refreshCurrentEpisodeRecognitionState();
+    panelLoadProgress.loadId += 1;
+    finishPanelLoad();
+    refreshOpedSkipButton();
+    refreshDanmakuFavoriteButtons();
+    if (reuseSubject && document.getElementById(PANEL_ID)) {
+      render(true);
+      repositionPanel();
+      schedulePanelReposition();
+      scheduleEpisodeContextRefresh();
+    } else {
+      injectWhenReady(true);
+    }
+  }

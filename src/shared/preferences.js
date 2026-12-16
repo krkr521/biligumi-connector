@@ -1,0 +1,161 @@
+  // @platform updates.js
+
+  function setAccessTokenState(token) {
+    const nextToken = String(token || "");
+    if (nextToken === state.token) return false;
+    state.token = nextToken;
+    state.subjectBundleContext = null;
+    state.username = "";
+    state.accountId = null;
+    state.accountVersion = (state.accountVersion || 0) + 1;
+    for (const scope of state.collectionWriteScopes.values()) scope.closed = true;
+    state.collectionWriteScopes.clear();
+    state.collectionEditContext = null;
+    state.collectionRefreshContext = null;
+    state.collectionDeleteConfirmContext = null;
+    state.autoWatchBoundary = null;
+    state.collection = null;
+    state.episodeCollections = [];
+    state.pendingCollection = null;
+    state.autoEpisodeSyncing = false;
+    state.autoEpisodeSyncLastKey = "";
+    state.autoWatchAuthBlocked = false;
+    state.collectionEditorOpen = false;
+    state.collectionEditorContext = null;
+    pendingRequests.clear();
+    return true;
+  }
+
+  function syncAccessTokenFromStorage(token) {
+    if (!setAccessTokenState(token)) return;
+    refreshSettingsTokenHelp(document.getElementById(SETTINGS_ID));
+    render();
+    if (shouldRenderFullPanel() && state.subjectId) loadSubjectBundle().catch(showError);
+  }
+
+  function syncApiRelayAutoFallbackFromStorage(value) {
+    state.apiRelayAutoFallbackEnabled = value === "1";
+    const input = document.getElementById(SETTINGS_ID)?.querySelector("[data-role='settings-api-relay-auto-fallback']");
+    if (input) input.checked = state.apiRelayAutoFallbackEnabled;
+  }
+
+  // @platform bind-access-token-changes.js
+
+  function getApiRelayAutoFallbackSetting(input) {
+    if (state.apiRelayAutoFallbackConfirmationPending) return state.apiRelayAutoFallbackEnabled;
+    return Boolean(input && input.checked);
+  }
+
+  // @platform apply-settings-from-dialog.js
+
+  function normalizeAccessTokenInput(value) {
+    return String(value == null ? "" : value).trim();
+  }
+
+  function isValidAccessToken(value) {
+    const token = normalizeAccessTokenInput(value);
+    // Bangumi stores access tokens as varchar(40); reject short/partial input.
+    return token.length === BANGUMI_ACCESS_TOKEN_LENGTH && !/\s/.test(token);
+  }
+
+  // @platform reset-settings-to-defaults.js
+
+  function renderSettingsInlineConfirm() {
+    const pending = state.inlineConfirm;
+    if (!pending || pending.context !== "settings") return "";
+    return `
+      <div class="biligumi-settings-confirm-card" data-action="noop" role="alertdialog" aria-modal="true" aria-label="确认操作">
+        <div class="biligumi-settings-confirm-text">${escapeHtml(pending.message)}</div>
+        <div class="biligumi-settings-confirm-actions">
+          <button type="button" class="biligumi-button" data-action="inline-confirm-cancel">${escapeHtml(pending.cancelLabel)}</button>
+          <button type="button" class="biligumi-button ${pending.danger ? "danger" : "primary"}" data-action="inline-confirm-accept">${escapeHtml(pending.confirmLabel)}</button>
+        </div>
+      </div>
+    `;
+  }
+
+  function mountSettingsInlineConfirm() {
+    const settings = document.getElementById(SETTINGS_ID);
+    if (!settings) return;
+    removeSettingsInlineConfirm();
+    const overlay = document.createElement("div");
+    overlay.className = "biligumi-settings-confirm-overlay";
+    overlay.dataset.action = "inline-confirm-cancel";
+    overlay.innerHTML = renderSettingsInlineConfirm();
+    settings.appendChild(overlay);
+    focusInlineConfirmButton();
+  }
+
+  function removeSettingsInlineConfirm() {
+    const settings = document.getElementById(SETTINGS_ID);
+    const overlay = settings && settings.querySelector(".biligumi-settings-confirm-overlay");
+    if (overlay) overlay.remove();
+  }
+
+  function trapSettingsInlineConfirmFocus(event, wrapper) {
+    if (!event || event.key !== "Tab" || !state.inlineConfirm || state.inlineConfirm.context !== "settings") return false;
+    const overlay = wrapper && wrapper.querySelector
+      ? wrapper.querySelector(".biligumi-settings-confirm-overlay")
+      : null;
+    const buttons = overlay && overlay.querySelectorAll
+      ? Array.from(overlay.querySelectorAll(".biligumi-settings-confirm-actions .biligumi-button:not([disabled])"))
+      : [];
+    if (!buttons.length) return false;
+    const first = buttons[0];
+    const last = buttons[buttons.length - 1];
+    const active = document.activeElement;
+    if (event.shiftKey ? active !== first : active !== last) return false;
+    event.preventDefault();
+    (event.shiftKey ? last : first).focus();
+    return true;
+  }
+
+  // @platform refresh-settings-token-help.js
+
+  function openWhitelistSpace(target) {
+    const url = target && target.dataset ? String(target.dataset.url || "") : "";
+    if (!url) return;
+    window.open(url, "_blank", "noopener,noreferrer");
+  }
+
+  async function deleteWhitelistSettingItem(target) {
+    const settings = document.getElementById(SETTINGS_ID);
+    const row = target && target.closest ? target.closest("[data-role='settings-whitelist-row']") : null;
+    if (!settings || !row) return;
+    const value = String(row.dataset.value || "").trim();
+    const label = value || "这条白名单";
+    if (!(await requestInlineConfirm({ context: "settings", danger: true, message: `确定删除白名单「${label}」吗？` }))) return;
+    row.remove();
+    syncSettingsWhitelistInput(settings);
+    const whitelistInput = settings.querySelector("[data-role='settings-whitelist']");
+    const parsedWhitelist = parseWhitelistInput(String(whitelistInput && whitelistInput.value || ""));
+    state.whitelist = parsedWhitelist.items;
+    state.whitelistLabels = pruneWhitelistLabels({ ...state.whitelistLabels, ...parsedWhitelist.labels }, state.whitelist);
+    writeListValue(STORAGE.whitelist, state.whitelist);
+    writeJsonValue(STORAGE.whitelistLabels, state.whitelistLabels);
+    const list = settings.querySelector("[data-role='settings-whitelist-list']");
+    if (list && !list.querySelector("[data-role='settings-whitelist-row']")) {
+      list.replaceWith(createWhitelistEmptyNode());
+    }
+    state.message = `已删除白名单。当前共 ${state.whitelist.length} 项。`;
+    state.error = "";
+    render();
+  }
+
+  function syncSettingsWhitelistInput(settings) {
+    const whitelistInput = settings.querySelector("[data-role='settings-whitelist']");
+    if (!whitelistInput) return;
+    const rows = Array.from(settings.querySelectorAll("[data-role='settings-whitelist-row']"));
+    whitelistInput.value = rows
+      .map((row) => String(row.dataset.value || "").trim())
+      .filter(Boolean)
+      .join("\n");
+  }
+
+  function createWhitelistEmptyNode() {
+    const node = document.createElement("div");
+    node.className = "biligumi-whitelist-empty";
+    node.dataset.role = "settings-whitelist-empty";
+    node.textContent = "白名单为空。";
+    return node;
+  }

@@ -1,0 +1,253 @@
+  // @platform binding-writes.js
+
+  function resolveLongVideoBindingSubject(subjectId) {
+    return state.searchResults.find((item) => Number(item && item.id) === Number(subjectId))
+      || (state.subject && Number(state.subject.id) === Number(subjectId) ? state.subject : null);
+  }
+
+  function getDeclaredTotalEpisodeCount(subject) {
+    if (!subject || !Object.prototype.hasOwnProperty.call(subject, "total_episodes")) return null;
+    const total = Number(subject.total_episodes);
+    return Number.isFinite(total) && total > 0 ? Math.round(total) : 0;
+  }
+
+  function buildLongVideoBindingPromptState(subjectId, routeContext, extras = {}) {
+    const subject = resolveLongVideoBindingSubject(subjectId);
+    return {
+      subjectId: Number(subjectId),
+      subjectName: extras.subjectName || (subject ? displaySubjectName(subject) : ""),
+      partTitle: extras.partTitle !== undefined ? String(extras.partTitle || "") : String(getCurrentVideoPartContext()?.title || ""),
+      durationSeconds: Number(extras.durationSeconds) || 0,
+      bindingContext: routeContext,
+      isCurrentRequest: typeof extras.isCurrentRequest === "function" ? extras.isCurrentRequest : () => true,
+      mode: extras.mode === "identify" ? "identify" : "bind",
+      phase: extras.phase || "prompt",
+      waitingFor: extras.waitingFor || "",
+      statusText: extras.statusText || "",
+    };
+  }
+
+  function getLongVideoIdentifyDismissKey() {
+    return `${state.pageKey}|${getLongVideoPartCacheKey()}|${state.subjectId || 0}`;
+  }
+
+  // @platform long-video-prompt.js
+
+  function cancelLongVideoBindingPrompt() {
+    const pending = state.longVideoBindingPrompt;
+    if (pending && pending.mode === "identify") {
+      state.longVideoIdentifyDismissedKey = getLongVideoIdentifyDismissKey();
+    }
+    clearLongVideoBindingPrompt({ render: true });
+  }
+
+  function showLongVideoBindingPrompt(subjectId, routeContext, extras = {}) {
+    stopLongVideoBindingWaitLoop();
+    state.longVideoBindingPrompt = buildLongVideoBindingPromptState(subjectId, routeContext, extras);
+    state.message = "";
+    state.error = "";
+    state.busy = false;
+    render();
+  }
+
+  function stopLongVideoBindingWaitLoop() {
+    longVideoBindWaitSeq += 1;
+    if (longVideoBindWaitTimer) {
+      window.clearInterval(longVideoBindWaitTimer);
+      longVideoBindWaitTimer = 0;
+    }
+  }
+
+  function clearLongVideoBindingPrompt(options = {}) {
+    stopLongVideoBindingWaitLoop();
+    const hadPrompt = Boolean(state.longVideoBindingPrompt);
+    state.longVideoBindingPrompt = null;
+    if (options.render && hadPrompt) render();
+  }
+
+  function requestInlineConfirm(options = {}) {
+    settleInlineConfirm(false);
+    const context = options.context === "settings" ? "settings" : "panel";
+    if (context === "settings" && !document.getElementById(SETTINGS_ID)) {
+      return Promise.resolve(false);
+    }
+    return new Promise((resolve) => {
+      state.inlineConfirm = {
+        message: String(options.message || ""),
+        confirmLabel: options.confirmLabel ? String(options.confirmLabel) : "确定",
+        cancelLabel: options.cancelLabel ? String(options.cancelLabel) : "取消",
+        danger: Boolean(options.danger),
+        collectionProposal: context === "panel" ? options.collectionProposal || null : null,
+        isCurrent: typeof options.isCurrent === "function" ? options.isCurrent : null,
+        context,
+        returnFocus: context === "settings" ? document.activeElement : null,
+        resolve,
+      };
+      if (state.inlineConfirm.context === "settings") {
+        mountSettingsInlineConfirm();
+      } else {
+        render();
+        focusInlineConfirmButton();
+      }
+    });
+  }
+
+  function settleInlineConfirm(accepted) {
+    const pending = state.inlineConfirm;
+    if (!pending) return;
+    if (accepted && pending.isCurrent && !pending.isCurrent()) accepted = false;
+    if (accepted && pending.collectionProposal) {
+      const proposal = pending.collectionProposal;
+      if (!proposal.startConfirmed || proposal.editError) return;
+      try {
+        Object.assign(proposal, reviseCollectionRangeBindingProposal(proposal, proposal.rule.sourceStart));
+      } catch (error) {
+        proposal.editError = error.message;
+        render();
+        return;
+      }
+    }
+    state.inlineConfirm = null;
+    if (pending.context === "settings") {
+      removeSettingsInlineConfirm();
+      if (pending.returnFocus && pending.returnFocus.isConnected && pending.returnFocus.focus) {
+        pending.returnFocus.focus();
+      }
+    } else {
+      render();
+    }
+    pending.resolve(Boolean(accepted));
+  }
+
+  function focusInlineConfirmButton() {
+    const pending = state.inlineConfirm;
+    if (!pending) return;
+    const root = document.getElementById(pending.context === "settings" ? SETTINGS_ID : PANEL_ID);
+    const collectionStart = pending.collectionProposal && root
+      ? root.querySelector("[data-role='collection-binding-start']") : null;
+    if (collectionStart && !pending.collectionProposal.startConfirmed) {
+      collectionStart.focus();
+      return;
+    }
+    const buttons = root
+      ? root.querySelectorAll(".biligumi-inline-confirm-actions .biligumi-button, .biligumi-settings-confirm-actions .biligumi-button")
+      : [];
+    if (!buttons || !buttons.length) return;
+    const target = buttons[pending.danger ? 0 : buttons.length - 1];
+    if (target && target.focus) target.focus();
+  }
+
+  // @platform binding-wait.js
+
+  function getCollectionBindingSourceSignature(context) {
+    if (!context) return "";
+    const text = (value) => String(value || "").normalize("NFKC").replace(/\s+/g, " ").trim();
+    const rows = Array.isArray(context.sourceEpisodes) ? context.sourceEpisodes : [];
+    return JSON.stringify([
+      String(context.bvid || "").toUpperCase(),
+      String(context.seasonKey || ""),
+      Number(context.partNo),
+      Number(context.episodeNo),
+      Number(context.fragmentIndex || 1),
+      Number(context.segmentCount || 1),
+      Number(context.groupStart),
+      Number(context.groupEnd),
+      text(context.collectionTitle || context.videoTitle),
+      text(context.title),
+      rows.map((row) => [
+        Number(row && row.partNo),
+        Number(row && row.episodeNo),
+        Number(row?.fragmentIndex ?? 1),
+        Number(row?.fragmentCount ?? 1),
+        text(row && row.title),
+      ]),
+    ]);
+  }
+
+  function ensureCollectionBindingSourceCurrent(proposal) {
+    // Re-read semantic rows rather than DOM identities. Recycled nodes can change
+    // their titles while the ordinary short-lived part-row cache still matches.
+    if (typeof getCollectionPartRows === "function") getCollectionPartRows.cache = null;
+    const current = getCurrentCollectionPartContext();
+    const expected = getCollectionBindingSourceSignature(proposal && proposal.context);
+    if (!expected || expected !== getCollectionBindingSourceSignature(current)) {
+      throw new Error("合集分P列表或当前集已变化，请重新搜索并确认绑定");
+    }
+    return current;
+  }
+
+  // @platform bind-subject.js
+
+  function getBindingKeysForCurrentPage() {
+    const longVideoPartKey = getCurrentLongVideoPartBindingKey();
+    if (longVideoPartKey) return [longVideoPartKey];
+    const collectionLayout = getCurrentCollectionLayoutContext();
+    if (collectionLayout && collectionLayout.currentKind !== "episode") {
+      return getDirectBindingKeysForCurrentPage();
+    }
+    return [
+      ...getDirectBindingKeysForCurrentPage(),
+      getTitleBindingKey(),
+    ].filter(Boolean).filter((value, index, list) => list.indexOf(value) === index);
+  }
+
+  function getDirectBindingKeysForCurrentPage() {
+    const longVideoPartKey = getCurrentLongVideoPartBindingKey();
+    if (longVideoPartKey) {
+      return [longVideoPartKey, getCurrentLongVideoRangeGroupKey()].filter(Boolean);
+    }
+    const collectionLayout = getCurrentCollectionLayoutContext();
+    if (collectionLayout && collectionLayout.currentKind !== "episode") {
+      return [`bili:${collectionLayout.part.bvid}:p${collectionLayout.part.partNo}`];
+    }
+    const officialSectionKeys = getOfficialBangumiSectionBindingKeys();
+    // Distinct sections stay isolated for write/read once the section key is
+    // stable. Plain season/media keys are intentionally omitted here so
+    // mini-sections do not inherit or overwrite the main-season binding.
+    // Only the current live URL/DOM bases are allowed to avoid stale seasons.
+    if (officialSectionKeys.length) return officialSectionKeys;
+    const officialBaseKeys = getOfficialBangumiBaseBindingKeys();
+    if (officialBaseKeys.length) return officialBaseKeys;
+    return [
+      state.pageKey,
+      getStableBiliSubjectKey(),
+      location.pathname,
+      getBvIdFromUrl(),
+    ].filter(Boolean).filter((value, index, list) => list.indexOf(value) === index);
+  }
+
+  function getCurrentLongVideoBindingSource(subjectId, bindings = state.bindings) {
+    const safeSubjectId = Number(subjectId);
+    const partKey = getCurrentLongVideoPartBindingKey();
+    const group = getCurrentLongVideoRangeGroupContext();
+    if (!safeSubjectId || !partKey) return null;
+    if (Number(bindings && bindings[partKey]) === safeSubjectId) {
+      return {
+        type: "part",
+        key: partKey,
+        group,
+        fallbackSubjectId: Number(group && bindings && bindings[group.key]) || null,
+      };
+    }
+    if (group && Number(bindings && bindings[group.key]) === safeSubjectId) {
+      return { type: "group", key: group.key, group, fallbackSubjectId: null };
+    }
+    return null;
+  }
+
+  function applyLongVideoRangeGroupBinding(bindings, proposal, partKeys, subjectId) {
+    const safeSubjectId = Number(subjectId);
+    const keys = Array.isArray(partKeys) ? partKeys.filter(Boolean) : [];
+    const existingGroupSubjectId = Number(proposal && bindings && bindings[proposal.key]) || null;
+    if (existingGroupSubjectId && existingGroupSubjectId !== safeSubjectId) {
+      keys.forEach((key) => {
+        bindings[key] = safeSubjectId;
+      });
+      return "part-conflict";
+    }
+    keys.forEach((key) => {
+      delete bindings[key];
+    });
+    bindings[proposal.key] = safeSubjectId;
+    return "group";
+  }

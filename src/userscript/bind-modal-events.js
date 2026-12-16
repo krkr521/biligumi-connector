@@ -1,0 +1,162 @@
+  function bindModalEvents(wrapper) {
+    wrapper.addEventListener("pointerdown", handleModalPointerDown, true);
+    wrapper.addEventListener("pointerup", handleModalPointerUp, true);
+
+    // Bubble-phase Escape-to-close (settings/collection). Runs after inner
+    // capture-phase handlers (e.g. OP/ED hotkey input clears on Escape and
+    // stops propagation), so those keep their behavior.
+    wrapper.addEventListener("keydown", (event) => {
+      if (trapSettingsInlineConfirmFocus(event, wrapper)) {
+        event.stopPropagation();
+        return;
+      }
+      if (event.key !== "Escape") return;
+      if (state.inlineConfirm && state.inlineConfirm.context === "settings") {
+        event.stopPropagation();
+        settleInlineConfirm(false);
+      } else if (state.collectionEditorOpen) {
+        event.stopPropagation();
+        closeCollectionEditor();
+      } else if (state.settingsOpen) {
+        event.stopPropagation();
+        closeSettings();
+      }
+    });
+
+    const editStars = wrapper.querySelector("[data-role='edit-rate-stars']");
+    if (editStars) {
+      editStars.addEventListener("mouseover", (event) => {
+        const star = event.target.closest("[data-action='edit-rate'][data-rate]");
+        if (star) previewEditorRate(Number(star.dataset.rate));
+      });
+      editStars.addEventListener("focusin", (event) => {
+        const star = event.target.closest("[data-action='edit-rate'][data-rate]");
+        if (star) previewEditorRate(Number(star.dataset.rate));
+      });
+      editStars.addEventListener("mouseout", (event) => {
+        if (event.relatedTarget && editStars.contains(event.relatedTarget)) return;
+        restoreEditorRatePreview();
+      });
+      editStars.addEventListener("focusout", (event) => {
+        if (event.relatedTarget && editStars.contains(event.relatedTarget)) return;
+        restoreEditorRatePreview();
+      });
+    }
+
+    const commentInput = wrapper.querySelector("[data-role='edit-comment']");
+    if (commentInput) {
+      commentInput.addEventListener("input", () => updateCollectionCommentCounter(wrapper));
+      updateCollectionCommentCounter(wrapper);
+    }
+
+    const autoWatchThresholdInput = wrapper.querySelector("[data-role='settings-auto-watch-threshold']");
+    if (autoWatchThresholdInput) {
+      autoWatchThresholdInput.addEventListener("input", () => {
+        updateAutoWatchThresholdPreview(wrapper);
+        applySettingsFromDialog();
+      });
+      updateAutoWatchThresholdPreview(wrapper);
+    }
+
+    const opedSkipHotkeyInput = wrapper.querySelector("[data-role='settings-oped-skip-hotkey']");
+    if (opedSkipHotkeyInput) {
+      opedSkipHotkeyInput.dataset.hotkey = state.opedSkipHotkey;
+      opedSkipHotkeyInput.addEventListener("focus", () => {
+        opedSkipHotkeyInput.placeholder = "请按下快捷键";
+      });
+      opedSkipHotkeyInput.addEventListener("blur", () => {
+        opedSkipHotkeyInput.placeholder = "点击后按下快捷键";
+      });
+      opedSkipHotkeyInput.addEventListener("keydown", captureOpedSkipHotkeyInput, true);
+    }
+
+    bindSettingsAutoSave(wrapper);
+  }
+
+  function isSettingsDialogOpen(root = document.getElementById(SETTINGS_ID)) {
+    return Boolean(root && root.querySelector(".biligumi-settings-dialog") && !root.querySelector(".biligumi-collection-dialog"));
+  }
+
+  function bindSettingsAutoSave(wrapper) {
+    if (!isSettingsDialogOpen(wrapper)) return;
+
+    const autoSave = () => applySettingsFromDialog();
+    const changeRoles = [
+      "settings-character-strip",
+      "settings-subject-info-panel",
+      "settings-long-video-episode-guess",
+      "settings-oped-skip-enabled",
+    ];
+    changeRoles.forEach((role) => {
+      const input = wrapper.querySelector(`[data-role='${role}']`);
+      if (input) input.addEventListener("change", autoSave);
+    });
+
+    const relayAutoFallbackInput = wrapper.querySelector("[data-role='settings-api-relay-auto-fallback']");
+    if (relayAutoFallbackInput) {
+      relayAutoFallbackInput.addEventListener("change", async () => {
+        if (relayAutoFallbackInput.checked && !state.apiRelayAutoFallbackEnabled) {
+          state.apiRelayAutoFallbackConfirmationPending = true;
+          let confirmed = false;
+          try {
+            confirmed = await requestInlineConfirm({
+              context: "settings",
+              danger: true,
+              confirmLabel: "启用自动回退",
+              message: "启用后，官方 API 连接失败或超时时，将自动把包括 Bangumi Access Token、Authorization 请求头、收藏、评分和进度在内的请求内容发送到第三方 api.bgmapi.com。\n该站点不是 Bangumi 官方服务，可能读取或记录这些信息。确定启用吗？",
+            });
+          } finally {
+            state.apiRelayAutoFallbackConfirmationPending = false;
+          }
+          if (!confirmed) {
+            relayAutoFallbackInput.checked = false;
+            applySettingsFromDialog();
+            return;
+          }
+        }
+        applySettingsFromDialog({ saveRelay: true });
+      });
+    }
+
+    const tokenInput = wrapper.querySelector("[data-role='settings-token']");
+    if (tokenInput) {
+      const handleTokenDraft = () => {
+        const draft = normalizeAccessTokenInput(tokenInput.value);
+        if (!draft) {
+          refreshSettingsTokenHelp(wrapper);
+          return;
+        }
+        if (isValidAccessToken(draft)) {
+          applySettingsFromDialog();
+          return;
+        }
+        refreshSettingsTokenHelp(wrapper, { invalidToken: true, draftToken: draft });
+      };
+      tokenInput.addEventListener("input", handleTokenDraft);
+      tokenInput.addEventListener("change", handleTokenDraft);
+      tokenInput.addEventListener("blur", handleTokenDraft);
+    }
+
+    const opedSkipSecondsInput = wrapper.querySelector("[data-role='settings-oped-skip-seconds']");
+    if (opedSkipSecondsInput) {
+      opedSkipSecondsInput.addEventListener("change", autoSave);
+      opedSkipSecondsInput.addEventListener("blur", autoSave);
+    }
+
+    const longVideoOffsetInput = wrapper.querySelector("[data-role='settings-long-video-offset']");
+    if (longVideoOffsetInput) {
+      const handleLongVideoOffset = () => {
+        const ctx = getLongVideoSettingsContext();
+        const parsed = parseTimecode(longVideoOffsetInput.value);
+        if (ctx.ownerKey && parsed === null) {
+          longVideoOffsetInput.setCustomValidity("首集开始时间格式无效，请填写 02:00:00、120:00 或 120 分钟。");
+          longVideoOffsetInput.reportValidity();
+        } else {
+          longVideoOffsetInput.setCustomValidity("");
+        }
+        applySettingsFromDialog();
+      };
+      longVideoOffsetInput.addEventListener("change", handleLongVideoOffset);
+      longVideoOffsetInput.addEventListener("blur", handleLongVideoOffset);
+    }
+  }

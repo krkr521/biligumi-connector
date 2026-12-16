@@ -1,0 +1,627 @@
+  function normalizeCollectionSegmentProgress(value) {
+    const source = value && typeof value === "object" && !Array.isArray(value) ? value : {};
+    const now = Date.now();
+    const cutoff = now - COLLECTION_SEGMENT_PROGRESS_MAX_AGE_MS;
+    const entries = [];
+    for (const [key, rawEntry] of Object.entries(source)) {
+      const entry = rawEntry && typeof rawEntry === "object" ? rawEntry : {};
+      const completed = Array.from(new Set((Array.isArray(entry.completed) ? entry.completed : [])
+        .map(Number)
+        .filter((part) => Number.isInteger(part) && part > 0 && part <= MAX_COLLECTION_SEGMENTS)))
+        .sort((left, right) => left - right);
+      if (!completed.length) continue;
+      const updatedAt = Number(entry.updatedAt) || now;
+      if (updatedAt < cutoff) continue;
+      entries.push([String(key), { completed, updatedAt }]);
+    }
+    return Object.fromEntries(
+      entries
+        .sort((left, right) => right[1].updatedAt - left[1].updatedAt)
+        .slice(0, COLLECTION_SEGMENT_PROGRESS_MAX_ENTRIES),
+    );
+  }
+
+  function parseCollectionPartTitle(value) {
+    const raw = String(value || "");
+    const normalized = typeof raw.normalize === "function" ? raw.normalize("NFKC") : raw;
+    const text = stripTrailingDurationText(normalized.replace(/\s+/g, " ").trim())
+      .replace(/[‐‑‒–—−]/g, "-")
+      .replace(/[【】\[\]()「」『』《》〈〉]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!text || isNonMainEpisodeTitle(text)) return null;
+
+    const makeResult = (seasonNo, episodeNo, fragmentIndex = null, hierarchical = false) => {
+      if (seasonNo != null && (!Number.isInteger(seasonNo) || seasonNo <= 0 || seasonNo > 99)) return null;
+      if (!Number.isInteger(episodeNo) || episodeNo < 0 || episodeNo > 999) return null;
+      if (fragmentIndex != null && (!Number.isInteger(fragmentIndex) || fragmentIndex < 1 || fragmentIndex > MAX_COLLECTION_SEGMENTS)) return null;
+      const result = {
+        seasonKey: seasonNo == null ? "default" : "season:" + seasonNo,
+        seasonNo,
+        episodeNo,
+        fragmentIndex: fragmentIndex == null ? 1 : fragmentIndex,
+        fragmentCount: fragmentIndex == null ? 1 : Math.max(2, fragmentIndex),
+      };
+      if (hierarchical) result.hierarchical = true;
+      result.label = text;
+      return result;
+    };
+    const hasDescriptionBoundary = (tail) => !tail || /^(?:\s+|[:：]\s*)\S/.test(tail);
+    const parseEpisodeTail = (tail) => {
+      const match = String(tail || "").match(/^(?:(?:EPISODE|EP|E)\s*|第\s*)?([\d零〇一二两兩三四五六七八九十百]+)(?:\s*[话話集])?(.*)$/i);
+      if (!match) return null;
+      const episodeNo = parseChineseNumber(match[1]);
+      const rest = match[2];
+      if (/^\s*(?:(?:EPISODE|EP|E)\s*[\d零〇一二两兩三四五六七八九十百]|第\s*[\d零〇一二两兩三四五六七八九十百]+\s*[话話集])/i.test(rest)) return null;
+      // A numeric hyphen after an episode denotes a range, not its second fragment.
+      if (/^\s*[-~～至到/]\s*(?:(?:EPISODE|EP|E|第)\s*)?[\d零〇一二两兩三四五六七八九十百]/i.test(rest)) return null;
+      if (/^\s*[-_.]?\s*(?:上\s*中\s*下|(?:上|前)(?:篇|半段|半|部分)?\s*(?:[/、&+和及-]\s*|\s+)(?:中|下|后|後))/.test(rest)) return null;
+      const fragment = rest.match(/^\s*(?:[._]\s*0*([1-8])|[-_.]?\s*((?:上|下|前|后|後)(?:半(?:部分|段|部|集)?|篇|部分|部)?|A|B)|[-_.]?\s*(?:(?:第\s*)?([\d零〇一二两兩三四五六七八九十百]+)\s*(?:段|部分)|(?:PART|PT\.?)\s*0*(\d+)))(.*)$/i);
+      if (fragment && hasDescriptionBoundary(fragment[5])) {
+        const fragmentIndex = fragment[1] ? Number(fragment[1]) : fragment[4] ? Number(fragment[4])
+          : fragment[3] ? parseChineseNumber(fragment[3]) : parseCollectionFragment(fragment[2].charAt(0)).index;
+        return { episodeNo, fragmentIndex, explicitFragment: !fragment[1] };
+      }
+      // Explicit but invalid/ambiguous fragment labels must not become free-text
+      // descriptions, which would incorrectly turn a partial upload into a full episode.
+      if (/^\s*(?:[._]\s*\d|[-_.]?\s*(?:(?:PART|PT\.?)(?:\s|[\d.]|$)|(?:第\s*)?[\d零〇一二两兩三四五六七八九十百]+\s*(?:段|部分)|[上中下前后後](?:半|篇|段|部分|部|中|下|$|\s)))/i.test(rest)) return null;
+      return hasDescriptionBoundary(rest) ? { episodeNo, fragmentIndex: null } : null;
+    };
+    const romanNumber = (value) => {
+      const token = String(value || "").toUpperCase();
+      const digits = { I: 1, V: 5, X: 10, L: 50, C: 100 };
+      if (!/^[IVXLC]+$/.test(token)) return NaN;
+      let total = 0;
+      for (let index = 0; index < token.length; index += 1) {
+        const current = digits[token[index]];
+        total += current < (digits[token[index + 1]] || 0) ? -current : current;
+      }
+      let remaining = total;
+      let canonical = "";
+      for (const [amount, symbol] of [[90, "XC"], [50, "L"], [40, "XL"], [10, "X"], [9, "IX"], [5, "V"], [4, "IV"], [1, "I"]]) {
+        while (remaining >= amount) {
+          canonical += symbol;
+          remaining -= amount;
+        }
+      }
+      return total > 0 && total <= 99 && canonical === token ? total : NaN;
+    };
+
+    const seasonWords = { one: 1, first: 1, two: 2, second: 2, three: 3, third: 3, four: 4, fourth: 4, five: 5, fifth: 5, six: 6, sixth: 6, seven: 7, seventh: 7, eight: 8, eighth: 8, nine: 9, ninth: 9, ten: 10, tenth: 10, eleven: 11, eleventh: 11, twelve: 12, twelfth: 12 };
+    const wordPattern = Object.keys(seasonWords).join("|");
+    const ordinalWords = "first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth";
+    const chineseSeasonNumber = "[\\d零〇一二两兩三四五六七八九十百]+";
+    const englishSeasonNumber = "(?:\\d{1,2}(?:st|nd|rd|th)?|" + wordPattern + "|[IVXLCDM]+)";
+    const englishSeasonOrdinal = "(?:\\d{1,2}(?:st|nd|rd|th)|" + ordinalWords + "|[IVXLCDM]+)";
+    const rangeSeparator = "(?:[-~～/、,+&]|至|到|和|与|及|\\bto\\b|\\band\\b)";
+    const multiSeasonPatterns = [
+      "(?:全|共)\\s*(?:第\\s*)?" + chineseSeasonNumber + "\\s*(?:季|期|シーズン)",
+      "(?:第\\s*)?" + chineseSeasonNumber + "\\s*(?:季|期)?\\s*(?:" + rangeSeparator + "\\s*(?:第\\s*)?" + chineseSeasonNumber + "\\s*(?:季|期)?\\s*)+(?:季|期)",
+      "(?<![a-z0-9])seasons?\\s*[:._]?\\s*" + englishSeasonNumber + "\\s*" + rangeSeparator + "\\s*(?:seasons?\\s*)?" + englishSeasonNumber + "(?![a-z0-9])",
+      "(?<![a-z0-9])" + englishSeasonOrdinal + "\\s*" + rangeSeparator + "\\s*" + englishSeasonOrdinal + "\\s+seasons?\\b",
+      "\\b(?:all|complete)\\s+" + englishSeasonNumber + "\\s+seasons?\\b",
+    ];
+    if (multiSeasonPatterns.some((pattern) => new RegExp(pattern, "i").test(text))) return null;
+
+    // Explicit season markers must end before the episode token: S412 is never
+    // split into season 41 / episode 2. Part/cour and 上下篇 are not season markers.
+    const seasonMatches = [];
+    const wordNumber = (token) => seasonWords[String(token || "").toLowerCase()];
+    const markerPatterns = [
+      { pattern: /(?:第\s*)?([\d零〇一二两兩三四五六七八九十百]+)\s*(?:季|期|シーズン)/g, parse: parseChineseNumber },
+      { pattern: /(?<![a-z0-9])(?:SEASON|シーズン|S)\s*[:._-]?\s*0*(\d{1,2})(?!\d)/gi, parse: Number },
+      { pattern: /(?<![a-z0-9])(\d{1,2})(?:st|nd|rd|th)\s+(?:SEASON\b|シーズン)/gi, parse: Number, reverse: true },
+      { pattern: /(?<![a-z0-9])(?:SEASON|シーズン)\s*[:._-]?\s*([IVXLCDM]+)(?![a-z])/gi, parse: romanNumber },
+      { pattern: /(?<![a-z0-9])([IVXLCDM]+)\s+(?:SEASON\b|シーズン)/gi, parse: romanNumber, reverse: true },
+      { pattern: /(?:第\s*)?([IVXLCDM]+)\s*[季期]/gi, parse: romanNumber },
+      { pattern: new RegExp("(?<![a-z0-9])(" + ordinalWords + ")\\s+(?:SEASON\\b|シーズン)", "gi"), parse: wordNumber, reverse: true },
+      { pattern: new RegExp("(?<![a-z0-9])(?:SEASON|シーズン)\\s*[:._-]?\\s*(" + wordPattern + ")(?![a-z])", "gi"), parse: wordNumber },
+    ];
+    for (const entry of markerPatterns) {
+      for (const match of text.matchAll(entry.pattern)) {
+        if (entry.reverse && /(?<![a-z0-9])(?:part|cour|season|s|シーズン)\s*[:._-]?\s*$/iu.test(text.slice(0, match.index))) continue;
+        seasonMatches.push({ seasonNo: entry.parse(match[1]), start: match.index, end: match.index + match[0].length });
+      }
+    }
+    // Numeric season notation cannot override a contradictory season marker or
+    // a second episode label elsewhere in the same title.
+    const matchesNumericSeason = (seasonNo, prefix) => seasonMatches.every((marker) => (
+      marker.seasonNo === seasonNo && marker.end <= prefix.length
+      && /^[\s:._-]*$/.test(prefix.slice(marker.end))
+    ));
+
+    // A numeric season.episode.fragment label still needs list-level validation.
+    // A clearly separated work title is allowed; version labels cannot qualify.
+    const hierarchicalMatch = text.match(/^(?:(.+?)(?:\s+|[:：]\s*))?0*(\d{1,2})\s*\.\s*0*(\d{1,3})\s*\.\s*0*([1-8])((?:\s+|[:：]\s*).+)?$/);
+    if (hierarchicalMatch) {
+      const prefix = hierarchicalMatch[1] || "";
+      if (/(?:^|\s)(?:v(?:er(?:sion)?)?\.?\s*\d*|version|date)(?:\s|$)|版本|日期|分辨率/i.test(prefix)) return null;
+      if (!matchesNumericSeason(Number(hierarchicalMatch[2]), prefix)) return null;
+      return makeResult(Number(hierarchicalMatch[2]), Number(hierarchicalMatch[3]), Number(hierarchicalMatch[4]), true);
+    }
+
+    // The widely used season x episode notation has an explicit separator,
+    // unlike a bare two-number dotted label, whose meaning stays episode.fragment.
+    const crossMatch = text.match(/^(?:(.+?)(?:\s+|[:：]\s*))?0*(\d{1,2})\s*[x×]\s*([\d零〇一二两兩三四五六七八九十百]+(?:\s*[话話集])?.*)$/i);
+    if (crossMatch) {
+      if (/版本|日期|分辨率|(?:^|\s)(?:version|resolution|date|v\d*)(?:\s|$)/i.test(crossMatch[1] || "")) return null;
+      if (!matchesNumericSeason(Number(crossMatch[2]), crossMatch[1] || "")) return null;
+      const episode = parseEpisodeTail(crossMatch[3]);
+      return episode ? makeResult(Number(crossMatch[2]), episode.episodeNo, episode.fragmentIndex) : null;
+    }
+
+    if (seasonMatches.length) {
+      seasonMatches.sort((left, right) => left.start - right.start);
+      const marker = seasonMatches[seasonMatches.length - 1];
+      if (seasonMatches.some((item) => item.seasonNo !== marker.seasonNo)) return null;
+      const tail = text.slice(marker.end).replace(/^[\s:._-]+/, "");
+      const episode = parseEpisodeTail(tail);
+      return episode ? makeResult(marker.seasonNo, episode.episodeNo, episode.fragmentIndex) : null;
+    }
+
+    const episode = parseEpisodeTail(text);
+    if (!episode || episode.fragmentIndex == null) return null;
+    const result = makeResult(null, episode.episodeNo, episode.fragmentIndex);
+    return result && episode.explicitFragment ? { ...result, explicitFragment: true } : result;
+  }
+
+  function parseBareCollectionEpisodeTitle(value) {
+    const text = stripTrailingDurationText(String(value || "").replace(/\s+/g, " ").trim());
+    const match = text.match(/^(?:0*(\d{1,3})|\(\s*0*(\d{1,3})\s*\)|（\s*0*(\d{1,3})\s*）)$/);
+    if (!match) return null;
+    const episodeNo = Number(match[1] || match[2] || match[3]);
+    if (!Number.isFinite(episodeNo) || episodeNo < 0) return null;
+    return {
+      seasonKey: "default",
+      seasonNo: null,
+      episodeNo,
+      fragmentIndex: 1,
+      fragmentCount: 1,
+      label: text,
+    };
+  }
+
+  function parseChineseNumber(value) {
+    const text = String(value || "").trim();
+    if (/^\d+$/.test(text)) return Number(text);
+    const digits = { 零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 兩: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+    if (!text || !/^[零〇一二两兩三四五六七八九十百]+$/.test(text)) return NaN;
+    let total = 0;
+    let current = 0;
+    for (const char of text) {
+      if (Object.prototype.hasOwnProperty.call(digits, char)) {
+        current = digits[char];
+      } else if (char === "十") {
+        total += (current || 1) * 10;
+        current = 0;
+      } else if (char === "百") {
+        total += (current || 1) * 100;
+        current = 0;
+      }
+    }
+    return total + current;
+  }
+
+  function parseCollectionFragment(value) {
+    const token = String(value || "").trim().toUpperCase();
+    if (!token) return { index: 1, count: 1 };
+    if (["上", "前", "A", "1"].includes(token)) return { index: 1, count: 2 };
+    if (["下", "后", "後", "B", "2"].includes(token)) return { index: 2, count: 2 };
+    return { index: 1, count: 1 };
+  }
+
+  function getCollectionPartRows(nodes = getVideoPartListNodes()) {
+    const now = Date.now();
+    const bvid = String(getBvIdFromUrl() || "").toUpperCase();
+    const cache = getCollectionPartRows.cache;
+    if (cache
+      && cache.bvid === bvid
+      && cache.count === nodes.length
+      && cache.firstNode === nodes[0]
+      && cache.lastNode === nodes[nodes.length - 1]
+      && now - cache.updatedAt < COLLECTION_PART_ROWS_CACHE_MS) {
+      return cache.rows;
+    }
+    const rows = nodes.map((node, index) => {
+      const title = getVideoPartNodeTitle(node);
+      const structuredParsed = parseCollectionPartTitle(title);
+      const bareNumericParsed = structuredParsed ? null : parseBareCollectionEpisodeTitle(title);
+      return {
+        partNo: index + 1,
+        title,
+        parsed: structuredParsed || bareNumericParsed,
+        bareNumeric: Boolean(bareNumericParsed),
+        longVideo: parseLongVideoPartTitle(title),
+        active: isActiveVideoPartNode(node),
+      };
+    });
+    getCollectionPartRows.cache = {
+      bvid,
+      count: nodes.length,
+      firstNode: nodes[0],
+      lastNode: nodes[nodes.length - 1],
+      rows,
+      updatedAt: now,
+    };
+    return rows;
+  }
+
+  function getQualifiedCollectionPartRows(rows) {
+    const qualifiedBarePartNos = new Set();
+    const qualifiedHierarchicalPartNos = new Set();
+    const decimalPartNos = new Set();
+    const qualifiedDecimalPartNos = new Set();
+    let run = [];
+    const finishRun = () => {
+      if (run.length >= MIN_COLLECTION_PARSED_PARTS) {
+        run.forEach((row) => qualifiedBarePartNos.add(row.partNo));
+      }
+      run = [];
+    };
+    rows.forEach((row) => {
+      if (!row.parsed || !row.bareNumeric) {
+        finishRun();
+        return;
+      }
+      const previous = run[run.length - 1] || null;
+      if (previous
+        && row.partNo === previous.partNo + 1
+        && row.parsed.episodeNo === previous.parsed.episodeNo + 1) {
+        run.push(row);
+        return;
+      }
+      finishRun();
+      run.push(row);
+    });
+    finishRun();
+    const hierarchicalGroups = new Map();
+    const hierarchicalSeasons = new Set(rows.filter((row) => row.parsed && row.parsed.hierarchical)
+      .map((row) => row.parsed.seasonKey));
+    rows.forEach((row) => {
+      // Explicit S4E12-style rows can establish continuity for 4.12.1 rows
+      // in the same season when an uploader mixes equivalent notations.
+      if (!row.parsed || !hierarchicalSeasons.has(row.parsed.seasonKey)) return;
+      const key = row.parsed.seasonKey;
+      if (!hierarchicalGroups.has(key)) hierarchicalGroups.set(key, []);
+      hierarchicalGroups.get(key).push(row);
+    });
+    hierarchicalGroups.forEach((group) => {
+      const ordered = group.slice().sort((left, right) => left.partNo - right.partNo);
+      const fragmentsByEpisode = new Map();
+      ordered.forEach((row) => {
+        const episodeNo = row.parsed.episodeNo;
+        if (!fragmentsByEpisode.has(episodeNo)) fragmentsByEpisode.set(episodeNo, new Set());
+        fragmentsByEpisode.get(episodeNo).add(row.parsed.fragmentIndex);
+      });
+      const episodes = Array.from(fragmentsByEpisode.keys()).sort((left, right) => left - right);
+      const consecutiveEpisodes = episodes.every((episodeNo, index) => index === 0 || episodeNo === episodes[index - 1] + 1);
+      // Per-episode completeness: each episode may have its own segment count (e.g. ep1
+      // has three parts, ep2 has two), but gaps such as .1+.3 without .2 fail closed.
+      const completeFragments = episodes.every((episodeNo) => {
+        const fragments = fragmentsByEpisode.get(episodeNo);
+        if (!fragments || !fragments.size) return false;
+        const maxFragment = Math.max(...fragments);
+        if (maxFragment < 1 || fragments.size !== maxFragment) return false;
+        for (let fragment = 1; fragment <= maxFragment; fragment += 1) {
+          if (!fragments.has(fragment)) return false;
+        }
+        return true;
+      });
+      const hasSplitEpisode = episodes.some((episodeNo) => (fragmentsByEpisode.get(episodeNo) || new Set()).size >= 2);
+      const orderedSequence = ordered.every((row, index) => {
+        if (index === 0) return row.parsed.fragmentIndex === 1;
+        const previous = ordered[index - 1];
+        return row.parsed.episodeNo === previous.parsed.episodeNo
+          ? row.parsed.fragmentIndex === previous.parsed.fragmentIndex + 1
+          : row.parsed.episodeNo === previous.parsed.episodeNo + 1 && row.parsed.fragmentIndex === 1;
+      });
+      if (
+        episodes.length < MIN_COLLECTION_PARSED_PARTS
+        || !consecutiveEpisodes
+        || !completeFragments
+        || !hasSplitEpisode
+        || !orderedSequence
+      ) return;
+      ordered.forEach((row) => qualifiedHierarchicalPartNos.add(row.partNo));
+    });
+    const decimalRows = rows.filter((row) => (
+      row.parsed
+      && !row.bareNumeric
+      && !row.parsed.hierarchical
+      && /^(?:(?:EPISODE|EP|E)\s*|第\s*)?[\d零〇一二两兩三四五六七八九十百]+\s*[.．]\s*0*[1-8](?:\s|[:：]|$)/i.test(String(row.parsed.label || row.title || ""))
+    ));
+    const decimalFragmentsByEpisode = new Map();
+    decimalRows.forEach((row) => {
+      decimalPartNos.add(row.partNo);
+      const episodeNo = Number(row.parsed.episodeNo);
+      if (!decimalFragmentsByEpisode.has(episodeNo)) decimalFragmentsByEpisode.set(episodeNo, new Set());
+      decimalFragmentsByEpisode.get(episodeNo).add(Number(row.parsed.fragmentIndex));
+    });
+    const hasDecimalSplitEvidence = Array.from(decimalFragmentsByEpisode.values())
+      .some((fragments) => fragments.size >= 2 && fragments.has(1));
+    if (hasDecimalSplitEvidence) {
+      decimalRows.forEach((row) => {
+        const fragments = decimalFragmentsByEpisode.get(Number(row.parsed.episodeNo)) || new Set();
+        // A lone ".1" can be an unsplit episode inside an otherwise split collection.
+        // Higher fragments need evidence from their own episode; this keeps an isolated
+        // Bangumi-style 2.5 special episode from becoming "episode 2, fragment 5".
+        if (Number(row.parsed.fragmentIndex) === 1 || (fragments.has(1) && fragments.size >= 2)) {
+          qualifiedDecimalPartNos.add(row.partNo);
+        }
+      });
+    }
+    return rows.filter((row) => row.parsed && (
+      row.bareNumeric
+        ? qualifiedBarePartNos.has(row.partNo)
+        : row.parsed.hierarchical
+          ? qualifiedHierarchicalPartNos.has(row.partNo)
+          : !decimalPartNos.has(row.partNo) || qualifiedDecimalPartNos.has(row.partNo)
+    ));
+  }
+
+  function getCurrentCollectionLayoutContext() {
+    const nodes = getVideoPartListNodes();
+    const part = getCurrentVideoPartContext(nodes);
+    if (!part || part.partCount <= 1) return null;
+    const rows = getCollectionPartRows(nodes);
+    const parsedRows = getQualifiedCollectionPartRows(rows);
+    const currentRow = rows.find((row) => row.partNo === part.partNo) || null;
+    // Four recognizable parts is conservative enough to avoid treating an ordinary 2–3P upload as a collection.
+    // A structured collection rejected for missing fragments must remain unmapped,
+    // rather than falling through to the ordinary-video progress path.
+    const rejectedStructuredList = currentRow && currentRow.parsed && !currentRow.bareNumeric
+      && rows.filter((row) => row.parsed && !row.bareNumeric).length >= MIN_COLLECTION_PARSED_PARTS;
+    if (parsedRows.length < MIN_COLLECTION_PARSED_PARTS && !rejectedStructuredList) return null;
+    const qualifiedCurrentRow = parsedRows.find((row) => row.partNo === part.partNo) || null;
+    const currentLongVideo = currentRow && currentRow.longVideo || parseLongVideoPartTitle(part.title);
+    const isLongRange = currentLongVideo
+      && currentLongVideo.episodeStart != null
+      && currentLongVideo.episodeEnd != null
+      && Number.isInteger(Number(currentLongVideo.episodeStart))
+      && Number.isInteger(Number(currentLongVideo.episodeEnd))
+      && Number(currentLongVideo.episodeEnd) >= Number(currentLongVideo.episodeStart);
+    return {
+      part,
+      rows,
+      parsedRows,
+      currentRow,
+      currentParsed: qualifiedCurrentRow && qualifiedCurrentRow.parsed || null,
+      currentLongVideo: isLongRange ? currentLongVideo : null,
+      currentKind: qualifiedCurrentRow ? "episode" : (isLongRange ? "long-range" : "unmapped"),
+    };
+  }
+
+  function getCurrentCollectionPartContext() {
+    const layout = getCurrentCollectionLayoutContext();
+    if (!layout || layout.currentKind !== "episode" || !layout.currentParsed) return null;
+    const { part, parsedRows } = layout;
+    const parsed = layout.currentParsed;
+    const groupRows = parsedRows.filter((row) => row.parsed.seasonKey === parsed.seasonKey);
+    const logicalEpisodes = Array.from(new Set(groupRows.map((row) => row.parsed.episodeNo))).sort((a, b) => a - b);
+    if (logicalEpisodes.length < 2) return null;
+    // A lone "2.1" may be a whole episode. Explicit labels such as "第 2 集上"
+    // always declare a split, even without a season number.
+    const fragmentsByEpisode = new Map();
+    groupRows.forEach((row) => {
+      const key = row.parsed.episodeNo;
+      if (!fragmentsByEpisode.has(key)) fragmentsByEpisode.set(key, new Set());
+      fragmentsByEpisode.get(key).add(Math.max(1, Number(row.parsed.fragmentIndex) || 1));
+    });
+    const actualFragments = fragmentsByEpisode.get(parsed.episodeNo);
+    const currentEpisodeRows = groupRows.filter((row) => row.parsed.episodeNo === parsed.episodeNo);
+    const fragmentSequenceValid = currentEpisodeRows.every((row, index) => (
+      Number(row.parsed.fragmentIndex || 1) === index + 1
+      && (!index || row.partNo === currentEpisodeRows[index - 1].partNo + 1)
+    ));
+    const groupEnd = logicalEpisodes[logicalEpisodes.length - 1];
+    const knownFragmentCount = groupRows.reduce((count, row) => Math.max(count, Number(row.parsed.fragmentCount) || 1), 1);
+    // A tail episode is still being uploaded. Do not lower an established split
+    // count until a following episode establishes its end; explicit whole episodes
+    // (without a fragment suffix) are unaffected.
+    const fragmentMinimum = (row) => row.parsed.seasonKey !== "default"
+      && row.parsed.episodeNo === groupEnd && Number(row.parsed.fragmentCount) > 1
+      ? Math.max(knownFragmentCount, Number(row.parsed.fragmentCount)) : Number(row.parsed.fragmentCount) || 1;
+    const declaredFragments = currentEpisodeRows.reduce((count, row) => (
+      row.parsed.seasonKey === "default" && !row.parsed.explicitFragment
+        ? count : Math.max(count, fragmentMinimum(row))
+    ), 1);
+    const hasSplitEpisodes = Array.from(fragmentsByEpisode.values()).some((fragments) => fragments.size > 1);
+    return {
+      ...part,
+      ...parsed,
+      title: layout.currentRow && layout.currentRow.title || part.title,
+      groupStart: logicalEpisodes[0],
+      groupEnd,
+      groupLogicalEpisodeCount: logicalEpisodes.length,
+      collectionTitle: getPageTitle(),
+      sourceEpisodes: groupRows.map((row) => ({
+        episodeNo: row.parsed.episodeNo,
+        fragmentIndex: row.parsed.fragmentIndex || 1,
+        fragmentCount: fragmentMinimum(row),
+        partNo: row.partNo,
+        title: row.title,
+      })),
+      parsedPartCount: parsedRows.length,
+      hasSplitEpisodes,
+      fragmentSequenceValid,
+      segmentCount: Math.max(declaredFragments, actualFragments ? actualFragments.size : 1),
+    };
+  }
+
+  function getCollectionLogicalEpisodeCount(context) {
+    const explicitCount = Number(context && context.groupLogicalEpisodeCount);
+    if (Number.isInteger(explicitCount) && explicitCount > 0) return explicitCount;
+    const start = Number(context && context.groupStart);
+    const end = Number(context && context.groupEnd);
+    return Number.isInteger(start) && Number.isInteger(end) && end >= start ? end - start + 1 : 0;
+  }
+
+  function isCollectionRangeMappingEligible(context, declaredTotalEpisodes) {
+    const total = Number(declaredTotalEpisodes);
+    if (!context || !Number.isInteger(total) || total <= 0) return false;
+    const logicalCount = getCollectionLogicalEpisodeCount(context);
+    if (!logicalCount || logicalCount < total) return false;
+    return Boolean(
+      context.hasSplitEpisodes
+      || Number(context.segmentCount) > 1
+      || context.seasonKey !== "default"
+      || Number(context.groupStart) === 0
+      || logicalCount > total
+    );
+  }
+
+  function isOrdinaryEpisodeCollectionForTotal(context, declaredTotalEpisodes) {
+    if (!context || context.seasonKey !== "default" || Number(context.groupStart) !== 1) return false;
+    if (context.hasSplitEpisodes || Number(context.segmentCount) > 1) return false;
+    const logicalCount = getCollectionLogicalEpisodeCount(context);
+    if (!logicalCount) return false;
+    const total = Number(declaredTotalEpisodes);
+    return Number.isInteger(total) && (total <= 0 || logicalCount <= total);
+  }
+
+  function getStoredSubjectDeclaredTotalEpisodeCount(subjectId) {
+    const safeSubjectId = Number(subjectId);
+    if (!safeSubjectId) return null;
+    if (state.subject && Number(state.subject.id) === safeSubjectId) {
+      const loadedTotal = getDeclaredTotalEpisodeCount(state.subject);
+      if (loadedTotal != null) return loadedTotal;
+    }
+    const evidence = state.bindingSubjects && state.bindingSubjects[String(safeSubjectId)];
+    if (!evidence || !Object.prototype.hasOwnProperty.call(evidence, "totalEpisodes")) return null;
+    const total = Number(evidence.totalEpisodes);
+    return Number.isFinite(total) && total > 0 ? Math.round(total) : 0;
+  }
+
+  function getCollectionPartBindingKey(context = getCurrentCollectionPartContext()) {
+    const bvid = String(context && context.bvid || "").toUpperCase();
+    const partNo = Number(context && context.partNo);
+    return bvid && Number.isInteger(partNo) && partNo > 0 ? `bili:${bvid}:p${partNo}` : "";
+  }
+
+  function getCollectionPartDirectBindingSubjectId(context = getCurrentCollectionPartContext()) {
+    const key = getCollectionPartBindingKey(context);
+    const subjectId = Number(key && state.bindings && state.bindings[key]);
+    return subjectId > 0 ? subjectId : null;
+  }
+
+  function getCurrentDirectBindingSubjectId() {
+    const bindings = state.bindings && typeof state.bindings === "object" ? state.bindings : {};
+    for (const key of getDirectBindingKeysForCurrentPage()) {
+      const subjectId = Number(bindings[key]);
+      if (subjectId > 0) return subjectId;
+    }
+    return null;
+  }
+
+  function isCurrentOrdinaryEpisodeCollection(context = getCurrentCollectionPartContext()) {
+    if (!context) return false;
+    const subjectId = Number(state.subjectId) || getCurrentDirectBindingSubjectId();
+    const declaredTotalEpisodes = getStoredSubjectDeclaredTotalEpisodeCount(subjectId);
+    return declaredTotalEpisodes != null
+      && isOrdinaryEpisodeCollectionForTotal(context, declaredTotalEpisodes);
+  }
+
+  function getCollectionMappingRules(bvid) {
+    const key = String(bvid || "").toUpperCase();
+    const mappings = state.collectionMappings && typeof state.collectionMappings === "object" ? state.collectionMappings : {};
+    return Array.isArray(mappings[key]) ? mappings[key] : [];
+  }
+
+  function getCollectionMappingResolution(context = getCurrentCollectionPartContext()) {
+    if (!context) return { rule: null, ambiguous: false };
+    const matches = getCollectionMappingRules(context.bvid).filter((rule) => (
+      rule.seasonKey === context.seasonKey
+      && context.episodeNo >= rule.sourceStart
+      && context.episodeNo <= rule.sourceEnd
+    ));
+    return { rule: matches.length === 1 ? matches[0] : null, ambiguous: matches.length > 1 };
+  }
+
+  function getCollectionMappingRule(context = getCurrentCollectionPartContext()) {
+    return getCollectionMappingResolution(context).rule;
+  }
+
+  function getCollectionMappedEpisodeNo(context, rule = getCollectionMappingRule(context)) {
+    if (!context || !rule || rule.targetStart == null) return null;
+    const target = Number(rule.targetStart) + Number(context.episodeNo) - Number(rule.sourceStart);
+    return Number.isFinite(target) && target > 0 ? target : null;
+  }
+
+  function putCollectionMappingRule(mappings, rule) {
+    const normalized = normalizeCollectionMappingRule(rule);
+    if (!normalized) throw new Error("合集映射范围无效");
+    const bvid = String(rule.bvid || getBvIdFromUrl() || "").toUpperCase();
+    if (!bvid) throw new Error("无法读取当前 BV 号");
+    const existing = Array.isArray(mappings[bvid]) ? mappings[bvid] : [];
+    mappings[bvid] = existing
+      .filter((item) => item.id !== normalized.id && !(
+        item.seasonKey === normalized.seasonKey
+        && item.sourceStart <= normalized.sourceEnd
+        && item.sourceEnd >= normalized.sourceStart
+      ))
+      .concat(normalized)
+      .sort((left, right) => left.seasonKey.localeCompare(right.seasonKey) || left.sourceStart - right.sourceStart);
+    return normalized;
+  }
+
+  function removeCollectionMappingRule(mappings, bvid, ruleId) {
+    const key = String(bvid || "").toUpperCase();
+    const rules = Array.isArray(mappings[key]) ? mappings[key] : [];
+    const next = rules.filter((rule) => rule.id !== ruleId);
+    if (next.length === rules.length) return false;
+    if (next.length) mappings[key] = next;
+    else delete mappings[key];
+    return true;
+  }
+
+  function getCollectionInferenceSeasonInfo(value) {
+    const text = String(value || "").normalize("NFKC").toLowerCase();
+    const words = { one: 1, first: 1, two: 2, second: 2, three: 3, third: 3, four: 4, fourth: 4, five: 5, fifth: 5, six: 6, sixth: 6, seven: 7, seventh: 7, eight: 8, eighth: 8, nine: 9, ninth: 9, ten: 10, tenth: 10, eleven: 11, eleventh: 11, twelve: 12, twelfth: 12 };
+    const cn = "(?:\\d{1,2}|[零〇一二两兩三四五六七八九十]{1,3})";
+    const en = "(?:\\d{1,2}(?:st|nd|rd|th)?|" + Object.keys(words).join("|") + "|[ivxlcdm]+)";
+    const ordinal = "(?:\\d{1,2}(?:st|nd|rd|th)|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|[ivxlcdm]+)";
+    const number = (token) => {
+      const raw = String(token || "").replace(/^(\d+)(?:st|nd|rd|th)$/, "$1");
+      if (/^\d+$/.test(raw)) return Number(raw);
+      if (words[raw]) return words[raw];
+      if (/^(?=.+)(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3})$/.test(raw)) {
+        const values = { i: 1, v: 5, x: 10, l: 50, c: 100 };
+        return [...raw].reduce((total, char, index) => total + (values[char] < (values[raw[index + 1]] || 0) ? -values[char] : values[char]), 0);
+      }
+      const digits = { 一: 1, 二: 2, 两: 2, 兩: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+      if (raw === "十") return 10;
+      const parts = raw.split("十");
+      return parts.length === 2 ? (digits[parts[0]] || 1) * 10 + (digits[parts[1]] || 0) : digits[raw] || 0;
+    };
+    const separator = "(?:[-~～–—/、,+&]|至|到|和|与|及|\\bto\\b|\\band\\b)";
+    const rangePatterns = [
+      "(?:全|共)\\s*(?:第\\s*)?" + cn + "\\s*(?:季|期)",
+      "(?:第\\s*)?" + cn + "\\s*(?:季|期)?\\s*(?:" + separator + "\\s*(?:第\\s*)?" + cn + "\\s*(?:季|期)?\\s*)+(?:季|期)",
+      "\\b(?:seasons?|s)\\s*" + en + "\\s*(?:" + separator + "\\s*(?:(?:seasons?|s)\\s*)?" + en + "\\b)",
+      "\\b" + ordinal + "\\s*(?:" + separator + "\\s*" + ordinal + "\\s*)+seasons?\\b",
+      "\\b(?:all|complete)\\s+" + en + "\\s+seasons?\\b",
+    ];
+    if (rangePatterns.some((pattern) => new RegExp(pattern, "iu").test(text))) return null;
+    const patterns = [
+      new RegExp("第\\s*(" + cn + ")\\s*(?:季|期|シーズン)", "gu"),
+      new RegExp("(?:^|[^\\p{L}\\p{N}])(" + cn + ")\\s*(?:季|期)(?=$|[\\s\\p{P}\\p{S}])", "gu"),
+      /(?<!\d)(\d{1,2})\s*(?:季|期)(?=$|[\s\p{P}\p{S}])/gu,
+      new RegExp("(?<![a-z0-9])(" + ordinal + ")\\s*(?:season\\b|シーズン)", "gu"),
+      new RegExp("(?<![a-z0-9])(?:season|シーズン)\\s*[:._-]?\\s*(" + en + ")(?=$|[^a-z0-9])", "gu"),
+      /(?<![a-z0-9])s\s*[:._-]?\s*(\d{1,2})(?=$|[^a-z0-9]|e(?:p(?:isode)?)?\.?\s*\d)/gu,
+    ];
+    const matches = patterns.flatMap((pattern, index) => Array.from(text.matchAll(pattern))
+      .filter((match) => index !== 3 || !/(?<![a-z0-9])(?:part|cour|season|s|シーズン)\s*[:._-]?\s*$/iu.test(text.slice(0, match.index)))
+      .map((match) => ({ seasonNo: number(match[1]), index: match.index, length: match[0].length }))).filter((match) => match.seasonNo > 0 && match.seasonNo < 100);
+    const seasons = [...new Set(matches.map((match) => match.seasonNo))];
+    if (seasons.length !== 1) return null;
+    const first = matches.reduce((earliest, match) => match.index < earliest.index ? match : earliest);
+    const before = text.slice(0, first.index).replace(/[^\p{L}\p{N}]+/gu, "");
+    // A leading "[Season IV]" is metadata too, but a short work prefix must
+    // not be replaced by an episode label or another subdivision after it.
+    const after = text.slice(first.index + first.length).replace(/[^\p{L}\p{N}]+/gu, "");
+    const metadataOnly = /^(?:(?:ep(?:isode)?|e|part|cour|pt)\d+|(?:第)?[\d零〇一二两兩三四五六七八九十百]+(?:集|话|話|章|回|篇|段|部分|部)?|[上中下前后後](?:半)?(?:部分|篇|部|段|集)?)+$/.test(after)
+      || new RegExp("^(?:(?:episode|ep|part|cour)" + en + ")+$", "u").test(after);
+    const base = before.length >= 3 ? before : !before && !metadataOnly ? after : "";
+    return base.length >= 3 ? { seasonNo: seasons[0], base } : null;
+  }

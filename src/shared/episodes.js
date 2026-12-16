@@ -1,0 +1,380 @@
+  function getOfficialBangumiProgressEpisodeNo() {
+    if (!isOfficialBangumiPage()) return null;
+    const selectors = [
+      "#eplist_module [class*='eplist_ep_list_progress']",
+      "[class*='eplist_ep_list_progress']",
+      "#eplist_module [class*='eplist_list_title']",
+      "[class*='eplist_list_title']",
+    ];
+    for (const selector of selectors) {
+      const nodes = Array.from(document.querySelectorAll(selector)).filter(isVisible).slice(0, 6);
+      for (const node of nodes) {
+        const value = parseOfficialBangumiProgressEpisodeNo(node.textContent);
+        if (value) return value;
+      }
+    }
+    return null;
+  }
+
+  function parseOfficialBangumiProgressEpisodeNo(text) {
+    const match = String(text || "").match(/[（(]\s*0*([0-9]{1,3}(?:\.[0-9]+)?)\s*\/\s*0*([0-9]{1,3}(?:\.[0-9]+)?)\s*[）)]/);
+    if (!match) return null;
+    const current = Number(match[1]);
+    const total = Number(match[2]);
+    if (!Number.isFinite(current) || !Number.isFinite(total)) return null;
+    if (current <= 0 || total <= 0 || current > total) return null;
+    return current;
+  }
+
+  function getCurrentPartNoFromUrl() {
+    try {
+      const value = Number(new URL(location.href).searchParams.get("p"));
+      return Number.isFinite(value) && value > 0 ? value : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function getCurrentVideoPartEpisodeNo() {
+    const collectionContext = getCurrentCollectionPartContext();
+    if (collectionContext && !isCurrentOrdinaryEpisodeCollection(collectionContext)) {
+      const collectionRule = getCollectionMappingRule(collectionContext);
+      if (collectionRule) return getCollectionMappedEpisodeNo(collectionContext, collectionRule);
+      return null;
+    }
+    const part = getCurrentVideoPartContext();
+    if (part && part.seasonNo) return null;
+    if (!part || part.partCount <= 1 || isNonMainEpisodeTitle(part.title)) return null;
+    return detectEpisodeNo(part.title, { allowZero: true });
+  }
+
+  function getActiveEpisodeNodeText(el, requireVisible = true) {
+    if (!el || (requireVisible && !isVisible(el))) return "";
+    const candidates = [
+      el.getAttribute("title"),
+      el.getAttribute("aria-label"),
+    ];
+    const titleSelectors = [
+      ".title",
+      "[class*='title']",
+      "[class*='Title']",
+      "[class*='name']",
+      "[class*='Name']",
+    ];
+    for (const selector of titleSelectors) {
+      const nodes = Array.from(el.querySelectorAll(selector)).filter((node) => !requireVisible || isVisible(node)).slice(0, 4);
+      for (const node of nodes) {
+        candidates.push(node.getAttribute("title"), node.getAttribute("aria-label"), node.textContent);
+      }
+    }
+    const rawText = el.textContent || "";
+    candidates.push(rawText, stripTrailingDurationText(rawText));
+    return candidates
+      .map((text) => String(text || "").replace(/\s+/g, " ").trim())
+      .find((text) => text && detectEpisodeNo(text, { allowBare: true, allowZero: true }) != null) || "";
+  }
+
+  function stripTrailingDurationText(text) {
+    return String(text || "")
+      .replace(/\s+\d{1,3}:\d{2}(?::\d{2})?\s*$/i, "")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  function displaySubjectName(subject) {
+    return subject.name_cn || subject.name || `subject ${subject.id}`;
+  }
+
+  function getCollectionType() {
+    return hasCollection() ? Number(state.collection.type) : 3;
+  }
+
+  function hasCollection() {
+    return Boolean(state.collection && Number(state.collection.type));
+  }
+
+  function ensureCollectionForEpisodeSync() {
+    if (!hasCollection()) {
+      throw new Error("请先在收藏盒选择想看、看过、在看、搁置或抛弃，再同步章节进度。");
+    }
+  }
+
+  function getCollectionSentence() {
+    const label = SUBJECT_TYPES[getCollectionType()] || "在看";
+    const verb = label === "看过" ? "看过" : label === "想看" ? "想看" : label === "搁置" ? "搁置" : label === "抛弃" ? "抛弃" : "在看";
+    return `我${verb}这部动画`;
+  }
+
+  function getRate() {
+    return state.collection && Number(state.collection.rate) ? Number(state.collection.rate) : 0;
+  }
+
+  function getRateLabel() {
+    return getRateLevel(getRate());
+  }
+
+  function formatRatePreview(score) {
+    const safeScore = Math.max(0, Math.min(10, Number(score) || 0));
+    return safeScore ? `${safeScore} ${getRateLevel(safeScore)}` : "未评价";
+  }
+
+  function getRateLevel(score, showCaution = true) {
+    const labels = {
+      1: "不忍直视",
+      2: "很差",
+      3: "差",
+      4: "较差",
+      5: "不过不失",
+      6: "还行",
+      7: "推荐",
+      8: "力荐",
+      9: "神作",
+      10: "超神作",
+    };
+    const value = Math.max(1, Math.min(10, Math.round(Number(score) || 0)));
+    const suffix = showCaution && (value === 1 || value === 10) ? "（请谨慎评价）" : "";
+    return labels[value] ? `${labels[value]}${suffix}` : "未评价";
+  }
+
+  function getCollectionUpdatedText() {
+    const raw = state.collection && state.collection.updated_at;
+    if (!raw) return "尚未同步记录时间";
+    const date = new Date(raw);
+    if (Number.isNaN(date.getTime())) return String(raw);
+    return `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+  }
+
+  function getNormalEpisodes() {
+    return state.episodes
+      .filter((ep) => Number(ep.type) === 0)
+      .sort((a, b) => Number(a.sort) - Number(b.sort));
+  }
+
+  function getLocalDateString(offsetDays) {
+    const date = new Date();
+    date.setDate(date.getDate() + offsetDays);
+    return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+  }
+
+  function getTodayDateString() {
+    return getLocalDateString(0);
+  }
+
+  function getTomorrowDateString() {
+    return getLocalDateString(1);
+  }
+
+  // Air status from the Bangumi episode airdate ("YYYY-MM-DD"). Japanese
+  // late-night anime airs past midnight, so like Bangumi the on-air window
+  // covers both today and tomorrow: dates inside the window are "onair",
+  // later dates "unaired", earlier dates "aired". Missing or malformed dates
+  // stay "unknown" so cells keep the default light blue.
+
+  function getEpisodeAirState(episode) {
+    const airdate = String(episode && episode.airdate || "").trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(airdate)) return "unknown";
+    if (airdate < getTodayDateString()) return "aired";
+    if (airdate <= getTomorrowDateString()) return "onair";
+    return "unaired";
+  }
+
+  function getEpisodeLocalNo(episode, episodes = getNormalEpisodes()) {
+    const index = episodes.findIndex((ep) => Number(ep.id) === Number(episode && episode.id));
+    return index >= 0 ? index + 1 : Number(episode && episode.sort) || 0;
+  }
+
+  function getEpisodeDisplayNo(episode, localNo = getEpisodeLocalNo(episode), episodes = getNormalEpisodes()) {
+    const rawSort = episode && episode.sort;
+    const bangumiSort = rawSort == null || rawSort === "" ? NaN : Number(rawSort);
+    if (!Number.isFinite(bangumiSort) || bangumiSort < 0) return localNo;
+    // Invert the season offset used by getEpisodeLabelLocalNo. A fractional
+    // chapter changes array positions without changing subsequent labels.
+    const firstSort = Number(episodes[0]?.sort);
+    return firstSort > 1 && bangumiSort >= firstSort ? bangumiSort - firstSort + 1 : bangumiSort;
+  }
+
+  function isCurrentEpisodeNumber(episode, localNo, total) {
+    const currentNo = Number(state.currentEpisodeNo);
+    if (!Number.isFinite(currentNo) || currentNo <= 0) return false;
+    if (!Number.isInteger(currentNo)) return Number(episode && episode.sort) === currentNo;
+    if (currentNo <= Number(total || 0)) return Number(localNo) === currentNo;
+    return Number(episode && episode.sort) === currentNo;
+  }
+
+  function renderEpisodeTooltipContent(episode, localNo, done) {
+    const name = String(episode && episode.name || "").trim();
+    const nameCn = String(episode && episode.name_cn || "").trim();
+    const airdate = String(episode && episode.airdate || "").trim();
+    const durationSeconds = getEpisodeDisplayDurationSeconds(episode);
+    const bangumiSort = Number(episode && episode.sort);
+    const rows = [];
+    if (nameCn && nameCn !== name) rows.push(`<div class="biligumi-episode-tip-row">中文标题: ${escapeHtml(nameCn)}</div>`);
+    if (Number.isFinite(bangumiSort) && bangumiSort !== Number(localNo)) {
+      rows.push(`<div class="biligumi-episode-tip-row">Bangumi ep.${escapeHtml(formatEpisodeSort(bangumiSort))}</div>`);
+    }
+    rows.push(`<div class="biligumi-episode-tip-row">首播: ${escapeHtml(airdate || "未知")}</div>`);
+    rows.push(`<div class="biligumi-episode-tip-row">时长: ${durationSeconds ? escapeHtml(formatTimecode(durationSeconds)) : "未知"}</div>`);
+    return `
+      <div class="biligumi-episode-tip-head">ep.${escapeHtml(formatEpisodeSort(localNo))}${name ? ` ${escapeHtml(name)}` : ""}</div>
+      <div class="biligumi-episode-tip-body">${rows.join("")}</div>
+      <div class="biligumi-episode-tip-foot">左键${done ? "取消看过" : "标记看过"} · 右键打开本集讨论</div>
+    `;
+  }
+
+  function ensureEpisodeTooltip() {
+    let tip = document.getElementById(EPISODE_TOOLTIP_ID);
+    if (!tip) {
+      tip = document.createElement("div");
+      tip.id = EPISODE_TOOLTIP_ID;
+      tip.className = "biligumi-episode-tip";
+      document.body.appendChild(tip);
+    }
+    if (!episodeTooltipViewportBound) {
+      episodeTooltipViewportBound = true;
+      window.addEventListener("scroll", hideEpisodeTooltip, true);
+      window.addEventListener("resize", hideEpisodeTooltip);
+    }
+    return tip;
+  }
+
+  function hideEpisodeTooltip() {
+    const tip = document.getElementById(EPISODE_TOOLTIP_ID);
+    if (tip) tip.style.display = "none";
+  }
+
+  function showEpisodeTooltip(button) {
+    const episodeId = Number(button && button.dataset && button.dataset.episodeId) || 0;
+    const episode = state.episodes.find((ep) => Number(ep.id) === episodeId);
+    if (!episode) return;
+    const tip = ensureEpisodeTooltip();
+    tip.innerHTML = renderEpisodeTooltipContent(episode, getEpisodeDisplayNo(episode), getEpisodeCollectionType(episode.id) === 2);
+    tip.style.display = "block";
+    const rect = button.getBoundingClientRect();
+    const width = tip.offsetWidth;
+    const height = tip.offsetHeight;
+    const left = Math.max(4, Math.min(rect.left, window.innerWidth - width - 4));
+    const below = rect.bottom + 6;
+    const top = below + height <= window.innerHeight - 4 ? below : Math.max(4, rect.top - height - 6);
+    tip.style.left = `${Math.round(left)}px`;
+    tip.style.top = `${Math.round(top)}px`;
+  }
+
+  function restoreEpisodeTooltipIfNeeded(episodeGrid) {
+    if (!episodeGrid) return;
+    const active = document.activeElement;
+    if (active && episodeGrid.contains(active) && active.classList.contains("biligumi-episode")) {
+      showEpisodeTooltip(active);
+      return;
+    }
+    const under = typeof document.elementFromPoint === "function"
+      ? document.elementFromPoint(episodeTooltipPointer.x, episodeTooltipPointer.y)
+      : null;
+    const fromPoint = under && under.closest ? under.closest(".biligumi-episode") : null;
+    if (fromPoint && episodeGrid.contains(fromPoint)) {
+      showEpisodeTooltip(fromPoint);
+      return;
+    }
+    const hovered = episodeGrid.querySelector(".biligumi-episode:hover");
+    if (hovered) showEpisodeTooltip(hovered);
+  }
+
+  function getEpisodeDiscussionUrl(episodeId) {
+    const id = Number(episodeId);
+    return Number.isFinite(id) && id > 0 ? `${BGM_WEB_BASE}/ep/${id}` : "";
+  }
+
+  function getEpisodeCollectionType(episodeId) {
+    const item = state.episodeCollections.find((entry) => entry.episode && Number(entry.episode.id) === Number(episodeId));
+    return item ? Number(item.type) : 0;
+  }
+
+  function getEpisodeCollectionTypes() {
+    // Rebuild per render because local progress changes entries in place. Match
+    // getEpisodeCollectionType's first-entry behavior for duplicate IDs.
+    const types = new Map();
+    for (const entry of state.episodeCollections) {
+      if (!entry.episode) continue;
+      const id = Number(entry.episode.id);
+      if (Number.isFinite(id) && !types.has(id)) types.set(id, Number(entry.type));
+    }
+    return types;
+  }
+
+  function getWatchedCount(episodes = getNormalEpisodes(), collectionTypes = getEpisodeCollectionTypes()) {
+    let watched = 0;
+    for (const ep of episodes) {
+      if (collectionTypes.get(Number(ep.id)) === 2) watched += 1;
+    }
+    return watched;
+  }
+
+  function getProgressInfo(episodes = getNormalEpisodes(), collectionTypes = getEpisodeCollectionTypes()) {
+    const total = episodes.length;
+    const watched = getWatchedCount(episodes, collectionTypes);
+    const percent = total ? Math.min(100, Math.round((watched / total) * 100)) : 0;
+    return {
+      total,
+      watched,
+      percent,
+      summary: total ? `${watched}/${total} 已看` : "未读取章节",
+    };
+  }
+
+  function formatEpisodeSort(sort) {
+    if (!Number.isFinite(sort)) return "?";
+    if (sort === 0) return "0";
+    return sort < 10 ? `0${sort}` : String(sort);
+  }
+
+  function formatScore(score) {
+    return Number(score) ? Number(score).toFixed(2) : "暂无";
+  }
+
+  function formatRank(rank) {
+    return Number(rank) ? `#${rank}` : "暂无";
+  }
+
+  function formatNumber(value) {
+    return Number(value) ? String(value) : "0";
+  }
+
+  function pad2(value) {
+    return String(value).padStart(2, "0");
+  }
+
+  function sleep(ms) {
+    return new Promise((resolve) => window.setTimeout(resolve, ms));
+  }
+
+  function escapeHtml(value) {
+    return String(value == null ? "" : value)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#039;");
+  }
+
+  function tryParseJson(value) {
+    try {
+      return value ? JSON.parse(value) : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // @platform storage.js
+
+  function readJsonValue(key, fallback) {
+    const value = readValue(key, "");
+    if (!value) return fallback;
+    return tryParseJson(value) || fallback;
+  }
+
+  // @userscript read-json-value-fresh.js
+
+  function writeJsonValue(key, value) {
+    writeValue(key, JSON.stringify(value));
+  }
+
+  // @userscript write-json-value-async.js

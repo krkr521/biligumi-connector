@@ -1,0 +1,288 @@
+  function buildLongVideoEpisodeTimeline(episodes, offsetSeconds, firstEpisodeNo = 1) {
+    const normalized = episodes.map((episode) => getEpisodeDurationSeconds(episode));
+    const knownDurations = normalized.filter((value) => Number.isFinite(value) && value > 0);
+    const fallbackDuration = knownDurations.length ? median(knownDurations) : DEFAULT_EPISODE_DURATION_SECONDS;
+    const startOffset = normalizeLongVideoOffsetSeconds(offsetSeconds);
+    let cursor = startOffset;
+    const items = episodes.map((episode, index) => {
+      const knownDuration = normalized[index];
+      const duration = knownDuration || fallbackDuration;
+      const item = { episode, localNo: firstEpisodeNo + index, startTime: cursor, endTime: cursor + duration, duration, durationEstimated: !knownDuration };
+      cursor = item.endTime;
+      return item;
+    });
+    return {
+      items,
+      startTime: startOffset,
+      endTime: cursor,
+      knownDurationCount: knownDurations.length,
+      safeForAutoMark: knownDurations.length === episodes.length,
+    };
+  }
+
+  function getEpisodeDurationSeconds(episode) {
+    const parsed = Number(episode && episode.duration_seconds);
+    if (Number.isFinite(parsed) && parsed >= 60 && parsed <= 3 * 60 * 60) return Math.round(parsed);
+    return parseEpisodeDurationText(episode && episode.duration);
+  }
+
+  // Display-only duration: same formats as the long-video parser, but without
+  // the [60s, 3h] safety window so short specials / long films still show.
+
+  function getEpisodeDisplayDurationSeconds(episode) {
+    const parsed = Number(episode && episode.duration_seconds);
+    if (Number.isFinite(parsed) && parsed > 0 && parsed <= 24 * 60 * 60) return Math.round(parsed);
+    return parseEpisodeDurationText(episode && episode.duration, { minSeconds: 1, maxSeconds: 24 * 60 * 60 });
+  }
+
+  function parseEpisodeDurationText(value, options) {
+    const minSeconds = options && Number.isFinite(options.minSeconds) ? options.minSeconds : 60;
+    const maxSeconds = options && Number.isFinite(options.maxSeconds) ? options.maxSeconds : 3 * 60 * 60;
+    const text = String(value || "").trim().toLowerCase();
+    if (!text) return 0;
+    if (/^\d{1,3}:\d{2}(?::\d{2})?$/.test(text)) {
+      const parts = text.split(":").map(Number);
+      if (parts[parts.length - 1] >= 60 || (parts.length === 3 && parts[1] >= 60)) return 0;
+      const seconds = parts.length === 3 ? parts[0] * 3600 + parts[1] * 60 + parts[2] : parts[0] * 60 + parts[1];
+      return Number.isFinite(seconds) && seconds >= minSeconds && seconds <= maxSeconds ? Math.round(seconds) : 0;
+    }
+    const compact = text.replace(/\s+/g, "");
+    const unitPattern = /(\d+(?:\.\d+)?)(hours?|hrs?|hr|h|小时|小時|minutes?|mins?|min|m|分钟|分鐘|分|seconds?|secs?|sec|s|秒)/gi;
+    let seconds = 0;
+    let cursor = 0;
+    let matched = false;
+    const seenUnits = new Set();
+    for (const match of compact.matchAll(unitPattern)) {
+      if (match.index !== cursor) return 0;
+      const amount = Number(match[1]);
+      const unit = String(match[2] || "").toLowerCase();
+      const kind = /^(?:h|小)/i.test(unit) ? "hours" : (/^(?:m|分)/i.test(unit) ? "minutes" : "seconds");
+      if (!Number.isFinite(amount) || seenUnits.has(kind)) return 0;
+      seenUnits.add(kind);
+      seconds += amount * (kind === "hours" ? 3600 : kind === "minutes" ? 60 : 1);
+      cursor = match.index + match[0].length;
+      matched = true;
+    }
+    if (!matched || cursor !== compact.length) return 0;
+    return Number.isFinite(seconds) && seconds >= minSeconds && seconds <= maxSeconds ? Math.round(seconds) : 0;
+  }
+
+  function inferLongVideoEpisode(video, detection) {
+    if (!detection || !detection.active || !detection.timeline) return null;
+    const currentTime = Number(video && video.currentTime);
+    if (!Number.isFinite(currentTime) || currentTime < 0) return null;
+    const timeline = detection.timeline;
+    if (currentTime < timeline.startTime) {
+      return { active: true, stage: "prelude", episode: null, currentTime, ...detection };
+    }
+    const item = timeline.items.find((entry) => currentTime < entry.endTime);
+    if (!item) return { active: true, stage: "outro", episode: null, currentTime, ...detection };
+    const episodeElapsed = Math.max(0, currentTime - item.startTime);
+    return {
+      active: true,
+      stage: "episode",
+      episode: item.episode,
+      episodeNo: item.localNo,
+      episodeElapsed,
+      episodeDuration: item.duration,
+      episodePercent: Math.max(0, Math.min(100, Math.floor((episodeElapsed / item.duration) * 100))),
+      currentTime,
+      ...detection,
+    };
+  }
+
+  function getLongVideoDetectionCacheKey(video) {
+    const now = Date.now();
+    const cheapKey = [
+      state.pageKey,
+      String(location.search || ""),
+      String(state.subjectId || 0),
+      String(state.episodes.length),
+      String(Math.round(getLongVideoDurationSeconds(video))),
+    ].join("|");
+    const memo = state.longVideoDetectionKeyMemo;
+    if (memo && memo.cheapKey === cheapKey && now - memo.stamp < LONG_VIDEO_DETECTION_KEY_MEMO_MS) {
+      return memo.fullKey;
+    }
+    const fullKey = [
+      state.pageKey,
+      getLongVideoPartCacheKey(),
+      String(state.subjectId || 0),
+      String(state.episodes.length),
+      String(Math.round(getLongVideoDurationSeconds(video))),
+      String(getLongVideoEpisodeModeDecision()),
+      String(getEffectiveLongVideoOffsetSeconds()),
+    ].join("|");
+    state.longVideoDetectionKeyMemo = { cheapKey, fullKey, stamp: now };
+    return fullKey;
+  }
+
+  function refreshLongVideoEpisodeGuess(video) {
+    if (isCurrentVideoAutoProgressDisabled()) {
+      if (state.longVideoEpisodeGuess) resetLongVideoEpisodeGuess(true);
+      return null;
+    }
+    const detectionCacheKey = getLongVideoDetectionCacheKey(video);
+    const cachedDetection = state.longVideoDetectionCache;
+    const detection = cachedDetection && cachedDetection.key === detectionCacheKey
+      ? cachedDetection.value
+      : getLongVideoDetection(video);
+    if (detection.active && (!cachedDetection || cachedDetection.key !== detectionCacheKey)) {
+      state.longVideoDetectionCache = { key: detectionCacheKey, value: detection };
+    }
+    if (!detection.active) {
+      if (state.longVideoEpisodeGuess) resetLongVideoEpisodeGuess(true);
+      return null;
+    }
+    const guess = inferLongVideoEpisode(video, detection);
+    if (!guess) return null;
+    const nextEpisodeNo = guess.episode ? Number(guess.episodeNo) : null;
+    const renderKey = `${guess.stage}:${nextEpisodeNo || 0}:${guess.stage === "episode" ? Math.floor(guess.episodePercent / 10) : 0}`;
+    const changed = renderKey !== state.longVideoEpisodeRenderKey || Number(state.currentEpisodeNo) !== Number(nextEpisodeNo);
+    state.longVideoEpisodeGuess = guess;
+    state.longVideoEpisodeRenderKey = renderKey;
+    state.currentEpisodeNo = nextEpisodeNo;
+    state.currentEpisodeNumberSource = "ordinal";
+    if (changed) render();
+    return guess;
+  }
+
+  function resetLongVideoEpisodeGuess(shouldRender = false) {
+    const hadGuess = Boolean(state.longVideoEpisodeGuess);
+    state.longVideoEpisodeGuess = null;
+    state.longVideoEpisodeRenderKey = "";
+    state.longVideoDetectionCache = null;
+    state.longVideoDetectionKeyMemo = null;
+    resetAutoWatchObservationState();
+    state.currentEpisodeNo = isCurrentVideoAutoProgressDisabled()
+      ? null
+      : detectCurrentEpisodeNo(state.rawTitle || getPageTitle());
+    if (shouldRender && hadGuess) render();
+  }
+
+  function renderLongVideoOffsetActions() {
+    const videoOffset = getLongVideoVideoOffsetSeconds();
+    const canCapture = Boolean(getCurrentVideoProgressKey() || getLongVideoDecisionKey());
+    const captureButton = `<button type="button" class="biligumi-button" data-action="capture-long-video-video-offset" ${canCapture ? "" : "disabled"} title="把当前播放进度设为本视频首集起点">取当前进度为首集起点</button>`;
+    const meta = videoOffset
+      ? `<span class="biligumi-long-video-hint-meta">本视频起点 ${escapeHtml(formatTimecode(videoOffset.seconds))}</span>
+         <button type="button" class="biligumi-button" data-action="clear-long-video-video-offset" title="清除本视频专属首集起点">清除</button>`
+      : "";
+    return `<div class="biligumi-long-video-hint-actions">${captureButton}${meta}</div>`;
+  }
+
+  function renderLongVideoEpisodeHint() {
+    const longVideoModeEnabled = getLongVideoEpisodeModeDecision() === true;
+    const video = getActiveVideoElement();
+    const detection = longVideoModeEnabled ? getLongVideoDetection(video) : null;
+    if (detection?.suppressHint) return "";
+    const guess = state.longVideoEpisodeGuess;
+    if (!guess || !guess.active || !detection?.active) {
+      if (isCurrentVideoAutoProgressDisabled() || !longVideoModeEnabled) return "";
+      const duration = getLongVideoDurationSeconds(video);
+      if (!Number.isFinite(duration) || duration <= LONG_VIDEO_MIN_DURATION_SECONDS) return "";
+      if (detection.active) return "";
+      const reason = String(detection.reason || "当前参数无法推测分集。");
+      const canCalibrateOffset = detection.canCalibrateOffset === true;
+      const calibrationHelp = canCalibrateOffset ? " 请把播放进度移到第一集正片真正开始的位置，再设置起点。" : "";
+      const actions = canCalibrateOffset ? renderLongVideoOffsetActions() : "";
+      return `<div class="biligumi-long-video-hint"><div class="biligumi-long-video-hint-text">实验推测暂不可用：${escapeHtml(reason)}${calibrationHelp}</div>${actions}</div>`;
+    }
+    const actions = renderLongVideoOffsetActions();
+    let text = "";
+    if (guess.stage === "prelude") {
+      text = `实验推测：正片尚未开始；当前起点为 ${escapeHtml(formatTimecode(guess.timeline.startTime))}。`;
+    } else if (guess.stage === "outro") {
+      text = "实验推测：全季正片已播放完，当前可能是结尾防审核片段。";
+    } else {
+      const name = String(guess.episode && (guess.episode.name_cn || guess.episode.name) || "").trim();
+      const segment = guess.segment || {};
+      const partNote = segment.rangeApplied
+        ? ` · 分P ${escapeHtml(segment.rangeLabel || segment.part?.title || "")}`
+        : (segment.rangeFallback ? ` · ${escapeHtml(segment.rangeLabel || "分P范围")} 无法与条目对应，已按整季估算` : "");
+      const safety = guess.autoMarkSafe ? "" : " · 仅显示推测，不会自动标记";
+      const autoMark = guess.autoMarkSafe ? ` · 达到设置的 ${getAutoWatchThreshold()}% 后自动标记` : "";
+      text = `实验推测：第 ${getEpisodeDisplayNo(guess.episode, guess.episodeNo)} 集 · 本集约 ${guess.episodePercent}%${name ? ` · ${escapeHtml(name)}` : ""}${partNote}${autoMark}${safety}`;
+    }
+    return `<div class="biligumi-long-video-hint"><div class="biligumi-long-video-hint-text">${text}</div>${actions}</div>`;
+  }
+
+  function parseTimecode(value) {
+    const text = String(value || "").trim();
+    if (!text) return null;
+    if (/^\d+(?:\.\d+)?\s*(?:分钟|分鐘|分|min|mins|minute|minutes)$/i.test(text)) {
+      return normalizeLongVideoOffsetSeconds(Number.parseFloat(text) * 60);
+    }
+    if (/^\d+(?:\.\d+)?$/.test(text)) return normalizeLongVideoOffsetSeconds(Number(text) * 60);
+    if (!/^\d{1,3}:\d{2}(?::\d{2})?$/.test(text)) return null;
+    const parts = text.split(":").map(Number);
+    if (parts.some((part) => !Number.isFinite(part)) || parts.slice(1).some((part) => part >= 60)) return null;
+    return normalizeLongVideoOffsetSeconds(parts.length === 3
+      ? parts[0] * 3600 + parts[1] * 60 + parts[2]
+      : parts[0] * 60 + parts[1]);
+  }
+
+  function normalizeLongVideoOffsetSeconds(value) {
+    const seconds = Number(value);
+    return Number.isFinite(seconds) ? Math.max(0, Math.min(24 * 60 * 60, Math.round(seconds))) : DEFAULT_LONG_VIDEO_EPISODE_OFFSET_SECONDS;
+  }
+
+  function formatTimecode(value) {
+    const seconds = normalizeLongVideoOffsetSeconds(value);
+    const hours = Math.floor(seconds / 3600);
+    const minutes = Math.floor((seconds % 3600) / 60);
+    const rest = seconds % 60;
+    return `${pad2(hours)}:${pad2(minutes)}:${pad2(rest)}`;
+  }
+
+  function median(values) {
+    const sorted = values.slice().sort((a, b) => a - b);
+    const middle = Math.floor(sorted.length / 2);
+    return sorted.length % 2 ? sorted[middle] : Math.round((sorted[middle - 1] + sorted[middle]) / 2);
+  }
+
+  // @extension binding-store.js
+
+  function getActiveEpisodeText() {
+    const selectors = [
+      ".video-pod__item.active",
+      ".video-pod [class*='video-pod__item'][class*='active']",
+      ".video-pod [class*='base-item'][class*='active']",
+      ".multi-p .page-item.active",
+      ".multi-p .page-item.on",
+      ".multi-p [class*='page-item'][class*='active']",
+      ".multi-p [class*='simple-base-item'][class*='active']",
+      ".multi-p [class*='simple-base-item'][class*='on']",
+      ".video-episode-card__info-playing",
+      ".video-episode-card__info-title--active",
+      ".cur-list .on",
+      ".episode-list .active",
+      ".ep-list .active",
+      ".list-box .on",
+      "[class*='eplist'][class*='active']",
+      "[class*='episode'][class*='active']",
+      "[class*='Episode'][class*='active']",
+      "[class*='playing']",
+    ];
+    for (const selector of selectors) {
+      const el = document.querySelector(selector);
+      const text = getActiveEpisodeNodeText(el);
+      if (text) return text;
+    }
+    const officialProgressNo = getOfficialBangumiProgressEpisodeNo();
+    if (officialProgressNo) return `第${officialProgressNo}话`;
+
+    const hiddenPlayerSelectors = [
+      ".bpx-player-ctrl-eplist-menu-item.bpx-state-active",
+      "[class*='bpx-player-ctrl-eplist-menu-item'][class*='bpx-state-active']",
+      "[class*='eplist'][class*='active']",
+    ];
+    for (const selector of hiddenPlayerSelectors) {
+      const el = document.querySelector(selector);
+      const text = getActiveEpisodeNodeText(el, false);
+      if (text) return text;
+    }
+    const initial = getPageInitialState();
+    const epInfo = initial.epInfo || initial.ep_info || initial.epInfoV2 || {};
+    return epInfo.long_title || epInfo.title || epInfo.share_copy || "";
+  }
