@@ -1,5 +1,5 @@
 import type {
-  BgmRequestOptions, CollectionOperationContext, CollectionPatch, CollectionState,
+  BgmRequestOptions, CollectionOperationContext, CollectionState,
 } from "../types/collection";
 import type {
   ActiveDeleteTask, ClaimableDeleteTask, DeleteBridgeError, DeleteBridgeNonce,
@@ -31,17 +31,15 @@ declare const GM_closeTab: (() => void) | undefined;
 declare function GM_openInTab(
   url: string, options: { active: boolean; insert: boolean; setParent: boolean },
 ): DeleteBridgeTab | undefined;
-declare function readJsonValue(key: DeleteBridgeKey, fallback: null): DeleteBridgeTask | null;
-declare function readJsonValueFresh(
-  key: DeleteBridgeKey, fallback: null,
-): DeleteBridgeTask | null | Promise<DeleteBridgeTask | null>;
+declare function readJsonValue(key: string, fallback: unknown): unknown;
+declare function readJsonValueFresh(key: string, fallback: unknown): unknown;
 declare function writeJsonValueAsync(key: DeleteBridgeKey, task: DeleteBridgeTask): Promise<void>;
 declare function writeJsonValue(key: "biligumi.syncHistory", history: SyncHistory): void;
 declare function withBindingsLock<T>(work: () => Promise<T>): Promise<T>;
 declare function getCollectionReadPath(subjectId: number, token: string): Promise<string>;
 declare function bgmRequest(path: string, options: BgmRequestOptions & {
   auth: true; authToken: string; allow404: true;
-}): Promise<CollectionPatch | null>;
+}): Promise<unknown>;
 declare function bgmRequest(path: `/v0/users/-/collections/${number}/episodes`, options: BgmRequestOptions & {
   auth: true; authToken: string; method: "PATCH"; expectNoContent: true;
   body: { episode_id: number[]; type: WatchedStatus };
@@ -138,7 +136,7 @@ declare function displaySubjectName(subject: SubjectName): string;
     if (!match || !/^[a-f0-9]{32}$/.test(nonce)) return;
 
     const subjectId = Number(match[1]);
-    const task = readJsonValue(STORAGE.deleteBridge, null);
+    const task = readJsonValue(STORAGE.deleteBridge, null) as DeleteBridgeTask | null;
     if (!isValidDeleteBridgeTask(task, nonce, subjectId)) {
       if (task && task.nonce === nonce && task.status === "success") {
         closeBangumiDeleteBridgeTab();
@@ -233,7 +231,7 @@ declare function displaySubjectName(subject: SubjectName): string;
     // Serialize claims from multiple bgm.tv pages. The opener runs on a
     // different origin, so also verify the saved nonce before each transition.
     return withBindingsLock(async () => {
-      const current = await readJsonValueFresh(STORAGE.deleteBridge, null);
+      const current = await readJsonValueFresh(STORAGE.deleteBridge, null) as DeleteBridgeTask | null;
       if (!current || current.nonce !== task.nonce) return false;
       if (["processing", "awaiting-login"].includes(patch.status)
         && !isValidDeleteBridgeTask(current, task.nonce, task.subjectId)) return false;
@@ -245,7 +243,7 @@ declare function displaySubjectName(subject: SubjectName): string;
 
   async function failBangumiDeleteBridgeFromPage(errorCode: "bridge-failed"): Promise<void> {
     const nonce = new URLSearchParams(location.search).get(DELETE_BRIDGE_PARAM) || "";
-    const task = readJsonValue(STORAGE.deleteBridge, null);
+    const task = readJsonValue(STORAGE.deleteBridge, null) as DeleteBridgeTask | null;
     if (!task || task.nonce !== nonce || !isActiveDeleteBridgeTask(task)) return;
     await updateDeleteBridgeTask(task, { status: "error", errorCode, completedAt: Date.now() });
   }

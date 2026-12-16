@@ -1,15 +1,106 @@
-  function getCollectionInferenceSubjectTitles(subject) {
-    const aliases = (Array.isArray(subject && subject.infobox) ? subject.infobox : [])
+import type { BgmPage } from "../types/collection";
+import type { Episode, EpisodeListState, LongVideoGuess, VideoPart } from "../types/episodes";
+import type { BilibiliPageState, InferenceSubject } from "../types/inference";
+
+type SeasonInfo = { seasonNo: number; base: string };
+type SubjectIdentity = { seasonNo: number; bases: string[]; sourceBases: string[] };
+type SubjectRelation = InferenceSubject & { relation: string };
+type InferenceEpisode = Episode & { ep?: string | number | null };
+type EpisodePage = Pick<BgmPage<InferenceEpisode>, "data" | "total">;
+type VerifiedAirdate = string & { readonly verifiedAirdate: unique symbol };
+type VerifiedEpisode = InferenceEpisode & { airdate: VerifiedAirdate };
+type EpisodeEvidence<Item extends InferenceEpisode = VerifiedEpisode> = {
+  subjectId: number;
+  identity: SubjectIdentity;
+  count: number;
+  episodes: Item[];
+  firstSort: number;
+  lastSort: number;
+  firstEp: number | null;
+  lastEp: number | null;
+};
+type SourceEpisode = {
+  partNo: number;
+  episodeNo: number;
+  fragmentIndex?: number;
+  fragmentCount?: number;
+};
+type InferenceSource = {
+  episodeNo: number;
+  seasonNo?: number | null;
+  seasonKey?: string;
+  videoTitle?: string;
+  collectionTitle?: string;
+};
+type CollectionSource = InferenceSource & {
+  sourceEpisodes: SourceEpisode[];
+  groupStart: number;
+  groupEnd: number;
+  groupLogicalEpisodeCount?: number;
+  hasSplitEpisodes?: boolean;
+};
+type InferenceOptions = {
+  now?: string | number | Date;
+  targetSubjectId?: number;
+  isCurrent?: () => boolean;
+  selectedEvidence?: EpisodeEvidence;
+  includeSuccessors?: boolean;
+};
+type BindingStart = { sourceStart: number; expectedEnd: number; reason: string };
+type StandaloneContext = InferenceSource & {
+  key: string;
+  subjectId: number;
+  subject: InferenceSubject;
+  episodes: InferenceEpisode[];
+  tokenSnapshot: string;
+};
+type StandaloneResult = { sourceEpisodeNo: number; episodeNo: number; episodeId: number; previousCount: number };
+type StandaloneCache = {
+  context: StandaloneContext;
+  result: StandaloneResult | null;
+  promise: Promise<StandaloneResult | null> | null;
+};
+
+declare const state: Pick<EpisodeListState, "currentEpisodeNo" | "currentEpisodeNumberSource"> & {
+  pageKey: string;
+  token: string;
+  subjectId: number | null;
+  subject: InferenceSubject | null;
+  episodes: InferenceEpisode[];
+  longVideoEpisodeGuess: LongVideoGuess | null;
+  standaloneEpisodeInference: StandaloneCache | null;
+};
+declare let routeRefreshSeq: number;
+declare function getCollectionInferenceSeasonInfo(title: string): SeasonInfo | null;
+declare function bgmRequest<Result extends InferenceSubject | SubjectRelation[]>(path: string): Promise<Result>;
+declare function bgmRequestPagedData(path: string, options: { pageSize: number }): Promise<EpisodePage>;
+declare function getEpisodeLabelLocalNo(label: number, episodes?: Episode[]): number | null;
+declare function getPageTitle(): string;
+declare function getBvIdFromUrl(): string;
+declare function isOfficialBangumiPage(): boolean;
+declare function isCurrentVideoAutoProgressDisabled(): boolean;
+declare function getLongVideoEpisodeModeDecision(): boolean | null;
+declare function hasEpisodeRangeMarker(title: string): boolean;
+declare function isNonMainEpisodeTitle(title: string): boolean;
+declare function getVideoPartListNodes(): Element[];
+declare function getCurrentCollectionLayoutContext(): { currentKind: "episode" | "long-range" | "unmapped" } | null;
+declare function getCurrentVideoPartContext(): VideoPart | null;
+declare function getPageInitialState(): BilibiliPageState;
+declare function detectEpisodeNo(title: string, options: { allowZero: boolean }): number | null;
+declare function render(): void;
+
+  function getCollectionInferenceSubjectTitles(subject: InferenceSubject): string[] {
+    const aliases = (Array.isArray(subject && subject.infobox) ? subject.infobox! : [])
       .filter((entry) => entry && entry.key === "别名")
       .flatMap((entry) => Array.isArray(entry.value) ? entry.value.map((item) => item && item.v) : [entry.value]);
-    return [subject && subject.name, subject && subject.name_cn, ...aliases].filter((title) => typeof title === "string" && title.trim());
+    return [subject && subject.name, subject && subject.name_cn, ...aliases].filter((title) => typeof title === "string" && title.trim()) as string[];
   }
 
-  function getCollectionInferenceSubjectIdentity(subject) {
+  function getCollectionInferenceSubjectIdentity(subject: InferenceSubject | null): SubjectIdentity | null {
     if (!subject || Number(subject.type) !== 2) return null;
     const titles = getCollectionInferenceSubjectTitles(subject);
     if (titles.some((title) => /总集|總集|総集|recap|summary|剧场|劇場|movie|特别篇|特別篇|特別編|番外|スピンオフ|spin[\s-]*off/i.test(title))) return null;
-    const identities = titles.map(getCollectionInferenceSeasonInfo).filter(Boolean);
+    const identities = titles.map(getCollectionInferenceSeasonInfo).filter(Boolean) as SeasonInfo[];
     const seasons = [...new Set(identities.map((identity) => identity.seasonNo))];
     if (seasons.length !== 1) return null;
     // Upload titles may omit the stylized Re: prefix. These source-only aliases
@@ -17,7 +108,7 @@
     const sourceBases = titles.map((title) => title.normalize("NFKC").trim())
       .filter((title) => /^re\s*:\s*(?=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}])/iu.test(title))
       .map((title) => getCollectionInferenceSeasonInfo(title.replace(/^re\s*:\s*/iu, "")))
-      .filter((identity) => identity?.seasonNo === seasons[0] && Array.from(identity.base).length >= 6)
+      .filter((identity): identity is SeasonInfo => identity?.seasonNo === seasons[0] && Array.from(identity.base).length >= 6)
       .map((identity) => identity.base);
     return {
       seasonNo: seasons[0],
@@ -26,11 +117,11 @@
     };
   }
 
-  function collectionInferenceTitlesMatch(left, right) {
+  function collectionInferenceTitlesMatch(left: SubjectIdentity, right: SubjectIdentity): boolean {
     return Boolean(left && right && left.seasonNo === right.seasonNo && left.bases.some((base) => right.bases.includes(base)));
   }
 
-  function collectionInferenceSourceMatches(context, identity) {
+  function collectionInferenceSourceMatches(context: InferenceSource, identity: SubjectIdentity | null): boolean {
     if (!context || !identity) return false;
     const seasonNo = Number(context.seasonNo || String(context.seasonKey || "").replace(/^season:/, ""));
     if (seasonNo !== identity.seasonNo) return false;
@@ -46,7 +137,7 @@
     return Boolean(source && source.seasonNo === seasonNo && identity.sourceBases.includes(source.base));
   }
 
-  function getCollectionInferenceSourceCount(context) {
+  function getCollectionInferenceSourceCount(context: CollectionSource): number {
     const rows = context && context.sourceEpisodes;
     if (!Array.isArray(rows) || !rows.length || Number(context.groupStart) !== 1) return 0;
     let lastPart = 0;
@@ -83,14 +174,17 @@
     return Number(context.groupEnd) === episodeNo ? episodeNo : 0;
   }
 
-  function getCollectionInferenceAirDay(value) {
+  function getCollectionInferenceAirDay(value: VerifiedAirdate): number;
+  function getCollectionInferenceAirDay(value: string | undefined): number | null;
+  function getCollectionInferenceAirDay(value: string | undefined): number | null {
     const text = String(value || "");
     if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return null;
     const millis = Date.parse(text + "T00:00:00Z");
     return Number.isFinite(millis) && new Date(millis).toISOString().slice(0, 10) === text ? millis : null;
   }
 
-  function getCollectionInferenceEpisodeEvidence(subject, response) {
+  function getCollectionInferenceEpisodeEvidence(subject: InferenceSubject, response: EpisodePage): EpisodeEvidence | null;
+  function getCollectionInferenceEpisodeEvidence(subject: InferenceSubject, response: EpisodePage): EpisodeEvidence<InferenceEpisode> | null {
     const identity = getCollectionInferenceSubjectIdentity(subject);
     const count = Number(subject && subject.total_episodes);
     const listedCount = Number(response && response.total);
@@ -101,14 +195,14 @@
     const infoboxCount = (Array.isArray(subject.infobox) ? subject.infobox : []).find((entry) => entry && entry.key === "话数");
     if (infoboxCount && /^\d+$/.test(String(infoboxCount.value)) && Number(infoboxCount.value) !== count) return null;
     const episodes = [...data].sort((left, right) => Number(left.sort) - Number(right.sort));
-    const ids = new Set();
+    const ids = new Set<number>();
     for (let index = 0; index < episodes.length; index += 1) {
       const episode = episodes[index];
       const sort = Number(episode && episode.sort);
       const id = Number(episode && episode.id);
       const airDay = getCollectionInferenceAirDay(episode && episode.airdate);
       if (!episode || Number(episode.type) !== 0 || !Number.isInteger(sort) || sort < 1 || !Number.isInteger(id) || id <= 0 || ids.has(id) || airDay == null) return null;
-      if (index > 0 && (sort !== Number(episodes[index - 1].sort) + 1 || airDay < getCollectionInferenceAirDay(episodes[index - 1].airdate))) return null;
+      if (index > 0 && (sort !== Number(episodes[index - 1].sort) + 1 || airDay < getCollectionInferenceAirDay(episodes[index - 1].airdate)!)) return null;
       ids.add(id);
     }
     const episodeNumbers = episodes.map((episode) => Number(episode.ep));
@@ -119,13 +213,13 @@
       count,
       episodes,
       firstSort: Number(episodes[0].sort),
-      lastSort: Number(episodes.at(-1).sort),
+      lastSort: Number(episodes.at(-1)!.sort),
       firstEp: hasContinuousEp ? episodeNumbers[0] : null,
-      lastEp: hasContinuousEp ? episodeNumbers.at(-1) : null,
+      lastEp: hasContinuousEp ? episodeNumbers.at(-1)! : null,
     };
   }
 
-  function inferCollectionRangeBindingStartFromEvidence(context, chain, options = {}) {
+  function inferCollectionRangeBindingStartFromEvidence(context: CollectionSource, chain: EpisodeEvidence[], options: InferenceOptions = {}): BindingStart | null {
     const sourceCount = getCollectionInferenceSourceCount(context);
     if (!sourceCount || !Array.isArray(chain) || chain.length < 1 || chain.length > 5) return null;
     const selectedIndex = options.targetSubjectId == null
@@ -133,7 +227,7 @@
       : chain.findIndex((entry) => entry && entry.subjectId === Number(options.targetSubjectId));
     const current = chain[selectedIndex];
     if (!current || !collectionInferenceSourceMatches(context, current.identity)) return null;
-    const seen = new Set();
+    const seen = new Set<number>();
     for (let index = 0; index < chain.length; index += 1) {
       const entry = chain[index];
       if (!entry || !Number.isInteger(entry.subjectId) || entry.subjectId <= 0 || seen.has(entry.subjectId) || !collectionInferenceTitlesMatch(entry.identity, current.identity)) return null;
@@ -142,7 +236,7 @@
         const previous = chain[index - 1];
         const orderedSort = entry.firstSort === previous.lastSort + 1;
         const orderedEp = entry.firstEp != null && previous.lastEp != null && entry.firstEp === previous.lastEp + 1;
-        if ((!orderedSort && !orderedEp) || getCollectionInferenceAirDay(entry.episodes[0].airdate) < getCollectionInferenceAirDay(previous.episodes.at(-1).airdate)) return null;
+        if ((!orderedSort && !orderedEp) || getCollectionInferenceAirDay(entry.episodes[0].airdate) < getCollectionInferenceAirDay(previous.episodes.at(-1)!.airdate)) return null;
       }
     }
     const previousCount = chain.slice(0, selectedIndex).reduce((total, entry) => total + entry.count, 0);
@@ -176,14 +270,14 @@
     };
   }
 
-  async function loadCollectionInferenceChain(context, subjectId, options = {}) {
+  async function loadCollectionInferenceChain(context: InferenceSource, subjectId: number, options: InferenceOptions = {}): Promise<EpisodeEvidence[] | null> {
     const safeSubjectId = Number(subjectId);
     const isCurrent = typeof options.isCurrent === "function" ? options.isCurrent : () => true;
     if (!Number.isInteger(safeSubjectId) || safeSubjectId <= 0 || !isCurrent()) return null;
     try {
-      const readEvidence = async (id) => {
+      const readEvidence = async (id: number) => {
         const [subject, episodes] = await Promise.all([
-          bgmRequest("/v0/subjects/" + id),
+          bgmRequest<InferenceSubject>("/v0/subjects/" + id),
           bgmRequestPagedData("/v0/episodes?subject_id=" + id + "&type=0", { pageSize: 200 }),
         ]);
         if (!isCurrent() || Number(subject && subject.id) !== id) return null;
@@ -193,22 +287,22 @@
       if (!isCurrent() || !selected || selected.subjectId !== safeSubjectId || !collectionInferenceSourceMatches(context, selected.identity)) return null;
       const chain = [selected];
       const seen = new Set([safeSubjectId]);
-      const relationCache = new Map();
-      const readRelations = async (id) => {
+      const relationCache = new Map<number, SubjectRelation[]>();
+      const readRelations = async (id: number) => {
         if (relationCache.has(id)) return relationCache.get(id);
-        const relations = await bgmRequest("/v0/subjects/" + id + "/subjects");
+        const relations = await bgmRequest<SubjectRelation[]>("/v0/subjects/" + id + "/subjects");
         if (!isCurrent() || !Array.isArray(relations)) return null;
         relationCache.set(id, relations);
         return relations;
       };
-      const directRelations = (relations, direction) => relations.filter((relation) => (
+      const directRelations = (relations: SubjectRelation[], direction: string) => relations.filter((relation) => (
         relation && relation.relation === direction && Number(relation.type) === 2
       ));
       // Inspect only a single direct path in each direction, with five subjects total.
       // Distinct season numbers mark a boundary; unknown seasons/branches/cycles do not.
       for (const direction of (options.includeSuccessors === false ? ["前传"] : ["前传", "续集"])) {
         for (;;) {
-          const edge = direction === "前传" ? chain[0] : chain.at(-1);
+          const edge = direction === "前传" ? chain[0] : chain.at(-1)!;
           const relations = await readRelations(edge.subjectId);
           if (!isCurrent() || !relations) return null;
           const related = directRelations(relations, direction);
@@ -240,7 +334,7 @@
         const orderedSort = next.firstSort === previous.lastSort + 1;
         const orderedEp = next.firstEp != null && previous.lastEp != null && next.firstEp === previous.lastEp + 1;
         if ((!orderedSort && !orderedEp)
-          || getCollectionInferenceAirDay(next.episodes[0].airdate) < getCollectionInferenceAirDay(previous.episodes.at(-1).airdate)) return null;
+          || getCollectionInferenceAirDay(next.episodes[0].airdate) < getCollectionInferenceAirDay(previous.episodes.at(-1)!.airdate)) return null;
       }
       return isCurrent() ? chain : null;
     } catch (_) {
@@ -248,19 +342,19 @@
     }
   }
 
-  async function inferCollectionRangeBindingStart(context, subjectId, options = {}) {
+  async function inferCollectionRangeBindingStart(context: CollectionSource, subjectId: number, options: InferenceOptions = {}): Promise<BindingStart | null> {
     if (!getCollectionInferenceSourceCount(context)) return null;
     const chain = await loadCollectionInferenceChain(context, subjectId, options);
     if (!chain || (typeof options.isCurrent === "function" && !options.isCurrent())) return null;
     return inferCollectionRangeBindingStartFromEvidence(context, chain, { ...options, targetSubjectId: Number(subjectId) });
   }
 
-  async function inferStandaloneEpisodeFromPrequels(context, subjectId, options = {}) {
+  async function inferStandaloneEpisodeFromPrequels(context: InferenceSource, subjectId: number, options: InferenceOptions = {}): Promise<StandaloneResult | null> {
     const sourceEpisodeNo = Number(context && context.episodeNo);
     if (!Number.isInteger(sourceEpisodeNo) || sourceEpisodeNo < 1) return null;
     const chain = await loadCollectionInferenceChain(context, subjectId, { ...options, includeSuccessors: false });
     if (!chain || chain.length < 2 || (typeof options.isCurrent === "function" && !options.isCurrent())) return null;
-    const selected = chain.at(-1);
+    const selected = chain.at(-1)!;
     // Preserve labels that already identify an episode, including local/global
     // numbering. A standalone upload provides no evidence about missing uploads.
     if (getEpisodeLabelLocalNo(sourceEpisodeNo, selected.episodes) != null) return null;
@@ -271,12 +365,12 @@
     const now = options.now == null ? new Date() : new Date(options.now);
     if (!Number.isFinite(now.getTime())) return null;
     const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
-    if (chain.slice(0, -1).some((entry) => getCollectionInferenceAirDay(entry.episodes.at(-1).airdate) >= today)
+    if (chain.slice(0, -1).some((entry) => getCollectionInferenceAirDay(entry.episodes.at(-1)!.airdate) >= today)
       || getCollectionInferenceAirDay(episode.airdate) > today + 86400000) return null;
     return { sourceEpisodeNo, episodeNo, episodeId: Number(episode.id), previousCount };
   }
 
-  function getStandaloneEpisodeInferenceContext(rawTitle = getPageTitle()) {
+  function getStandaloneEpisodeInferenceContext(rawTitle = getPageTitle()): StandaloneContext | null {
     const bvid = getBvIdFromUrl();
     const subjectId = Number(state.subjectId);
     if (!bvid || !subjectId || Number(state.subject?.id) !== subjectId
@@ -289,7 +383,7 @@
     if (Number(part?.partNo) > 1 || Number(part?.partCount) > 1
       || (String(videoData.bvid || "").toUpperCase() === String(bvid).toUpperCase()
         && Math.max(Number(videoData.videos) || 0, Array.isArray(videoData.pages) ? videoData.pages.length : 0) > 1)) return null;
-    const episodeNo = detectEpisodeNo(rawTitle, { allowZero: true });
+    const episodeNo = detectEpisodeNo(rawTitle, { allowZero: true })!;
     if (!Number.isInteger(episodeNo) || episodeNo < 1 || !state.episodes.length
       || getEpisodeLabelLocalNo(episodeNo) != null) return null;
     const season = getCollectionInferenceSeasonInfo(rawTitle);
@@ -299,18 +393,18 @@
     return {
       ...context,
       key: JSON.stringify([bvid, state.pageKey, routeRefreshSeq, subjectId, rawTitle]),
-      subjectId, subject: state.subject, episodes: state.episodes,
+      subjectId, subject: state.subject!, episodes: state.episodes,
       tokenSnapshot: state.token || "",
     };
   }
 
-  function isStandaloneEpisodeInferenceContextCurrent(context, current = getStandaloneEpisodeInferenceContext()) {
+  function isStandaloneEpisodeInferenceContextCurrent(context: StandaloneContext, current = getStandaloneEpisodeInferenceContext()): boolean {
     return Boolean(context && current && context.key === current.key
       && context.subject === current.subject && context.episodes === current.episodes
       && context.tokenSnapshot === current.tokenSnapshot);
   }
 
-  function getStandaloneEpisodeInferenceResult() {
+  function getStandaloneEpisodeInferenceResult(): StandaloneResult | null {
     const cached = state.standaloneEpisodeInference;
     if (!cached?.result || state.currentEpisodeNumberSource !== "label"
       || Number(state.currentEpisodeNo) !== cached.result.sourceEpisodeNo
@@ -318,7 +412,7 @@
     return cached.result;
   }
 
-  async function refreshStandaloneEpisodeInference() {
+  async function refreshStandaloneEpisodeInference(): Promise<StandaloneResult | null> {
     const context = getStandaloneEpisodeInferenceContext();
     if (!context) {
       state.standaloneEpisodeInference = null;
@@ -326,7 +420,7 @@
     }
     const cached = state.standaloneEpisodeInference;
     if (cached && isStandaloneEpisodeInferenceContextCurrent(cached.context, context)) return cached.promise || cached.result;
-    const record = { context, result: null, promise: null };
+    const record: StandaloneCache = { context, result: null, promise: null };
     state.standaloneEpisodeInference = record;
     const selectedEvidence = getCollectionInferenceEpisodeEvidence(context.subject, { total: context.episodes.length, data: context.episodes });
     if (!selectedEvidence) return null;

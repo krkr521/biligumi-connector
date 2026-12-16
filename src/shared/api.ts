@@ -10,7 +10,7 @@ type ApiErrorBody = { description?: string; title?: string; message?: string };
 interface BgmResponse {
   status: number;
   responseHeaders?: string;
-  responseText?: string;
+  responseText: string;
   response?: ApiErrorBody;
 }
 
@@ -37,14 +37,12 @@ declare const SCRIPT_VERSION: string;
 declare const REQUEST_MAX_RETRIES: number;
 declare const REQUEST_RETRY_BASE_MS: number;
 declare const bgmApiRetryRequests: Map<object, RetryNotice>;
-declare function bgmRequest(
-  path: string, options: BgmRequestOptions,
-): Promise<Partial<BgmPage<EpisodeItem>> | null>;
-declare function bgmRequestOnce<T = unknown>(
+declare function bgmRequest(path: string, options?: BgmRequestOptions): Promise<unknown>;
+declare function bgmRequestOnce(
   method: BgmMethod, url: string, data: string | undefined, options: BgmTransportOptions,
-): Promise<T | null>;
+): Promise<unknown>;
 declare function GM_xmlhttpRequest(options: WebRequest): void;
-declare function tryParseJson(value: string | undefined): ApiErrorBody | null;
+declare function tryParseJson(value: string): unknown;
 declare function readValueFresh(key: string, fallback: string): string | Promise<string>;
 declare function hasAutomaticRelayConsent(): Promise<boolean>;
 declare function isBgmApiRelayScopeActive(scope: RelayScope | null): boolean;
@@ -86,7 +84,7 @@ declare function isOfficialBangumiPage(): boolean;
     const data: EpisodeItem[] = [];
 
     for (;;) {
-      const response = await bgmRequest(appendQuery(path, { limit, offset }), requestOptions);
+      const response = await bgmRequest(appendQuery(path, { limit, offset }), requestOptions) as Partial<BgmPage<EpisodeItem>> | null;
       if (!response) break;
       const pageData = Array.isArray(response.data) ? response.data : [];
       data.push(...pageData);
@@ -137,9 +135,9 @@ declare function isOfficialBangumiPage(): boolean;
     // using the GET cache or recursively prompting for another fallback.
     const { origin, pathname } = new URL(url);
     const body: CollectionBody = JSON.parse(data);
-    const read = async <T> (path: string): Promise<T | null> => {
+    const read = async (path: string): Promise<unknown> => {
       await assertBgmReplayAllowed(options);
-      return bgmRequestOnce<T>("GET", buildBgmApiUrl(path, origin), undefined, {
+      return bgmRequestOnce("GET", buildBgmApiUrl(path, origin), undefined, {
         auth: true, authToken: options.authToken, allow404: true,
       });
     };
@@ -147,9 +145,9 @@ declare function isOfficialBangumiPage(): boolean;
       const wanted = new Set(body.episode_id.map(Number));
       let offset = 0;
       while (wanted.size) {
-        const page = await read<BgmPage<EpisodeCollection>>(pathname + "?episode_type=0&limit=200&offset=" + offset);
+        const page = await read(pathname + "?episode_type=0&limit=200&offset=" + offset) as Partial<BgmPage<EpisodeCollection>> | null;
         const entries = page?.data;
-        if (!Array.isArray(entries) || (!entries.length && offset < page!.total)) {
+        if (!Array.isArray(entries) || (!entries.length && offset < page!.total!)) {
           throw new Error("写入超时，未能完整读取章节进度。请刷新后核对。");
         }
         for (const entry of entries) {
@@ -162,9 +160,9 @@ declare function isOfficialBangumiPage(): boolean;
       }
       return !wanted.size || Number(body.type) === 0;
     }
-    const username = state.username || (await read<BgmAccount>("/v0/me"))?.username;
+    const username = state.username || (await read("/v0/me") as Partial<BgmAccount> | null)?.username;
     if (!username) throw new Error("写入超时，无法确认当前账号。请刷新后检查收藏。");
-    const collection = await read<CollectionPatch>(pathname.replace("/users/-/", "/users/" + encodeURIComponent(username) + "/"));
+    const collection = await read(pathname.replace("/users/-/", "/users/" + encodeURIComponent(username) + "/")) as CollectionPatch | null;
     if (collection && !Number(collection.type)) throw new Error("写入超时，未能读取收藏状态。请刷新后核对。");
     return collectionMatchesPatch(collection, body);
   }
@@ -311,7 +309,7 @@ declare function isOfficialBangumiPage(): boolean;
   }
 
   function extractApiError(response: BgmResponse): string {
-    const data = response.response || tryParseJson(response.responseText) || {};
+    const data = response.response || tryParseJson(response.responseText) as ApiErrorBody | null || {};
     return data.description || data.title || data.message || `Bangumi API 返回 ${response.status}`;
   }
 

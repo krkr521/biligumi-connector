@@ -43,7 +43,7 @@ declare const subjectInfoLinkCache: Map<string, SubjectSupplement>;
 declare const subjectInfoLinkRequests: Map<string, Promise<SubjectSupplement>>;
 declare function bgmRequest(
   path: `/v0/subjects/${number}/characters`, options: BgmRequestOptions,
-): Promise<SubjectCharacter[]>;
+): Promise<unknown>;
 declare function bgmWebRequest(path: string): Promise<string>;
 declare function syncCharacterStrip(): void;
 declare function syncSubjectInfoPanel(): void;
@@ -55,7 +55,7 @@ declare function getSubjectInfoHref(value: string): string;
   async function loadSubjectCharacters(subjectId: number, relayScope: RelayScope | null = null): Promise<{ characters: SubjectCharacter[]; error: string }> {
     try {
       const apiResponse = await bgmRequest(`/v0/subjects/${subjectId}/characters`, { dedup: true, relayScope });
-      const characters = Array.isArray(apiResponse) ? apiResponse : [];
+      const characters = Array.isArray(apiResponse) ? apiResponse as SubjectCharacter[] : [];
       return { characters: sortCharactersLikeBangumi(characters), error: "" };
     } catch (error) {
       return {

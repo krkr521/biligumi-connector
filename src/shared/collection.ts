@@ -24,10 +24,10 @@ declare function requestBangumiFirstPartyDelete(
 ): Promise<void>;
 declare function bgmRequest(path: "/v0/me", options: BgmRequestOptions & {
   auth: true; authToken: string;
-}): Promise<BgmAccount>;
+}): Promise<unknown>;
 declare function bgmRequest(path: `/v0/users/-/collections/${number}`, options: BgmRequestOptions & {
   method: "PATCH" | "POST"; auth: true; authToken: string; body: CollectionPatch; expectNoContent: true;
-}): Promise<null>;
+}): Promise<unknown>;
 
   async function getCollectionReadPath(subjectId = state.subjectId, tokenSnapshot = state.token || "", relayScope: RelayScope | null = null): Promise<string> {
     const username = await getCurrentUsername(tokenSnapshot, relayScope);
@@ -37,7 +37,7 @@ declare function bgmRequest(path: `/v0/users/-/collections/${number}`, options: 
   async function getCurrentUsername(tokenSnapshot = state.token || "", relayScope: RelayScope | null = null): Promise<string> {
     if (!tokenSnapshot) return "";
     if (state.username && String(tokenSnapshot) === String(state.token || "")) return state.username;
-    const me = await bgmRequest("/v0/me", { auth: true, authToken: tokenSnapshot, relayScope });
+    const me = await bgmRequest("/v0/me", { auth: true, authToken: tokenSnapshot, relayScope }) as Partial<BgmAccount> | null;
     if (String(state.token || "") !== String(tokenSnapshot || "")) return "";
     state.username = me && me.username ? String(me.username) : "";
     const accountId = Number(me?.id);

@@ -13710,8 +13710,8 @@
       : suggestion ? suggestion.sourceStart
         : adjacentPrior ? priorForStart.sourceEnd + 1 : context.episodeNo;
     const priorRule = siblingRules.filter((rule) => rule.sourceEnd < sourceStart).at(-1) || null;
-    const continuesPriorSubject = Boolean(priorRule && priorRule.sourceEnd + 1 === sourceStart
-      && Number(priorRule.subjectId) === Number(subjectId) && priorRule.targetStart != null);
+    const continuesPriorSubject = priorRule && priorRule.sourceEnd + 1 === sourceStart
+      && Number(priorRule.subjectId) === Number(subjectId) && priorRule.targetStart != null;
     const targetStart = coveringRule && Number(coveringRule.subjectId) === Number(subjectId) && coveringRule.targetStart != null ? Number(coveringRule.targetStart)
       : continuesPriorSubject ? Number(priorRule.targetStart) + sourceStart - Number(priorRule.sourceStart) : 1;
     const targetEpisodeZero = coveringRule && Number(coveringRule.subjectId) === Number(subjectId) ? coveringRule.targetEpisodeZero === true
@@ -13931,7 +13931,7 @@
 
   function getCollectionSegmentProgressKey(context, rule) {
     // Legacy records have no owner. Only combine fragments for a verified account.
-    if (!context || !rule || !Number.isSafeInteger(state.accountId) || state.accountId <= 0) return "";
+    if (!context || !rule || state.accountId == null || !Number.isSafeInteger(state.accountId) || state.accountId <= 0) return "";
     const targetEpisodeNo = getCollectionMappedEpisodeNo(context, rule);
     if (targetEpisodeNo == null) return "";
     return [
@@ -13951,7 +13951,8 @@
     }
     // Invalid numbering cannot contribute watched fragments: after an uploader
     // repairs the labels, old indexes could otherwise stand for different parts.
-    if (context.fragmentSequenceValid === false) return false;
+    const initialSequenceValid = context.fragmentSequenceValid;
+    if (initialSequenceValid === false) return false;
     if (isCurrentOrdinaryEpisodeCollection(context)) return true;
     const rule = getCollectionMappingRule(context);
     if (!rule) return false;
@@ -14488,15 +14489,16 @@
   function normalizeAnimeMovieClassifications(value) {
     if (!value || typeof value !== "object" || Array.isArray(value)) return {};
     const now = Date.now();
-    return Object.fromEntries(Object.entries(value)
-      .filter(([subjectId, entry]) => (
-        /^\d+$/.test(subjectId)
-        && entry
-        && typeof entry === "object"
-        && typeof entry.isMovie === "boolean"
-        && Number.isFinite(Number(entry.checkedAt))
-        && now - Number(entry.checkedAt) <= ANIME_MOVIE_CLASSIFICATION_CACHE_MAX_AGE_MS
-      ))
+    const entries = Object.entries(value);
+    return Object.fromEntries(entries
+      .filter((pair) => {
+        const [subjectId, entry] = pair;
+        return /^\d+$/.test(subjectId)
+          && entry !== null && typeof entry === "object"
+          && "isMovie" in entry && typeof entry.isMovie === "boolean"
+          && "checkedAt" in entry && Number.isFinite(Number(entry.checkedAt))
+          && now - Number(entry.checkedAt) <= ANIME_MOVIE_CLASSIFICATION_CACHE_MAX_AGE_MS;
+      })
       .sort((left, right) => Number(right[1].checkedAt) - Number(left[1].checkedAt))
       .slice(0, ANIME_MOVIE_CLASSIFICATION_CACHE_MAX_ENTRIES));
   }
@@ -14556,7 +14558,8 @@
       return cacheAnimeMovieClassification(safeSubjectId, platformDecision).then(() => platformDecision);
     }
     const requestKey = String(safeSubjectId);
-    if (animeMovieClassificationRequests.has(requestKey)) return animeMovieClassificationRequests.get(requestKey);
+    const existing = animeMovieClassificationRequests.get(requestKey);
+    if (existing) return existing;
     const loaded = getLoadedAnimeMovieClassification(safeSubjectId);
     if (loaded !== null && loaded === cached) return Promise.resolve(loaded);
     if (loaded === null && cached !== null) return Promise.resolve(cached);

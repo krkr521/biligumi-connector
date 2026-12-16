@@ -1,4 +1,74 @@
-  async function buildCollectionRangeBindingProposal(subjectId, options = {}) {
+import type { BgmPage, CollectionState } from "../types/collection";
+import type { Episode, LongVideoGuess } from "../types/episodes";
+import type { InferenceSubject } from "../types/inference";
+import type {
+  CollectionPart, MappingDraft, MappingProposal, MappingRule, SegmentProgress,
+} from "../types/mapping";
+
+type SourceSuggestion = { sourceStart: number; reason: string };
+type EpisodeInfo = { episodeCount: number; hasEpisodeZero: boolean };
+type RangeProposal = MappingProposal & EpisodeInfo & {
+  context: CollectionPart;
+  siblingRules: MappingRule[];
+  initialSourceStart: number;
+  initialTargetStart: number;
+  extendToExpectedEnd: boolean;
+  startConfirmed: boolean;
+  reason: string;
+};
+type RangeGroup = {
+  key: string;
+  bvid: string;
+  seasonNo: number;
+  groupStart: number;
+  groupEnd: number;
+  partCount: number;
+};
+type GroupProposal = RangeGroup & {
+  subjectId: number;
+  episodeCount: number;
+  declaredTotalEpisodes: number;
+  alreadyBound: boolean;
+};
+type SegmentRecords = Record<string, SegmentProgress>;
+
+declare const state: Pick<CollectionState, "accountId" | "subjectId"> & {
+  subject: InferenceSubject | null;
+  longVideoEpisodeGuess: LongVideoGuess | null;
+};
+declare const STORAGE: { bindings: string };
+declare function getCurrentCollectionPartContext(): CollectionPart | null;
+declare function getCurrentCollectionLayoutContext(): { currentKind: "episode" | "long-range" | "unmapped" } | null;
+declare function getCollectionMappingResolution(context: CollectionPart): { ambiguous: boolean; rule: MappingRule | null };
+declare function getCollectionMappingRule(context: CollectionPart): MappingRule | null;
+declare function getCollectionMappingRules(bvid: string): MappingRule[];
+declare function getCollectionMappedEpisodeNo(context: CollectionPart, rule: MappingRule): number | null;
+declare function isCollectionRangeMappingEligible(context: CollectionPart, declaredCount: number): boolean;
+declare function isCurrentOrdinaryEpisodeCollection(context: CollectionPart): boolean;
+declare function inferCollectionRangeBindingStart(
+  context: CollectionPart, subjectId: number, options: { isCurrent: () => boolean },
+): Promise<SourceSuggestion | null>;
+declare function getCollectionBindingStartOptions(context: CollectionPart): { sourceStart: number }[];
+declare function reviseCollectionRangeBindingProposal(proposal: RangeProposal, sourceStart: number): RangeProposal;
+declare function getCurrentLongVideoRangeGroupContext(): RangeGroup | null;
+declare function getLongVideoEpisodeModeDecision(): boolean | null;
+declare function getNormalEpisodes(): Episode[];
+declare function getDeclaredTotalEpisodeCount(subject: InferenceSubject): number | null;
+declare function rememberBindingSubject(subject: InferenceSubject): Promise<void>;
+declare function resolveLongVideoBindingSubject(subjectId: number): InferenceSubject | null;
+declare function displaySubjectName(subject: InferenceSubject): string;
+declare function formatEpisodeSort(sort: number): string;
+declare function readJsonValue(key: string, fallback: Record<string, number>): Record<string, number>;
+declare function bgmRequest(path: `/v0/subjects/${number}`): Promise<InferenceSubject>;
+declare function bgmRequest(path: `/v0/episodes?subject_id=${number}&type=0&limit=1&offset=0`): Promise<BgmPage<Episode>>;
+declare function bgmRequestPagedData(
+  path: `/v0/episodes?subject_id=${number}&type=0`, options: { pageSize: number },
+): Promise<BgmPage<Episode>>;
+declare function updateStoredCollectionSegmentProgress(
+  mutator: (progress: SegmentRecords) => boolean,
+): Promise<SegmentRecords>;
+
+  async function buildCollectionRangeBindingProposal(subjectId: number, options: { isCurrent?: () => boolean } = {}): Promise<RangeProposal | null> {
     const isCurrent = typeof options.isCurrent === 'function' ? options.isCurrent : () => true;
     const context = getCurrentCollectionPartContext();
     if (!context || !isCurrent()) return null;
@@ -24,7 +94,7 @@
       .sort((left, right) => left.sourceStart - right.sourceStart);
     const priorForStart = siblingRules.filter((rule) => rule.sourceEnd < context.episodeNo).at(-1) || null;
     const adjacentPrior = priorForStart && context.episodeNo <= priorForStart.sourceEnd + 1;
-    let suggestion = null;
+    let suggestion: SourceSuggestion | null = null;
     if (!coveringRule) {
       suggestion = await inferCollectionRangeBindingStart(context, subjectId, { isCurrent });
       if (!isCurrent()) return null;
@@ -33,14 +103,14 @@
       : suggestion ? suggestion.sourceStart
         : adjacentPrior ? priorForStart.sourceEnd + 1 : context.episodeNo;
     const priorRule = siblingRules.filter((rule) => rule.sourceEnd < sourceStart).at(-1) || null;
-    const continuesPriorSubject = Boolean(priorRule && priorRule.sourceEnd + 1 === sourceStart
-      && Number(priorRule.subjectId) === Number(subjectId) && priorRule.targetStart != null);
+    const continuesPriorSubject = priorRule && priorRule.sourceEnd + 1 === sourceStart
+      && Number(priorRule.subjectId) === Number(subjectId) && priorRule.targetStart != null;
     const targetStart = coveringRule && Number(coveringRule.subjectId) === Number(subjectId) && coveringRule.targetStart != null ? Number(coveringRule.targetStart)
       : continuesPriorSubject ? Number(priorRule.targetStart) + sourceStart - Number(priorRule.sourceStart) : 1;
     const targetEpisodeZero = coveringRule && Number(coveringRule.subjectId) === Number(subjectId) ? coveringRule.targetEpisodeZero === true
       : continuesPriorSubject ? priorRule.targetEpisodeZero === true : episodeInfo.hasEpisodeZero === true;
     const startConfirmed = Boolean(coveringRule || suggestion || adjacentPrior);
-    const proposal = {
+    const proposal: RangeProposal = {
       context,
       episodeCount,
       hasEpisodeZero: targetEpisodeZero,
@@ -77,7 +147,7 @@
     return revised;
   }
 
-  async function buildLongVideoRangeGroupBindingProposal(subjectId) {
+  async function buildLongVideoRangeGroupBindingProposal(subjectId: number): Promise<GroupProposal | null> {
     const context = getCurrentLongVideoRangeGroupContext();
     const safeSubjectId = Number(subjectId);
     if (!context || !Number.isFinite(safeSubjectId) || safeSubjectId <= 0) return null;
@@ -113,7 +183,7 @@
     };
   }
 
-  async function getSubjectMainEpisodeCountForMapping(subjectId) {
+  async function getSubjectMainEpisodeCountForMapping(subjectId: number): Promise<number> {
     const safeSubjectId = Number(subjectId);
     if (!Number.isFinite(safeSubjectId) || safeSubjectId <= 0) {
       throw new Error("无法读取该 Bangumi 条目的正片话数");
@@ -131,7 +201,7 @@
     throw new Error("无法读取该 Bangumi 条目的正片话数");
   }
 
-  async function getSubjectDeclaredTotalEpisodeCountForMapping(subjectId) {
+  async function getSubjectDeclaredTotalEpisodeCountForMapping(subjectId: number): Promise<number> {
     const safeSubjectId = Number(subjectId);
     if (!Number.isFinite(safeSubjectId) || safeSubjectId <= 0) return 0;
     let subject = state.subject && Number(state.subject.id) === safeSubjectId ? state.subject : null;
@@ -146,7 +216,7 @@
     return total == null ? 0 : total;
   }
 
-  async function getSubjectMainEpisodeInfoForMapping(subjectId, inspectEpisodeZero = false) {
+  async function getSubjectMainEpisodeInfoForMapping(subjectId: number, inspectEpisodeZero = false): Promise<EpisodeInfo> {
     const safeSubjectId = Number(subjectId);
     const localEpisodes = Number(state.subjectId) === safeSubjectId ? getNormalEpisodes() : [];
     if (localEpisodes.length) {
@@ -174,7 +244,7 @@
     };
   }
 
-  function formatCollectionRangeBindingPrompt(proposal, subjectId) {
+  function formatCollectionRangeBindingPrompt(proposal: RangeProposal, subjectId: number): string {
     const subject = resolveLongVideoBindingSubject(subjectId);
     const subjectName = subject ? displaySubjectName(subject) : 'Bangumi subject ' + subjectId;
     const replaceNote = proposal.replacesRule
@@ -184,18 +254,18 @@
     return '绑定到“' + subjectName + '”\n\n' + (proposal.reason || '请核对首集与当前播放集的对应关系。') + splitNote + replaceNote;
   }
 
-  function formatLongVideoRangeGroupBindingPrompt(proposal, subjectId) {
+  function formatLongVideoRangeGroupBindingPrompt(proposal: GroupProposal, subjectId: number): string {
     const subject = resolveLongVideoBindingSubject(subjectId);
     const subjectName = subject ? displaySubjectName(subject) : `Bangumi subject ${subjectId}`;
     return `检测到同一季度被连续拆成 ${proposal.partCount} 个长视频分P（第${proposal.seasonNo}季 ${proposal.groupStart}-${proposal.groupEnd}集）。\n\n“${subjectName}”有 ${proposal.episodeCount} 集正片，可以让这些分P共用一次绑定；各分P的长视频起点和自动识别决定仍单独保存。\n\n确定应用到这一整组吗？\n\n取消只会绑定当前分P。`;
   }
 
-  function formatCollectionSourceRange(rule) {
+  function formatCollectionSourceRange(rule: Pick<MappingRule, "seasonKey" | "sourceStart" | "sourceEnd">): string {
     const season = rule.seasonKey === "default" ? "未标季" : `第${String(rule.seasonKey).replace(/^season:/, "")}季`;
     return `${season} 第${rule.sourceStart}-${rule.sourceEnd}集`;
   }
 
-  function formatCollectionTargetEpisodeLabel(targetNo, rule) {
+  function formatCollectionTargetEpisodeLabel(targetNo: number | null, rule: MappingRule | MappingDraft): string {
     const ordinal = Number(targetNo);
     if (!Number.isFinite(ordinal) || ordinal <= 0) return "Bangumi 未知集数";
     return rule && rule.targetEpisodeZero
@@ -203,7 +273,7 @@
       : `Bangumi 第 ${formatEpisodeSort(ordinal)} 集`;
   }
 
-  function formatCollectionTargetRange(rule) {
+  function formatCollectionTargetRange(rule: MappingRule | MappingDraft): string {
     const targetStart = Number(rule && rule.targetStart);
     const targetEnd = targetStart + Number(rule && rule.sourceEnd) - Number(rule && rule.sourceStart);
     if (rule && rule.targetEpisodeZero) {
@@ -212,7 +282,7 @@
     return `Bangumi 第${formatEpisodeSort(targetStart)}-${formatEpisodeSort(targetEnd)}集`;
   }
 
-  function isCurrentCollectionPartAutoMarkEligible(longVideoGuess) {
+  function isCurrentCollectionPartAutoMarkEligible(longVideoGuess?: LongVideoGuess | null): boolean {
     const collectionContext = getCurrentCollectionPartContext();
     if (collectionContext && isCurrentOrdinaryEpisodeCollection(collectionContext)) return true;
     const layout = getCurrentCollectionLayoutContext();
@@ -235,7 +305,7 @@
     return true;
   }
 
-  async function clearCollectionSegmentProgressForRule(bvid, ruleId) {
+  async function clearCollectionSegmentProgressForRule(bvid: string, ruleId: string): Promise<void> {
     const safeBvid = String(bvid || "").toUpperCase();
     const safeRuleId = String(ruleId || "");
     if (!safeBvid || !safeRuleId) return;
@@ -252,9 +322,9 @@
     });
   }
 
-  function getCollectionSegmentProgressKey(context, rule) {
+  function getCollectionSegmentProgressKey(context: CollectionPart | null, rule: MappingRule | null): string {
     // Legacy records have no owner. Only combine fragments for a verified account.
-    if (!context || !rule || !Number.isSafeInteger(state.accountId) || state.accountId <= 0) return "";
+    if (!context || !rule || state.accountId == null || !Number.isSafeInteger(state.accountId) || state.accountId <= 0) return "";
     const targetEpisodeNo = getCollectionMappedEpisodeNo(context, rule);
     if (targetEpisodeNo == null) return "";
     return [
@@ -266,7 +336,7 @@
     ].join("|");
   }
 
-  async function recordCurrentCollectionSegmentProgressIfNeeded() {
+  async function recordCurrentCollectionSegmentProgressIfNeeded(): Promise<boolean> {
     const context = getCurrentCollectionPartContext();
     if (!context) {
       const layout = getCurrentCollectionLayoutContext();
@@ -274,7 +344,8 @@
     }
     // Invalid numbering cannot contribute watched fragments: after an uploader
     // repairs the labels, old indexes could otherwise stand for different parts.
-    if (context.fragmentSequenceValid === false) return false;
+    const initialSequenceValid = context.fragmentSequenceValid;
+    if (initialSequenceValid === false) return false;
     if (isCurrentOrdinaryEpisodeCollection(context)) return true;
     const rule = getCollectionMappingRule(context);
     if (!rule) return false;
@@ -301,7 +372,7 @@
     return complete && context.fragmentSequenceValid !== false;
   }
 
-  async function clearCurrentCollectionSegmentProgress() {
+  async function clearCurrentCollectionSegmentProgress(): Promise<void> {
     const context = getCurrentCollectionPartContext();
     const rule = context && getCollectionMappingRule(context);
     const key = getCollectionSegmentProgressKey(context, rule);

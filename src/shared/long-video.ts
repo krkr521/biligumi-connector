@@ -1,4 +1,89 @@
-  function getLongVideoOwnerInfo() {
+import type { BgmPage, CollectionState } from "../types/collection";
+import type {
+  ActiveDetection, Episode, EpisodeListState, EpisodeSegment, EpisodeTimeline,
+  LongVideoDetection, LongVideoGuess, VideoPart,
+} from "../types/episodes";
+import type { BilibiliPageState, InferenceSubject } from "../types/inference";
+
+type Owner = { mid?: number | string; uid?: number | string; name?: string; username?: string };
+type VideoInfo = { bvid?: string; duration?: number; owner?: Owner };
+type VideoPage = BilibiliPageState & VideoInfo & { videoData?: VideoInfo; videoInfo?: VideoInfo };
+type VideoOffset = { key: string; seconds: number };
+type VideoSettings = {
+  ownerKey: string;
+  ownerLabel: string;
+  offsetSeconds: number;
+  videoKey: string;
+  videoOffsetSeconds: number | null;
+  statusText: string;
+};
+type MovieSubject = InferenceSubject & { platform?: string };
+type MovieClassification = { isMovie: boolean; checkedAt: number | string };
+type MovieCache = Record<string, MovieClassification>;
+type VideoFlags = Record<string, boolean>;
+type BindReadiness =
+  | { action: "bind"; reason: "not_applicable" | "anime_movie" | "decision_known" | "short_duration"; durationSeconds?: number }
+  | { action: "wait"; reason: "duration_unknown"; waitingFor: "duration"; statusText: string; durationSeconds: 0 }
+  | { action: "auto"; reason: "auto_identify"; durationSeconds: number }
+  | { action: "prompt"; reason: "long_duration"; durationSeconds: number };
+
+declare const state: Pick<CollectionState, "subjectId" | "message" | "error"> & Pick<EpisodeListState, "currentEpisodeNo"> & {
+  rawTitle: string;
+  autoEpisodeSyncLastKey: string;
+  disabledAutoProgressVideos: VideoFlags;
+  longVideoEpisodeGuessEnabled: boolean;
+  longVideoEpisodeModes: VideoFlags;
+  longVideoEpisodeOffsets: Record<string, number>;
+  longVideoEpisodeVideoOffsets: Record<string, number>;
+  animeMovieClassifications: MovieCache;
+  longVideoEpisodeGuess: LongVideoGuess | null;
+  longVideoDetectionCache: { key: string; value: ActiveDetection } | null;
+  longVideoDetectionKeyMemo: { cheapKey: string; fullKey: string; stamp: number } | null;
+};
+declare const STORAGE: {
+  longVideoEpisodeVideoOffsets: string;
+  disabledAutoProgressVideos: string;
+  longVideoEpisodeModes: string;
+  animeMovieClassifications: string;
+};
+declare const DEFAULT_LONG_VIDEO_EPISODE_OFFSET_SECONDS: number;
+declare const ANIME_MOVIE_CLASSIFICATION_CACHE_MAX_AGE_MS: number;
+declare const ANIME_MOVIE_CLASSIFICATION_CACHE_MAX_ENTRIES: number;
+declare const ANIME_MOVIE_MIN_EPISODE_DURATION_SECONDS: number;
+declare const LONG_VIDEO_MIN_DURATION_SECONDS: number;
+declare const LONG_VIDEO_DISPLAY_OVERFLOW_TOLERANCE_SECONDS: number;
+declare const LONG_VIDEO_AUTO_MARK_OVERFLOW_TOLERANCE_SECONDS: number;
+declare const animeMovieClassificationRequests: Map<string, Promise<boolean>>;
+declare function getPrimaryDomOwnerInfo(): Owner;
+declare function getPageInitialState(): VideoPage;
+declare function getInitialOwnerInfo(initial: VideoPage, videoData: VideoInfo): Owner;
+declare function getLongVideoOwnerKey(): string;
+declare function getLongVideoOwnerLabel(): string;
+declare function normalizeLongVideoOffsetSeconds(value: number | string): number;
+declare function isOfficialBangumiPage(): boolean;
+declare function writeJsonValueAsync(key: string, value: unknown): Promise<void>;
+declare function readJsonValueFresh(key: string, fallback: VideoFlags): VideoFlags | Promise<VideoFlags>;
+declare function withBindingsLock<T>(callback: () => Promise<T>): Promise<T>;
+declare function resetAutoWatchObservationState(): void;
+declare function getActiveVideoElement(): HTMLVideoElement | null;
+declare function render(): void;
+declare function formatTimecode(value: number): string;
+declare function refreshLongVideoEpisodeGuess(video: HTMLVideoElement): LongVideoGuess | null;
+declare function resetLongVideoEpisodeGuess(shouldRender: boolean): void;
+declare function remountSettingsDialog(): void;
+declare function detectCurrentEpisodeNo(title: string): number | null;
+declare function getPageTitle(): string;
+declare function refreshStandaloneEpisodeInference(): Promise<unknown>;
+declare function getCurrentVideoPartContext(): VideoPart | null;
+declare function isExplicitLongVideoPartRange(part: VideoPart | null): boolean;
+declare function getEpisodeDisplayDurationSeconds(episode: Episode): number;
+declare function getNormalEpisodes(): Episode[];
+declare function resolveLongVideoBindingSubject(subjectId: number | null): MovieSubject | null;
+declare function bgmRequest(path: `/v0/episodes?subject_id=${number}&type=0&limit=2&offset=0`): Promise<BgmPage<Episode>>;
+declare function getLongVideoEpisodeSegment(episodes: Episode[]): EpisodeSegment;
+declare function buildLongVideoEpisodeTimeline(episodes: Episode[], startOffset: number, firstEpisodeNo: number): EpisodeTimeline;
+
+  function getLongVideoOwnerInfo(): Owner {
     const domOwner = getPrimaryDomOwnerInfo();
     if (domOwner && (domOwner.mid || domOwner.uid)) return domOwner;
     const initial = getPageInitialState();
@@ -10,14 +95,14 @@
     return getInitialOwnerInfo(initial, videoData);
   }
 
-  function getLongVideoOffsetSeconds(ownerKey = getLongVideoOwnerKey()) {
+  function getLongVideoOffsetSeconds(ownerKey = getLongVideoOwnerKey()): number {
     const stored = ownerKey && state.longVideoEpisodeOffsets && state.longVideoEpisodeOffsets[ownerKey];
     return stored === undefined
       ? DEFAULT_LONG_VIDEO_EPISODE_OFFSET_SECONDS
       : normalizeLongVideoOffsetSeconds(stored);
   }
 
-  function getCurrentVideoProgressKey() {
+  function getCurrentVideoProgressKey(): string {
     if (isOfficialBangumiPage()) {
       const match = location.pathname.match(/\/bangumi\/play\/ep(\d+)/i);
       return match ? `bangumi:ep${match[1]}` : "";
@@ -25,7 +110,7 @@
     return getLongVideoDecisionKey() || "";
   }
 
-  function isCurrentVideoAutoProgressDisabled() {
+  function isCurrentVideoAutoProgressDisabled(): boolean {
     const map = state.disabledAutoProgressVideos;
     if (!map || typeof map !== "object") return false;
     const key = getCurrentVideoProgressKey();
@@ -35,7 +120,7 @@
     return false;
   }
 
-  function getLongVideoVideoOffsetSeconds() {
+  function getLongVideoVideoOffsetSeconds(): VideoOffset | null {
     if (!state.longVideoEpisodeVideoOffsets || typeof state.longVideoEpisodeVideoOffsets !== "object") return null;
     const key = getLongVideoDecisionKey();
     if (key && Object.prototype.hasOwnProperty.call(state.longVideoEpisodeVideoOffsets, key)) {
@@ -48,13 +133,13 @@
     return null;
   }
 
-  function getEffectiveLongVideoOffsetSeconds(ownerKey = getLongVideoOwnerKey()) {
+  function getEffectiveLongVideoOffsetSeconds(ownerKey = getLongVideoOwnerKey()): number {
     const videoOffset = getLongVideoVideoOffsetSeconds();
     if (videoOffset) return videoOffset.seconds;
     return getLongVideoOffsetSeconds(ownerKey);
   }
 
-  async function setLongVideoVideoOffsetSeconds(seconds) {
+  async function setLongVideoVideoOffsetSeconds(seconds: number): Promise<boolean> {
     const key = getCurrentVideoProgressKey() || getLongVideoDecisionKey();
     if (!key) return false;
     const normalized = normalizeLongVideoOffsetSeconds(seconds);
@@ -68,7 +153,7 @@
     return true;
   }
 
-  async function clearLongVideoVideoOffset() {
+  async function clearLongVideoVideoOffset(): Promise<boolean> {
     const key = getCurrentVideoProgressKey() || getLongVideoDecisionKey();
     if (!key || !state.longVideoEpisodeVideoOffsets || typeof state.longVideoEpisodeVideoOffsets !== "object") return false;
     const legacyKey = getLongVideoLegacyDecisionKey();
@@ -84,7 +169,7 @@
     return true;
   }
 
-  async function captureLongVideoVideoOffsetFromPlayer() {
+  async function captureLongVideoVideoOffsetFromPlayer(): Promise<void> {
     const video = getActiveVideoElement();
     const currentTime = Number(video && video.currentTime);
     if (!video || !Number.isFinite(currentTime) || currentTime < 0) {
@@ -109,7 +194,7 @@
     render();
   }
 
-  function refreshCurrentEpisodeRecognitionState() {
+  function refreshCurrentEpisodeRecognitionState(): void {
     state.autoEpisodeSyncLastKey = "";
     resetAutoWatchObservationState();
     state.currentEpisodeNo = isCurrentVideoAutoProgressDisabled()
@@ -118,13 +203,13 @@
     refreshStandaloneEpisodeInference().catch(() => {});
   }
 
-  async function setCurrentVideoAutoProgressDisabled(disabled) {
+  async function setCurrentVideoAutoProgressDisabled(disabled: boolean): Promise<void> {
     const key = getCurrentVideoProgressKey();
     if (!key) return;
     const legacyKey = getLongVideoLegacyDecisionKey();
     await withBindingsLock(async () => {
       const stored = await readJsonValueFresh(STORAGE.disabledAutoProgressVideos, {});
-      const next = stored && typeof stored === "object" && !Array.isArray(stored) ? { ...stored } : {};
+      const next: VideoFlags = stored && typeof stored === "object" && !Array.isArray(stored) ? { ...stored } : {};
       if (disabled) next[key] = true;
       else {
         delete next[key];
@@ -146,7 +231,7 @@
     render();
   }
 
-  function getLongVideoSettingsContext() {
+  function getLongVideoSettingsContext(): VideoSettings {
     const ownerKey = getLongVideoOwnerKey();
     const detection = getLongVideoDetection(getActiveVideoElement());
     const videoOffset = getLongVideoVideoOffsetSeconds();
@@ -160,12 +245,12 @@
     };
   }
 
-  function getLongVideoLegacyDecisionKey() {
+  function getLongVideoLegacyDecisionKey(): string {
     const match = location.pathname.match(/\/video\/(BV[\w]+)/i);
     return match ? `bvid:${match[1].toUpperCase()}` : "";
   }
 
-  function getLongVideoDecisionKey() {
+  function getLongVideoDecisionKey(): string {
     const legacyKey = getLongVideoLegacyDecisionKey();
     const part = getCurrentVideoPartContext();
     return legacyKey && part && part.partCount > 1 && part.seasonNo
@@ -173,7 +258,7 @@
       : legacyKey;
   }
 
-  function getLongVideoEpisodeModeDecision() {
+  function getLongVideoEpisodeModeDecision(): boolean | null {
     const key = getLongVideoDecisionKey();
     if (!key || !state.longVideoEpisodeModes) return null;
     if (Object.prototype.hasOwnProperty.call(state.longVideoEpisodeModes, key)) return state.longVideoEpisodeModes[key] === true;
@@ -185,7 +270,7 @@
     return null;
   }
 
-  function getLongVideoDurationSeconds(video) {
+  function getLongVideoDurationSeconds(video: HTMLVideoElement | null): number {
     const direct = Number(video && video.duration);
     if (Number.isFinite(direct) && direct > 0) return direct;
     const initial = getPageInitialState();
@@ -197,23 +282,24 @@
     return (!currentBvid || !initialBvid || currentBvid === initialBvid) && Number.isFinite(fallback) && fallback > 0 ? fallback : 0;
   }
 
-  function normalizeAnimeMovieClassifications(value) {
+  function normalizeAnimeMovieClassifications(value: unknown): MovieCache {
     if (!value || typeof value !== "object" || Array.isArray(value)) return {};
     const now = Date.now();
-    return Object.fromEntries(Object.entries(value)
-      .filter(([subjectId, entry]) => (
-        /^\d+$/.test(subjectId)
-        && entry
-        && typeof entry === "object"
-        && typeof entry.isMovie === "boolean"
-        && Number.isFinite(Number(entry.checkedAt))
-        && now - Number(entry.checkedAt) <= ANIME_MOVIE_CLASSIFICATION_CACHE_MAX_AGE_MS
-      ))
+    const entries: [string, unknown][] = Object.entries(value);
+    return Object.fromEntries(entries
+      .filter((pair): pair is [string, MovieClassification] => {
+        const [subjectId, entry] = pair;
+        return /^\d+$/.test(subjectId)
+          && entry !== null && typeof entry === "object"
+          && "isMovie" in entry && typeof entry.isMovie === "boolean"
+          && "checkedAt" in entry && Number.isFinite(Number(entry.checkedAt))
+          && now - Number(entry.checkedAt) <= ANIME_MOVIE_CLASSIFICATION_CACHE_MAX_AGE_MS;
+      })
       .sort((left, right) => Number(right[1].checkedAt) - Number(left[1].checkedAt))
       .slice(0, ANIME_MOVIE_CLASSIFICATION_CACHE_MAX_ENTRIES));
   }
 
-  function getCachedAnimeMovieClassification(subjectId) {
+  function getCachedAnimeMovieClassification(subjectId: number | null): boolean | null {
     const key = String(Number(subjectId) || "");
     if (!key) return null;
     const normalized = normalizeAnimeMovieClassifications(state.animeMovieClassifications);
@@ -222,7 +308,7 @@
     return entry ? entry.isMovie === true : null;
   }
 
-  async function cacheAnimeMovieClassification(subjectId, isMovie) {
+  async function cacheAnimeMovieClassification(subjectId: number, isMovie: boolean): Promise<void> {
     const key = String(Number(subjectId) || "");
     if (!key) return;
     state.animeMovieClassifications = normalizeAnimeMovieClassifications({
@@ -234,20 +320,20 @@
     state.longVideoDetectionKeyMemo = null;
   }
 
-  function isSingleEpisodeAnimeMovie(episodes) {
+  function isSingleEpisodeAnimeMovie(episodes: Episode[]): boolean {
     const normalEpisodes = Array.isArray(episodes) ? episodes : [];
     return normalEpisodes.length === 1
       && getEpisodeDisplayDurationSeconds(normalEpisodes[0]) > ANIME_MOVIE_MIN_EPISODE_DURATION_SECONDS;
   }
 
-  function getLoadedAnimeMovieClassification(subjectId) {
+  function getLoadedAnimeMovieClassification(subjectId: number | null): boolean | null {
     const safeSubjectId = Number(subjectId);
     if (!Number.isFinite(safeSubjectId) || safeSubjectId <= 0 || Number(state.subjectId) !== safeSubjectId) return null;
     const episodes = getNormalEpisodes();
     return episodes.length ? isSingleEpisodeAnimeMovie(episodes) : null;
   }
 
-  function getAnimeMoviePlatformDecision(subject) {
+  function getAnimeMoviePlatformDecision(subject: MovieSubject | null): boolean | null {
     if (!subject || Number(subject.type) !== 2) return subject ? false : null;
     const platform = String(subject.platform || "").trim();
     if (!platform) return null;
@@ -257,7 +343,7 @@
     return null;
   }
 
-  function classifyAnimeMovieSubject(subjectId) {
+  function classifyAnimeMovieSubject(subjectId: number): Promise<boolean> {
     const safeSubjectId = Number(subjectId);
     if (!Number.isFinite(safeSubjectId) || safeSubjectId <= 0) return Promise.resolve(false);
     const subject = resolveLongVideoBindingSubject(safeSubjectId);
@@ -268,7 +354,8 @@
       return cacheAnimeMovieClassification(safeSubjectId, platformDecision).then(() => platformDecision);
     }
     const requestKey = String(safeSubjectId);
-    if (animeMovieClassificationRequests.has(requestKey)) return animeMovieClassificationRequests.get(requestKey);
+    const existing = animeMovieClassificationRequests.get(requestKey);
+    if (existing) return existing;
     const loaded = getLoadedAnimeMovieClassification(safeSubjectId);
     if (loaded !== null && loaded === cached) return Promise.resolve(loaded);
     if (loaded === null && cached !== null) return Promise.resolve(cached);
@@ -297,7 +384,7 @@
     return request;
   }
 
-  function classifyAnimeMovieSubjectWithTimeout(subjectId, timeoutMs) {
+  function classifyAnimeMovieSubjectWithTimeout(subjectId: number, timeoutMs?: number): Promise<boolean | null> {
     const classification = classifyAnimeMovieSubject(subjectId);
     const waitMs = Number(timeoutMs);
     if (!Number.isFinite(waitMs)) return classification;
@@ -313,7 +400,7 @@
     });
   }
 
-  async function getLongVideoBindReadinessForSubject(subjectId, video, options = {}) {
+  async function getLongVideoBindReadinessForSubject(subjectId: number, video: HTMLVideoElement | null, options: { classificationTimeoutMs?: number } = {}): Promise<BindReadiness> {
     const readiness = getLongVideoBindReadiness(video, subjectId);
     if (readiness.reason === "anime_movie") {
       classifyAnimeMovieSubject(subjectId).catch(() => {});
@@ -325,11 +412,11 @@
     return { action: "bind", reason: "anime_movie", durationSeconds: readiness.durationSeconds };
   }
 
-  function shouldOfferLongVideoBindingPrompt(video) {
+  function shouldOfferLongVideoBindingPrompt(video: HTMLVideoElement | null): boolean {
     return getLongVideoBindReadiness(video).action === "prompt";
   }
 
-  function getLongVideoBindReadiness(video, subjectId = state.subjectId) {
+  function getLongVideoBindReadiness(video: HTMLVideoElement | null, subjectId = state.subjectId): BindReadiness {
     if (isOfficialBangumiPage() || !/\/video\//i.test(location.pathname)) {
       return { action: "bind", reason: "not_applicable" };
     }
@@ -376,7 +463,7 @@
     };
   }
 
-  async function setLongVideoEpisodeModeDecision(enabled) {
+  async function setLongVideoEpisodeModeDecision(enabled: boolean): Promise<void> {
     const key = getLongVideoDecisionKey();
     if (!key) return;
     state.longVideoEpisodeModes = { ...state.longVideoEpisodeModes, [key]: Boolean(enabled) };
@@ -385,7 +472,7 @@
     resetAutoWatchObservationState();
   }
 
-  async function clearLongVideoEpisodeModeDecision() {
+  async function clearLongVideoEpisodeModeDecision(): Promise<void> {
     const key = getLongVideoDecisionKey();
     const legacyKey = getLongVideoLegacyDecisionKey();
     if (!key) return;
@@ -404,7 +491,7 @@
     resetAutoWatchObservationState();
   }
 
-  function getLongVideoDetection(video) {
+  function getLongVideoDetection(video: HTMLVideoElement | null): LongVideoDetection {
     if (isOfficialBangumiPage() || !/\/video\//i.test(location.pathname)) return { active: false, reason: "仅支持普通 B站视频页。" };
     const platformDecision = getAnimeMoviePlatformDecision(resolveLongVideoBindingSubject(state.subjectId));
     const loadedMovieClassification = getLoadedAnimeMovieClassification(state.subjectId);
