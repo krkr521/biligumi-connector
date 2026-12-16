@@ -1,0 +1,142 @@
+import type { EpisodeCollection } from "./episodes";
+
+export interface BgmAccount {
+  id: number;
+  username: string;
+}
+
+export interface CollectionPatch {
+  type?: number;
+  rate?: number;
+  comment?: string;
+  private?: boolean;
+  tags?: string[];
+}
+
+export interface PendingCollection extends CollectionPatch {
+  subjectId: number;
+  createdAt: number;
+}
+
+export interface CollectionOperationContext {
+  readonly subjectId: number;
+  readonly token: string;
+  readonly accountVersion: number;
+  readonly pageContext: { pageKey: string; routeSeq: number; href?: string };
+}
+
+export interface CollectionState {
+  subjectId: number | null;
+  username: string;
+  accountId: number | null;
+  token: string;
+  collection: CollectionPatch | null;
+  pendingCollection: PendingCollection | null;
+  episodeCollections: EpisodeCollection[];
+  collectionRefreshContext: CollectionOperationContext | null;
+  collectionEditContext: CollectionOperationContext | null;
+  collectionDeleteConfirmContext: CollectionOperationContext | null;
+  collectionWriteCount: number;
+  collectionWriteVersion: number;
+  collectionWriteScopes: Map<string, CollectionWriteScope>;
+  subjectBundleContext: {
+    subjectId: number;
+    token: string;
+    collectionRefreshContext: CollectionOperationContext | null;
+  } | null;
+  busy: boolean;
+  error: string;
+  message: string;
+}
+
+export interface BgmPage<Item> {
+  data: Item[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export type RelayHost = "api.bgmapi.com";
+export type RelayDecision = "official" | RelayHost | "cancel";
+export type RelayMode = "subject" | "search" | "preview";
+
+export interface RetryContext {
+  readonly token: string;
+  readonly pageKey: string;
+  readonly routeKey: string;
+  readonly subjectId: number;
+  readonly searchSeq: number;
+  readonly nonMainSearchSeq: number;
+  readonly routeSeq: number;
+}
+
+export interface RelayScope {
+  choice?: RelayDecision | "";
+  closed: boolean;
+  origin?: RetryContext;
+  imageRelayBase?: string;
+}
+
+export interface CollectionWriteScope extends RelayScope {
+  origin: RetryContext;
+  transport: Promise<unknown> | null;
+  uncertain: boolean;
+  release(): void;
+}
+
+export interface RelayConsumer {
+  context: RetryContext;
+  relayScope: RelayScope | null;
+  mode?: RelayMode;
+  keyword?: string;
+  reserved?: boolean;
+}
+
+export interface RetryNotice {
+  message: string;
+  consumers?: RelayConsumer[];
+  context: RetryContext;
+}
+
+export type BgmMethod = "GET" | "POST" | "PATCH" | "DELETE";
+export type CollectionBody =
+  | (CollectionPatch & { episode_id?: never })
+  | { type: 0 | 2; episode_id: number[] };
+
+export type BgmRequestBody = CollectionBody | {
+  keyword: string;
+  sort: "match";
+  filter: { type: number[] };
+  episode_id?: never;
+};
+
+export interface BgmRequestOptions {
+  method?: BgmMethod;
+  body?: BgmRequestBody;
+  auth?: boolean;
+  authToken?: string;
+  dedup?: boolean;
+  allow404?: boolean;
+  expectNoContent?: boolean;
+  maxRetries?: number;
+  requestTimeoutMs?: number;
+  relayScope?: RelayScope | null;
+  relayMode?: RelayMode;
+  relayKeyword?: string;
+}
+
+export interface BgmTransportOptions extends BgmRequestOptions {
+  authToken: string;
+  writeScope?: CollectionWriteScope | null;
+  retryContext?: RetryContext;
+  relayConsumers?: RelayConsumer[];
+  replay?: boolean;
+  automaticRelay?: boolean;
+}
+
+export interface BgmApiError extends Error {
+  status?: number;
+  transportKind?: "connection" | "timeout";
+  retryAfterSeconds?: number;
+  isTransportFailure?: boolean;
+}

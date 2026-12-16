@@ -1,9 +1,40 @@
-  async function getCollectionReadPath(subjectId = state.subjectId, tokenSnapshot = state.token || "", relayScope = null) {
+import type {
+  BgmAccount, BgmRequestOptions, CollectionOperationContext, CollectionPatch,
+  CollectionState, PendingCollection, RelayScope,
+} from "../types/collection";
+
+declare const state: CollectionState;
+declare const PANEL_ID: string;
+declare function ensureToken(): void;
+declare function hasCollection(): boolean;
+declare function getCollectionType(): number;
+declare function getRateLevel(rate: number): string;
+declare function render(): void;
+declare function showError(error: unknown): void;
+declare function setBusy(message: string): void;
+declare function captureCollectionOperationContext(): CollectionOperationContext;
+declare function isCollectionOperationContextCurrent(
+  context: CollectionOperationContext | null,
+): context is CollectionOperationContext;
+declare function loadSubjectBundle(): Promise<void>;
+declare function loadSubjectBundlePreservingLocal(collection: CollectionPatch | null): Promise<void>;
+declare function trackCollectionWrite(promise: Promise<unknown>): Promise<unknown>;
+declare function requestBangumiFirstPartyDelete(
+  subjectId: number, username: string, token: string, context: CollectionOperationContext,
+): Promise<void>;
+declare function bgmRequest(path: "/v0/me", options: BgmRequestOptions & {
+  auth: true; authToken: string;
+}): Promise<BgmAccount>;
+declare function bgmRequest(path: `/v0/users/-/collections/${number}`, options: BgmRequestOptions & {
+  method: "PATCH" | "POST"; auth: true; authToken: string; body: CollectionPatch; expectNoContent: true;
+}): Promise<null>;
+
+  async function getCollectionReadPath(subjectId = state.subjectId, tokenSnapshot = state.token || "", relayScope: RelayScope | null = null): Promise<string> {
     const username = await getCurrentUsername(tokenSnapshot, relayScope);
     return username ? `/v0/users/${encodeURIComponent(username)}/collections/${subjectId}` : "";
   }
 
-  async function getCurrentUsername(tokenSnapshot = state.token || "", relayScope = null) {
+  async function getCurrentUsername(tokenSnapshot = state.token || "", relayScope: RelayScope | null = null): Promise<string> {
     if (!tokenSnapshot) return "";
     if (state.username && String(tokenSnapshot) === String(state.token || "")) return state.username;
     const me = await bgmRequest("/v0/me", { auth: true, authToken: tokenSnapshot, relayScope });
@@ -16,7 +47,7 @@
 
   // @platform capture-collection-operation-context.js
 
-  async function updateCollection(patch) {
+  async function updateCollection(patch: CollectionPatch): Promise<void> {
     ensureToken();
     if (!state.subjectId) throw new Error("请先绑定 Bangumi 条目");
     const context = captureCollectionOperationContext();
@@ -39,7 +70,7 @@
     }
   }
 
-  async function rateSubject(rate) {
+  async function rateSubject(rate: number): Promise<void> {
     ensureToken();
     if (!state.subjectId) throw new Error("请先绑定 Bangumi 条目");
     const context = captureCollectionOperationContext();
@@ -52,8 +83,8 @@
     const type = getCollectionType();
     state.collection = { ...(state.collection || {}), type, rate: safeRate };
     const sameSubject = Number(previousPendingCollection?.subjectId) === context.subjectId
-      && Date.now() - Number(previousPendingCollection.createdAt || 0) <= 5 * 60 * 1000;
-    const pendingCollection = { ...(sameSubject ? previousPendingCollection : {}), subjectId: context.subjectId, type, rate: safeRate, createdAt: Date.now() };
+      && Date.now() - Number(previousPendingCollection!.createdAt || 0) <= 5 * 60 * 1000;
+    const pendingCollection: PendingCollection = { ...(sameSubject ? previousPendingCollection : {}), subjectId: context.subjectId, type, rate: safeRate, createdAt: Date.now() };
     state.pendingCollection = pendingCollection;
     state.message = safeRate ? `正在更新评分为 ${safeRate} ${getRateLevel(safeRate)}...` : "正在清除评分...";
     state.error = "";
@@ -90,23 +121,23 @@
     }
   }
 
-  function showCollectionDeleteConfirmation() {
+  function showCollectionDeleteConfirmation(): void {
     if (!state.subjectId || !hasCollection() || state.busy) return;
     state.collectionDeleteConfirmContext = captureCollectionOperationContext();
     state.error = "";
     render();
-    const confirmButton = document.querySelector(`#${PANEL_ID} [data-action='confirm-delete-collection']`);
+    const confirmButton = document.querySelector<HTMLButtonElement>(`#${PANEL_ID} [data-action='confirm-delete-collection']`);
     if (confirmButton) confirmButton.focus();
   }
 
-  function cancelCollectionDeleteConfirmation() {
+  function cancelCollectionDeleteConfirmation(): void {
     state.collectionDeleteConfirmContext = null;
     render();
-    const deleteButton = document.querySelector(`#${PANEL_ID} [data-action='delete-collection']`);
+    const deleteButton = document.querySelector<HTMLButtonElement>(`#${PANEL_ID} [data-action='delete-collection']`);
     if (deleteButton) deleteButton.focus();
   }
 
-  async function confirmDeleteCollection() {
+  async function confirmDeleteCollection(): Promise<void> {
     if (state.busy) return;
     const context = state.collectionDeleteConfirmContext;
     state.collectionDeleteConfirmContext = null;
@@ -120,7 +151,7 @@
     }
   }
 
-  async function deleteCollection(expectedSubjectId) {
+  async function deleteCollection(expectedSubjectId: number): Promise<void> {
     ensureToken();
     if (!state.subjectId) throw new Error("请先绑定 Bangumi 条目");
     if (Number(state.subjectId) !== Number(expectedSubjectId)) {
@@ -137,7 +168,7 @@
     state.collectionEditContext = context;
     state.collectionRefreshContext = context;
     const subjectId = context.subjectId;
-    const tokenUsername = await getCurrentUsername(context.token).catch((error) => {
+    const tokenUsername = await getCurrentUsername(context.token).catch((error: unknown) => {
       if (isCollectionOperationContextCurrent(context)) throw error;
       return "";
     });

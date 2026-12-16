@@ -1,0 +1,124 @@
+// Bangumi's chapter list and per-account progress arrive separately.
+export interface Episode {
+  id: number;
+  type: number;
+  sort: number | string | null;
+  name?: string;
+  name_cn?: string;
+  airdate?: string;
+  duration?: string;
+  duration_seconds?: number | string | null;
+}
+
+export interface EpisodeCollection {
+  episode?: Episode | null;
+  type: number;
+  updated_at?: number | string;
+}
+
+export interface EpisodeListState {
+  episodes: Episode[];
+  episodeCollections: EpisodeCollection[];
+  currentEpisodeNo: number | null;
+  currentEpisodeNumberSource: "" | "label" | "ordinal";
+}
+
+export interface VideoPartRange {
+  seasonNo: number | null;
+  episodeStart: number | null;
+  episodeEnd: number | null;
+}
+
+export interface VideoPart extends VideoPartRange {
+  bvid: string;
+  partNo: number;
+  partCount: number;
+  title: string;
+  rangeLabel: string;
+}
+
+export interface EpisodeSegment {
+  episodes: Episode[];
+  firstEpisodeNo: number;
+  part: VideoPart | null;
+  rangeApplied: boolean;
+  rangeFallback: boolean;
+  rangeLabel: string;
+}
+
+export interface EpisodeTimeline {
+  items: {
+    episode: Episode;
+    localNo: number;
+    startTime: number;
+    endTime: number;
+    duration: number;
+    durationEstimated: boolean;
+  }[];
+  startTime: number;
+  endTime: number;
+  knownDurationCount: number;
+  safeForAutoMark: boolean;
+}
+
+export interface ActiveDetection {
+  active: true;
+  reason: string;
+  duration: number;
+  timeline: EpisodeTimeline;
+  autoMarkSafe: boolean;
+  segment: EpisodeSegment;
+  rangeTimingMismatch: boolean;
+  timelineCoverageMismatch: boolean;
+  suppressHint?: false;
+}
+
+export type LongVideoDetection = ActiveDetection | {
+  active: false;
+  reason: string;
+  suppressHint?: boolean;
+  canCalibrateOffset?: boolean;
+};
+
+export interface PlayingEpisode extends ActiveDetection {
+  stage: "episode";
+  currentTime: number;
+  episode: Episode;
+  episodeNo: number;
+  episodeElapsed: number;
+  episodeDuration: number;
+  episodePercent: number;
+}
+
+// The prelude and outro have a timeline but no episode to mark.
+interface OutsideEpisode extends ActiveDetection {
+  currentTime: number;
+  episode: null;
+  episodeDuration?: never;
+  episodeElapsed?: never;
+}
+
+export type LongVideoGuess = PlayingEpisode
+  | (OutsideEpisode & { stage: "prelude" })
+  | (OutsideEpisode & { stage: "outro" });
+
+export interface AutoWatchSample {
+  duration: number;
+  elapsed: number;
+  watchedPercent: number;
+  usesInferredEpisode: boolean;
+}
+
+export interface AutoWatchObservation {
+  subjectId: number | null;
+  routeRefreshPending: boolean;
+  message: string;
+  error: string;
+  autoWatchBoundary: { video: HTMLVideoElement; guess: PlayingEpisode; syncKey: string } | null;
+  autoWatchLastVideoKey: string;
+  autoWatchLastVideoTime: number;
+  autoWatchLastObservedAt: number;
+  autoWatchSawHiddenSinceLastObservation: boolean;
+  autoWatchSeekStartTime: number | null;
+  autoWatchBlockedKey: string;
+}

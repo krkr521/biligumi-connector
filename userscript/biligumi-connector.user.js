@@ -7243,7 +7243,7 @@
     } catch (error) {
       return {
         characters: [],
-        error: error && error.message ? error.message : "角色信息读取失败",
+        error: error && (error).message ? (error).message : "角色信息读取失败",
       };
     }
   }
@@ -7427,7 +7427,7 @@
 
   function collectionMatchesPatch(collection, pending) {
     // A matching score alone does not confirm changes to tags, status or comment.
-    return collection && ["type", "rate", "tags", "comment", "private"].every((key) => {
+    return collection && (["type", "rate", "tags", "comment", "private"]).every((key) => {
       if (!Object.prototype.hasOwnProperty.call(pending, key)) return true;
       if (key === "tags") {
         const normalize = (tags) => JSON.stringify(Array.from(new Set(Array.isArray(tags) ? tags : [])).sort());
@@ -10556,7 +10556,7 @@
 
   function showError(error) {
     state.busy = false;
-    state.error = error && error.message ? error.message : String(error);
+    state.error = error && (error).message ? (error).message : String(error);
     render();
   }
 
@@ -11019,9 +11019,9 @@
           if (write) write.transport = transport;
           return await transport;
         } catch (error) {
-          if (write && error.transportKind === "timeout") write.uncertain = true;
+          if (write && (error).transportKind === "timeout") write.uncertain = true;
           if (!isRetryableApiError(error) || attempt >= maxRetries || !canRetry()) throw error;
-          const message = error.transportKind === "timeout"
+          const message = (error).transportKind === "timeout"
             ? "Bangumi API 请求超时，正在自动重试…"
             : "Bangumi API 请求暂时失败，正在自动重试…";
           bgmApiRetryRequests.set(retryId, { context, consumers: options.relayConsumers, message });
@@ -11143,8 +11143,8 @@
   function isRelayEligibleTransportError(error) {
     return Boolean(
       error
-      && error.isTransportFailure === true
-      && (error.transportKind === "connection" || error.transportKind === "timeout")
+      && (error).isTransportFailure === true
+      && ((error).transportKind === "connection" || (error).transportKind === "timeout")
     );
   }
 
@@ -11175,7 +11175,7 @@
   }
 
   function isRetryableApiError(error) {
-    const status = Number(error && error.status);
+    const status = Number(error && (error).status);
     return status === 0 || status >= 500;
   }
 

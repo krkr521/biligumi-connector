@@ -44,7 +44,7 @@ const sections = [
   "mapping", "parts", "long-video", "timeline", "episodes", "input",
 ];
 
-const typed = new Set(["input"]);
+const typed = new Set(["input", "collection", "subject-data", "api", "relay"]);
 
 function connector(target) {
   const host = source(target + "/host.js");

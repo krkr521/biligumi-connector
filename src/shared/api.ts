@@ -1,4 +1,63 @@
-  function buildBgmApiUrl(path, baseUrl = API_BASE) {
+import type {
+  BgmAccount, BgmApiError, BgmMethod, BgmPage, BgmRequestOptions, BgmTransportOptions,
+  CollectionBody, CollectionPatch, CollectionState, RelayHost,
+  RelayScope, RetryContext, RetryNotice,
+} from "../types/collection";
+import type { Episode, EpisodeCollection } from "../types/episodes";
+
+type EpisodeItem = EpisodeCollection | Episode;
+type ApiErrorBody = { description?: string; title?: string; message?: string };
+interface BgmResponse {
+  status: number;
+  responseHeaders?: string;
+  responseText?: string;
+  response?: ApiErrorBody;
+}
+
+interface WebRequest {
+  method: "GET";
+  url: string;
+  headers: Record<string, string>;
+  anonymous: boolean;
+  withCredentials: boolean;
+  timeout: number;
+  onload(response: BgmResponse): void;
+  onerror(): void;
+  ontimeout(): void;
+}
+
+declare const state: Pick<CollectionState,
+  "token" | "username" | "collectionWriteCount" | "collectionWriteVersion" | "subjectBundleContext"
+>;
+declare const STORAGE: { token: string };
+declare const API_BASE: string;
+declare const BGM_WEB_BASE: string;
+declare const BGM_API_RELAYS: Readonly<Record<RelayHost, string>>;
+declare const SCRIPT_VERSION: string;
+declare const REQUEST_MAX_RETRIES: number;
+declare const REQUEST_RETRY_BASE_MS: number;
+declare const bgmApiRetryRequests: Map<object, RetryNotice>;
+declare function bgmRequest(
+  path: string, options: BgmRequestOptions,
+): Promise<Partial<BgmPage<EpisodeItem>> | null>;
+declare function bgmRequestOnce<T = unknown>(
+  method: BgmMethod, url: string, data: string | undefined, options: BgmTransportOptions,
+): Promise<T | null>;
+declare function GM_xmlhttpRequest(options: WebRequest): void;
+declare function tryParseJson(value: string | undefined): ApiErrorBody | null;
+declare function readValueFresh(key: string, fallback: string): string | Promise<string>;
+declare function hasAutomaticRelayConsent(): Promise<boolean>;
+declare function isBgmApiRelayScopeActive(scope: RelayScope | null): boolean;
+declare function captureBgmApiRetryContext(): RetryContext;
+declare function collectionMatchesPatch(collection: CollectionPatch | null, patch: CollectionPatch): boolean | null;
+declare function render(): void;
+declare function sleep(ms: number): Promise<void>;
+declare function getOfficialBangumiSectionBindingKey(): string;
+declare function getStableBiliSubjectKey(): string;
+declare function getCurrentPartNoFromUrl(): number | null;
+declare function isOfficialBangumiPage(): boolean;
+
+  function buildBgmApiUrl(path: string, baseUrl = API_BASE): string {
     const normalizedPath = String(path || "");
     const allowedBases = new Set([API_BASE, ...Object.values(BGM_API_RELAYS)]);
     if (!normalizedPath.startsWith("/v0/") || !allowedBases.has(baseUrl)) {
@@ -7,7 +66,7 @@
     return `${baseUrl}${normalizedPath}`;
   }
 
-  function trackCollectionWrite(promise) {
+  function trackCollectionWrite(promise: Promise<unknown>): Promise<unknown> {
     state.collectionWriteCount = (state.collectionWriteCount || 0) + 1;
     state.collectionWriteVersion = (state.collectionWriteVersion || 0) + 1;
     state.subjectBundleContext = null;
@@ -19,12 +78,12 @@
     });
   }
 
-  async function bgmRequestPagedData(path, options = {}) {
+  async function bgmRequestPagedData(path: string, options: BgmRequestOptions & { pageSize?: number } = {}): Promise<BgmPage<EpisodeItem>> {
     const { pageSize = 100, ...requestOptions } = options;
     const limit = Math.max(1, Math.min(1000, Number(pageSize) || 100));
     let offset = 0;
-    let total = null;
-    const data = [];
+    let total: number | null = null;
+    const data: EpisodeItem[] = [];
 
     for (;;) {
       const response = await bgmRequest(appendQuery(path, { limit, offset }), requestOptions);
@@ -52,14 +111,14 @@
     };
   }
 
-  function appendQuery(path, params) {
+  function appendQuery(path: string, params: Record<string, string | number | boolean>): string {
     const query = Object.entries(params)
       .map(([key, value]) => `${encodeURIComponent(key)}=${encodeURIComponent(value)}`)
       .join("&");
     return `${path}${path.includes("?") ? "&" : "?"}${query}`;
   }
 
-  async function assertBgmReplayAllowed(options) {
+  async function assertBgmReplayAllowed(options: BgmTransportOptions): Promise<void> {
     const { auth, authToken, automaticRelay, relayConsumers } = options;
     if (auth && authToken && (await readValueFresh(STORAGE.token, "")) !== authToken) {
       throw new Error("Access Token 已更改，重试已取消。");
@@ -73,14 +132,14 @@
     }
   }
 
-  async function verifyTimedOutCollectionWrite(url, data, options) {
+  async function verifyTimedOutCollectionWrite(url: string, data: string, options: BgmTransportOptions): Promise<boolean | null> {
     // A timeout may mean a lost response. Read from the approved origin without
     // using the GET cache or recursively prompting for another fallback.
     const { origin, pathname } = new URL(url);
-    const body = JSON.parse(data);
-    const read = async (path) => {
+    const body: CollectionBody = JSON.parse(data);
+    const read = async <T> (path: string): Promise<T | null> => {
       await assertBgmReplayAllowed(options);
-      return bgmRequestOnce("GET", buildBgmApiUrl(path, origin), undefined, {
+      return bgmRequestOnce<T>("GET", buildBgmApiUrl(path, origin), undefined, {
         auth: true, authToken: options.authToken, allow404: true,
       });
     };
@@ -88,9 +147,9 @@
       const wanted = new Set(body.episode_id.map(Number));
       let offset = 0;
       while (wanted.size) {
-        const page = await read(pathname + "?episode_type=0&limit=200&offset=" + offset);
+        const page = await read<BgmPage<EpisodeCollection>>(pathname + "?episode_type=0&limit=200&offset=" + offset);
         const entries = page?.data;
-        if (!Array.isArray(entries) || (!entries.length && offset < page.total)) {
+        if (!Array.isArray(entries) || (!entries.length && offset < page!.total)) {
           throw new Error("写入超时，未能完整读取章节进度。请刷新后核对。");
         }
         for (const entry of entries) {
@@ -99,19 +158,19 @@
           wanted.delete(id);
         }
         offset += entries.length;
-        if (!entries.length || (page.total == null ? entries.length < (page.limit || 200) : offset >= page.total)) break;
+        if (!entries.length || (page!.total == null ? entries.length < (page!.limit || 200) : offset >= page!.total)) break;
       }
       return !wanted.size || Number(body.type) === 0;
     }
-    const username = state.username || (await read("/v0/me"))?.username;
+    const username = state.username || (await read<BgmAccount>("/v0/me"))?.username;
     if (!username) throw new Error("写入超时，无法确认当前账号。请刷新后检查收藏。");
-    const collection = await read(pathname.replace("/users/-/", "/users/" + encodeURIComponent(username) + "/"));
+    const collection = await read<CollectionPatch>(pathname.replace("/users/-/", "/users/" + encodeURIComponent(username) + "/"));
     if (collection && !Number(collection.type)) throw new Error("写入超时，未能读取收藏状态。请刷新后核对。");
     return collectionMatchesPatch(collection, body);
   }
 
-  async function bgmRequestWithRetry(method, url, data, options) {
-    const maxRetries = Number.isInteger(options.maxRetries) ? Math.max(0, options.maxRetries) : REQUEST_MAX_RETRIES;
+  async function bgmRequestWithRetry(method: BgmMethod, url: string, data: string | undefined, options: BgmTransportOptions): Promise<unknown> {
+    const maxRetries = Number.isInteger(options.maxRetries) ? Math.max(0, options.maxRetries!) : REQUEST_MAX_RETRIES;
     const retryId = {};
     const context = options.retryContext || captureBgmApiRetryContext();
     const canRetry = () => !options.relayConsumers || options.relayConsumers.some((item) => isBgmApiRelayScopeActive(item.relayScope));
@@ -121,7 +180,7 @@
       if (waiting) await waiting;
       for (let attempt = 0; ; attempt += 1) {
         if (write?.uncertain) {
-          if (await verifyTimedOutCollectionWrite(url, data, options)) return null;
+          if (await verifyTimedOutCollectionWrite(url, data!, options)) return null;
           write.uncertain = false;
         }
         if (waiting || attempt || options.replay) await assertBgmReplayAllowed(options);
@@ -130,9 +189,9 @@
           if (write) write.transport = transport;
           return await transport;
         } catch (error) {
-          if (write && error.transportKind === "timeout") write.uncertain = true;
+          if (write && (error as BgmApiError).transportKind === "timeout") write.uncertain = true;
           if (!isRetryableApiError(error) || attempt >= maxRetries || !canRetry()) throw error;
-          const message = error.transportKind === "timeout"
+          const message = (error as BgmApiError).transportKind === "timeout"
             ? "Bangumi API 请求超时，正在自动重试…"
             : "Bangumi API 请求暂时失败，正在自动重试…";
           bgmApiRetryRequests.set(retryId, { context, consumers: options.relayConsumers, message });
@@ -148,7 +207,7 @@
 
   // @platform bgm-request-once.js
 
-  function bgmWebRequest(path) {
+  function bgmWebRequest(path: string): Promise<string> {
     const url = `${BGM_WEB_BASE}${path}`;
     return new Promise((resolve, reject) => {
       GM_xmlhttpRequest({
@@ -174,15 +233,15 @@
     });
   }
 
-  function makeApiError(response) {
-    const error = new Error(extractApiError(response));
+  function makeApiError(response: BgmResponse): BgmApiError {
+    const error: BgmApiError = new Error(extractApiError(response));
     error.status = Number(response.status) || 0;
     const retryAfterSeconds = parseRetryAfterSeconds(response);
     if (retryAfterSeconds != null) error.retryAfterSeconds = retryAfterSeconds;
     return error;
   }
 
-  function parseRetryAfterSeconds(response) {
+  function parseRetryAfterSeconds(response: BgmResponse): number | null {
     const headers = String(response && response.responseHeaders || "");
     const match = headers.match(/^\s*retry-after\s*:\s*(.+?)\s*$/im);
     if (!match) return null;
@@ -193,7 +252,7 @@
     return null;
   }
 
-  function isExpectedBgmApiFinalUrl(finalUrl, requestedUrl) {
+  function isExpectedBgmApiFinalUrl(finalUrl: string | undefined, requestedUrl: string): boolean {
     try {
       const requested = new URL(String(requestedUrl || ""));
       if (!finalUrl) return requested.origin === API_BASE;
@@ -204,28 +263,28 @@
     }
   }
 
-  function makeNetworkError(message, transportKind = "connection") {
-    const error = new Error(message);
+  function makeNetworkError(message: string, transportKind: "connection" | "timeout" = "connection"): BgmApiError {
+    const error: BgmApiError = new Error(message);
     error.status = 0;
     error.transportKind = transportKind;
     error.isTransportFailure = true;
     return error;
   }
 
-  function isRelayEligibleTransportError(error) {
+  function isRelayEligibleTransportError(error: unknown): boolean {
     return Boolean(
       error
-      && error.isTransportFailure === true
-      && (error.transportKind === "connection" || error.transportKind === "timeout")
+      && (error as BgmApiError).isTransportFailure === true
+      && ((error as BgmApiError).transportKind === "connection" || (error as BgmApiError).transportKind === "timeout")
     );
   }
 
-  function parseBangumiWebUsername(html) {
+  function parseBangumiWebUsername(html: string): string {
     const match = String(html || "").match(/\bCHOBITS_USERNAME\s*=\s*'((?:\\'|[^'])*)'/);
     return match ? decodeJsString(match[1]).trim() : "";
   }
 
-  function parseSubjectRemoveHash(html, subjectId) {
+  function parseSubjectRemoveHash(html: string, subjectId: number): string {
     const id = String(Number(subjectId));
     const text = String(html || "");
     const escapedId = id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -237,42 +296,42 @@
     return hrefMatch ? decodeURIComponent(hrefMatch[1]) : "";
   }
 
-  function decodeJsString(value) {
+  function decodeJsString(value: string): string {
     return String(value || "")
-      .replace(/\\u([0-9a-fA-F]{4})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
-      .replace(/\\x([0-9a-fA-F]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+      .replace(/\\u([0-9a-fA-F]{4})/g, (_: string, hex: string) => String.fromCharCode(parseInt(hex, 16)))
+      .replace(/\\x([0-9a-fA-F]{2})/g, (_: string, hex: string) => String.fromCharCode(parseInt(hex, 16)))
       .replace(/\\'/g, "'")
       .replace(/\\"/g, '"')
       .replace(/\\\\/g, "\\");
   }
 
-  function isRetryableApiError(error) {
-    const status = Number(error && error.status);
+  function isRetryableApiError(error: unknown): boolean {
+    const status = Number(error && (error as BgmApiError).status);
     return status === 0 || status >= 500;
   }
 
-  function extractApiError(response) {
+  function extractApiError(response: BgmResponse): string {
     const data = response.response || tryParseJson(response.responseText) || {};
     return data.description || data.title || data.message || `Bangumi API 返回 ${response.status}`;
   }
 
-  function getPageKey() {
+  function getPageKey(): string {
     return getOfficialBangumiSectionBindingKey() || getStableBiliSubjectKey() || getCurrentRouteKey();
   }
 
-  function getCurrentRouteSelectionKey() {
+  function getCurrentRouteSelectionKey(): string {
     const routeKey = getCurrentRouteKey();
     return /\/video\/BV[\w]+/i.test(routeKey)
       ? `${routeKey.toUpperCase()}:p${getCurrentPartNoFromUrl() || 1}`
       : routeKey;
   }
 
-  function getCurrentRouteKey() {
+  function getCurrentRouteKey(): string {
     const url = new URL(location.href);
     const match = url.pathname.match(/\/bangumi\/play\/(ss\d+|ep\d+|md\d+)|\/video\/(BV[\w]+)/i);
     return match ? match[0] : url.pathname;
   }
 
-  function isSupportedWatchPage() {
+  function isSupportedWatchPage(): boolean {
     return /\/video\//i.test(location.pathname) || isOfficialBangumiPage();
   }

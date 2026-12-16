@@ -1,6 +1,58 @@
+import type { BgmRequestOptions, CollectionPatch, CollectionState, RelayScope } from "../types/collection";
+
+interface CharacterActor {
+  id: number;
+  name: string;
+  _biligumiRelation?: string;
+  _biligumiPrimary?: boolean;
+  _biligumiOrder?: number;
+}
+
+interface SubjectCharacter {
+  id: number;
+  relation?: string;
+  actors?: CharacterActor[];
+}
+
+interface ActorRelation {
+  actorId: number;
+  name: string;
+  relation: string;
+  primary: boolean;
+  order: number;
+}
+
+type ActorRelations = Record<number, ActorRelation[]>;
+type SubjectLinks = Record<string, string>;
+type SubjectAnchor = { v: string; href: string };
+type SubjectWebValue = string | SubjectAnchor[];
+type SubjectWebRow = { key: string; value: SubjectWebValue };
+interface SubjectSupplement {
+  links: SubjectLinks;
+  rows: SubjectWebRow[];
+  actorRelations: ActorRelations;
+}
+
+declare const state: Pick<CollectionState, "pendingCollection" | "subjectId"> & {
+  subjectInfoPanelEnabled: boolean;
+  subjectInfoLinks: SubjectLinks;
+  subjectInfoWebRows: SubjectWebRow[];
+  characters: SubjectCharacter[];
+};
+declare const subjectInfoLinkCache: Map<string, SubjectSupplement>;
+declare const subjectInfoLinkRequests: Map<string, Promise<SubjectSupplement>>;
+declare function bgmRequest(
+  path: `/v0/subjects/${number}/characters`, options: BgmRequestOptions,
+): Promise<SubjectCharacter[]>;
+declare function bgmWebRequest(path: string): Promise<string>;
+declare function syncCharacterStrip(): void;
+declare function syncSubjectInfoPanel(): void;
+declare function normalizeSubjectInfoLinkText(value: string): string;
+declare function getSubjectInfoHref(value: string): string;
+
   // @platform load-subject-bundle.js
 
-  async function loadSubjectCharacters(subjectId, relayScope = null) {
+  async function loadSubjectCharacters(subjectId: number, relayScope: RelayScope | null = null): Promise<{ characters: SubjectCharacter[]; error: string }> {
     try {
       const apiResponse = await bgmRequest(`/v0/subjects/${subjectId}/characters`, { dedup: true, relayScope });
       const characters = Array.isArray(apiResponse) ? apiResponse : [];
@@ -8,19 +60,19 @@
     } catch (error) {
       return {
         characters: [],
-        error: error && error.message ? error.message : "角色信息读取失败",
+        error: error && (error as Error).message ? (error as Error).message : "角色信息读取失败",
       };
     }
   }
 
-  function parseCharacterActorRelations(doc) {
-    const relationsByCharacter = {};
+  function parseCharacterActorRelations(doc: Document): ActorRelations {
+    const relationsByCharacter: ActorRelations = {};
     doc.querySelectorAll("#browserItemList .item").forEach((item) => {
       const characterAnchor = item.querySelector('h2.subtitle a[href*="/character/"]');
       const characterMatch = String(characterAnchor && characterAnchor.getAttribute("href") || "").match(/\/character\/(\d+)/);
       const characterId = Number(characterMatch && characterMatch[1]) || 0;
       if (!characterId) return;
-      const relations = [];
+      const relations: ActorRelation[] = [];
       item.querySelectorAll(".actorBadge.badge_actor").forEach((badge, order) => {
         const actorAnchor = badge.querySelector('a.l[href*="/person/"]') || badge.querySelector('a[href*="/person/"]');
         const actorMatch = String(actorAnchor && actorAnchor.getAttribute("href") || "").match(/\/person\/(\d+)/);
@@ -47,14 +99,14 @@
     return relationsByCharacter;
   }
 
-  function applyCharacterActorRelations(characters, relationsByCharacter) {
+  function applyCharacterActorRelations(characters: SubjectCharacter[], relationsByCharacter: ActorRelations): SubjectCharacter[] {
     const source = Array.isArray(characters) ? characters : [];
-    const relationSource = relationsByCharacter && typeof relationsByCharacter === "object" ? relationsByCharacter : {};
+    const relationSource: ActorRelations = relationsByCharacter && typeof relationsByCharacter === "object" ? relationsByCharacter : {};
     return source.map((character) => {
       const relations = relationSource[Number(character && character.id)] || [];
       if (!Array.isArray(relations) || !relations.length) return character;
       const relationByActorId = new Map(relations.map((entry) => [Number(entry.actorId), entry]));
-      const seenActorIds = new Set();
+      const seenActorIds = new Set<number>();
       const actors = (Array.isArray(character.actors) ? character.actors : [])
         .filter((actor) => actor && actor.name)
         .map((actor) => {
@@ -85,11 +137,11 @@
     });
   }
 
-  async function loadSubjectInfoSupplement(subjectId) {
+  async function loadSubjectInfoSupplement(subjectId: number): Promise<SubjectSupplement> {
     if (!state.subjectInfoPanelEnabled || !subjectId) return { links: {}, rows: [], actorRelations: {} };
     const key = String(subjectId);
-    if (subjectInfoLinkCache.has(key)) return subjectInfoLinkCache.get(key);
-    if (subjectInfoLinkRequests.has(key)) return subjectInfoLinkRequests.get(key);
+    if (subjectInfoLinkCache.has(key)) return subjectInfoLinkCache.get(key)!;
+    if (subjectInfoLinkRequests.has(key)) return subjectInfoLinkRequests.get(key)!;
     const promise = bgmWebRequest(`/subject/${encodeURIComponent(key)}`)
       .then(parseSubjectInfoSupplement)
       .then((supplement) => {
@@ -102,7 +154,7 @@
     return promise;
   }
 
-  function refreshSubjectInfoLinksInBackground(subjectId) {
+  function refreshSubjectInfoLinksInBackground(subjectId: number): void {
     if (!state.subjectInfoPanelEnabled || !subjectId) return;
     const expectedSubjectId = Number(subjectId);
     loadSubjectInfoSupplement(subjectId)
@@ -120,8 +172,8 @@
       .catch(() => {});
   }
 
-  function parseSubjectInfoSupplement(html) {
-    const links = {};
+  function parseSubjectInfoSupplement(html: string): SubjectSupplement {
+    const links: SubjectLinks = {};
     const doc = new DOMParser().parseFromString(String(html || ""), "text/html");
     const anchors = doc.querySelectorAll("#infobox a[href], .infobox a[href]");
     anchors.forEach((anchor) => {
@@ -136,18 +188,18 @@
     };
   }
 
-  function parseSubjectInfoWebRows(doc) {
+  function parseSubjectInfoWebRows(doc: Document): SubjectWebRow[] {
     return Array.from(doc.querySelectorAll("#infobox li, .infobox li"))
       .map(parseSubjectInfoWebRow)
-      .filter(Boolean);
+      .filter(Boolean) as SubjectWebRow[];
   }
 
-  function parseSubjectInfoWebRow(row) {
+  function parseSubjectInfoWebRow(row: Element): SubjectWebRow | null {
     const tip = row.querySelector(".tip");
     if (!tip) return null;
     const key = String(tip.textContent || "").replace(/[：:]\s*$/, "").trim();
     if (!key) return null;
-    const valueNode = row.cloneNode(true);
+    const valueNode = row.cloneNode(true) as Element;
     const valueTip = valueNode.querySelector(".tip");
     if (valueTip) valueTip.remove();
     const value = parseSubjectInfoWebValue(valueNode);
@@ -155,20 +207,20 @@
     return { key, value };
   }
 
-  function parseSubjectInfoWebValue(valueNode) {
+  function parseSubjectInfoWebValue(valueNode: Element): SubjectWebValue | null {
     const anchors = Array.from(valueNode.querySelectorAll("a[href]"))
       .map((anchor) => {
         const text = normalizeSubjectInfoLinkText(anchor.textContent || "");
         const href = getSubjectInfoHref(anchor.getAttribute("href") || "");
         return text ? { v: text, href } : null;
       })
-      .filter(Boolean);
+      .filter(Boolean) as SubjectAnchor[];
     if (anchors.length) return anchors;
     const text = normalizeSubjectInfoLinkText(valueNode.textContent || "");
     return text || null;
   }
 
-  function sortCharactersLikeBangumi(characters) {
+  function sortCharactersLikeBangumi(characters: SubjectCharacter[]): SubjectCharacter[] {
     return [...characters]
       .map((character, index) => {
         return { character, index, rank: getCharacterRelationRank(character && character.relation) };
@@ -180,7 +232,7 @@
       .map((entry) => entry.character);
   }
 
-  function getCharacterRelationRank(relation) {
+  function getCharacterRelationRank(relation?: string): number {
     const text = String(relation || "");
     if (text.includes("主")) return 0;
     if (text.includes("配")) return 1;
@@ -190,12 +242,12 @@
     return 2;
   }
 
-  function collectionMatchesPatch(collection, pending) {
+  function collectionMatchesPatch(collection: CollectionPatch | null, pending: CollectionPatch): boolean | null {
     // A matching score alone does not confirm changes to tags, status or comment.
-    return collection && ["type", "rate", "tags", "comment", "private"].every((key) => {
+    return collection && (["type", "rate", "tags", "comment", "private"] as const).every((key) => {
       if (!Object.prototype.hasOwnProperty.call(pending, key)) return true;
       if (key === "tags") {
-        const normalize = (tags) => JSON.stringify(Array.from(new Set(Array.isArray(tags) ? tags : [])).sort());
+        const normalize = (tags: string[] | undefined) => JSON.stringify(Array.from(new Set(Array.isArray(tags) ? tags : [])).sort());
         return normalize(collection.tags) === normalize(pending.tags);
       }
       if (key === "private") return Boolean(collection[key]) === Boolean(pending[key]);
@@ -204,7 +256,7 @@
     });
   }
 
-  function mergePendingCollection(collection) {
+  function mergePendingCollection(collection: CollectionPatch | null): CollectionPatch | null {
     const pending = state.pendingCollection;
     if (!pending || Number(pending.subjectId) !== Number(state.subjectId)) return collection;
     if (Date.now() - Number(pending.createdAt || 0) > 5 * 60 * 1000) {
