@@ -65,6 +65,7 @@ function extractObjectConstant(source, name) {
 // Only intentional adapter differences are normalized; everything else must match.
 function canonicalizeAdapterSyntax(source) {
   return source
+    .replace(/^      && context\.pageContext && "href" in context\.pageContext\r?\n/m, "")
     .replace(/\{ pageKey: state\.pageKey, routeSeq: routeRefreshSeq \}/g, "__ROUTE_CTX__()")
     .replace(/\bcaptureRouteContext\(\)/g, "__ROUTE_CTX__()")
     .replace(/\bcapturePageContext\(\)/g, "__ROUTE_CTX__()")

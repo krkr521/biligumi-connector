@@ -19,6 +19,7 @@ export type {
 };
 
 type EpisodeItem = EpisodeCollection | Episode;
+type EpisodePage<T> = Pick<BgmPage<T>, "data"> & Partial<Pick<BgmPage<T>, "total" | "limit" | "offset">>;
 type ApiErrorBody = { description?: string; title?: string; message?: string };
 interface BgmResponse {
   status: number;
@@ -87,32 +88,57 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
     });
   }
 
+  // Dropping malformed rows can shift episode numbers or silently clear progress.
+  // Validate the whole page before publishing any part of a new snapshot.
+  function isEpisodePage(value: unknown, progress: true): value is EpisodePage<EpisodeCollection>;
+  function isEpisodePage(value: unknown, progress: boolean): value is EpisodePage<EpisodeItem>;
+  function isEpisodePage(value: unknown, progress: boolean): value is EpisodePage<EpisodeItem> {
+    const isRecord = (row: unknown): row is Record<string, unknown> =>
+      row !== null && typeof row === "object" && !Array.isArray(row);
+    if (!isRecord(value) || !Array.isArray(value.data)) return false;
+    for (const key of ["total", "offset", "limit"]) {
+      const count = value[key];
+      if (count !== undefined && (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0)) return false;
+    }
+    return value.data.every((row: unknown) => {
+      if (!isRecord(row) || !Number.isSafeInteger(row.type)) return false;
+      const episode = progress ? row.episode : row;
+      if (!isRecord(episode) || !Number.isSafeInteger(episode.id) || Number(episode.id) <= 0) return false;
+      if (progress) return true;
+      const sort = episode.sort;
+      return sort === null || typeof sort === "string" || Number.isFinite(sort);
+    });
+  }
+
   function bgmRequestPagedData(path: `/v0/episodes?${string}`, options?: BgmRequestOptions & { pageSize?: number }): Promise<BgmPage<Episode>>;
   function bgmRequestPagedData(path: `/v0/users/-/collections/${number}/episodes?${string}`, options?: BgmRequestOptions & { pageSize?: number }): Promise<BgmPage<EpisodeCollection>>;
   function bgmRequestPagedData(path: string, options?: BgmRequestOptions & { pageSize?: number }): Promise<BgmPage<EpisodeItem>>;
   async function bgmRequestPagedData(path: string, options: BgmRequestOptions & { pageSize?: number } = {}): Promise<BgmPage<EpisodeItem>> {
     const { pageSize = 100, ...requestOptions } = options;
     const limit = Math.max(1, Math.min(1000, Number(pageSize) || 100));
+    const progress = path.startsWith("/v0/users/-/collections/");
+    const label = progress ? "观看进度" : "章节列表";
     let offset = 0;
     let total: number | null = null;
     const data: EpisodeItem[] = [];
 
     for (;;) {
-      const response = await bgmRequest(appendQuery(path, { limit, offset }), requestOptions) as Partial<BgmPage<EpisodeItem>> | null;
-      if (!response) break;
-      const pageData = Array.isArray(response.data) ? response.data : [];
+      const response = await bgmRequest(appendQuery(path, { limit, offset }), requestOptions);
+      if (response === null && requestOptions.allow404 && offset === 0) break;
+      if (!isEpisodePage(response, progress) || (response.offset != null && response.offset !== offset)) {
+        throw new Error(`Bangumi ${label}数据格式异常，请刷新后重试。`);
+      }
+      const pageData = response.data;
       data.push(...pageData);
 
-      const responseTotal = Number(response.total);
-      if (Number.isFinite(responseTotal)) total = responseTotal;
-      const responseLimit = Math.max(1, Number(response.limit) || limit);
-      const responseOffset = Math.max(0, Number(response.offset) || offset);
-
-      if (!pageData.length) break;
+      if (response.total != null) total = response.total;
+      if (!pageData.length) {
+        if (total != null && data.length < total) throw new Error(`Bangumi ${label}不完整，请刷新后重试。`);
+        break;
+      }
       if (total != null && data.length >= total) break;
-      if (pageData.length < responseLimit && total == null) break;
-      offset = responseOffset + responseLimit;
-      if (offset <= responseOffset) break;
+      if (total == null && pageData.length < (response.limit || limit)) break;
+      offset += pageData.length;
     }
 
     return {
@@ -159,18 +185,19 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
       const wanted = new Set(body.episode_id.map(Number));
       let offset = 0;
       while (wanted.size) {
-        const page = await read(pathname + "?episode_type=0&limit=200&offset=" + offset) as Partial<BgmPage<EpisodeCollection>> | null;
-        const entries = page?.data;
-        if (!Array.isArray(entries) || (!entries.length && offset < page!.total!)) {
+        const page = await read(pathname + "?episode_type=0&limit=200&offset=" + offset);
+        if (!isEpisodePage(page, true) || (page.offset != null && page.offset !== offset)
+          || (!page.data.length && page.total != null && offset < page.total)) {
           throw new Error("写入超时，未能完整读取章节进度。请刷新后核对。");
         }
+        const entries = page.data;
         for (const entry of entries) {
           const id = Number(entry.episode?.id);
           if (wanted.has(id) && Number(entry.type) !== Number(body.type)) return false;
           wanted.delete(id);
         }
         offset += entries.length;
-        if (!entries.length || (page!.total == null ? entries.length < (page!.limit || 200) : offset >= page!.total)) break;
+        if (!entries.length || (page.total == null ? entries.length < (page.limit || 200) : offset >= page.total)) break;
       }
       return !wanted.size || Number(body.type) === 0;
     }

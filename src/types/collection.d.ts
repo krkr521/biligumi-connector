@@ -18,11 +18,14 @@ export interface PendingCollection extends CollectionPatch {
   createdAt: number;
 }
 
-export interface CollectionOperationContext {
+export type PageContext = { pageKey: string; routeSeq: number };
+export type ExtensionRouteContext = PageContext & { href: string };
+
+export interface CollectionOperationContext<Page extends PageContext = PageContext | ExtensionRouteContext> {
   readonly subjectId: number;
   readonly token: string;
   readonly accountVersion: number;
-  readonly pageContext: { pageKey: string; routeSeq: number; href?: string };
+  readonly pageContext: Page;
 }
 
 export interface CollectionState {
@@ -32,6 +35,10 @@ export interface CollectionState {
   token: string;
   collection: CollectionPatch | null;
   pendingCollection: PendingCollection | null;
+  ratingWrite: {
+    context: CollectionOperationContext;
+    confirmed: Promise<Pick<CollectionState, "collection" | "pendingCollection">>;
+  } | null;
   episodeCollections: EpisodeCollection[];
   collectionRefreshContext: CollectionOperationContext | null;
   collectionEditContext: CollectionOperationContext | null;

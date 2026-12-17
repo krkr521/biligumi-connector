@@ -361,6 +361,17 @@ async function testTokenPersistence(source, extension) {
   assert.equal(store[key], "C".repeat(40));
 }
 
+test("extension writes require the captured URL in addition to the route sequence", () => {
+  const scope = sandbox(readSource(EXTENSION_PATH), true, []);
+  const context = scope.api.captureCollectionOperationContext();
+  assert.equal(context.pageContext.href, scope.location.href);
+  assert.equal(scope.api.isCollectionOperationContextCurrent(context), true);
+  const { pageKey, routeSeq } = context.pageContext;
+  assert.equal(scope.api.isCollectionOperationContextCurrent({ ...context, pageContext: { pageKey, routeSeq } }), false);
+  scope.location.href += "?p=2";
+  assert.equal(scope.api.isCollectionOperationContextCurrent(context), false);
+});
+
 test("write, account and editor context isolation", { timeout: 15000 }, async () => {
   const userscriptSource = readSource(USERSCRIPT_PATH);
   const extensionSource = readSource(EXTENSION_PATH);
@@ -466,6 +477,80 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       assert.equal(merged.comment, kind === "same" ? "previous" : "current");
       assert.equal(merged.tags[0], kind === "same" ? "old" : "new");
       assert.equal(merged.private, kind === "same");
+    }
+  });
+
+  test(label + ": overlapping ratings roll back to the last accepted write, even after a refresh", async () => {
+    for (const [firstOk, lastOk, expected] of [[false, false, 4], [true, false, 8], [false, true, 9]]) {
+      const first = deferred();
+      const calls = [];
+      const scope = sandbox(source, extension, [
+        "rateSubject", "mergePendingCollection", "bgmRequest", "beginCollectionWrite", "applyBgmApiRequestScope",
+        "buildBgmApiUrl", "isRelayEligibleTransportError", "isBgmApiRelayScopeActive", "captureBgmApiRetryContext",
+        "isBgmApiRetryContextCurrent", "bgmRequestWithRetry", "isRetryableApiError", "assertBgmReplayAllowed",
+      ], {
+        API_BASE: "https://api.bgm.tv", BGM_API_RELAYS: {}, REQUEST_MAX_RETRIES: 3,
+        bgmApiRetryRequests: new Map(), getCurrentRouteSelectionKey: () => "page-A", getRateLevel: () => "",
+        readValueFresh: () => "TOKEN_A",
+        bgmRequestOnce: async (_method, _url, data) => {
+          const { rate } = JSON.parse(data);
+          calls.push(rate);
+          if (rate === 8) await first.promise;
+          if (!(rate === 8 ? firstOk : lastOk)) throw Object.assign(new Error("denied " + rate), { status: 403 });
+        },
+      });
+      const old = scope.api.rateSubject(8);
+      const latest = scope.api.rateSubject(9);
+      assert.equal(scope.state.collection.rate, 9);
+      assert.deepEqual(calls, [8], "the second transport waits for the first");
+      first.resolve();
+      await old;
+      if (lastOk) await latest;
+      else await assert.rejects(latest, /denied 9/);
+      assert.deepEqual(calls, [8, 9]);
+      assert.equal(scope.state.collection.rate, expected);
+      assert.equal(scope.state.pendingCollection?.rate ?? null, expected === 4 ? null : expected);
+      assert.equal(scope.api.mergePendingCollection({ type: 3, rate: 4 }).rate, expected);
+      assert.equal(scope.state.ratingWrite, null);
+    }
+  });
+
+  test(label + ": a late successful clear survives two newer failed ratings and keeps accepted editor fields", async () => {
+    const clear = deferred();
+    const scope = sandbox(source, extension, ["rateSubject", "mergePendingCollection"], {
+      getRateLevel: () => "",
+      bgmRequest: (_path, { body }) => body.rate === 0 ? clear.promise : Promise.reject(new Error("denied " + body.rate)),
+    });
+    scope.state.pendingCollection = { subjectId: 101, tags: ["saved"], private: true, createdAt: Date.now() };
+    const oldest = scope.api.rateSubject(0);
+    const middle = scope.api.rateSubject(6);
+    const latest = scope.api.rateSubject(9);
+    await middle;
+    clear.resolve();
+    await oldest;
+    await assert.rejects(latest, /denied 9/);
+    assert.equal(scope.state.collection.rate, 0);
+    const merged = scope.api.mergePendingCollection({ type: 3, rate: 4, private: false });
+    assert.equal(merged.rate, 0);
+    assert.equal(merged.private, true);
+    assert.equal(merged.tags[0], "saved");
+  });
+
+  test(label + ": a failed rating on a new account or subject never inherits an earlier rating", async () => {
+    for (const kind of ["token", "route"]) {
+      const gate = deferred();
+      const scope = sandbox(source, extension, ["rateSubject", "mergePendingCollection"], {
+        getRateLevel: () => "",
+        bgmRequest: (_path, { body }) => body.rate === 8 ? gate.promise : Promise.reject(new Error("denied 9")),
+      });
+      const old = scope.api.rateSubject(8);
+      changeContext(scope, kind);
+      await assert.rejects(scope.api.rateSubject(9), /denied 9/);
+      gate.resolve();
+      await old;
+      assert.equal(scope.state.collection.rate, 2);
+      assert.equal(scope.state.collection.comment, "B");
+      assert.equal(scope.state.pendingCollection, null);
     }
   });
 

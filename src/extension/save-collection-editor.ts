@@ -1,9 +1,9 @@
-import type { CollectionOperationContext, CollectionPatch, PendingCollection } from "../types/collection";
-import type { CollectionEditorContext, EditorState, PageContext } from "../types/transport";
+import type { CollectionOperationContext, CollectionPatch, ExtensionRouteContext, PendingCollection } from "../types/collection";
+import type { CollectionEditorContext, EditorState } from "../types/transport";
 
 export type { saveCollectionEditor };
 
-declare const state: EditorState;
+declare const state: EditorState<ExtensionRouteContext>;
 declare const SETTINGS_ID: string;
 declare const COLLECTION_COMMENT_MAX_LENGTH: number;
 declare let subjectSearchSeq: number;
@@ -12,11 +12,11 @@ declare const isCollectionOperationContextCurrent: typeof import("./capture-coll
 declare const getCollectionType: typeof import("../shared/episodes").getCollectionType;
 declare const hasCollection: typeof import("../shared/episodes").hasCollection;
 declare const bgmRequest: typeof import("../shared/relay").bgmRequest;
-declare function ensureRouteContext(context: PageContext, message: string): void;
+declare const ensureRouteContext: typeof import("./binding-store").ensureRouteContext;
 declare function ensureToken(): void;
 declare function removeModal(): void;
 declare const parseTags: typeof import("../shared/input").parseTags;
-declare function setCollectionEditorSaving(context: CollectionEditorContext, saving: boolean): void;
+declare function setCollectionEditorSaving(context: CollectionEditorContext<ExtensionRouteContext>, saving: boolean): void;
 declare function setBusy(message: string): void;
 declare function refreshCollectionAfterSave(
   context: CollectionOperationContext, pending: PendingCollection, searchSeq?: number,

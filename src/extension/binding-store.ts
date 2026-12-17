@@ -39,9 +39,14 @@ declare const normalizeCollectionSegmentProgress: typeof import("../shared/colle
 
   async function mergeBindingKeys(bindingKeys: readonly string[], subjectId: number): Promise<void> {
     await updateBindings((bindings) => {
+      let changed = false;
       for (const key of bindingKeys) {
-        if (!bindings[key]) bindings[key] = subjectId;
+        if (!bindings[key]) {
+          bindings[key] = subjectId;
+          changed = true;
+        }
       }
+      return changed;
     });
   }
 

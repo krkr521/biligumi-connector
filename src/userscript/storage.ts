@@ -1,6 +1,6 @@
 export type { readValueFresh, readValue, writeValue };
 
-declare function GM_getValue<T extends string | number>(key: string, fallback: T): string | T;
+declare function GM_getValue(key: string, fallback: string | number): unknown;
 declare function GM_setValue(key: string, value: string): void;
 
   function readValueFresh<T extends string | number>(key: string, fallback: T): string | T {
@@ -9,7 +9,9 @@ declare function GM_setValue(key: string, value: string): void;
 
   function readValue<T extends string | number>(key: string, fallback: T): string | T {
     try {
-      return GM_getValue(key, fallback);
+      const value = GM_getValue(key, fallback);
+      if (typeof value === "string") return value;
+      return typeof fallback === "number" && typeof value === "number" ? String(value) : fallback;
     } catch (_error) {
       // Never fall back to page localStorage: it is readable by any script on
       // the host page and could leak the Access Token. Fail closed instead.

@@ -1,5 +1,5 @@
 import type {
-  BgmMethod, CollectionOperationContext, CollectionState, RelayMode, RelayScope,
+  BgmMethod, CollectionOperationContext, CollectionState, PageContext, RelayMode, RelayScope,
 } from "./collection";
 import type { EpisodeListState } from "./episodes";
 import type { InferenceSubject } from "./inference";
@@ -30,12 +30,10 @@ export interface TransportRequest {
   ontimeout(): void;
 }
 
-export type PageContext = CollectionOperationContext["pageContext"];
-export type ExtensionRouteContext = Required<PageContext>;
-export type CollectionEditorContext = PageContext & { subjectId: number | null; saving?: boolean };
-export type EditorState = Pick<CollectionState,
+export type CollectionEditorContext<Page extends PageContext = PageContext> = Page & { subjectId: number | null; saving?: boolean };
+export type EditorState<Page extends PageContext = PageContext> = Pick<CollectionState,
   "subjectId" | "collection" | "pendingCollection" | "collectionEditContext" | "collectionRefreshContext" | "busy"
-> & { collectionEditorOpen: boolean; collectionEditorContext: CollectionEditorContext | null };
+> & { collectionEditorOpen: boolean; collectionEditorContext: CollectionEditorContext<Page> | null };
 
 export interface SubjectBundleRequest {
   promise: Promise<void>;

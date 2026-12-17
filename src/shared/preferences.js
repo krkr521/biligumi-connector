@@ -17,6 +17,7 @@
     state.collection = null;
     state.episodeCollections = [];
     state.pendingCollection = null;
+    state.ratingWrite = null;
     state.autoEpisodeSyncing = false;
     state.autoEpisodeSyncLastKey = "";
     state.autoWatchAuthBlocked = false;

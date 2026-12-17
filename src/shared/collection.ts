@@ -70,51 +70,71 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
     ensureToken();
     if (!state.subjectId) throw new Error("请先绑定 Bangumi 条目");
     const context = captureCollectionOperationContext();
+    const previous = state.ratingWrite;
+    const pending = state.pendingCollection;
+    const recent = pending && Number(pending.subjectId) === context.subjectId
+      && Date.now() - pending.createdAt <= 5 * 60 * 1000 ? pending : null;
+    // A second click may see an optimistic score. Only a successful write
+    // advances the rollback snapshot, even when its UI has been superseded.
+    const rollback = previous && previous.context === state.collectionEditContext
+      && isCollectionOperationContextCurrent(previous.context)
+      ? previous.confirmed : { collection: state.collection, pendingCollection: recent };
     state.collectionEditContext = context;
     state.collectionRefreshContext = context;
     const safeRate = Math.max(0, Math.min(10, Math.round(Number(rate) || 0)));
 
-    const previousCollection = state.collection ? { ...state.collection } : null;
-    const previousPendingCollection = state.pendingCollection;
+    const method = state.collection ? "PATCH" : "POST";
     const type = getCollectionType();
-    state.collection = { ...(state.collection || {}), type, rate: safeRate };
-    const sameSubject = Number(previousPendingCollection?.subjectId) === context.subjectId
-      && Date.now() - Number(previousPendingCollection!.createdAt || 0) <= 5 * 60 * 1000;
-    const pendingCollection: PendingCollection = { ...(sameSubject ? previousPendingCollection : {}), subjectId: context.subjectId, type, rate: safeRate, createdAt: Date.now() };
+    const collection = { ...state.collection, type, rate: safeRate };
+    const pendingCollection: PendingCollection = { ...recent, subjectId: context.subjectId, type, rate: safeRate, createdAt: Date.now() };
+    state.collection = collection;
     state.pendingCollection = pendingCollection;
     state.message = safeRate ? `正在更新评分为 ${safeRate} ${getRateLevel(safeRate)}...` : "正在清除评分...";
     state.error = "";
     state.busy = true;
     render();
 
-    let submitted = false;
     try {
-      await bgmRequest(`/v0/users/-/collections/${context.subjectId}`, {
-        method: previousCollection ? "PATCH" : "POST",
+      const write = bgmRequest(`/v0/users/-/collections/${context.subjectId}`, {
+        method,
         auth: true,
         authToken: context.token,
         body: { type, rate: safeRate },
         expectNoContent: true,
       });
-      submitted = true;
-      if (!isCollectionOperationContextCurrent(context) || state.collectionRefreshContext !== context) return;
-      await loadSubjectBundlePreservingLocal(state.collection);
-      if (!isCollectionOperationContextCurrent(context) || state.collectionRefreshContext !== context) return;
-      state.message = safeRate ? `评分已更新为 ${safeRate} ${getRateLevel(safeRate)}。` : "评分已清除。";
-      state.error = "";
-      render();
-      window.setTimeout(() => {
-        if (isCollectionOperationContextCurrent(context) && state.collectionRefreshContext === context) loadSubjectBundlePreservingLocal(state.collection).catch(showError);
-      }, 1200);
+      state.ratingWrite = {
+        context,
+        confirmed: write.then(() => ({ collection, pendingCollection }), () => rollback),
+      };
+      await write;
     } catch (error) {
       // An episode update invalidates bundle reads, but cannot supersede a rating.
+      if (state.collectionEditContext !== context) return;
+      const confirmed = await rollback;
       if (!isCollectionOperationContextCurrent(context) || state.collectionEditContext !== context) return;
-      if (!submitted && state.pendingCollection === pendingCollection) {
-        state.collection = previousCollection;
-        state.pendingCollection = previousPendingCollection;
+      if (state.pendingCollection === pendingCollection) {
+        state.collection = confirmed.collection;
+        state.pendingCollection = confirmed.pendingCollection;
       }
       throw error;
+    } finally {
+      if (state.ratingWrite?.context === context) state.ratingWrite = null;
     }
+
+    if (!isCollectionOperationContextCurrent(context) || state.collectionRefreshContext !== context) return;
+    try {
+      await loadSubjectBundlePreservingLocal(state.collection);
+    } catch (error) {
+      if (isCollectionOperationContextCurrent(context) && state.collectionEditContext === context) throw error;
+      return;
+    }
+    if (!isCollectionOperationContextCurrent(context) || state.collectionRefreshContext !== context) return;
+    state.message = safeRate ? `评分已更新为 ${safeRate} ${getRateLevel(safeRate)}。` : "评分已清除。";
+    state.error = "";
+    render();
+    window.setTimeout(() => {
+      if (isCollectionOperationContextCurrent(context) && state.collectionRefreshContext === context) loadSubjectBundlePreservingLocal(state.collection).catch(showError);
+    }, 1200);
   }
 
   function showCollectionDeleteConfirmation(): void {

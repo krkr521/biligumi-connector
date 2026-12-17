@@ -76,6 +76,13 @@
     }
     if (!applied || !isCurrent()) return;
     state.bindingGuardMessage = "";
+    if (Number(state.subjectId) !== Number(subjectId)) {
+      // A playback event can arrive before the replacement bundle loads.
+      state.autoEpisodeSyncing = false;
+      state.collection = null;
+      state.episodes = [];
+      state.episodeCollections = [];
+    }
     state.subject = resolveLongVideoBindingSubject(subjectId);
     state.subjectImageRelayBase = "";
     state.subjectId = subjectId;
@@ -159,6 +166,7 @@
       });
     }
     if (!applied || !isCurrentPageContext(context)) return;
+    if (state.routeRefreshPending || Number(state.subjectId) !== subjectId) return;
     if (longVideoBindingSource && longVideoBindingSource.type === "part" && longVideoBindingSource.fallbackSubjectId) {
       const changed = refreshCurrentBindingIfChanged();
       state.message = "已删除当前分P覆盖，恢复同一连续范围组的继承绑定。";
@@ -166,8 +174,20 @@
       if (!changed) render();
       return;
     }
+    // Invalidate callbacks even if the next binding has the same URL and subject.
+    const unbindSeq = ++routeRefreshSeq;
+    state.autoEpisodeSyncing = false;
+    state.autoEpisodeSyncLastKey = "";
+    state.autoWatchFailures = {};
     state.subjectId = null;
+    state.subjectBundleContext = null;
+    state.collectionEditContext = null;
+    state.collectionRefreshContext = null;
     state.collectionDeleteConfirmContext = null;
+    state.pendingCollection = null;
+    state.ratingWrite = null;
+    state.busy = false;
+    if (state.longVideoBindingPrompt) clearLongVideoBindingPrompt();
     state.subject = null;
     state.subjectSearchOpen = false;
     state.subjectImageRelayBase = "";
@@ -186,6 +206,7 @@
     state.episodes = [];
     state.episodeCollections = [];
     await clearLongVideoEpisodeModeDecision();
+    if (routeRefreshSeq !== unbindSeq || state.subjectId) return;
     state.message = collectionRule ? "已删除当前合集范围映射。" : "已解除当前 B站页面和 Bangumi 条目的绑定。";
     state.error = "";
     removeSubjectInfoPanel();

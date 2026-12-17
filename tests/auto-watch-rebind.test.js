@@ -1,0 +1,176 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const test = require("node:test");
+const { USERSCRIPT_PATH, EXTENSION_PATH, readSource, extractFunction, runInSandbox } = require("./_source");
+
+const noop = () => {};
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+function harness(file) {
+  const source = readSource(file);
+  const writes = [], recorded = [], timers = [];
+  const video = { duration: 100, currentTime: 0 };
+  const state = {
+    subjectId: 101, pageKey: "BVtest", bindings: { BVtest: 101 }, token: "test", accountVersion: 1,
+    autoEpisodeSyncing: false, autoEpisodeSyncLastKey: "", autoWatchFailures: {}, currentEpisodeNo: 1,
+  };
+  const update = async (mutate) => mutate(state.bindings);
+  const load = async () => {
+    state.collection = scope.mergePendingCollection({ type: 3, rate: 4 });
+    state.episodes = [{ id: state.subjectId * 10 + 1, sort: 1, type: 0 }];
+    state.episodeCollections = [];
+  };
+  const scope = {
+    state, routeRefreshSeq: 1, location: { href: "https://www.bilibili.com/video/BVtest" },
+    window: { setTimeout: (callback) => timers.push(callback) },
+    isSupportedWatchPage: () => true, isVideoCollectionSelectionAheadOfRoute: () => false,
+    isCurrentVideoAutoProgressDisabled: () => false, isCurrentCollectionPartAutoMarkEligible: () => true,
+    getActiveVideoElement: () => video, getAutoWatchThreshold: () => 80, getAutoWatchScopeKey: () => "scope",
+    AUTO_WATCH_LARGE_FORWARD_JUMP_SECONDS: 300, getLongVideoEpisodeModeDecision: () => false,
+    refreshLongVideoEpisodeGuess: () => null, maybeOfferLongVideoAutoIdentify: noop,
+    recordCurrentCollectionSegmentProgressIfNeeded: async () => true, clearCurrentCollectionSegmentProgress: noop,
+    recordEpisodeSync: ([id]) => recorded.push(id), formatEpisodeSort: String, getEpisodeDisplayNo: () => 1,
+    bgmRequest(path, { body }) {
+      const done = Promise.withResolvers();
+      writes.push({ path, id: body.episode_id?.[0], ...done });
+      return done.promise;
+    },
+    getCurrentCollectionPartContext: () => null, getCollectionPartBindingKey: () => "",
+    getCurrentLongVideoBindingSource: () => null, getBindingKeysForCurrentPage: () => ["BVtest"],
+    requestInlineConfirm: async () => true, updateStoredBindings: update, updateBindings: update,
+    buildCollectionRangeBindingProposal: async () => null, buildLongVideoRangeGroupBindingProposal: async () => null,
+    getStoredSubjectDeclaredTotalEpisodeCount: () => null, resolveLongVideoBindingSubject: (id) => ({ id }),
+    getPageTitle: () => "第1集", detectCurrentEpisodeNo: () => 1, refreshStandaloneEpisodeInference: async () => null,
+    clearLongVideoEpisodeModeDecision: noop, removeSubjectInfoPanel: noop, removeCharacterStrip: noop,
+    longVideoBindWaitSeq: 0, longVideoBindWaitTimer: 0, render: noop, loadSubjectBundle: load,
+  };
+  const names = [
+    "checkAutoWatchProgress", "getAutoWatchProgressSample", "getAutoWatchFailureRecord", "clearAutoWatchFailureRecord",
+    "captureCollectionOperationContext", "isCollectionOperationContextCurrent", "patchEpisodes",
+    "hasCollection", "ensureCollectionForEpisodeSync", "getNormalEpisodes", "getEpisodeCollectionType",
+    "getCurrentNormalEpisode", "isCurrentEpisodeNumber", "updateAutoWatchJumpState", "applySingleEpisodeProgress",
+    "bindSubject", "unbindSubject", "refreshCurrentEpisodeRecognitionState", "resetAutoWatchObservationState",
+    "rateSubject", "ensureToken", "getCollectionType", "getRateLevel", "mergePendingCollection", "collectionMatchesPatch",
+    "clearLongVideoBindingPrompt", "stopLongVideoBindingWaitLoop",
+    ...(file === USERSCRIPT_PATH ? ["capturePageContext", "isCurrentPageContext"]
+      : ["captureRouteContext", "isRouteContextCurrent", "ensureRouteContext"]),
+  ];
+  runInSandbox(names.map((name) => extractFunction(source, name, {
+    async: source.includes("  async function " + name + "("),
+  })).join("\n"), scope);
+  load();
+  async function crossThreshold() {
+    video.currentTime = 79;
+    await scope.checkAutoWatchProgress();
+    video.currentTime = 81;
+    return scope.checkAutoWatchProgress();
+  }
+  return { scope, writes, recorded, timers, crossThreshold };
+}
+
+for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
+  test(label + ": unbinding during an automatic PATCH allows the new subject to sync on the same page", async () => {
+    const { scope, writes, recorded, crossThreshold } = harness(file);
+    const first = crossThreshold();
+    await flush();
+    assert.equal(writes[0].id, 1011);
+    await scope.unbindSubject();
+    writes[0].resolve();
+    await first;
+    await scope.bindSubject(202);
+    const second = crossThreshold();
+    await flush();
+    assert.equal(writes.length, 2);
+    assert.equal(writes[1].path, "/v0/users/-/collections/202/episodes");
+    assert.equal(writes[1].id, 2021);
+    writes[1].resolve();
+    await second;
+    assert.deepEqual(recorded, [2021]);
+    assert.equal(scope.state.autoEpisodeSyncing, false);
+  });
+
+  test(label + ": a late completion cannot change progress or release a new PATCH after rebinding the same subject", async () => {
+    const { scope, writes, recorded, timers, crossThreshold } = harness(file);
+    const first = crossThreshold();
+    await flush();
+    await scope.unbindSubject();
+    await scope.bindSubject(101);
+    const second = crossThreshold();
+    await flush();
+    assert.equal(writes.length, 2);
+    writes[0].resolve();
+    await first;
+    assert.ok(scope.state.autoEpisodeSyncing);
+    assert.equal(scope.getEpisodeCollectionType(1011), 0);
+    assert.deepEqual(recorded, []);
+    assert.equal(timers.length, 0);
+    writes[1].resolve();
+    await second;
+    assert.deepEqual(recorded, [1011]);
+    assert.equal(scope.getEpisodeCollectionType(1011), 2);
+    assert.equal(scope.state.autoEpisodeSyncing, false);
+  });
+
+  test(label + ": the previous binding cannot resume an automatic write after awaiting fragment storage", async () => {
+    const { scope, writes, crossThreshold } = harness(file);
+    const gate = Promise.withResolvers();
+    scope.recordCurrentCollectionSegmentProgressIfNeeded = () => gate.promise;
+    const first = crossThreshold();
+    await flush();
+    await scope.unbindSubject();
+    await scope.bindSubject(101);
+    gate.resolve(true);
+    await flush();
+    assert.equal(writes.length, 0);
+    await first;
+  });
+
+  test(label + ": changing subjects directly never pairs old episodes with the new subject", async () => {
+    const { scope, writes, crossThreshold } = harness(file);
+    const gate = Promise.withResolvers();
+    scope.loadSubjectBundle = () => gate.promise;
+    const binding = scope.bindSubject(202);
+    await flush();
+    assert.equal(scope.state.subjectId, 202);
+    const playback = crossThreshold();
+    await flush();
+    assert.equal(writes.length, 0);
+    gate.resolve();
+    await Promise.all([binding, playback]);
+  });
+
+  test(label + ": rebinding the same subject drops an old optimistic rating and binding prompt", async () => {
+    const { scope, writes } = harness(file);
+    const { state } = scope;
+    state.longVideoBindingPrompt = { subjectId: 101, mode: "identify" };
+    const rating = scope.rateSubject(8);
+    await flush();
+    assert.equal(state.pendingCollection.rate, 8);
+    assert.equal(state.busy, true);
+    await scope.unbindSubject();
+    assert.equal(state.busy, false);
+    assert.equal(state.ratingWrite, null);
+    assert.equal(state.pendingCollection, null);
+    assert.equal(state.longVideoBindingPrompt, null);
+    await scope.bindSubject(101);
+    writes[0].reject(new Error("old rating failed"));
+    await rating;
+    assert.equal(state.collection.rate, 4);
+    assert.equal(state.error, "");
+  });
+
+  test(label + ": a route change during unbind confirmation keeps ownership of the route refresh", async () => {
+    const { scope } = harness(file);
+    const gate = Promise.withResolvers();
+    scope.requestInlineConfirm = () => gate.promise;
+    const unbind = scope.unbindSubject();
+    const route = ++scope.routeRefreshSeq;
+    scope.state.routeRefreshPending = true;
+    gate.resolve(true);
+    await unbind;
+    assert.equal(scope.routeRefreshSeq, route);
+    assert.equal(scope.state.bindings.BVtest, 101);
+    assert.equal(scope.state.subjectId, 101);
+  });
+}

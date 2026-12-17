@@ -54,7 +54,7 @@ function setup(source) {
     respond() { return Promise.resolve({ ok: true }); },
   };
   runInSandbox([
-    "bgmRequest", "beginCollectionWrite", "collectionMatchesPatch", "applyBgmApiRequestScope", "buildBgmApiUrl", "isRelayEligibleTransportError", "renderPanelNoticeSlot",
+    "bgmRequest", "beginCollectionWrite", "collectionMatchesPatch", "applyBgmApiRequestScope", "buildBgmApiUrl", "isRelayEligibleTransportError", "renderPanelNoticeSlot", "isEpisodePage",
     "renderBgmApiRetryNotice", "isBgmApiRelayConsumerCurrent", "isBgmApiRelayScopeActive", "isBgmApiRetryContextCurrent",
     "captureBgmApiRetryContext", "isRetryableApiError", "isSubjectDataLoading",
   ].map((name) => extractFunction(source, name)).concat(
@@ -526,7 +526,69 @@ function paginatedRelayPanel(source) {
   return api;
 }
 
+const progressPage = (offset, length) => ({
+  data: Array.from({ length }, (_, i) => ({ episode: { id: offset + i + 1 }, type: 2 })),
+  total: 201, limit: 200, offset,
+});
+
 for (const [label, source] of sources) {
+  test(label + ": bad episode or progress rows cannot replace a loaded bundle", async () => {
+    for (const [badPath, badRow] of [
+      ["/v0/episodes", null], ["/v0/episodes", { id: 0, type: 0, sort: 1 }],
+      ["/v0/episodes", { id: 1, type: 0, sort: {} }],
+      ["/v0/users/-/collections/100/episodes", null],
+      ["/v0/users/-/collections/100/episodes", { episode: null, type: 2 }],
+      ["/v0/users/-/collections/100/episodes", { episode: { id: 1 } }],
+    ]) {
+      const api = paginatedRelayPanel(source);
+      const episode = { id: 7, type: 0, sort: 1.5 };
+      const progress = { episode, type: 2 };
+      const oldEpisodes = api.state.episodes = [episode];
+      const oldProgress = api.state.episodeCollections = [progress];
+      let invalid = true;
+      api.respond = async ({ url }) => {
+        const { pathname } = new URL(url);
+        if (invalid && pathname === badPath) return { data: [badRow], total: 1 };
+        if (pathname === "/v0/episodes") return { data: [episode] };
+        if (pathname.endsWith("/episodes")) return { data: [progress] };
+        return { id: 100, type: 3 };
+      };
+      await api.loadSubjectBundle().catch(api.showError);
+      assert.match(api.state.error, /数据格式异常/);
+      assert.equal(api.state.busy, false);
+      assert.equal(api.state.message, "");
+      assert.equal(api.state.episodes, oldEpisodes);
+      assert.equal(api.state.episodeCollections, oldProgress);
+      invalid = false;
+      api.expireRequests();
+      await api.loadSubjectBundle();
+      assert.equal(api.state.error, "");
+      assert.notEqual(api.state.episodes, oldEpisodes);
+      assert.notEqual(api.state.episodeCollections, oldProgress);
+      assert.equal(api.state.episodes[0].id, 7);
+      assert.equal(api.state.episodeCollections[0].episode.id, 7);
+    }
+  });
+
+  test(label + ": short pages use the actual row count and invalid later pages never return a partial list", async () => {
+    for (const last of [{ id: 2, type: 0, sort: "1.5" }, null, "empty"]) {
+      const api = paginatedRelayPanel(source);
+      api.respond = async ({ url }) => {
+        const offset = Number(new URL(url).searchParams.get("offset"));
+        assert.ok(offset === 0 || offset === 1);
+        const data = !offset ? [{ id: 1, type: 0, sort: 0 }] : last === "empty" ? [] : [last];
+        return { total: 2, limit: 200, offset, data };
+      };
+      const request = api.bgmRequestPagedData("/v0/episodes?subject_id=100&type=0");
+      if (last && last !== "empty") assert.deepEqual(Array.from((await request).data, item => item.id), [1, 2]);
+      else await assert.rejects(request, /数据格式异常|不完整/);
+    }
+    const api = paginatedRelayPanel(source);
+    api.respond = async () => null;
+    const empty = await api.bgmRequestPagedData("/v0/users/-/collections/100/episodes?episode_type=0", { allow404: true });
+    assert.equal(empty.data.length, 0, "a missing collection has no progress");
+  });
+
   test(`${label}: a finished bundle cannot send another authenticated page through its old relay choice`, async () => {
     const api = paginatedRelayPanel(source);
     const firstPage = deferred();
@@ -536,9 +598,9 @@ for (const [label, source] of sources) {
       if (pathname === "/v0/subjects/100") throw Object.assign(new Error("subject denied"), { status: 403 });
       if (pathname === progressPath && searchParams.get("offset") === "0") {
         await firstPage.promise;
-        return { data: Array.from({ length: 200 }, (_, id) => ({ id })), total: 201, limit: 200, offset: 0 };
+        return progressPage(0, 200);
       }
-      if (pathname === progressPath) return { data: [{ id: 201 }], total: 201, limit: 200, offset: 200 };
+      if (pathname === progressPath) return progressPage(200, 1);
       return { data: [] };
     };
     await api.loadSubjectBundle(api.createBgmApiRelayScope("api.bgmapi.com")).catch(api.showError);
@@ -564,10 +626,10 @@ for (const [label, source] of sources) {
         if (oldProgress(call)) {
           if (searchParams.get("offset") === "0") {
             await firstPage.promise;
-            return { data: Array.from({ length: 200 }, (_, id) => ({ id })), total: 201, limit: 200, offset: 0 };
+            return progressPage(0, 200);
           }
           if (change === "route") throw timeout();
-          return { data: [{ id: 201 }], total: 201, limit: 200, offset: 200 };
+          return progressPage(200, 1);
         }
         if (/^\/v0\/subjects\/\d+$/.test(pathname)) return { id: Number(pathname.split("/").at(-1)) };
         return { data: [], total: 0 };
@@ -787,13 +849,14 @@ for (const [label, source] of sources) {
   });
 
   test(label + ": remote verification follows short episode pages and refuses malformed responses", async () => {
-    for (const kind of ["short-page", "malformed", "incomplete"]) {
+    for (const kind of ["short-page", "malformed", "bad-row", "incomplete"]) {
       const api = setup(source);
       api.respond = async ({ method, url }) => {
         if (api.calls.length === 1) throw timeout();
         if (method !== "GET") return null;
         if (kind === "malformed") return {};
         const offset = Number(new URL(url).searchParams.get("offset"));
+        if (kind === "bad-row" && offset) return { data: [null], total: 2 };
         if (kind === "incomplete" && offset) return { data: [], total: 2 };
         return { data: [{ episode: { id: 1001 + offset }, type: 2 }], total: 2 };
       };

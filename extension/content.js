@@ -274,6 +274,7 @@
     collectionWriteScopes: new Map(),
     collectionDeleteConfirmContext: null,
     pendingCollection: null,
+    ratingWrite: null,
     message: "",
     error: "",
     searchResults: [],
@@ -3489,14 +3490,7 @@
 
   function migrateCurrentBindingKeys(subjectId) {
     const bindingKeys = getBindingKeysForCurrentPage();
-    let changed = false;
-    for (const key of bindingKeys) {
-      if (!state.bindings[key]) {
-        state.bindings[key] = subjectId;
-        changed = true;
-      }
-    }
-    if (changed) {
+    if (bindingKeys.some((key) => !state.bindings[key])) {
       mergeBindingKeys(bindingKeys, subjectId).catch((error) => {
         console.warn("[Biligumi Connector] Failed to migrate binding keys:", error);
       });
@@ -6802,6 +6796,13 @@
     }
     if (!applied || !isCurrent()) return;
     state.bindingGuardMessage = "";
+    if (Number(state.subjectId) !== Number(subjectId)) {
+      // A playback event can arrive before the replacement bundle loads.
+      state.autoEpisodeSyncing = false;
+      state.collection = null;
+      state.episodes = [];
+      state.episodeCollections = [];
+    }
     state.subject = resolveLongVideoBindingSubject(subjectId);
     state.subjectImageRelayBase = "";
     state.subjectId = subjectId;
@@ -6885,6 +6886,7 @@
       });
     }
     if (!applied || !isRouteContextCurrent(routeContext)) return;
+    if (state.routeRefreshPending || Number(state.subjectId) !== subjectId) return;
     if (longVideoBindingSource && longVideoBindingSource.type === "part" && longVideoBindingSource.fallbackSubjectId) {
       const changed = refreshCurrentBindingIfChanged();
       state.message = "已删除当前分P覆盖，恢复同一连续范围组的继承绑定。";
@@ -6892,8 +6894,20 @@
       if (!changed) render();
       return;
     }
+    // Invalidate callbacks even if the next binding has the same URL and subject.
+    const unbindSeq = ++routeRefreshSeq;
+    state.autoEpisodeSyncing = false;
+    state.autoEpisodeSyncLastKey = "";
+    state.autoWatchFailures = {};
     state.subjectId = null;
+    state.subjectBundleContext = null;
+    state.collectionEditContext = null;
+    state.collectionRefreshContext = null;
     state.collectionDeleteConfirmContext = null;
+    state.pendingCollection = null;
+    state.ratingWrite = null;
+    state.busy = false;
+    if (state.longVideoBindingPrompt) clearLongVideoBindingPrompt();
     state.subject = null;
     state.subjectSearchOpen = false;
     state.subjectImageRelayBase = "";
@@ -6912,6 +6926,7 @@
     state.episodes = [];
     state.episodeCollections = [];
     await clearLongVideoEpisodeModeDecision();
+    if (routeRefreshSeq !== unbindSeq || state.subjectId) return;
     state.message = collectionRule ? "已删除当前合集范围映射。" : "已解除当前 B站页面和 Bangumi 条目的绑定。";
     state.error = "";
     removeSubjectInfoPanel();
@@ -7379,6 +7394,7 @@
       && Number(state.subjectId) === context.subjectId
       && state.accountVersion === context.accountVersion
       && String(state.token || "") === context.token
+      && context.pageContext && "href" in context.pageContext
       && isRouteContextCurrent(context.pageContext));
   }
 
@@ -7409,51 +7425,71 @@
     ensureToken();
     if (!state.subjectId) throw new Error("请先绑定 Bangumi 条目");
     const context = captureCollectionOperationContext();
+    const previous = state.ratingWrite;
+    const pending = state.pendingCollection;
+    const recent = pending && Number(pending.subjectId) === context.subjectId
+      && Date.now() - pending.createdAt <= 5 * 60 * 1000 ? pending : null;
+    // A second click may see an optimistic score. Only a successful write
+    // advances the rollback snapshot, even when its UI has been superseded.
+    const rollback = previous && previous.context === state.collectionEditContext
+      && isCollectionOperationContextCurrent(previous.context)
+      ? previous.confirmed : { collection: state.collection, pendingCollection: recent };
     state.collectionEditContext = context;
     state.collectionRefreshContext = context;
     const safeRate = Math.max(0, Math.min(10, Math.round(Number(rate) || 0)));
 
-    const previousCollection = state.collection ? { ...state.collection } : null;
-    const previousPendingCollection = state.pendingCollection;
+    const method = state.collection ? "PATCH" : "POST";
     const type = getCollectionType();
-    state.collection = { ...(state.collection || {}), type, rate: safeRate };
-    const sameSubject = Number(previousPendingCollection?.subjectId) === context.subjectId
-      && Date.now() - Number(previousPendingCollection.createdAt || 0) <= 5 * 60 * 1000;
-    const pendingCollection = { ...(sameSubject ? previousPendingCollection : {}), subjectId: context.subjectId, type, rate: safeRate, createdAt: Date.now() };
+    const collection = { ...state.collection, type, rate: safeRate };
+    const pendingCollection = { ...recent, subjectId: context.subjectId, type, rate: safeRate, createdAt: Date.now() };
+    state.collection = collection;
     state.pendingCollection = pendingCollection;
     state.message = safeRate ? `正在更新评分为 ${safeRate} ${getRateLevel(safeRate)}...` : "正在清除评分...";
     state.error = "";
     state.busy = true;
     render();
 
-    let submitted = false;
     try {
-      await bgmRequest(`/v0/users/-/collections/${context.subjectId}`, {
-        method: previousCollection ? "PATCH" : "POST",
+      const write = bgmRequest(`/v0/users/-/collections/${context.subjectId}`, {
+        method,
         auth: true,
         authToken: context.token,
         body: { type, rate: safeRate },
         expectNoContent: true,
       });
-      submitted = true;
-      if (!isCollectionOperationContextCurrent(context) || state.collectionRefreshContext !== context) return;
-      await loadSubjectBundlePreservingLocal(state.collection);
-      if (!isCollectionOperationContextCurrent(context) || state.collectionRefreshContext !== context) return;
-      state.message = safeRate ? `评分已更新为 ${safeRate} ${getRateLevel(safeRate)}。` : "评分已清除。";
-      state.error = "";
-      render();
-      window.setTimeout(() => {
-        if (isCollectionOperationContextCurrent(context) && state.collectionRefreshContext === context) loadSubjectBundlePreservingLocal(state.collection).catch(showError);
-      }, 1200);
+      state.ratingWrite = {
+        context,
+        confirmed: write.then(() => ({ collection, pendingCollection }), () => rollback),
+      };
+      await write;
     } catch (error) {
       // An episode update invalidates bundle reads, but cannot supersede a rating.
+      if (state.collectionEditContext !== context) return;
+      const confirmed = await rollback;
       if (!isCollectionOperationContextCurrent(context) || state.collectionEditContext !== context) return;
-      if (!submitted && state.pendingCollection === pendingCollection) {
-        state.collection = previousCollection;
-        state.pendingCollection = previousPendingCollection;
+      if (state.pendingCollection === pendingCollection) {
+        state.collection = confirmed.collection;
+        state.pendingCollection = confirmed.pendingCollection;
       }
       throw error;
+    } finally {
+      if (state.ratingWrite?.context === context) state.ratingWrite = null;
     }
+
+    if (!isCollectionOperationContextCurrent(context) || state.collectionRefreshContext !== context) return;
+    try {
+      await loadSubjectBundlePreservingLocal(state.collection);
+    } catch (error) {
+      if (isCollectionOperationContextCurrent(context) && state.collectionEditContext === context) throw error;
+      return;
+    }
+    if (!isCollectionOperationContextCurrent(context) || state.collectionRefreshContext !== context) return;
+    state.message = safeRate ? `评分已更新为 ${safeRate} ${getRateLevel(safeRate)}。` : "评分已清除。";
+    state.error = "";
+    render();
+    window.setTimeout(() => {
+      if (isCollectionOperationContextCurrent(context) && state.collectionRefreshContext === context) loadSubjectBundlePreservingLocal(state.collection).catch(showError);
+    }, 1200);
   }
 
   function showCollectionDeleteConfirmation() {
@@ -8076,13 +8112,17 @@
     if (state.autoWatchRateLimitRetryAt && now < state.autoWatchRateLimitRetryAt) return;
     if (failure && failure.retryAt && now < failure.retryAt) return;
 
-    state.autoEpisodeSyncing = true;
+    // Rebinding can start a new PATCH before the previous request settles.
+    // Only the request that owns the slot may update the panel or release it.
+    state.autoEpisodeSyncing = context;
     state.autoEpisodeSyncLastKey = syncKey;
+    const ownsSync = () => state.autoEpisodeSyncing === context && isCollectionOperationContextCurrent(context);
     try {
       if (!(await patchEpisodes([Number(currentEpisode.id)], 2, "", false, context))) return;
+      if (!ownsSync()) return;
       applySingleEpisodeProgress(Number(currentEpisode.id), 2);
       await clearCurrentCollectionSegmentProgress();
-      if (!isCollectionOperationContextCurrent(context)) return;
+      if (!ownsSync()) return;
       clearAutoWatchFailureRecord(syncKey);
       state.busy = false;
       state.message = `已自动标记第 ${formatEpisodeSort(getEpisodeDisplayNo(currentEpisode))} 集看过。`;
@@ -8092,11 +8132,11 @@
         if (isCollectionOperationContextCurrent(context)) loadSubjectBundle().catch(showError);
       }, 900);
     } catch (error) {
-      if (!isCollectionOperationContextCurrent(context)) return;
+      if (!ownsSync()) return;
       state.autoEpisodeSyncLastKey = "";
       handleAutoWatchSyncFailure(error, syncKey);
     } finally {
-      if (isCollectionOperationContextCurrent(context)) state.autoEpisodeSyncing = false;
+      if (state.autoEpisodeSyncing === context) state.autoEpisodeSyncing = false;
     }
   }
 
@@ -9446,6 +9486,7 @@
     state.collection = null;
     state.episodeCollections = [];
     state.pendingCollection = null;
+    state.ratingWrite = null;
     state.autoEpisodeSyncing = false;
     state.autoEpisodeSyncLastKey = "";
     state.autoWatchAuthBlocked = false;
@@ -10309,6 +10350,7 @@
   }
 
   function showError(error) {
+    if (state.busy) state.message = "";
     state.busy = false;
     state.error = error && (error).message ? (error).message : String(error);
     render();
@@ -10662,29 +10704,52 @@
     });
   }
 
+  // Dropping malformed rows can shift episode numbers or silently clear progress.
+  // Validate the whole page before publishing any part of a new snapshot.
+  function isEpisodePage(value, progress) {
+    const isRecord = (row) =>
+      row !== null && typeof row === "object" && !Array.isArray(row);
+    if (!isRecord(value) || !Array.isArray(value.data)) return false;
+    for (const key of ["total", "offset", "limit"]) {
+      const count = value[key];
+      if (count !== undefined && (typeof count !== "number" || !Number.isSafeInteger(count) || count < 0)) return false;
+    }
+    return value.data.every((row) => {
+      if (!isRecord(row) || !Number.isSafeInteger(row.type)) return false;
+      const episode = progress ? row.episode : row;
+      if (!isRecord(episode) || !Number.isSafeInteger(episode.id) || Number(episode.id) <= 0) return false;
+      if (progress) return true;
+      const sort = episode.sort;
+      return sort === null || typeof sort === "string" || Number.isFinite(sort);
+    });
+  }
+
   async function bgmRequestPagedData(path, options = {}) {
     const { pageSize = 100, ...requestOptions } = options;
     const limit = Math.max(1, Math.min(1000, Number(pageSize) || 100));
+    const progress = path.startsWith("/v0/users/-/collections/");
+    const label = progress ? "观看进度" : "章节列表";
     let offset = 0;
     let total = null;
     const data = [];
 
     for (;;) {
       const response = await bgmRequest(appendQuery(path, { limit, offset }), requestOptions);
-      if (!response) break;
-      const pageData = Array.isArray(response.data) ? response.data : [];
+      if (response === null && requestOptions.allow404 && offset === 0) break;
+      if (!isEpisodePage(response, progress) || (response.offset != null && response.offset !== offset)) {
+        throw new Error(`Bangumi ${label}数据格式异常，请刷新后重试。`);
+      }
+      const pageData = response.data;
       data.push(...pageData);
 
-      const responseTotal = Number(response.total);
-      if (Number.isFinite(responseTotal)) total = responseTotal;
-      const responseLimit = Math.max(1, Number(response.limit) || limit);
-      const responseOffset = Math.max(0, Number(response.offset) || offset);
-
-      if (!pageData.length) break;
+      if (response.total != null) total = response.total;
+      if (!pageData.length) {
+        if (total != null && data.length < total) throw new Error(`Bangumi ${label}不完整，请刷新后重试。`);
+        break;
+      }
       if (total != null && data.length >= total) break;
-      if (pageData.length < responseLimit && total == null) break;
-      offset = responseOffset + responseLimit;
-      if (offset <= responseOffset) break;
+      if (total == null && pageData.length < (response.limit || limit)) break;
+      offset += pageData.length;
     }
 
     return {
@@ -10732,10 +10797,11 @@
       let offset = 0;
       while (wanted.size) {
         const page = await read(pathname + "?episode_type=0&limit=200&offset=" + offset);
-        const entries = page?.data;
-        if (!Array.isArray(entries) || (!entries.length && offset < page.total)) {
+        if (!isEpisodePage(page, true) || (page.offset != null && page.offset !== offset)
+          || (!page.data.length && page.total != null && offset < page.total)) {
           throw new Error("写入超时，未能完整读取章节进度。请刷新后核对。");
         }
+        const entries = page.data;
         for (const entry of entries) {
           const id = Number(entry.episode?.id);
           if (wanted.has(id) && Number(entry.type) !== Number(body.type)) return false;
@@ -15030,9 +15096,14 @@
 
   async function mergeBindingKeys(bindingKeys, subjectId) {
     await updateBindings((bindings) => {
+      let changed = false;
       for (const key of bindingKeys) {
-        if (!bindings[key]) bindings[key] = subjectId;
+        if (!bindings[key]) {
+          bindings[key] = subjectId;
+          changed = true;
+        }
       }
+      return changed;
     });
   }
 
@@ -15501,7 +15572,9 @@
 
   function readValue(key, fallback) {
     try {
-      return GM_getValue(key, fallback);
+      const value = GM_getValue(key, fallback);
+      if (typeof value === "string") return value;
+      return typeof fallback === "number" && typeof value === "number" ? String(value) : fallback;
     } catch (error) {
       throw new Error(`扩展存储不可用，请刷新页面后重试：${error && typeof error === "object" && "message" in error && error.message ? error.message : error}`);
     }
@@ -15515,14 +15588,15 @@
     }
   }
 
-  function readValueFresh(key, fallback) {
-    return GM_getValueFresh(key, fallback);
+  async function readValueFresh(key, fallback) {
+    const value = await GM_getValueFresh(key, fallback);
+    if (typeof value !== "string") throw new Error("扩展存储数据格式异常，已取消操作以保留原有数据。");
+    return value;
   }
 
   async function readJsonValueFresh(key, fallback) {
-    const value = await readValueFresh(key, "");
-    if (!value) return fallback;
-    return tryParseJson(value) || fallback;
+    const value = await readValueFresh(key, JSON.stringify(fallback));
+    return parseStoredJsonForUpdate(value, fallback);
   }
 
   function writeValueAsync(key, value) {
@@ -15541,6 +15615,17 @@
     const value = readValue(key, "");
     if (!value) return fallback;
     return tryParseJson(value) || fallback;
+  }
+
+  // The storage adapter supplies the serialized default only for an absent key.
+  // Never turn damaged data into an empty draft that a subsequent write replaces.
+  function parseStoredJsonForUpdate(raw, fallback) {
+    if (typeof raw === "string") {
+      if (fallback === null && raw.trim() === "null") return null;
+      const value = tryParseJson(raw);
+      if (value && typeof value === "object" && Array.isArray(value) === Array.isArray(fallback)) return value;
+    }
+    throw new Error("本地存储数据格式异常，已取消操作以保留原有数据。");
   }
 
   function writeJsonValue(key, value) {

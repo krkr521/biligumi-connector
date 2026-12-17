@@ -19,7 +19,7 @@ declare let bindingsUpdateQueue: Promise<unknown>;
 declare let routeRefreshSeq: number;
 declare const normalizeCollectionMappings: typeof import("../shared/episode-recognition").normalizeCollectionMappings;
 declare const normalizeCollectionSegmentProgress: typeof import("../shared/collection-layout").normalizeCollectionSegmentProgress;
-declare const readJsonValue: typeof import("../shared/episodes").readJsonValue;
+declare const readJsonValueFresh: typeof import("./read-json-value-fresh").readJsonValueFresh;
 declare const writeJsonValue: typeof import("../shared/episodes").writeJsonValue;
 declare let subjectBindRequestSeq: number;
 declare let subjectSearchSeq: number;
@@ -58,45 +58,45 @@ declare function bindSubject(subjectId: number, context: PageContext, isCurrentR
 
   function updateStoredBindings(mutator: Update<Bindings>): Promise<Bindings> {
     return withBindingsLock(async () => {
-      const stored = readJsonValue(STORAGE.bindings, {});
+      const stored = await readJsonValueFresh(STORAGE.bindings, {});
       const bindings: Bindings = stored && typeof stored === "object" && !Array.isArray(stored) ? { ...stored } : {};
       const changed = mutator(bindings) !== false;
-      state.bindings = bindings;
       if (changed) writeJsonValue(STORAGE.bindings, bindings);
+      state.bindings = bindings;
       return bindings;
     });
   }
 
   function updateStoredBindingSubjects(mutator: Update<BindingSubjects>): Promise<BindingSubjects> {
     return withBindingsLock(async () => {
-      const stored = readJsonValue(STORAGE.bindingSubjects, {});
+      const stored = await readJsonValueFresh(STORAGE.bindingSubjects, {});
       const subjects: BindingSubjects = stored && typeof stored === "object" && !Array.isArray(stored) ? { ...stored } : {};
       const changed = mutator(subjects) !== false;
-      state.bindingSubjects = subjects;
       if (changed) writeJsonValue(STORAGE.bindingSubjects, subjects);
+      state.bindingSubjects = subjects;
       return subjects;
     });
   }
 
   function updateStoredCollectionMappings(mutator: UpdateMappings): Promise<MappingTable> {
     return withBindingsLock(async () => {
-      const mappings = normalizeCollectionMappings(readJsonValue(STORAGE.collectionMappings, {}));
-      const bindings = readJsonValue(STORAGE.bindings, {}) as Bindings;
+      const mappings = normalizeCollectionMappings(await readJsonValueFresh(STORAGE.collectionMappings, {}));
+      const bindings = await readJsonValueFresh(STORAGE.bindings, {}) as Bindings;
       const changed = mutator(mappings, bindings) !== false;
-      state.collectionMappings = mappings;
       if (changed) writeJsonValue(STORAGE.collectionMappings, mappings);
+      state.collectionMappings = mappings;
       return mappings;
     });
   }
 
   function updateStoredCollectionSegmentProgress(mutator: Update<SegmentRecords>): Promise<SegmentRecords> {
     return withBindingsLock(async () => {
-      const stored = readJsonValue(STORAGE.collectionSegmentProgress, {});
+      const stored = await readJsonValueFresh(STORAGE.collectionSegmentProgress, {});
       const progress = normalizeCollectionSegmentProgress(stored);
       const normalizedChanged = JSON.stringify(progress) !== JSON.stringify(stored);
       const changed = mutator(progress) !== false;
-      state.collectionSegmentProgress = progress;
       if (changed || normalizedChanged) writeJsonValue(STORAGE.collectionSegmentProgress, progress);
+      state.collectionSegmentProgress = progress;
       return progress;
     });
   }

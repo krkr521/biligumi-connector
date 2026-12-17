@@ -1,5 +1,5 @@
 import type { Platform } from "../types/platform";
-import type { CollectionState } from "../types/collection";
+import type { CollectionOperationContext, CollectionState } from "../types/collection";
 import type { AutoWatchObservation, AutoWatchSample, Episode, LongVideoGuess } from "../types/episodes";
 
 export type {
@@ -10,10 +10,13 @@ export type {
 
 type AutoWatchFailure = { count: number; retryAt: number; circuitOpen: boolean };
 
-declare const window: Window & { __biligumiAutoWatchEventsBound?: boolean };
-declare const state: AutoWatchObservation & Pick<CollectionState, "token" | "busy"> & {
-  autoEpisodeSyncing: boolean;
+export type AutoWatchSync = {
+  autoEpisodeSyncing: false | CollectionOperationContext;
   autoEpisodeSyncLastKey: string;
+};
+
+declare const window: Window & { __biligumiAutoWatchEventsBound?: boolean };
+declare const state: AutoWatchObservation & AutoWatchSync & Pick<CollectionState, "token" | "busy"> & {
   autoWatchAuthBlocked: boolean;
   autoWatchRateLimitRetryAt: number;
   autoWatchFailures: Record<string, AutoWatchFailure>;
@@ -143,13 +146,17 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     if (state.autoWatchRateLimitRetryAt && now < state.autoWatchRateLimitRetryAt) return;
     if (failure && failure.retryAt && now < failure.retryAt) return;
 
-    state.autoEpisodeSyncing = true;
+    // Rebinding can start a new PATCH before the previous request settles.
+    // Only the request that owns the slot may update the panel or release it.
+    state.autoEpisodeSyncing = context;
     state.autoEpisodeSyncLastKey = syncKey;
+    const ownsSync = () => state.autoEpisodeSyncing === context && isCollectionOperationContextCurrent(context);
     try {
       if (!(await patchEpisodes([Number(currentEpisode.id)], 2, "", false, context))) return;
+      if (!ownsSync()) return;
       applySingleEpisodeProgress(Number(currentEpisode.id), 2);
       await clearCurrentCollectionSegmentProgress();
-      if (!isCollectionOperationContextCurrent(context)) return;
+      if (!ownsSync()) return;
       clearAutoWatchFailureRecord(syncKey);
       state.busy = false;
       state.message = `已自动标记第 ${formatEpisodeSort(getEpisodeDisplayNo(currentEpisode))} 集看过。`;
@@ -159,11 +166,11 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
         if (isCollectionOperationContextCurrent(context)) loadSubjectBundle().catch(showError);
       }, 900);
     } catch (error) {
-      if (!isCollectionOperationContextCurrent(context)) return;
+      if (!ownsSync()) return;
       state.autoEpisodeSyncLastKey = "";
       handleAutoWatchSyncFailure(error, syncKey);
     } finally {
-      if (isCollectionOperationContextCurrent(context)) state.autoEpisodeSyncing = false;
+      if (state.autoEpisodeSyncing === context) state.autoEpisodeSyncing = false;
     }
   }
 

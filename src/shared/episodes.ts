@@ -19,6 +19,7 @@ export type {
   hasCollection,
   isCurrentEpisodeNumber,
   pad2,
+  parseStoredJsonForUpdate,
   readJsonValue,
   sleep,
   stripTrailingDurationText,
@@ -424,6 +425,17 @@ declare const writeValue: Platform["writeValue"];
     const value = readValue(key, "");
     if (!value) return fallback;
     return tryParseJson(value) || fallback;
+  }
+
+  // The storage adapter supplies the serialized default only for an absent key.
+  // Never turn damaged data into an empty draft that a subsequent write replaces.
+  function parseStoredJsonForUpdate(raw: unknown, fallback: unknown): unknown {
+    if (typeof raw === "string") {
+      if (fallback === null && raw.trim() === "null") return null;
+      const value = tryParseJson(raw);
+      if (value && typeof value === "object" && Array.isArray(value) === Array.isArray(fallback)) return value;
+    }
+    throw new Error("本地存储数据格式异常，已取消操作以保留原有数据。");
   }
 
   // @userscript read-json-value-fresh.ts

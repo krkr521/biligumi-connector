@@ -3,25 +3,30 @@ import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { Script } from "node:vm";
 import { stripTypeScriptTypes } from "node:module";
+import ts from "typescript";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const check = process.argv.includes("--check");
 const used = new Map();
 const read = path => readFileSync(resolve(root, path), "utf8").replace(/\r\n?/g, "\n");
 
-// Node erases type-only syntax by padding it with spaces. Collapse just that
-// padding, leaving quotes, comments and indentation in the real JS untouched.
+// Node pads erased types with spaces. Only drop a gap before unambiguous
+// punctuation. A gap between tokens can be essential, e.g. key!in(record).
 function compile(text) {
   const lines = text.split("\n");
   return stripTypeScriptTypes(text).split("\n").map((line, i) => {
     const original = lines[i];
     if (line === original) return line;
     if (!line.trim()) return null;
-    if (original.length !== line.length) return line.trimEnd();
+    if (original.length !== line.length) return line;
     return line.replace(/ +/g, (spaces, start) => {
       const before = original.slice(start, start + spaces.length);
       if (before === spaces) return spaces;
-      return start && start + spaces.length < line.length && before.endsWith(" ") ? " " : "";
+      const end = start + spaces.length;
+      if (!start || end === line.length) return "";
+      if (before.endsWith(" ")) return " ";
+      const memberAccess = line[end] === "." && !/[\d.?]/.test(line[start - 1]) && !/[\d.]/.test(line[end + 1]);
+      return /[(),;\]]/.test(line[end]) || memberAccess ? "" : " ";
     });
   }).filter(line => line !== null).join("\n").replace(/^(?: *\n)+/, "").trimEnd();
 }
@@ -58,7 +63,10 @@ function connector(target) {
   const version = target === "extension"
     ? JSON.parse(read("extension/manifest.json")).version
     : host.match(/^\/\/ @version\s+(\S+)/m)?.[1];
-  if (!version || !/^\d+(?:\.\d+){2,3}$/.test(version)) throw new Error("Invalid version for " + target);
+  if (typeof version !== "string" || !/^\d+(?:\.\d+){2,3}$/.test(version)
+    || (target === "extension" && version.split(".").some(part => /^0\d/.test(part) || Number(part) > 65535))) {
+    throw new Error("Invalid version for " + target);
+  }
   host = insert(host, "__BUILD_VERSION__", version);
   if (target === "extension") {
     host = insert(host, "  // @runtime", source("extension/runtime.ts"));
@@ -81,17 +89,42 @@ const outputs = {
   "extension/options.js": source("worker/options.ts") + "\n",
   "extension/background.js": source("worker/background.ts") + "\n",
 };
-for (const dir of ["shared", "userscript", "extension", "worker"]) {
-  for (const file of readdirSync(resolve(root, "src", dir))) {
-    if (/\.(?:js|ts|css)$/.test(file) && !used.has(dir + "/" + file)) throw new Error("Unused source " + dir + "/" + file);
+for (const file of readdirSync(resolve(root, "src"), { recursive: true })) {
+  const path = file.replaceAll("\\", "/");
+  if (/\.(?:js|ts|css)$/.test(path) && !path.endsWith(".d.ts") && !used.has(path)) {
+    throw new Error("Unused source " + path);
   }
 }
+
+// TS checks modules separately, but classic scripts allow a later function
+// declaration to replace an earlier one in the same function body.
+function checkFunctionNames(path, code) {
+  const file = ts.createSourceFile(path, code, ts.ScriptTarget.Latest, false, ts.ScriptKind.JS);
+  function visit(node) {
+    if (ts.isSourceFile(node) || ts.isBlock(node)) {
+      const names = new Map();
+      for (const statement of node.statements) {
+        if (!ts.isFunctionDeclaration(statement) || !statement.name) continue;
+        const name = statement.name.text;
+        const line = file.getLineAndCharacterOfPosition(statement.name.getStart(file)).line + 1;
+        if (names.has(name)) {
+          throw new Error('Duplicate function ' + name + ' in ' + path + ' at lines ' + names.get(name) + ' and ' + line);
+        }
+        names.set(name, line);
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(file);
+}
+
 // Validate every output before writing any file.
 for (const [path, code] of Object.entries(outputs)) {
   if (/^\s*\/\/ @(connector|platform|runtime|extension|userscript)\b/m.test(code)) {
     throw new Error("Unresolved source slot in " + path);
   }
   new Script(code, { filename: path });
+  checkFunctionNames(path, code);
 }
 for (const [path, code] of Object.entries(outputs)) {
   if (existsSync(resolve(root, path)) && code === read(path)) continue;

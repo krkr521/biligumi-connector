@@ -2,6 +2,7 @@ import type { Platform } from "../types/platform";
 import type { CollectionState } from "../types/collection";
 import type { EpisodeListState, LongVideoGuess } from "../types/episodes";
 import type { MappingProposal, MappingRule, MappingTable } from "../types/mapping";
+import type { AutoWatchSync } from "./auto-watch";
 
 export type {
   isVideoCollectionSelectionAheadOfRoute,
@@ -10,7 +11,7 @@ export type {
   refreshEpisodeContextIfChanged,
 };
 
-declare const state: CollectionState & EpisodeListState & {
+declare const state: CollectionState & EpisodeListState & AutoWatchSync & {
   routeRefreshPending: boolean;
   rawTitle: string;
   subject: object | null;
@@ -28,8 +29,6 @@ declare const state: CollectionState & EpisodeListState & {
   previewCharacterBusy: boolean;
   searchResults: unknown[];
   bindingGuardMessage: string;
-  autoEpisodeSyncing: boolean;
-  autoEpisodeSyncLastKey: string;
   autoWatchFailures: Record<string, unknown>;
   longVideoEpisodeGuess: LongVideoGuess | null;
   longVideoEpisodeRenderKey: string;

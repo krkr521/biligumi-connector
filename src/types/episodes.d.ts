@@ -11,7 +11,7 @@ export interface Episode {
 }
 
 export interface EpisodeCollection {
-  episode?: Episode | null;
+  episode: Pick<Episode, "id">;
   type: number;
   updated_at?: number | string;
 }

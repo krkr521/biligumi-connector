@@ -1,5 +1,5 @@
 import type { CollectionOperationContext, CollectionPatch, PendingCollection } from "../types/collection";
-import type { CollectionEditorContext, EditorState, PageContext } from "../types/transport";
+import type { CollectionEditorContext, EditorState } from "../types/transport";
 
 export type { saveCollectionEditor };
 
@@ -12,7 +12,7 @@ declare const isCollectionOperationContextCurrent: typeof import("./capture-coll
 declare const getCollectionType: typeof import("../shared/episodes").getCollectionType;
 declare const hasCollection: typeof import("../shared/episodes").hasCollection;
 declare const bgmRequest: typeof import("../shared/relay").bgmRequest;
-declare function isCurrentPageContext(context: PageContext): boolean;
+declare const isCurrentPageContext: typeof import("./binding-writes").isCurrentPageContext;
 declare function ensureToken(): void;
 declare function removeModal(): void;
 declare const parseTags: typeof import("../shared/input").parseTags;

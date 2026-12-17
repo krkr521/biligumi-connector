@@ -1,13 +1,12 @@
-import type { CollectionOperationContext, CollectionState } from "../types/collection";
-import type { PageContext } from "../types/transport";
+import type { CollectionOperationContext, CollectionState, PageContext } from "../types/collection";
 
 export type { captureCollectionOperationContext, isCollectionOperationContextCurrent };
 
 declare const state: Pick<CollectionState, "subjectId" | "token"> & { accountVersion: number };
 declare function capturePageContext(): PageContext;
-declare function isCurrentPageContext(context: PageContext): boolean;
+declare const isCurrentPageContext: typeof import("./binding-writes").isCurrentPageContext;
 
-  function captureCollectionOperationContext(): CollectionOperationContext {
+  function captureCollectionOperationContext(): CollectionOperationContext<PageContext> {
     return { subjectId: Number(state.subjectId), token: String(state.token || ""), accountVersion: state.accountVersion, pageContext: capturePageContext() };
   }
 

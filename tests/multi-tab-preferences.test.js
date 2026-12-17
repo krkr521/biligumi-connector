@@ -53,7 +53,7 @@ function fixture(file, favorites = [], paused = {}) {
       "withBindingsLock", "isCurrentVideoAutoProgressDisabled", "setCurrentVideoAutoProgressDisabled",
       "runDanmakuEnhancementAction", "addCurrentDanmakuInputToFavorites", "addDanmakuFavorite",
       "deleteDanmakuFavorite", "normalizeDanmakuFavorites", "normalizeDanmakuText", "normalizeStoredDanmakuFavoriteText",
-      "readJsonValueFresh", "updateStoredDanmakuFavorites",
+      "parseStoredJsonForUpdate", "readJsonValueFresh", "updateStoredDanmakuFavorites",
     ];
     return runInSandbox(names.map(name => extractFunction(source, name, {
       async: source.includes("  async function " + name + "("),

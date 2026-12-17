@@ -1,15 +1,15 @@
 import type { CollectionPatch, RelayScope } from "../types/collection";
 import type { EpisodeCollection } from "../types/episodes";
 import type { InferenceSubject } from "../types/inference";
-import type { ExtensionRouteContext, SubjectBundleRequest, SubjectBundleState } from "../types/transport";
+import type { SubjectBundleRequest, SubjectBundleState } from "../types/transport";
 
 export type { loadSubjectBundle, loadSubjectBundleFresh, loadSubjectBundlePreservingLocal };
 
 declare const state: SubjectBundleState;
 declare const subjectBundleRequests: Map<string, SubjectBundleRequest>;
 declare let subjectSearchSeq: number;
-declare function captureRouteContext(): ExtensionRouteContext;
-declare function isRouteContextCurrent(context: ExtensionRouteContext): boolean;
+declare const captureRouteContext: typeof import("./binding-store").captureRouteContext;
+declare const isRouteContextCurrent: typeof import("./binding-store").isRouteContextCurrent;
 declare const bgmRequest: typeof import("../shared/relay").bgmRequest;
 declare const bgmRequestPagedData: typeof import("../shared/api").bgmRequestPagedData;
 declare const isBgmApiRelayScopeActive: typeof import("../shared/relay").isBgmApiRelayScopeActive;

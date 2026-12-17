@@ -2,6 +2,7 @@ import type { Platform } from "../types/platform";
 import type { CollectionState, CollectionWriteScope } from "../types/collection";
 import type { EpisodeListState, AutoWatchObservation } from "../types/episodes";
 import type { MappingTable, SegmentProgress } from "../types/mapping";
+import type { AutoWatchSync } from "./auto-watch";
 
 declare const STORAGE: Readonly<Record<string, string>>;
 declare const DEFAULT_OPED_SKIP_SECONDS: number;
@@ -18,7 +19,7 @@ declare const normalizeCollectionMappings: typeof import("./episode-recognition"
 declare const normalizeCollectionSegmentProgress: typeof import("./collection-layout").normalizeCollectionSegmentProgress;
 declare const normalizeAnimeMovieClassifications: typeof import("./long-video").normalizeAnimeMovieClassifications;
 
-type CoreState = CollectionState & EpisodeListState & AutoWatchObservation & {
+type CoreState = CollectionState & EpisodeListState & AutoWatchObservation & AutoWatchSync & {
   pageKey: string;
   routeSelectionKey: string;
   collectionMappings: MappingTable;
@@ -27,8 +28,6 @@ type CoreState = CollectionState & EpisodeListState & AutoWatchObservation & {
   apiRelayAutoFallbackEnabled: boolean;
   autoWatchAuthBlocked: boolean;
   autoWatchRateLimitRetryAt: number;
-  autoEpisodeSyncing: boolean;
-  autoEpisodeSyncLastKey: string;
 };
 
   const state = {
@@ -87,6 +86,7 @@ type CoreState = CollectionState & EpisodeListState & AutoWatchObservation & {
     collectionWriteScopes: new Map<string, CollectionWriteScope>(),
     collectionDeleteConfirmContext: null,
     pendingCollection: null,
+    ratingWrite: null,
     message: "",
     error: "",
     searchResults: [],

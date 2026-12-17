@@ -45,6 +45,7 @@ vm.runInContext([
 ].join("\n"), pureSandbox);
 
 assert.equal(pureSandbox.updatePure.isValidExtensionVersion("0.3.18"), true);
+assert.equal(pureSandbox.updatePure.parseExtensionUpdateManifest(JSON.stringify(manifest)).version, manifest.version);
 assert.equal(pureSandbox.updatePure.isValidExtensionVersion("65535.0.1.2"), true);
 assert.equal(pureSandbox.updatePure.isValidExtensionVersion("65536.0"), false);
 assert.equal(pureSandbox.updatePure.isValidExtensionVersion("1.2.3.4.5"), false);

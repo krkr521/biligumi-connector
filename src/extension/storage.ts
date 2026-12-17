@@ -3,16 +3,18 @@ export type {
   writeValueAsync, writeJsonValueAsync, writeListValueAsync,
 };
 
-declare function GM_getValue<T extends string | number>(key: string, fallback: T): string | T;
-declare function GM_setValue(key: string, value: string): void;
-declare function GM_getValueFresh(key: string, fallback: string): Promise<string>;
-declare function GM_setValueAsync(key: string, value: string): Promise<void>;
-declare const tryParseJson: typeof import("../shared/episodes").tryParseJson;
+declare const GM_getValue: typeof import("./runtime").GM_getValue;
+declare const GM_setValue: typeof import("./runtime").GM_setValue;
+declare const GM_getValueFresh: typeof import("./runtime").GM_getValueFresh;
+declare const GM_setValueAsync: typeof import("./runtime").GM_setValueAsync;
+declare const parseStoredJsonForUpdate: typeof import("../shared/episodes").parseStoredJsonForUpdate;
 declare const parseList: typeof import("../shared/input").parseList;
 
   function readValue<T extends string | number>(key: string, fallback: T): string | T {
     try {
-      return GM_getValue(key, fallback);
+      const value = GM_getValue(key, fallback);
+      if (typeof value === "string") return value;
+      return typeof fallback === "number" && typeof value === "number" ? String(value) : fallback;
     } catch (error) {
       throw new Error(`扩展存储不可用，请刷新页面后重试：${error && typeof error === "object" && "message" in error && error.message ? error.message : error}`);
     }
@@ -26,14 +28,15 @@ declare const parseList: typeof import("../shared/input").parseList;
     }
   }
 
-  function readValueFresh(key: string, fallback: string): Promise<string> {
-    return GM_getValueFresh(key, fallback);
+  async function readValueFresh(key: string, fallback: string): Promise<string> {
+    const value = await GM_getValueFresh(key, fallback);
+    if (typeof value !== "string") throw new Error("扩展存储数据格式异常，已取消操作以保留原有数据。");
+    return value;
   }
 
   async function readJsonValueFresh(key: string, fallback: unknown): Promise<unknown> {
-    const value = await readValueFresh(key, "");
-    if (!value) return fallback;
-    return tryParseJson(value) || fallback;
+    const value = await readValueFresh(key, JSON.stringify(fallback));
+    return parseStoredJsonForUpdate(value, fallback);
   }
 
   function writeValueAsync(key: string, value: string): Promise<void> {
