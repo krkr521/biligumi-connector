@@ -404,6 +404,22 @@ async function run(isExt) {
       assert.deepEqual(errors, []);
       return;
     }
+    const dialog = page.locator("#biligumi-connector-settings");
+    const saveWithEscape = async (role, value, key) => {
+      await action("settings").first().click();
+      const input = dialog.locator('[data-role="' + role + '"]');
+      await input.fill(value);
+      await input.press("Escape");
+      await dialog.waitFor({ state: "detached" });
+      return io.evaluate(
+        async ({ isExt, key }) => isExt ? (await chrome.storage.local.get(key))[key] : fixture.store[key],
+        { isExt, key },
+      );
+    };
+    log("未失焦按 Esc 保存跳过秒数", "47",
+      await saveWithEscape("settings-oped-skip-seconds", "47", "biligumi.opedSkipSeconds"));
+    const offsets = await saveWithEscape("settings-long-video-offset", "01:23:45", "biligumi.longVideoEpisodeOffsets");
+    log("未失焦按 Esc 保存首集时间", 5025, JSON.parse(offsets)["mid:123456"]);
     await page.locator(".bili-danmaku-x-dm").hover();
     await page.locator('[data-action="danmaku-repeat"]').click({ button: "right" });
     await wait(460);

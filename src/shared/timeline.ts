@@ -14,8 +14,6 @@ export type {
 };
 
 type DurationRange = { minSeconds: number; maxSeconds: number };
-type InitialEpisode = { long_title?: string; title?: string; share_copy?: string };
-type PageInfo = { epInfo?: InitialEpisode; ep_info?: InitialEpisode; epInfoV2?: InitialEpisode };
 
 declare const state: EpisodeListState & {
   pageKey: string;
@@ -26,31 +24,23 @@ declare const state: EpisodeListState & {
   longVideoEpisodeGuess: LongVideoGuess | null;
   longVideoEpisodeRenderKey: string;
 };
-declare const DEFAULT_EPISODE_DURATION_SECONDS: number;
-declare const DEFAULT_LONG_VIDEO_EPISODE_OFFSET_SECONDS: number;
-declare const LONG_VIDEO_DETECTION_KEY_MEMO_MS: number;
-declare const LONG_VIDEO_MIN_DURATION_SECONDS: number;
 declare const getLongVideoDurationSeconds: typeof import("./long-video").getLongVideoDurationSeconds;
 declare const getLongVideoPartCacheKey: typeof import("./parts").getLongVideoPartCacheKey;
 declare const getLongVideoEpisodeModeDecision: typeof import("./long-video").getLongVideoEpisodeModeDecision;
 declare const getEffectiveLongVideoOffsetSeconds: typeof import("./long-video").getEffectiveLongVideoOffsetSeconds;
 declare const isCurrentVideoAutoProgressDisabled: typeof import("./long-video").isCurrentVideoAutoProgressDisabled;
 declare const getLongVideoDetection: typeof import("./long-video").getLongVideoDetection;
-declare function render(): void;
 declare const resetAutoWatchObservationState: typeof import("./skip-controls").resetAutoWatchObservationState;
 declare const detectCurrentEpisodeNo: typeof import("./titles").detectCurrentEpisodeNo;
-declare function getPageTitle(): string;
 declare const getLongVideoVideoOffsetSeconds: typeof import("./long-video").getLongVideoVideoOffsetSeconds;
 declare const getCurrentVideoProgressKey: typeof import("./long-video").getCurrentVideoProgressKey;
 declare const getLongVideoDecisionKey: typeof import("./long-video").getLongVideoDecisionKey;
 declare const getActiveVideoElement: typeof import("./auto-watch").getActiveVideoElement;
-declare function getAutoWatchThreshold(): number;
 declare const getEpisodeDisplayNo: typeof import("./episodes").getEpisodeDisplayNo;
 declare const escapeHtml: typeof import("./episodes").escapeHtml;
 declare const pad2: typeof import("./episodes").pad2;
 declare const getActiveEpisodeNodeText: typeof import("./episodes").getActiveEpisodeNodeText;
 declare const getOfficialBangumiProgressEpisodeNo: typeof import("./episodes").getOfficialBangumiProgressEpisodeNo;
-declare function getPageInitialState(): PageInfo;
 
   function buildLongVideoEpisodeTimeline(episodes: Episode[], offsetSeconds: number, firstEpisodeNo = 1): EpisodeTimeline {
     const normalized = episodes.map((episode) => getEpisodeDurationSeconds(episode));
@@ -122,8 +112,8 @@ declare function getPageInitialState(): PageInfo;
   }
 
   function inferLongVideoEpisode(video: HTMLVideoElement | null, detection: LongVideoDetection | null): LongVideoGuess | null {
-    if (!detection || !detection.active || !detection.timeline) return null;
-    const currentTime = Number(video && video.currentTime);
+    if (!video || !detection || !detection.active || !detection.timeline) return null;
+    const currentTime = video.currentTime;
     if (!Number.isFinite(currentTime) || currentTime < 0) return null;
     const timeline = detection.timeline;
     if (currentTime < timeline.startTime) {
@@ -261,7 +251,7 @@ declare function getPageInitialState(): PageInfo;
   }
 
   function parseTimecode(value: string | number): number | null {
-    const text = String(value || "").trim();
+    const text = String(value ?? "").trim();
     if (!text) return null;
     if (/^\d+(?:\.\d+)?\s*(?:分钟|分鐘|分|min|mins|minute|minutes)$/i.test(text)) {
       return normalizeLongVideoOffsetSeconds(Number.parseFloat(text) * 60);
@@ -275,7 +265,8 @@ declare function getPageInitialState(): PageInfo;
       : parts[0] * 60 + parts[1]);
   }
 
-  function normalizeLongVideoOffsetSeconds(value: number | string): number {
+  function normalizeLongVideoOffsetSeconds(value: unknown): number {
+    if (typeof value !== "number" && (typeof value !== "string" || !value.trim())) return DEFAULT_LONG_VIDEO_EPISODE_OFFSET_SECONDS;
     const seconds = Number(value);
     return Number.isFinite(seconds) ? Math.max(0, Math.min(24 * 60 * 60, Math.round(seconds))) : DEFAULT_LONG_VIDEO_EPISODE_OFFSET_SECONDS;
   }
@@ -294,7 +285,7 @@ declare function getPageInitialState(): PageInfo;
     return sorted.length % 2 ? sorted[middle] : Math.round((sorted[middle - 1] + sorted[middle]) / 2);
   }
 
-  // @extension binding-store.ts
+  // @shared binding-store.ts
 
   function getActiveEpisodeText(): string {
     const selectors = [

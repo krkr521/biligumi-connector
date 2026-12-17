@@ -1,8 +1,6 @@
 import type { RelayScope } from "../types/collection";
 import type { InferenceSubject } from "../types/inference";
-import type {
-  BindingMode, BindingPrompt, BindingRequestState, IsCurrentRequest, RouteContext,
-} from "../types/storage";
+import type { BindingMode, BindingRequestState, IsCurrentRequest, RouteContext } from "../types/storage";
 
 export type {
   bindSubjectFromDirectInput, requestBindSubject, applyLongVideoAutoAccept,
@@ -12,23 +10,15 @@ declare const state: BindingRequestState;
 declare const captureRouteContext: typeof import("./binding-store").captureRouteContext;
 declare const isRouteContextCurrent: typeof import("./binding-store").isRouteContextCurrent;
 declare const ensureRouteContext: typeof import("./binding-store").ensureRouteContext;
-declare let subjectBindRequestSeq: number;
-declare let subjectSearchSeq: number;
-declare const LONG_VIDEO_BIND_WAIT_TIMEOUT_MS: number;
-declare function setBusy(message: string): void;
-declare function render(): void;
-declare const bgmRequest: typeof import("../shared/relay").bgmRequest;
-declare const rememberBindingSubject: typeof import("../shared/video-page").rememberBindingSubject;
-declare const displaySubjectName: typeof import("../shared/episodes").displaySubjectName;
-declare const getLongVideoBindReadinessForSubject: typeof import("../shared/long-video").getLongVideoBindReadinessForSubject;
-declare const setLongVideoEpisodeModeDecision: typeof import("../shared/long-video").setLongVideoEpisodeModeDecision;
-declare const getActiveVideoElement: typeof import("../shared/auto-watch").getActiveVideoElement;
-declare const refreshLongVideoEpisodeGuess: typeof import("../shared/timeline").refreshLongVideoEpisodeGuess;
-declare const checkAutoWatchProgress: typeof import("../shared/auto-watch").checkAutoWatchProgress;
-declare const showError: typeof import("../shared/relay").showError;
-declare function showLongVideoBindingPrompt(subjectId: number, context: RouteContext, options: BindingPrompt): void;
-declare function beginLongVideoBindingWait(subjectId: number, context: RouteContext, options: { isCurrentRequest: IsCurrentRequest }): void;
-declare function bindSubject(subjectId: number, context: RouteContext, isCurrentRequest: IsCurrentRequest): Promise<void>;
+declare const bgmRequest: typeof import("./relay").bgmRequest;
+declare const rememberBindingSubject: typeof import("./video-page").rememberBindingSubject;
+declare const displaySubjectName: typeof import("./episodes").displaySubjectName;
+declare const getLongVideoBindReadinessForSubject: typeof import("./long-video").getLongVideoBindReadinessForSubject;
+declare const setLongVideoEpisodeModeDecision: typeof import("./long-video").setLongVideoEpisodeModeDecision;
+declare const getActiveVideoElement: typeof import("./auto-watch").getActiveVideoElement;
+declare const refreshLongVideoEpisodeGuess: typeof import("./timeline").refreshLongVideoEpisodeGuess;
+declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWatchProgress;
+declare const showError: typeof import("./relay").showError;
 
   async function bindSubjectFromDirectInput(subjectId: number, isCurrentRequest: IsCurrentRequest = () => true, relayScope: RelayScope | null = null): Promise<void> {
     const routeContext = captureRouteContext();
@@ -61,7 +51,7 @@ declare function bindSubject(subjectId: number, context: RouteContext, isCurrent
       if (isRouteContextCurrent(routeContext) && isCurrentRequest()) throw error;
     };
     const safeSubjectId = Number(subjectId);
-    if (!Number.isFinite(safeSubjectId) || safeSubjectId <= 0 || !isRouteContextCurrent(routeContext) || !isCurrentRequest()) return;
+    if (!Number.isSafeInteger(safeSubjectId) || safeSubjectId <= 0 || !isRouteContextCurrent(routeContext) || !isCurrentRequest()) return;
     const readiness = await getLongVideoBindReadinessForSubject(safeSubjectId, getActiveVideoElement(), {
       classificationTimeoutMs: LONG_VIDEO_BIND_WAIT_TIMEOUT_MS,
     }).catch(reportError);

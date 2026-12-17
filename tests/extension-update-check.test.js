@@ -223,7 +223,7 @@ async function runAsyncAssertions() {
       return JSON.stringify({ manifest_version: 3, name: "Biligumi Connector", version: "0.3.19" });
     },
     parseExtensionUpdateManifest: (text) => ({ version: JSON.parse(text).version }),
-    compareExtensionVersions: (left, right) => left === right ? 0 : 1,
+    compareExtensionVersions: pureSandbox.updatePure.compareExtensionVersions,
     setExtensionUpdateCache: async (value) => { storedCache = value; },
   };
   vm.createContext(checkSandbox);
@@ -237,6 +237,8 @@ async function runAsyncAssertions() {
   assert.equal(forcedResult.source.id, "gitcode");
   assert.equal(storedCache.remoteVersion, "0.3.19");
   assert.equal(storedCache.sourceId, "gitcode");
+  checkSandbox.chrome.runtime.getManifest = () => ({ version: "0.3.20" });
+  assert.equal((await checkSandbox.checkUpdate(true)).status, "current", "an older remote version cannot be an upgrade");
 
   let openedUrl = "";
   const openSandbox = {

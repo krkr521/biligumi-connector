@@ -1,0 +1,95 @@
+import type { AutoWatchFailure, AutoWatchSync } from "../shared/auto-watch";
+import type { SyncHistory } from "../shared/deletion";
+import type { StandaloneCache } from "../shared/inference";
+import type { LongVideoState } from "../shared/long-video";
+import type { RangeProposal } from "../shared/mapping";
+import type { RelayPrompt, RelayRetryNotice } from "../shared/relay";
+import type { CollectionState } from "./collection";
+import type { AutoWatchObservation, EpisodeListState } from "./episodes";
+import type { InferenceSubject } from "./inference";
+import type { BindingMode, BindingRequestState, BindingStore, IsCurrentRequest, RouteContext } from "./storage";
+import type { EditorState, SubjectBundleState } from "./transport";
+
+export interface DanmakuFavorite {
+  id: string;
+  text: string;
+  title: string;
+  url: string;
+  createdAt: number;
+}
+
+interface InlineConfirmation {
+  message: string;
+  confirmLabel: string;
+  cancelLabel: string;
+  danger: boolean;
+  collectionProposal: (RangeProposal & { editError?: string }) | null;
+  isCurrent: IsCurrentRequest | null;
+  context: "settings" | "panel";
+  returnFocus: Element | null;
+  resolve(accepted: boolean): void;
+}
+
+interface LongVideoBindingPrompt {
+  subjectId: number;
+  subjectName: string;
+  partTitle: string;
+  durationSeconds: number;
+  bindingContext: RouteContext;
+  isCurrentRequest: IsCurrentRequest;
+  mode: BindingMode;
+  phase: "prompt" | "waiting" | "timeout";
+  waitingFor: "" | "duration";
+  statusText: string;
+}
+
+// The installed script has one state object. Reuse the feature contracts here
+// so missing initializers, unknown fields and incompatible types fail together.
+export type ConnectorState = CollectionState & EpisodeListState & BindingStore & BindingRequestState
+  & EditorState & SubjectBundleState & LongVideoState & AutoWatchObservation & AutoWatchSync & {
+    routeSelectionKey: string;
+    routeSubjectReuse: CollectionState["subjectBundleContext"];
+    pageTitle: string;
+    officialBangumiPlayingSection: { href: string; mediaIdentity: string; title: string } | null;
+    standaloneEpisodeInference: StandaloneCache | null;
+    bindingGuardMessage: string;
+    previewSubject: InferenceSubject | null;
+    previewCharacters: SubjectBundleState["characters"];
+    previewCharacterError: string;
+    previewImageRelayBase: string;
+    previewCharacterKey: string;
+    previewCharacterBusy: boolean;
+    previewCharacterFailedKey: string;
+    nonMainPreviewEnabled: boolean;
+    nonMainResults: InferenceSubject[];
+    nonMainKeyword: string;
+    nonMainBusy: boolean;
+    nonMainError: string;
+    nonMainSearched: boolean;
+    nonMainSearchSeq: number;
+    standaloneSearchExpanded: boolean;
+    whitelist: string[];
+    whitelistLabels: Record<string, string>;
+    scoreDetailMode: "simple" | "complex";
+    panelCollapsed: boolean;
+    settingsOpen: boolean;
+    subjectInfoPanelEnabled: boolean;
+    characterStripEnabled: boolean;
+    inlineConfirm: InlineConfirmation | null;
+    apiRelayPrompt: RelayPrompt | null;
+    apiRelayRetryNotice: RelayRetryNotice | null;
+    apiRelayAutoFallbackEnabled: boolean;
+    apiRelayAutoFallbackConfirmationPending: boolean;
+    danmakuFavorites: DanmakuFavorite[];
+    opedSkips: Record<string, { enabled?: boolean; seconds?: number }>;
+    opedSkipSeconds: number;
+    opedSkipHotkey: string;
+    longVideoBindingPrompt: LongVideoBindingPrompt | null;
+    longVideoEpisodeRenderKey: string;
+    longVideoIdentifyDismissedKey: string;
+    syncHistory: SyncHistory;
+    autoWatchThresholds: Record<string, number>;
+    autoWatchAuthBlocked: boolean;
+    autoWatchRateLimitRetryAt: number;
+    autoWatchFailures: Record<string, AutoWatchFailure>;
+  };

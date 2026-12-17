@@ -1,29 +1,20 @@
 import type { Platform } from "../types/platform";
-import type { BgmAccount, CollectionOperationContext, CollectionPatch, CollectionState, PendingCollection, RelayScope } from "../types/collection";
+import type { BgmAccount, CollectionOperationContext, CollectionPatch, CollectionState, RelayScope } from "../types/collection";
 
 export type {
-  getCollectionReadPath,
+  getCollectionReadPath, writeCollectionEdit,
 };
 
 declare const state: CollectionState;
-declare const PANEL_ID: string;
-declare function ensureToken(): void;
 declare const hasCollection: typeof import("./episodes").hasCollection;
-declare const getCollectionType: typeof import("./episodes").getCollectionType;
 declare const getRateLevel: typeof import("./episodes").getRateLevel;
-declare function render(): void;
 declare const showError: typeof import("./relay").showError;
-declare function setBusy(message: string): void;
 declare const captureCollectionOperationContext: Platform["captureCollectionOperationContext"];
 declare const isCollectionOperationContextCurrent: Platform["isCollectionOperationContextCurrent"];
 declare const loadSubjectBundle: Platform["loadSubjectBundle"];
 declare const loadSubjectBundlePreservingLocal: Platform["loadSubjectBundlePreservingLocal"];
 declare const trackCollectionWrite: typeof import("./api").trackCollectionWrite;
-declare function requestBangumiFirstPartyDelete(
-  subjectId: number, username: string, token: string, context: CollectionOperationContext,
-): Promise<void>;
 declare const bgmRequest: typeof import("./relay").bgmRequest;
-
 
   async function getCollectionReadPath(subjectId = state.subjectId, tokenSnapshot = state.token || "", relayScope: RelayScope | null = null): Promise<string> {
     const username = await getCurrentUsername(tokenSnapshot, relayScope);
@@ -41,28 +32,92 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
     return state.username;
   }
 
-  // @platform capture-collection-operation-context.ts
+  // @shared capture-collection-operation-context.ts
+
+  // The draft is visible immediately, but rollback always follows accepted
+  // server writes. Partial edits must never confirm unrelated optimistic fields.
+  async function writeCollectionEdit(context: CollectionOperationContext, patch: CollectionPatch, message: string): Promise<boolean> {
+    const prior = state.ratingWrite;
+    const previous = prior && prior.context === state.collectionEditContext && isCollectionOperationContextCurrent(prior.context) ? prior : null;
+    const pending = state.pendingCollection;
+    const recent = pending && Number(pending.subjectId) === context.subjectId
+      && Date.now() - pending.createdAt <= 5 * 60 * 1000 ? pending : null;
+    const rollback = previous?.confirmed ?? Promise.resolve({ collection: state.collection, pendingCollection: recent });
+    const exists = previous?.exists ?? hasCollection();
+    const payload = { ...patch };
+    const createdAt = Date.now();
+    const draft = { ...(!exists && { type: 3 }), ...recent, ...payload, subjectId: context.subjectId, createdAt };
+    state.collectionEditContext = context;
+    state.collectionRefreshContext = context;
+    state.collection = { type: 3, ...state.collection, ...payload };
+    state.pendingCollection = draft;
+    state.busy = true;
+    state.message = message;
+    state.error = "";
+    render();
+
+    const ownsEdit = () => state.collectionEditContext === context && isCollectionOperationContextCurrent(context);
+    const send = async () => {
+      // Only the first creation depends on the outcome of an earlier POST.
+      const saved = !exists && previous ? (await rollback).collection : null;
+      if (!isCollectionOperationContextCurrent(context)) throw new Error("当前条目或账号已切换。");
+      const method = exists || saved?.type ? "PATCH" : "POST";
+      if (method === "POST" && payload.type == null) payload.type = 3;
+      await bgmRequest(`/v0/users/-/collections/${context.subjectId}`, {
+        method, auth: true, authToken: context.token, body: payload, expectNoContent: true,
+      });
+    };
+    const write = send();
+    const confirmed = write.then(async () => {
+      const base = await rollback;
+      const collection = { ...base.collection, ...payload };
+      const pendingCollection = { ...base.pendingCollection, ...payload, subjectId: context.subjectId, createdAt };
+      if (ownsEdit() && state.pendingCollection === draft) {
+        state.collection = collection;
+        state.pendingCollection = pendingCollection;
+        // Disjoint fields can finish out of order. Repaint if the earlier
+        // optimistic fields were rolled back after this write was displayed.
+        if (previous && !state.busy) render();
+      }
+      return { collection, pendingCollection };
+    }, () => rollback);
+    state.ratingWrite = { context, exists, confirmed };
+    void confirmed.then(() => {
+      if (state.ratingWrite?.context === context) state.ratingWrite = null;
+    });
+    try {
+      await write;
+    } catch (error) {
+      if (!ownsEdit()) return false;
+      const saved = await confirmed;
+      if (!ownsEdit()) return false;
+      state.collection = saved.collection;
+      state.pendingCollection = saved.pendingCollection;
+      if (state.message === message) {
+        state.busy = false;
+        state.message = "";
+      }
+      throw error;
+    }
+    if (!previous || !exists) await confirmed;
+    if (!ownsEdit()) return false;
+    // A silent episode write may have taken over the next bundle refresh.
+    if (state.collectionRefreshContext !== context && state.message === message) {
+      state.busy = false;
+      state.message = "记录已保存。";
+      render();
+    }
+    return true;
+  }
 
   async function updateCollection(patch: CollectionPatch): Promise<void> {
     ensureToken();
     if (!state.subjectId) throw new Error("请先绑定 Bangumi 条目");
     const context = captureCollectionOperationContext();
-    state.collectionEditContext = context;
-    state.collectionRefreshContext = context;
-    setBusy("正在更新记录...");
-    const payload = { ...patch };
-    if (!state.collection && payload.type == null) payload.type = 3;
-    try {
-      await bgmRequest(`/v0/users/-/collections/${context.subjectId}`, {
-        method: state.collection ? "PATCH" : "POST",
-        auth: true,
-        authToken: context.token,
-        body: payload,
-        expectNoContent: true,
-      });
-      if (isCollectionOperationContextCurrent(context) && state.collectionEditContext === context) await loadSubjectBundle();
-    } catch (error) {
-      if (isCollectionOperationContextCurrent(context) && state.collectionEditContext === context) throw error;
+    const searchSeq = subjectSearchSeq;
+    if (!await writeCollectionEdit(context, patch, "正在更新记录...")) return;
+    if (isCollectionOperationContextCurrent(context) && state.collectionRefreshContext === context && searchSeq === subjectSearchSeq) {
+      await loadSubjectBundle();
     }
   }
 
@@ -70,70 +125,29 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
     ensureToken();
     if (!state.subjectId) throw new Error("请先绑定 Bangumi 条目");
     const context = captureCollectionOperationContext();
-    const previous = state.ratingWrite;
-    const pending = state.pendingCollection;
-    const recent = pending && Number(pending.subjectId) === context.subjectId
-      && Date.now() - pending.createdAt <= 5 * 60 * 1000 ? pending : null;
-    // A second click may see an optimistic score. Only a successful write
-    // advances the rollback snapshot, even when its UI has been superseded.
-    const rollback = previous && previous.context === state.collectionEditContext
-      && isCollectionOperationContextCurrent(previous.context)
-      ? previous.confirmed : { collection: state.collection, pendingCollection: recent };
-    state.collectionEditContext = context;
-    state.collectionRefreshContext = context;
+    const searchSeq = subjectSearchSeq;
     const safeRate = Math.max(0, Math.min(10, Math.round(Number(rate) || 0)));
-
-    const method = state.collection ? "PATCH" : "POST";
-    const type = getCollectionType();
-    const collection = { ...state.collection, type, rate: safeRate };
-    const pendingCollection: PendingCollection = { ...recent, subjectId: context.subjectId, type, rate: safeRate, createdAt: Date.now() };
-    state.collection = collection;
-    state.pendingCollection = pendingCollection;
-    state.message = safeRate ? `正在更新评分为 ${safeRate} ${getRateLevel(safeRate)}...` : "正在清除评分...";
-    state.error = "";
-    state.busy = true;
-    render();
-
-    try {
-      const write = bgmRequest(`/v0/users/-/collections/${context.subjectId}`, {
-        method,
-        auth: true,
-        authToken: context.token,
-        body: { type, rate: safeRate },
-        expectNoContent: true,
-      });
-      state.ratingWrite = {
-        context,
-        confirmed: write.then(() => ({ collection, pendingCollection }), () => rollback),
-      };
-      await write;
-    } catch (error) {
-      // An episode update invalidates bundle reads, but cannot supersede a rating.
-      if (state.collectionEditContext !== context) return;
-      const confirmed = await rollback;
-      if (!isCollectionOperationContextCurrent(context) || state.collectionEditContext !== context) return;
-      if (state.pendingCollection === pendingCollection) {
-        state.collection = confirmed.collection;
-        state.pendingCollection = confirmed.pendingCollection;
+    const message = safeRate ? `正在更新评分为 ${safeRate} ${getRateLevel(safeRate)}...` : "正在清除评分...";
+    if (!await writeCollectionEdit(context, { rate: safeRate }, message)) return;
+    const isCurrent = () => isCollectionOperationContextCurrent(context)
+      && state.collectionEditContext === context && subjectSearchSeq === searchSeq;
+    if (!isCurrent()) return;
+    if (state.collectionRefreshContext === context) {
+      try {
+        await loadSubjectBundlePreservingLocal(state.collection);
+      } catch (error) {
+        if (isCurrent() && state.collectionRefreshContext === context) throw error;
+        return;
       }
-      throw error;
-    } finally {
-      if (state.ratingWrite?.context === context) state.ratingWrite = null;
     }
-
-    if (!isCollectionOperationContextCurrent(context) || state.collectionRefreshContext !== context) return;
-    try {
-      await loadSubjectBundlePreservingLocal(state.collection);
-    } catch (error) {
-      if (isCollectionOperationContextCurrent(context) && state.collectionEditContext === context) throw error;
-      return;
-    }
-    if (!isCollectionOperationContextCurrent(context) || state.collectionRefreshContext !== context) return;
+    if (!isCurrent()) return;
+    if (state.collectionRefreshContext !== context && state.message !== message) return;
+    state.busy = false;
     state.message = safeRate ? `评分已更新为 ${safeRate} ${getRateLevel(safeRate)}。` : "评分已清除。";
     state.error = "";
     render();
     window.setTimeout(() => {
-      if (isCollectionOperationContextCurrent(context) && state.collectionRefreshContext === context) loadSubjectBundlePreservingLocal(state.collection).catch(showError);
+      if (isCurrent() && state.collectionRefreshContext === context) loadSubjectBundlePreservingLocal(state.collection).catch(showError);
     }, 1200);
   }
 
@@ -205,6 +219,6 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
     state.error = "";
     render();
     window.setTimeout(() => {
-      if (isCollectionOperationContextCurrent(context)) loadSubjectBundle().catch(showError);
+      if (isCollectionOperationContextCurrent(context) && state.collectionRefreshContext === context) loadSubjectBundle().catch(showError);
     }, 900);
   }

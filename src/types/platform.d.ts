@@ -1,40 +1,30 @@
-// Calls from shared code must be valid for either installed platform.
-// Only type queries cross the adapter boundary. The build selects one implementation.
-export interface Platform {
-  bgmRequestOnce:
-    | typeof import("../userscript/bgm-request-once").bgmRequestOnce
-    | typeof import("../extension/bgm-request-once").bgmRequestOnce;
-  captureCollectionOperationContext:
-    | typeof import("../userscript/capture-collection-operation-context").captureCollectionOperationContext
-    | typeof import("../extension/capture-collection-operation-context").captureCollectionOperationContext;
-  isCollectionOperationContextCurrent:
-    | typeof import("../userscript/capture-collection-operation-context").isCollectionOperationContextCurrent
-    | typeof import("../extension/capture-collection-operation-context").isCollectionOperationContextCurrent;
-  loadSubjectBundle:
-    | typeof import("../userscript/load-subject-bundle").loadSubjectBundle
-    | typeof import("../extension/load-subject-bundle").loadSubjectBundle;
-  loadSubjectBundlePreservingLocal:
-    | typeof import("../userscript/load-subject-bundle").loadSubjectBundlePreservingLocal
-    | typeof import("../extension/load-subject-bundle").loadSubjectBundlePreservingLocal;
-  readValue:
-    | typeof import("../userscript/storage").readValue
-    | typeof import("../extension/storage").readValue;
-  writeValue:
-    | typeof import("../userscript/storage").writeValue
-    | typeof import("../extension/storage").writeValue;
-  readValueFresh:
-    | typeof import("../userscript/storage").readValueFresh
-    | typeof import("../extension/storage").readValueFresh;
-  readJsonValueFresh:
-    | typeof import("../userscript/read-json-value-fresh").readJsonValueFresh
-    | typeof import("../extension/storage").readJsonValueFresh;
-  writeJsonValueAsync:
-    | typeof import("../userscript/write-json-value-async").writeJsonValueAsync
-    | typeof import("../extension/storage").writeJsonValueAsync;
-  withBindingsLock:
-    | typeof import("../userscript/binding-writes").withBindingsLock
-    | typeof import("../extension/binding-store").withBindingsLock;
-  updateStoredCollectionSegmentProgress:
-    | typeof import("../userscript/binding-writes").updateStoredCollectionSegmentProgress
-    | typeof import("../extension/binding-store").updateStoredCollectionSegmentProgress;
+// Each adapter is checked against the same signature without exposing chrome
+// globals to the userscript or shared projects.
+export interface Adapter {
+  readValue: typeof import("../userscript/storage").readValue;
+  writeValue: typeof import("../userscript/storage").writeValue;
+  readValueFresh: typeof import("../userscript/storage").readValueFresh;
+  writeValueAsync: typeof import("../userscript/storage").writeValueAsync;
+  writeSettingsValues: typeof import("../userscript/storage").writeSettingsValues;
+  deleteValueAsync: typeof import("../userscript/storage").deleteValueAsync;
+  bgmRequestOnce: typeof import("../userscript/bgm-request-once").bgmRequestOnce;
+}
+
+export interface Platform extends Adapter {
+  readJsonValueFresh: typeof import("../shared/episodes").readJsonValueFresh;
+  writeJsonValueAsync: typeof import("../shared/episodes").writeJsonValueAsync;
+  captureCollectionOperationContext: typeof import("../shared/capture-collection-operation-context").captureCollectionOperationContext;
+  isCollectionOperationContextCurrent: typeof import("../shared/capture-collection-operation-context").isCollectionOperationContextCurrent;
+  loadSubjectBundle: typeof import("../shared/load-subject-bundle").loadSubjectBundle;
+  loadSubjectBundleFresh: typeof import("../shared/load-subject-bundle").loadSubjectBundleFresh;
+  loadSubjectBundlePreservingLocal: typeof import("../shared/load-subject-bundle").loadSubjectBundlePreservingLocal;
+  captureRouteContext: typeof import("../shared/binding-store").captureRouteContext;
+  isRouteContextCurrent: typeof import("../shared/binding-store").isRouteContextCurrent;
+  ensureRouteContext: typeof import("../shared/binding-store").ensureRouteContext;
+  mergeBindingKeys: typeof import("../shared/binding-store").mergeBindingKeys;
+  updateBindings: typeof import("../shared/binding-store").updateBindings;
+  updateStoredBindingSubjects: typeof import("../shared/binding-store").updateStoredBindingSubjects;
+  updateStoredCollectionMappings: typeof import("../shared/binding-store").updateStoredCollectionMappings;
+  updateStoredCollectionSegmentProgress: typeof import("../shared/binding-store").updateStoredCollectionSegmentProgress;
+  withBindingsLock: typeof import("../shared/binding-store").withBindingsLock;
 }

@@ -1,12 +1,12 @@
 import type { Platform } from "../types/platform";
 import type { CollectionState } from "../types/collection";
 import type {
-  ActiveDeleteTask, ClaimableDeleteTask, DeleteBridgeError, DeleteBridgeNonce,
+  ClaimableDeleteTask, DeleteBridgeError, DeleteBridgeNonce,
   DeleteBridgePatch, DeleteBridgeTab, DeleteBridgeTask,
 } from "../types/deletion";
-import type { Episode } from "../types/episodes";
 
 export type {
+  SyncHistory,
   patchEpisodes,
 };
 
@@ -18,15 +18,8 @@ type SyncHistory = Record<string, {
   subjectName: string;
   syncedAt: number;
 }>;
-type DeleteBridgeKey = "biligumi.deleteBridge";
 type WatchedStatus = 0 | 2;
 
-declare const DELETE_VERIFY_ATTEMPTS: number;
-declare const DELETE_VERIFY_POLL_MS: number;
-declare const DELETE_BRIDGE_PARAM: string;
-declare const DELETE_BRIDGE_TTL_MS: number;
-declare const PANEL_ID: string;
-declare const STORAGE: { deleteBridge: DeleteBridgeKey; syncHistory: "biligumi.syncHistory" };
 declare const state: Pick<CollectionState,
   "token" | "subjectId" | "busy" | "message" | "error" | "episodeCollections" | "collectionRefreshContext"
 > & { subject: SubjectName | null; syncHistory: SyncHistory };
@@ -40,46 +33,52 @@ declare const writeJsonValueAsync: Platform["writeJsonValueAsync"];
 declare const writeJsonValue: typeof import("./episodes").writeJsonValue;
 declare const withBindingsLock: Platform["withBindingsLock"];
 declare const getCollectionReadPath: typeof import("./collection").getCollectionReadPath;
+declare const createBgmApiRelayScope: typeof import("./relay").createBgmApiRelayScope;
+declare const isBgmApiRelayScopeActive: typeof import("./relay").isBgmApiRelayScopeActive;
+declare const finishBgmApiRelayScope: typeof import("./relay").finishBgmApiRelayScope;
 declare const bgmRequest: typeof import("./relay").bgmRequest;
 
 declare const sleep: typeof import("./episodes").sleep;
 declare const parseBangumiWebUsername: typeof import("./api").parseBangumiWebUsername;
 declare const parseSubjectRemoveHash: typeof import("./api").parseSubjectRemoveHash;
-declare function ensureToken(): void;
 declare const ensureCollectionForEpisodeSync: typeof import("./episodes").ensureCollectionForEpisodeSync;
 declare const captureCollectionOperationContext: Platform["captureCollectionOperationContext"];
 declare const isCollectionOperationContextCurrent: Platform["isCollectionOperationContextCurrent"];
 declare const getNormalEpisodes: typeof import("./episodes").getNormalEpisodes;
 declare const getEpisodeCollectionType: typeof import("./episodes").getEpisodeCollectionType;
-declare function render(): void;
-declare function setBusy(message: string): void;
 declare const loadSubjectBundle: Platform["loadSubjectBundle"];
 declare const showError: typeof import("./relay").showError;
 declare const displaySubjectName: typeof import("./episodes").displaySubjectName;
 
-  // @platform request-bangumi-first-party-delete.js
+  // @shared request-bangumi-first-party-delete.js
 
   async function confirmCollectionDeletedViaApi(subjectId: number, tokenSnapshot = state.token || "", expectedUsername = ""): Promise<void> {
     if (!(await tryConfirmCollectionDeletedViaApi(subjectId, tokenSnapshot, expectedUsername))) {
-      throw new Error("Bangumi 收藏删除未确认成功（接口仍可查询到收藏），请稍后刷新后重试。");
+      throw new Error("无法确认 Bangumi 收藏是否已删除，请稍后刷新并核对收藏状态。");
     }
   }
 
   async function tryConfirmCollectionDeletedViaApi(subjectId: number, tokenSnapshot = state.token || "", expectedUsername = ""): Promise<boolean> {
-    const path = expectedUsername
-      ? `/v0/users/${encodeURIComponent(expectedUsername)}/collections/${subjectId}`
-      : await getCollectionReadPath(subjectId, tokenSnapshot);
-    if (!path) return false;
-    for (let attempt = 0; attempt < DELETE_VERIFY_ATTEMPTS; attempt += 1) {
-      try {
-        const collection = await bgmRequest(path, { auth: true, authToken: tokenSnapshot, allow404: true });
-        if (collection == null) return true;
-      } catch (_error) {
-        // Transient API/network errors: keep polling; do not treat as deleted.
+    const relayScope = createBgmApiRelayScope();
+    try {
+      const path = expectedUsername
+        ? `/v0/users/${encodeURIComponent(expectedUsername)}/collections/${subjectId}`
+        : await getCollectionReadPath(subjectId, tokenSnapshot, relayScope);
+      if (!path) return false;
+      for (let attempt = 0; attempt < DELETE_VERIFY_ATTEMPTS; attempt += 1) {
+        try {
+          const collection = await bgmRequest(path, { auth: true, authToken: tokenSnapshot, allow404: true, dedup: false, relayScope });
+          // Only the adapter's explicit 404 sentinel confirms deletion.
+          if (collection === null) return true;
+        } catch (_error) {
+          if (!isBgmApiRelayScopeActive(relayScope)) return false;
+        }
+        if (attempt + 1 < DELETE_VERIFY_ATTEMPTS) await sleep(DELETE_VERIFY_POLL_MS);
       }
-      if (attempt + 1 < DELETE_VERIFY_ATTEMPTS) await sleep(DELETE_VERIFY_POLL_MS);
+      return false;
+    } finally {
+      finishBgmApiRelayScope(relayScope);
     }
-    return false;
   }
 
   function bringDeleteBridgeToForeground(bridgeTab: DeleteBridgeTab | undefined, bridgeUrl: string): DeleteBridgeTab | undefined {
@@ -96,11 +95,11 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     return GM_openInTab(bridgeUrl, { active: true, insert: true, setParent: true });
   }
 
-  function isActiveDeleteBridgeTask(task: DeleteBridgeTask | null): task is ActiveDeleteTask {
+  function isActiveDeleteBridgeTask(task: DeleteBridgeTask | null): boolean {
     if (!task || typeof task !== "object") return false;
-    if (!Number.isFinite(Number(task.createdAt))) return false;
-    if (Date.now() - Number(task.createdAt) > DELETE_BRIDGE_TTL_MS) return false;
-    return ["pending", "awaiting-login", "processing"].includes(String(task.status || ""));
+    const age = Date.now() - task.createdAt;
+    if (!Number.isSafeInteger(task.createdAt) || age < 0 || age > DELETE_BRIDGE_TTL_MS) return false;
+    return task.status === "pending" || task.status === "awaiting-login" || task.status === "processing";
   }
 
   function createDeleteBridgeNonce(): DeleteBridgeNonce {
@@ -109,7 +108,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     return Array.from(bytes, (value) => value.toString(16).padStart(2, "0")).join("") as DeleteBridgeNonce;
   }
 
-  // @platform clear-delete-bridge-task.js
+  // @shared clear-delete-bridge-task.js
 
   function getDeleteBridgeErrorMessage(task: DeleteBridgeError, expectedUsername: string): string {
     switch (String(task && task.errorCode || "")) {
@@ -140,16 +139,14 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         closeBangumiDeleteBridgeTab();
         return;
       }
-      // If the nonce matches but the task is invalid (wrong subject, unexpected
-      // status, etc.), signal an error so the parent fails fast instead of
-      // waiting until the TTL. Leave "processing"/"success" tasks untouched —
-      // another bridge tab is handling or has already completed them.
-      if (task && task.nonce === nonce && !["processing", "success"].includes(String(task.status))) {
+      // A refresh must preserve an existing result, including a specific error.
+      // Only an unclaimed invalid task may be marked as invalid.
+      if (task && task.nonce === nonce && task.status !== "processing" && task.status !== "error") {
         await updateDeleteBridgeTask(task, { status: "error", errorCode: "task-invalid", completedAt: Date.now() });
       }
       return;
     }
-    if (Date.now() - Number(task.createdAt) > DELETE_BRIDGE_TTL_MS) {
+    if (!isActiveDeleteBridgeTask(task)) {
       await updateDeleteBridgeTask(task, { status: "error", errorCode: "task-expired", completedAt: Date.now() });
       return;
     }
@@ -180,24 +177,23 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       return;
     }
 
-    if (!await updateDeleteBridgeTask(task, { status: "processing", processingAt: Date.now() })) return;
-    let response: Response;
+    const claim = { status: "processing", processingAt: Date.now() } as const;
+    if (!await updateDeleteBridgeTask(task, claim)) return;
+    const claimed = { ...task, ...claim };
+    let responseHtml: string;
     try {
-      response = await fetch(`/subject/${subjectId}/remove?gh=${encodeURIComponent(gh)}`, {
+      const response = await fetch(`/subject/${subjectId}/remove?gh=${encodeURIComponent(gh)}`, {
         method: "GET",
         credentials: "same-origin",
         redirect: "follow",
         cache: "no-store",
       });
+      if (!response.ok) throw new Error("remove-request-failed");
+      responseHtml = await response.text();
     } catch (_) {
-      await updateDeleteBridgeTask(task, { status: "error", errorCode: "remove-request-failed", completedAt: Date.now() });
+      await updateDeleteBridgeTask(claimed, { status: "error", errorCode: "remove-request-failed", completedAt: Date.now() });
       return;
     }
-    if (!response.ok) {
-      await updateDeleteBridgeTask(task, { status: "error", errorCode: "remove-request-failed", completedAt: Date.now() });
-      return;
-    }
-    const responseHtml = await response.text();
     // Bridge-side HTML checks are fail-fast only (still-present remove token /
     // lost session). They are NOT positive proof of deletion — soft-fail pages
     // can also lack the remove link. The parent confirms via Token API 404.
@@ -205,11 +201,11 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       parseBangumiWebUsername(responseHtml) !== webUsername
       || parseSubjectRemoveHash(responseHtml, subjectId)
     ) {
-      await updateDeleteBridgeTask(task, { status: "error", errorCode: "remove-request-failed", completedAt: Date.now() });
+      await updateDeleteBridgeTask(claimed, { status: "error", errorCode: "remove-request-failed", completedAt: Date.now() });
       return;
     }
 
-    await updateDeleteBridgeTask(task, { status: "success", completedAt: Date.now() });
+    if (!await updateDeleteBridgeTask(claimed, { status: "success", completedAt: Date.now() })) return;
     window.setTimeout(closeBangumiDeleteBridgeTab, 250);
   }
 
@@ -218,10 +214,11 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       task
       && task.version === 1
       && task.nonce === nonce
-      && Number(task.subjectId) === Number(subjectId)
+      && Number.isSafeInteger(subjectId) && subjectId > 0 && task.subjectId === subjectId
+      && Number.isSafeInteger(task.createdAt)
       && typeof task.expectedUsername === "string"
-      && task.expectedUsername
-      && ["pending", "awaiting-login"].includes(String(task.status || ""))
+      && task.expectedUsername.trim()
+      && (task.status === "pending" || task.status === "awaiting-login")
     );
   }
 
@@ -230,9 +227,21 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     // different origin, so also verify the saved nonce before each transition.
     return withBindingsLock(async () => {
       const current = await readJsonValueFresh(STORAGE.deleteBridge, null) as DeleteBridgeTask | null;
-      if (!current || current.nonce !== task.nonce) return false;
-      if (["processing", "awaiting-login"].includes(patch.status)
-        && !isValidDeleteBridgeTask(current, task.nonce, task.subjectId)) return false;
+      if (!current || current.nonce !== task.nonce || current.subjectId !== task.subjectId
+        || current.expectedUsername !== task.expectedUsername || current.createdAt !== task.createdAt
+        || current.version !== task.version || current.status !== task.status) return false;
+      if (current.status === "success" || current.status === "error") return false;
+      if (current.status === "processing") {
+        if (task.status !== "processing" || !Number.isSafeInteger(task.processingAt) || current.processingAt !== task.processingAt) return false;
+        if (patch.status !== "success" && patch.status !== "error") return false;
+      } else if (patch.status === "success") return false;
+      if (patch.status === "processing" || patch.status === "awaiting-login") {
+        if (!isValidDeleteBridgeTask(current, task.nonce, task.subjectId)) return false;
+        if (!isActiveDeleteBridgeTask(current)) {
+          await writeJsonValueAsync(STORAGE.deleteBridge, { ...current, status: "error", errorCode: "task-expired", completedAt: Date.now() });
+          return false;
+        }
+      }
       // Flush before navigation or close so the opener sees the result.
       await writeJsonValueAsync(STORAGE.deleteBridge, { ...current, ...patch });
       return true;
@@ -242,7 +251,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
   async function failBangumiDeleteBridgeFromPage(errorCode: "bridge-failed"): Promise<void> {
     const nonce = new URLSearchParams(location.search).get(DELETE_BRIDGE_PARAM) || "";
     const task = readJsonValue(STORAGE.deleteBridge, null) as DeleteBridgeTask | null;
-    if (!task || task.nonce !== nonce || !isActiveDeleteBridgeTask(task)) return;
+    if (!task || task.nonce !== nonce || task.status === "processing" || !isActiveDeleteBridgeTask(task)) return;
     await updateDeleteBridgeTask(task, { status: "error", errorCode, completedAt: Date.now() });
   }
 
@@ -292,14 +301,14 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     setBusy("正在同步章节进度...");
     if (toDone.length && !(await patchEpisodes(toDone, 2, "正在标记已看章节...", false, context))) return;
     if (toUndone.length && !(await patchEpisodes(toUndone, 0, "正在取消多余章节...", false, context))) return;
-    if (!isCollectionOperationContextCurrent(context)) return;
+    if (!isCollectionOperationContextCurrent(context) || state.collectionRefreshContext !== context) return;
     applyLocalEpisodeProgress(wantedDone);
     state.busy = false;
     state.message = `章节进度已提交为 ${count}/${episodes.length}。`;
     state.error = "";
     render();
     window.setTimeout(() => {
-      if (isCollectionOperationContextCurrent(context)) loadSubjectBundle().catch(showError);
+      if (isCollectionOperationContextCurrent(context) && state.collectionRefreshContext === context) loadSubjectBundle().catch(showError);
     }, 900);
   }
 
@@ -333,7 +342,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     }
     if (!isCollectionOperationContextCurrent(context)) return false;
     if (type === 2) recordEpisodeSync(episodeIds);
-    if (reload) await loadSubjectBundle();
+    if (reload && state.collectionRefreshContext === context) await loadSubjectBundle();
     return isCollectionOperationContextCurrent(context);
   }
 

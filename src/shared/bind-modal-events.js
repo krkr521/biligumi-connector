@@ -53,23 +53,12 @@
     if (autoWatchThresholdInput) {
       autoWatchThresholdInput.addEventListener("input", () => {
         updateAutoWatchThresholdPreview(wrapper);
-        applySettingsFromDialog();
+        queueApplySettingsFromDialog();
       });
       updateAutoWatchThresholdPreview(wrapper);
     }
 
-    const opedSkipHotkeyInput = wrapper.querySelector("[data-role='settings-oped-skip-hotkey']");
-    if (opedSkipHotkeyInput) {
-      opedSkipHotkeyInput.dataset.hotkey = state.opedSkipHotkey;
-      opedSkipHotkeyInput.addEventListener("focus", () => {
-        opedSkipHotkeyInput.placeholder = "请按下快捷键";
-      });
-      opedSkipHotkeyInput.addEventListener("blur", () => {
-        opedSkipHotkeyInput.placeholder = "点击后按下快捷键";
-      });
-      opedSkipHotkeyInput.addEventListener("keydown", captureOpedSkipHotkeyInput, true);
-    }
-
+    bindPlatformHotkeyInput(wrapper);
     bindSettingsAutoSave(wrapper);
   }
 
@@ -77,10 +66,23 @@
     return Boolean(root && root.querySelector(".biligumi-settings-dialog") && !root.querySelector(".biligumi-collection-dialog"));
   }
 
+  function queueApplySettingsFromDialog(options) {
+    const settings = document.getElementById(SETTINGS_ID);
+    settingsPersistQueue = settingsPersistQueue
+      .then(() => settings === document.getElementById(SETTINGS_ID) && applySettingsFromDialog(options))
+      .catch((error) => {
+        showError(error);
+        return false;
+      });
+    return settingsPersistQueue;
+  }
+
   function bindSettingsAutoSave(wrapper) {
     if (!isSettingsDialogOpen(wrapper)) return;
 
-    const autoSave = () => applySettingsFromDialog();
+    const autoSave = () => {
+      queueApplySettingsFromDialog();
+    };
     const changeRoles = [
       "settings-character-strip",
       "settings-subject-info-panel",
@@ -105,16 +107,22 @@
               confirmLabel: "启用自动回退",
               message: "启用后，官方 API 连接失败或超时时，将自动把包括 Bangumi Access Token、Authorization 请求头、收藏、评分和进度在内的请求内容发送到第三方 api.bgmapi.com。\n该站点不是 Bangumi 官方服务，可能读取或记录这些信息。确定启用吗？",
             });
+          } catch (error) {
+            relayAutoFallbackInput.checked = false;
+            showError(error);
+            return;
           } finally {
             state.apiRelayAutoFallbackConfirmationPending = false;
           }
           if (!confirmed) {
             relayAutoFallbackInput.checked = false;
-            applySettingsFromDialog();
+            await queueApplySettingsFromDialog();
             return;
           }
         }
-        applySettingsFromDialog({ saveRelay: true });
+        if (!await queueApplySettingsFromDialog({ saveRelay: true })) {
+          relayAutoFallbackInput.checked = state.apiRelayAutoFallbackEnabled;
+        }
       });
     }
 
@@ -127,7 +135,7 @@
           return;
         }
         if (isValidAccessToken(draft)) {
-          applySettingsFromDialog();
+          queueApplySettingsFromDialog();
           return;
         }
         refreshSettingsTokenHelp(wrapper, { invalidToken: true, draftToken: draft });
@@ -154,7 +162,7 @@
         } else {
           longVideoOffsetInput.setCustomValidity("");
         }
-        applySettingsFromDialog();
+        queueApplySettingsFromDialog();
       };
       longVideoOffsetInput.addEventListener("change", handleLongVideoOffset);
       longVideoOffsetInput.addEventListener("blur", handleLongVideoOffset);

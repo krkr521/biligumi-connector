@@ -83,7 +83,7 @@ assert.equal(cacheSandbox.updateCache.readCachedScriptUpdateState().status, "idl
 cacheSandbox.cached = { remoteVersion: "0.7.21", sourceId: "github", url: githubSource.url, checkedAt: cacheNow - constants.SCRIPT_UPDATE_CACHE_TTL_MS - 1 };
 assert.equal(cacheSandbox.updateCache.readCachedScriptUpdateState().status, "idle");
 
-const renderSettingsDialog = extractFunction(source, "renderSettingsDialog");
+const renderSettingsDialog = extractFunction(source, "renderSettingsUpdateActions");
 assert.match(renderSettingsDialog, /data-action="open-script-update"/);
 assert.match(renderSettingsDialog, /data-action="open-script-update-gitcode"/);
 assert.match(renderSettingsDialog, /data-role="settings-update-gitcode"/);
@@ -127,7 +127,7 @@ const dismissScriptUpdateNotice = extractFunction(source, "dismissScriptUpdateNo
 assert.match(dismissScriptUpdateNotice, /STORAGE\.scriptUpdateDismissedVersion/);
 assert.match(dismissScriptUpdateNotice, /scriptUpdateState\.remoteVersion/);
 
-const handlePanelClick = extractFunction(source, "handlePanelClick");
+const handlePanelClick = extractFunction(source, "handlePlatformAction");
 assert.match(handlePanelClick, /action === "check-script-update"/);
 assert.match(handlePanelClick, /action === "open-script-update"/);
 assert.match(handlePanelClick, /action === "open-script-update-gitcode"/);
@@ -166,7 +166,7 @@ assert.match(init, /if \(isScriptUpdateCheckActive\(\)\) checkScriptUpdate\(\)/)
 const togglePanelCollapsed = extractFunction(source, "togglePanelCollapsed");
 assert.match(togglePanelCollapsed, /if \(isScriptUpdateCheckActive\(\)\) checkScriptUpdate\(\)/);
 
-const closeSettings = extractFunction(source, "closeSettings");
+const closeSettings = extractFunction(source, "closeSettings", { async: true });
 assert.ok(!closeSettings.includes("scriptUpdateCheckSeq"), "closing settings must not cancel the page-level update check");
 assert.ok(!closeSettings.includes("scriptUpdateCheckPromise"), "closing settings must not orphan the in-flight update promise");
 

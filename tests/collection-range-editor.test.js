@@ -46,6 +46,79 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
   const source = readSource(file);
   const editingNames = ["getCollectionBindingStartOptions", "reviseCollectionRangeBindingProposal"];
 
+  test(label + ": a first mapping checks one episode and inspects the full list only for an EP0 source", async () => {
+    const requests = [];
+    const current = context();
+    const api = load(source, [
+      ...editingNames, "buildCollectionRangeBindingProposal", "getSubjectMainEpisodeInfoForMapping",
+      "getSubjectMainEpisodeCountForMapping",
+    ], {
+      getCurrentCollectionPartContext: () => current,
+      getCollectionMappingResolution: () => ({ ambiguous: false, rule: null }),
+      getCollectionMappingRules: () => [],
+      getSubjectDeclaredTotalEpisodeCountForMapping: async () => 8,
+      isCollectionRangeMappingEligible: () => true,
+      inferCollectionRangeBindingStart: async () => null,
+      bgmRequest: async (url) => {
+        requests.push(url);
+        return { total: 8, data: [{ id: 1, type: 0, sort: 1 }] };
+      },
+      bgmRequestPagedData: async (url) => {
+        requests.push(url);
+        return { total: 8, data: [{ sort: null }, { sort: "" }, { sort: " " }, { sort: 1 }] };
+      },
+    });
+    const ordinary = await api.buildCollectionRangeBindingProposal(subjectId);
+    assert.deepEqual(requests, ["/v0/episodes?subject_id=633836&type=0&limit=1&offset=0"]);
+    assert.equal(ordinary.hasEpisodeZero, false);
+    current.groupStart = 0;
+    const inspected = await api.buildCollectionRangeBindingProposal(subjectId);
+    assert.deepEqual(requests.slice(1), ["/v0/episodes?subject_id=633836&type=0"]);
+    assert.equal(inspected.hasEpisodeZero, false);
+    api.state.subjectId = subjectId;
+    const rows = [{ sort: "" }, { sort: null }, { sort: " " }, { sort: 1 }];
+    api.getNormalEpisodes = () => rows;
+    assert.equal((await api.getSubjectMainEpisodeInfoForMapping(subjectId, true)).hasEpisodeZero, false);
+    rows.unshift({ sort: "0" });
+    assert.equal((await api.getSubjectMainEpisodeInfoForMapping(subjectId, true)).hasEpisodeZero, true);
+    assert.equal(requests.length, 2);
+  });
+
+  test(label + ": a shorter rebind preserves the manual editor and disallows the old out-of-range start", async () => {
+    const old = { ...proposal().rule, id: "season:4:1-24", sourceStart: 1, sourceEnd: 24, subjectId: 1 };
+    const api = load(source, [...editingNames, "buildCollectionRangeBindingProposal"], {
+      getCollectionMappingResolution: () => ({ ambiguous: false, rule: old }),
+      getCollectionMappingRules: () => [old],
+      getSubjectDeclaredTotalEpisodeCountForMapping: async () => 8,
+      getSubjectMainEpisodeInfoForMapping: async () => ({ episodeCount: 8, hasEpisodeZero: false }),
+      isCollectionRangeMappingEligible: () => true,
+    });
+    const pending = await api.buildCollectionRangeBindingProposal(subjectId);
+    assert.equal(pending.startConfirmed, false);
+    assert.equal(pending.replacesRule, old);
+    assert.match(pending.reason, /当前播放集/);
+    assert.throws(() => api.reviseCollectionRangeBindingProposal(pending, 1), /当前播放集/);
+    const revised = api.reviseCollectionRangeBindingProposal(pending, 12);
+    assert.equal(revised.startConfirmed, true);
+    assert.equal(revised.rule.sourceEnd, 19);
+    assert.equal(revised.rule.subjectId, subjectId);
+    assert.equal(revised.replacesRule, old);
+  });
+
+  test(label + ": invalid saved coordinates are rejected without dropping real EP0 and isolated bindings", () => {
+    const api = load(source, ["normalizeCollectionMappingRule"]);
+    const rule = { ...proposal().rule, sourceStart: 0 };
+    for (const field of ["sourceStart", "sourceEnd", "targetStart", "subjectId", "segmentCount"]) {
+      for (const value of ["", " ", false, [], -1, 1.5, "1.5", Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+        assert.equal(api.normalizeCollectionMappingRule({ ...rule, [field]: value }), null, field + "=" + value);
+      }
+      if (field !== "targetStart") assert.equal(api.normalizeCollectionMappingRule({ ...rule, [field]: null }), null);
+    }
+    const isolated = api.normalizeCollectionMappingRule({ ...rule, sourceStart: "0", sourceEnd: "0", targetStart: null });
+    assert.equal(isolated.autoProgress, false);
+    assert.equal(isolated.sourceStart, 0);
+  });
+
   test(`${label}: mapping hints distinguish the full range from the current episode`, () => {
     const current = { ...context(), episodeNo: 14 };
     const rule = { ...proposal().rule, sourceStart: 12, sourceEnd: 19, targetStart: 1 };

@@ -60,6 +60,27 @@ function setup(source) {
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
   const source = readSource(file);
+  test(label + ": cross-owner and preview title bindings resolve only positive numeric IDs", () => {
+    const api = loadParsingFixture(source, [
+      "getTitleBindingSubjectIdsByToken", "getUniqueTitleBindingByToken",
+      "getCrossOwnerTitleBinding", "getNonMainTitleBinding",
+    ], {
+      state: { bindings: {} }, isWhitelistedOwner: () => true, isNonMainPreviewPage: () => true,
+      getTitleBindingKey: () => "title:42|series", getTitleBindingTitleToken: () => "series",
+      getNonMainPreviewTitleToken: () => "series",
+    }, []);
+    for (const value of ["111", 111, -1, 0, "12.5", true, ["222"], "bad", null]) {
+      api.state.bindings = { "title:24|series": value };
+      const expected = value === 111 || value === "111" ? 111 : null;
+      assert.equal(api.getCrossOwnerTitleBinding(), expected);
+      assert.equal(api.getNonMainTitleBinding(), expected);
+    }
+    api.state.bindings = { "title:24|series": "111", "title:30|series": 111 };
+    assert.equal(api.getCrossOwnerTitleBinding(), 111);
+    api.state.bindings["title:30|series"] = 222;
+    assert.equal(api.getCrossOwnerTitleBinding(), null);
+  });
+
   test(`${label}: bracketed season metadata cannot inherit and migrate an older season`, () => {
     for (const rawTitle of ["【第二季】葬送的芙莉莲 第1集", "[S2] 葬送的芙莉莲 第1集"]) {
       const api = setup(source);

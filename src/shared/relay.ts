@@ -1,12 +1,14 @@
 import type { Platform } from "../types/platform";
-import type { BgmRequestBody, BgmRequestOptions, BgmTransportOptions, CollectionState, CollectionWriteScope, RelayConsumer, RelayDecision, RelayHost, RelayMode, RelayScope, RetryContext, RetryNotice } from "../types/collection";
+import type { BgmRequestBody, BgmRequestOptions, BgmTransportOptions, CollectionState, CollectionWriteScope, RelayConsumer, RelayDecision, RelayHost, RelayMode, RelayScope, RetryContext } from "../types/collection";
 
 export type {
+  RelayPrompt, RelayRetryNotice,
   bgmRequest,
   createBgmApiRelayScope,
   finishBgmApiRelayScope,
   hasAutomaticRelayConsent,
   isBgmApiRelayScopeActive,
+  removeBgmApiRelayPrompt,
   replaceBgmApiRelayScope,
   showError,
 };
@@ -47,21 +49,8 @@ declare const state: Pick<CollectionState, "subjectId" | "token" | "collectionWr
   nonMainKeyword: string;
 };
 declare const pendingRequests: Map<string, PendingRequest>;
-declare const bgmApiRetryRequests: Map<object, RetryNotice>;
-declare const API_RELAY_ID: string;
-declare const API_BASE: string;
-declare const BGM_API_RELAYS: Readonly<Record<RelayHost, string>>;
-declare const BGM_API_AUTO_FALLBACK_PROBE_TIMEOUT_MS: number;
-declare const REQUEST_DEDUP_TTL: number;
-declare const STORAGE: { apiRelayAutoFallback: string };
-declare function captureBgmApiRetryContext(): RetryContext;
-declare function isBgmApiRetryContextCurrent(context: RetryContext, mode: RelayMode): boolean;
 declare const readValueFresh: Platform["readValueFresh"];
-declare function render(): void;
 declare const escapeHtml: typeof import("./episodes").escapeHtml;
-declare function shouldRenderFullPanel(): boolean;
-declare function retryNonMainPreviewSearch(relayScope: RelayScope, keyword?: string): void;
-declare function searchSubjects(options: { relayScope: RelayScope; keyword?: string }): Promise<void>;
 declare const loadSubjectBundle: Platform["loadSubjectBundle"];
 declare const buildBgmApiUrl: typeof import("./api").buildBgmApiUrl;
 declare const isRelayEligibleTransportError: typeof import("./api").isRelayEligibleTransportError;
@@ -342,7 +331,7 @@ declare const trackCollectionWrite: typeof import("./api").trackCollectionWrite;
     if (retryScope && !retryScope.origin) retryScope.origin = retryContext;
     if (!isBgmApiRelayScopeActive(retryScope)) return Promise.reject(new Error("这批 Bangumi API 请求已结束。"));
     const forcedRetryChoice = retryScope?.choice || "";
-    const dedupKey = `${method} ${url} ${authKey} ${forcedRetryChoice || "default"} ${data || ""}`;
+    const dedupKey = JSON.stringify([method, url, authKey, forcedRetryChoice, Boolean(options.allow404), Boolean(options.expectNoContent), data]);
     const consumer: RelayConsumer = {
       context: retryContext, relayScope: retryScope,
       mode: options.relayMode, keyword: options.relayKeyword,
@@ -363,7 +352,7 @@ declare const trackCollectionWrite: typeof import("./api").trackCollectionWrite;
     };
     const requestOptions: BgmTransportOptions = { ...options, authToken, writeScope, retryContext: consumer.context, relayConsumers: request.consumers };
     let requestBase = forcedRetryChoice && forcedRetryChoice !== "official" ? BGM_API_RELAYS[forcedRetryChoice] : API_BASE;
-    const officialRequestOptions = state.apiRelayAutoFallbackEnabled
+    const officialRequestOptions = !forcedRetryChoice && state.apiRelayAutoFallbackEnabled
       ? { ...requestOptions, maxRetries: 0, requestTimeoutMs: BGM_API_AUTO_FALLBACK_PROBE_TIMEOUT_MS }
       : requestOptions;
     const promise = (forcedRetryChoice && forcedRetryChoice !== "official"

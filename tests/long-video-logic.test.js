@@ -159,7 +159,10 @@ const sandbox = {
   mainEpisodeCount: 24,
   declaredEpisodeTotal: 24,
   readJsonValue: (key, fallback) => key === SRC_STORAGE.bindings ? sandbox.state.bindings : fallback,
-  readJsonValueFresh: async (key, fallback) => key === SRC_STORAGE.disabledAutoProgressVideos ? sandbox.state.disabledAutoProgressVideos : fallback,
+  readJsonValueFresh: async (key, fallback) => {
+    const name = Object.keys(SRC_STORAGE).find((name) => SRC_STORAGE[name] === key);
+    return structuredClone(sandbox.state[name] ?? fallback);
+  },
   withBindingsLock: callback => callback(),
   getSubjectMainEpisodeCountForMapping: async () => sandbox.mainEpisodeCount,
   getSubjectDeclaredTotalEpisodeCountForMapping: async () => sandbox.declaredEpisodeTotal,
@@ -232,6 +235,7 @@ vm.runInContext(`${userscriptLogic}\n${userscriptBindingKeys}\n${rangeGroupPropo
   getLongVideoDecisionKey,
   getCurrentVideoProgressKey,
   getEffectiveLongVideoOffsetSeconds,
+  normalizeLongVideoOffsetSeconds,
   getLongVideoVideoOffsetSeconds,
   isCurrentVideoAutoProgressDisabled,
   setLongVideoVideoOffsetSeconds,
@@ -250,12 +254,13 @@ vm.runInContext(`${userscriptLogic}\n${userscriptBindingKeys}\n${rangeGroupPropo
 for (const titles of [["S1", "S2"], ["S1 1-6", "S2 1-6"]]) {
   const storage = {
     [SRC_STORAGE.bindings]: { "bili:BV1TEST:p1": 42, "bili:BV1TEST:p2": 43, BV1TEST: 99 },
+    [SRC_STORAGE.longVideoEpisodeModes]: { "bvid:BV1TEST:p1": true, "bvid:BV1TEST:p2": true },
   };
   const fixture = {
     STORAGE: SRC_STORAGE, URL, location: new URL("https://www.bilibili.com/video/BV1TEST?p=1"),
     state: { pageKey: "BV1TEST", subjectId: 42,
       longVideoEpisodeModes: { "bvid:BV1TEST:p1": true, "bvid:BV1TEST:p2": true } },
-    routeRefreshSeq: 1, isCurrentPageContext: () => true,
+    routeRefreshSeq: 1,
     getBvIdFromUrl: () => "BV1TEST",
     getCurrentCollectionPartContext: () => null, getCurrentCollectionLayoutContext: () => null,
     getCollectionPartBindingKey: () => "", getOfficialBangumiSectionBindingKeys: () => [],
@@ -264,11 +269,16 @@ for (const titles of [["S1", "S2"], ["S1 1-6", "S2 1-6"]]) {
     migrateCurrentBindingKeys() {}, canReuseOfficialDirectBinding: () => true, normalizeCollectionMappings: () => ({}),
     readJsonValue: (key, fallback) => structuredClone(storage[key] ?? fallback),
     writeJsonValueAsync: async (key, value) => { storage[key] = structuredClone(value); },
-    updateStoredBindings: async (update) => update(storage[SRC_STORAGE.bindings]),
-    resetAutoWatchObservationState() {},
+    updateBindings: async (update) => update(storage[SRC_STORAGE.bindings]),
+    withBindingsLock: (callback) => callback(),
+    readJsonValueFresh: async (key, fallback) => structuredClone(storage[key] ?? fallback),
+    resetAutoWatchObservationState() {}, clearLongVideoBindingPrompt() {}, finishPanelLoad() {},
   };
   vm.runInNewContext([
     userscriptLogic, userscriptBindingKeys, realHelpers,
+    extractFunction(userscriptSource, "captureRouteContext"),
+    extractFunction(userscriptSource, "isRouteContextCurrent"),
+    extractFunction(userscriptSource, "resetSubjectSessionState"),
     extractFunction(userscriptSource, "getCurrentBinding"),
     extractFunction(userscriptSource, "unbindSubject", { async: true }),
   ].join("\n"), fixture);
@@ -290,6 +300,9 @@ assert.equal(timeline.knownDurationCount, 12);
 assert.equal(timeline.safeForAutoMark, true);
 
 const detection = { active: true, timeline, autoMarkSafe: true };
+assert.equal(logic.inferLongVideoEpisode(null, detection), null, "a missing player has no playback position");
+assert.equal(logic.inferLongVideoEpisode({ currentTime: null }, detection), null);
+assert.equal(logic.inferLongVideoEpisode({ currentTime: 0 }, detection).stage, "prelude");
 assert.equal(logic.inferLongVideoEpisode({ currentTime: 7199 }, detection).stage, "prelude");
 assert.equal(logic.inferLongVideoEpisode({ currentTime: 7200 }, detection).episodeNo, 1);
 assert.equal(logic.inferLongVideoEpisode({ currentTime: 7200 + 1440 }, detection).episodeNo, 2);
@@ -327,6 +340,11 @@ assert.equal(parsedSeasonRange.seasonNo, 2);
 assert.equal(parsedSeasonRange.episodeStart, 13);
 assert.equal(parsedSeasonRange.episodeEnd, 15);
 assert.equal(logic.parseLongVideoPartTitle("Season 3").seasonNo, 3);
+assert.equal(logic.parseLongVideoPartTitle("Ｓ２ ＥＰ１３－ＥＰ１５").episodeStart, 13);
+assert.equal(logic.parseLongVideoPartTitle("第２季 第１集～第１２集").episodeEnd, 12);
+for (const title of ["S1-S2", "番名 Ｓ１－Ｓ２", "Season 1 to Season 2", "S1E1-S2E3", "第一季至第二季", "第1 - 5季"]) {
+  assert.equal(logic.parseLongVideoPartTitle(title), null, title);
+}
 const parsedChineseSeasonRange = logic.parseLongVideoPartTitle("第一季1-12");
 assert.equal(parsedChineseSeasonRange.seasonNo, 1);
 assert.equal(parsedChineseSeasonRange.episodeStart, 1);
@@ -572,6 +590,13 @@ assert.equal(logic.parseEpisodeDurationText("1小时 5分钟"), 3900);
 assert.equal(logic.parseTimecode("02:00:00"), 7200);
 assert.equal(logic.parseTimecode("120:00"), 7200);
 assert.equal(logic.parseTimecode("120 分钟"), 7200);
+assert.equal(logic.parseTimecode(0), 0);
+for (const empty of [null, undefined, "", "  ", false]) {
+  assert.equal(logic.normalizeLongVideoOffsetSeconds(empty), 7200);
+}
+assert.equal(logic.normalizeLongVideoOffsetSeconds(0), 0);
+assert.equal(logic.normalizeLongVideoOffsetSeconds("0"), 0);
+assert.equal(logic.getEffectiveLongVideoOffsetSeconds(""), 7200);
 assert.equal(logic.parseTimecode("bad"), null);
 assert.equal(logic.formatTimecode(10800), "03:00:00");
 
@@ -847,11 +872,16 @@ sandbox.state.animeMovieClassifications = {};
 assert.equal(logic.getAnimeMoviePlatformDecision(sandbox.state.subject), true);
 assert.equal(logic.getLongVideoBindReadiness({ duration: 3 * 60 * 60 }).reason, "anime_movie",
   "An explicit movie platform must classify even when the only episode is shorter than one hour");
-sandbox.writeJsonValueAsyncImpl = () => new Promise(() => {});
+let finishCacheWrite;
+sandbox.writeJsonValueAsyncImpl = () => new Promise((resolve) => { finishCacheWrite = resolve; });
 const platformReadinessStartedAt = Date.now();
 await logic.getLongVideoBindReadinessForSubject(1, { duration: 3 * 60 * 60 });
 assert.ok(Date.now() - platformReadinessStartedAt < 1000,
   "An already-decided movie readiness must not wait for classification cache storage");
+await new Promise(setImmediate);
+assert.equal(sandbox.state.animeMovieClassifications["1"], undefined, "the pending write must remain private");
+finishCacheWrite();
+await new Promise(setImmediate);
 assert.equal(sandbox.state.animeMovieClassifications["1"].isMovie, true,
   "Platform-based movie decisions are persisted in the subject cache");
 sandbox.writeJsonValueAsyncImpl = async () => {};
@@ -974,6 +1004,7 @@ sandbox.state.searchResults = [{ id: 79, type: 2, platform: "Movie" }];
 sandbox.animeMovieApiResponse = new Error("platform classification should avoid the episode API");
 const platformMovieReadiness = await logic.getLongVideoBindReadinessForSubject(79, { duration: 3 * 60 * 60 });
 assert.equal(platformMovieReadiness.reason, "anime_movie");
+await new Promise(setImmediate);
 assert.equal(sandbox.state.animeMovieClassifications["79"].isMovie, true);
 assert.equal(sandbox.animeMovieApiCallCount, 2,
   "A known movie platform must not request the episode list");
@@ -983,6 +1014,14 @@ sandbox.animeMovieApiResponse = { total: 1, data: [{ ...movieEpisode[0], duratio
 const rawApiMovieReadiness = await logic.getLongVideoBindReadinessForSubject(80, { duration: 3 * 60 * 60 });
 assert.equal(rawApiMovieReadiness.action, "bind", "Raw Bangumi duration strings must classify movies before binding");
 assert.equal(rawApiMovieReadiness.reason, "anime_movie");
+
+for (const invalid of [null, {}, { total: null, data: [] }, { total: 1, data: [null] }, { total: 2, data: [] }]) {
+  sandbox.animeMovieApiResponse = invalid;
+  assert.equal(await logic.classifyAnimeMovieSubject(82), false);
+  assert.equal(sandbox.state.animeMovieClassifications["82"], undefined, "invalid responses must not poison the movie cache");
+}
+sandbox.animeMovieApiResponse = { total: 1, data: movieEpisode };
+assert.equal(await logic.classifyAnimeMovieSubject(82), true, "a corrected episode list should be queried again");
 
 sandbox.animeMovieApiResponse = new Promise(() => {});
 const classificationStartedAt = Date.now();
@@ -1031,6 +1070,21 @@ assert.equal(logic.getLongVideoBindReadiness(null).action, "prompt");
 sandbox.state.longVideoEpisodeGuessEnabled = true;
 assert.equal(logic.getLongVideoBindReadiness(null).action, "auto");
 sandbox.state.longVideoEpisodeGuessEnabled = false;
+const videoData = sandbox.window.__INITIAL_STATE__.videoData;
+videoData.videos = 12;
+videoData.duration = 12 * 1440;
+assert.equal(logic.getLongVideoDurationSeconds(null), 0, "a page count and aggregate duration cannot identify the current duration");
+assert.equal(logic.getLongVideoBindReadiness(null).action, "wait");
+videoData.pages = Array.from({ length: 12 }, (_, index) => ({ page: index + 1, duration: 1440 + index }));
+delete videoData.videos;
+sandbox.location.search = "?p=3";
+assert.equal(logic.getLongVideoDurationSeconds({ duration: NaN }), 1442);
+assert.equal(logic.getLongVideoBindReadiness(null).action, "bind");
+assert.equal(logic.getLongVideoDurationSeconds({ duration: 8100 }), 8100, "the actual player remains authoritative");
+videoData.pages[2].page = 4;
+assert.equal(logic.getLongVideoDurationSeconds(null), 0, "a different P cannot supply the duration");
+sandbox.location.search = "";
+delete videoData.pages;
 delete sandbox.window.__INITIAL_STATE__.videoData.duration;
 sandbox.state.longVideoEpisodeModes = { "bvid:BV1TEST": true };
 
@@ -1057,6 +1111,10 @@ assert.equal(logic.getCurrentPartNoFromUrl(), 3, "?p=3 must be read from the URL
 const urlDrivenPart = logic.getCurrentVideoPartContext();
 assert.equal(urlDrivenPart.partNo, 3, "URL part number must win without part-list DOM");
 assert.equal(urlDrivenPart.partCount, 3);
+for (const invalid of ["1.5", "-2", "0", "1e2", "9007199254740993"]) {
+  sandbox.location.search = "?p=" + invalid;
+  assert.equal(logic.getCurrentPartNoFromUrl(), null, invalid);
+}
 sandbox.location = new URL("https://www.bilibili.com/video/BV1TEST");
 assert.equal(logic.getCurrentPartNoFromUrl(), null);
 

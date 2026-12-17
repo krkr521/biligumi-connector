@@ -337,10 +337,3 @@
     checkScriptUpdate().catch(() => {});
     render();
   }
-
-  function closeSettings() {
-    settleInlineConfirm(false);
-    state.settingsOpen = false;
-    removeModal();
-    render();
-  }

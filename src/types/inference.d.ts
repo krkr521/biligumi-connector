@@ -1,9 +1,34 @@
-export interface BilibiliPageState {
+export interface VideoOwner {
+  mid?: number | string;
+  uid?: number | string;
+  name?: string;
+  username?: string;
+}
+
+export interface BilibiliVideo {
+  bvid?: string;
+  videos?: number;
+  duration?: number;
+  owner?: VideoOwner;
+  pages?: { page?: number; duration?: number }[];
+}
+
+interface InitialEpisode {
+  long_title?: string;
+  title?: string;
+  share_copy?: string;
+}
+
+export interface BilibiliPageState extends BilibiliVideo {
   season_id?: string | number;
   media_id?: string | number;
   mediaInfo?: BilibiliMediaInfo;
   media_info?: BilibiliMediaInfo;
-  videoData?: { bvid?: string; videos?: number; pages?: unknown[] };
+  videoData?: BilibiliVideo;
+  videoInfo?: BilibiliVideo;
+  epInfo?: InitialEpisode;
+  ep_info?: InitialEpisode;
+  epInfoV2?: InitialEpisode;
 }
 
 interface BilibiliMediaInfo {
@@ -27,6 +52,7 @@ export type InfoboxValue = string | number | null | undefined | InfoboxEntry | I
 export interface InferenceSubject {
   id: number;
   type?: number;
+  platform?: string;
   name?: string;
   name_cn?: string;
   infobox?: { key: string; value: InfoboxValue }[];

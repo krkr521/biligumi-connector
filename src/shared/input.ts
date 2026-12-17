@@ -6,14 +6,11 @@ export type {
 };
 
   type Labels = Record<string, string>;
-  declare const STORAGE: { readonly whitelist: string; readonly whitelistLabels: string };
   declare const state: { whitelist: string[]; whitelistLabels: Labels };
   declare const readValue: Platform["readValue"];
   declare const writeValue: Platform["writeValue"];
   declare const writeJsonValue: typeof import("./episodes").writeJsonValue;
   declare const tryParseJson: typeof import("./episodes").tryParseJson;
-  declare function cleanOwnerName(text: string): string;
-  declare function pruneWhitelistLabels(labels: Labels, items: string[]): Labels;
 
   function readListValue(key: string, fallback: string[]): string[] {
     const value = readValue(key, "");

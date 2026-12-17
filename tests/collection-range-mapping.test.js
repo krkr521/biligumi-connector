@@ -27,7 +27,7 @@ assert.deepEqual(
   "collection safety/cache constants must stay identical between userscript and extension",
 );
 assert.match(
-  extractFunction(source, "updateStoredCollectionSegmentProgress"),
+  extractFunction(source, "updateStoredCollectionSegmentProgress", { async: true }),
   /changed \|\| normalizedChanged/,
   "userscript must persist lazy cleanup even when the current segment was already recorded",
 );
@@ -210,6 +210,7 @@ const delayedLayoutSandbox = {
   getTitleBindingInfo: () => ({ lowConfidence: false, token: "" }),
   getTitleBindingSubjectIdsByToken: () => [],
   clearLongVideoBindingPrompt: () => {},
+  resetAutoWatchObservationState: () => {},
   finishPanelLoad: () => {},
   removeSubjectInfoPanel: () => {},
   removeCharacterStrip: () => {},
@@ -228,6 +229,7 @@ const delayedLayoutSandbox = {
 runInSandbox(
   [
     functionSource("getCurrentBinding"),
+    functionSource("resetSubjectSessionState"),
     functionSource("refreshCurrentBindingIfChanged"),
     "globalThis.refreshSettledBinding = refreshCurrentBindingIfChanged;",
   ].join("\n"),
@@ -250,18 +252,6 @@ assert.equal(delayedLayoutSandbox.state.episodes.length, 0, "stale first-season 
 assert.equal(delayedLayoutSandbox.routeRefreshSeq, 1, "in-flight requests for the stale subject are invalidated");
 assert.equal(delayedLayoutSandbox.recognitionRefreshes, 1);
 assert.equal(delayedLayoutSandbox.renders, 1);
-for (const [label, bindSource] of [
-  ["userscript", extractFunction(source, "bindSubject", { async: true })],
-  ["extension", extractFunction(extensionSource, "bindSubject", { async: true })],
-]) {
-  const subjectAssignmentAt = bindSource.indexOf("state.subjectId = subjectId;");
-  const refreshAt = bindSource.indexOf("refreshCurrentEpisodeRecognitionState();");
-  const loadAt = bindSource.indexOf("await loadSubjectBundle();");
-  assert.ok(
-    subjectAssignmentAt >= 0 && refreshAt > subjectAssignmentAt && loadAt > refreshAt,
-    `${label} must refresh the mapped current episode before the post-bind render`,
-  );
-}
 
 const recognitionSandbox = {
   refreshStandaloneEpisodeInference: async () => null,
@@ -1209,6 +1199,11 @@ globalThis.readHybridContext = getCurrentCollectionPartContext;`, hybridSandbox)
   hybridLayout = hybridSandbox.readHybridLayout();
   assert.equal(hybridLayout.currentKind, "unmapped");
   assert.equal(hybridSandbox.readHybridContext(), null);
+  const singleRange = "第二季 第1集-第1集";
+  hybridNodes[50] = { textContent: singleRange, getAttribute: () => singleRange };
+  hybridLayout = hybridSandbox.readHybridLayout();
+  assert.equal(hybridLayout.currentKind, "unmapped", "a one-episode label cannot qualify as a long-video range");
+  assert.equal(hybridLayout.currentLongVideo, null);
   currentContext = null;
   sandbox.getCurrentCollectionLayoutContext = () => ({ currentKind: "unmapped" });
   assert.equal(sandbox.api.isCurrentCollectionPartAutoMarkEligible(), false,

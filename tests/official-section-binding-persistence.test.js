@@ -21,7 +21,7 @@ function createSandbox(source, extension) {
     mappings: {},
   };
   const scope = {
-    console, storage, section: "元祖迷你", routeRefreshSeq: 1, bindingsUpdateQueue: Promise.resolve(),
+    console, storage, section: "元祖迷你", routeRefreshSeq: 1, subjectSearchSeq: 0, subjectBindRequestSeq: 0, bindingsUpdateQueue: Promise.resolve(),
     BINDINGS_LOCK_NAME: "test-bindings", navigator: {},
     location: { pathname: "/bangumi/play/ss29308", href: "https://www.bilibili.com/bangumi/play/ss29308" },
     state: { subjectId: PARENT_SUBJECT, pageKey: MINI_KEY, message: "", bindingGuardMessage: "", bindings: {}, bindingSubjects: {}, searchResults: [] },
@@ -38,7 +38,7 @@ function createSandbox(source, extension) {
     buildCollectionRangeBindingProposal: async () => null,
     buildLongVideoRangeGroupBindingProposal: async () => null,
     getStoredSubjectDeclaredTotalEpisodeCount: () => null,
-    refreshCurrentEpisodeRecognitionState: () => {},
+    resetSubjectSessionState(id) { scope.state.subjectId = id; }, refreshCurrentEpisodeRecognitionState: () => {},
     loadSubjectBundle: async () => {}, render: () => {},
     getOfficialBangumiBaseBindingKeys: () => [BASE_KEY],
     getSeriesTitle: () => seriesTitle,
@@ -63,8 +63,7 @@ function createSandbox(source, extension) {
     "isTitleEvidenceMatch", "hasTitleSeasonConflict", "getTitleSeasonNumber", "parseChineseTitleNumber", "normalizeTitleMatchToken",
     "getTitleSubdivisionInfo", "hasTitleSubdivisionConflict",
     "getTitleBigramDice", "extractAnimeWorkTitle", "extractQuotedWorkTitle", "migrateCurrentBindingKeys", "withBindingsLock",
-    ...(extension ? ["captureRouteContext", "isRouteContextCurrent", "ensureRouteContext", "updateBindings", "mergeBindingKeys"]
-      : ["capturePageContext", "isCurrentPageContext", "updateStoredBindings"]),
+    "captureRouteContext", "isRouteContextCurrent", "ensureRouteContext", "updateBindings", "mergeBindingKeys",
   ];
   runInSandbox(names.map((name) => extractFunction(source, name, { async: source.includes(`  async function ${name}(`) })).join("\n"), scope);
   return scope;

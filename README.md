@@ -107,7 +107,8 @@ npm run check
 
 - [共享源码](./src/shared/) 维护账号、请求、收藏、标题、分集和长视频等逻辑。核心模块使用严格模式的 TypeScript，面板渲染、样式和部分事件处理仍使用 JavaScript。
 - [油猴适配](./src/userscript/) 和 [扩展适配](./src/extension/) 处理各自的存储、请求、更新和页面通信。[扩展后台和选项页](./src/worker/) 独立构建。
-- [构建脚本](./scripts/build.mjs) 按初始化顺序组合共享模块，为 `// @platform` 标记选择对应实现。跨模块通过 `export type` 与 `typeof import(...)` 引用类型，浏览器只需加载生成的普通脚本。
+- [构建脚本](./scripts/build.mjs) 按初始化顺序组合模块。`// @shared` 引入两端共用的文件，`// @platform` 选择对应平台实现。构建器用项目锁定的 TypeScript 解析器[擦除类型](./scripts/erase-types.mjs)，浏览器只需加载生成的普通脚本。
+- 跨模块通过 `export type` 与 `typeof import(...)` 引用类型。共享代码和油猴、扩展内容脚本和选项页、MV3 后台分别执行类型检查，避免在不支持的环境调用 Chrome 或页面 API。
 - 修改 `src/` 后运行 `npm run build`，将油猴脚本及扩展目录中的三份 JS 与源码一起提交。版本号分别取自 [油猴元数据](./src/userscript/host.js) 和 [扩展清单](./extension/manifest.json)。
 - `npm run check` 执行类型检查、生成结果校验和自动测试。[浏览器回归与手工验收步骤](./tests/README.md) 另列。
 

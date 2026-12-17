@@ -82,6 +82,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     const storageGate = deferred();
     const storage = { mappings: {}, bindings: {} };
     const writes = [];
+    const activations = [];
     let confirmations = 0;
     const api = {
       subjectSearchSeq: 0, subjectBindRequestSeq: 0, routeRefreshSeq: 1, MAX_COLLECTION_SEGMENTS: 8,
@@ -89,7 +90,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       LONG_VIDEO_BIND_WAIT_TIMEOUT_MS: 8000, PANEL_ID: "panel", SETTINGS_ID: "settings",
       STORAGE: { collectionMappings: "mappings", bindings: "bindings" },
       captureRouteContext: () => ({ pageKey: "unchanged-url", routeSeq: 1 }),
-      isCurrentPageContext: () => true, isRouteContextCurrent: () => true, ensureRouteContext() {},
+      isRouteContextCurrent: () => true, ensureRouteContext() {},
       getActiveVideoElement: () => null,
       getLongVideoBindReadinessForSubject: async () => ({ action: "bind" }),
       getBindingKeysForCurrentPage: () => [],
@@ -129,11 +130,12 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       readJsonValueFresh: async (key, fallback) => structuredClone(storage[key] || fallback),
       writeJsonValue: (key, value) => { storage[key] = structuredClone(value); writes.push(key); },
       writeJsonValueAsync: async (key, value) => { storage[key] = structuredClone(value); writes.push(key); },
-      updateStoredBindings: async () => {},
       updateBindings: async () => {},
+      resetAutoWatchObservationState() {}, clearLongVideoBindingPrompt() {}, finishPanelLoad() {},
+      removeSubjectInfoPanel() {}, removeCharacterStrip() {},
       resolveLongVideoBindingSubject: (id) => ({ id }),
-      refreshCurrentEpisodeRecognitionState() {},
-      loadSubjectBundle: async () => {},
+      refreshCurrentEpisodeRecognitionState() { activations.push(["recognize", api.state.subjectId]); },
+      async loadSubjectBundle() { activations.push(["load", api.state.subjectId]); },
     };
     install(source, [
       "getCollectionBindingSourceSignature", "ensureCollectionBindingSourceCurrent",
@@ -141,10 +143,10 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       "normalizeCollectionMappingRule", "normalizeCollectionMappings", "putCollectionMappingRule",
       "validateCollectionRangeBindingWrite", "updateStoredCollectionMappings",
       "requestInlineConfirm", "settleInlineConfirm", "handleCollectionBindingStartChange",
-      "requestBindSubject", "bindSubject",
+      "requestBindSubject", "resetSubjectSessionState", "bindSubject",
     ], api);
     return {
-      api, shown, storageEntered, storageGate, storage, writes,
+      api, shown, storageEntered, storageGate, storage, writes, activations,
       confirmations: () => confirmations,
       change: (update) => { live = update(structuredClone(live)); },
       chooseAndAccept: () => {
@@ -209,6 +211,8 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     stable.chooseAndAccept();
     await binding;
     assert.deepEqual(stable.writes, ["mappings"]);
+    assert.deepEqual(stable.activations, [["recognize", 633836], ["load", 633836]],
+      "refresh the mapped current episode for the new subject before loading its bundle");
     assert.equal(stable.storage.mappings.BVSAFETYSOURCE[0].sourceStart, 12);
     assert.equal(stable.storage.mappings.BVSAFETYSOURCE[0].sourceEnd, 19);
 
@@ -233,7 +237,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       state: { pageKey: "same-page", token: "same-token", busy: false, error: "" },
       LONG_VIDEO_BIND_WAIT_TIMEOUT_MS: 8000,
       captureRouteContext: () => ({ pageKey: "same-page", routeSeq: 1 }),
-      isCurrentPageContext: () => true, isRouteContextCurrent: () => true, ensureRouteContext() {},
+      isRouteContextCurrent: () => true, ensureRouteContext() {},
       getActiveVideoElement: () => null,
       getLongVideoBindReadinessForSubject: async (id) => {
         if (!pauseReadiness) return { action: "bind" };

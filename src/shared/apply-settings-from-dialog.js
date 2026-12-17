@@ -1,4 +1,4 @@
-  function applySettingsFromDialog({ saveRelay = false } = {}) {
+  async function applySettingsFromDialog({ saveRelay = false } = {}) {
     const settings = document.getElementById(SETTINGS_ID);
     if (!isSettingsDialogOpen(settings)) return false;
 
@@ -12,7 +12,6 @@
     const autoWatchThresholdInput = settings.querySelector("[data-role='settings-auto-watch-threshold']");
     const opedSkipEnabledInput = settings.querySelector("[data-role='settings-oped-skip-enabled']");
     const opedSkipSecondsInput = settings.querySelector("[data-role='settings-oped-skip-seconds']");
-    const opedSkipHotkeyInput = settings.querySelector("[data-role='settings-oped-skip-hotkey']");
     const replacementToken = normalizeAccessTokenInput(tokenInput && tokenInput.value);
     const hasValidReplacementToken = isValidAccessToken(replacementToken);
     const hasInvalidReplacementToken = Boolean(replacementToken) && !hasValidReplacementToken;
@@ -41,49 +40,45 @@
     const nextAutoWatchThreshold = normalizeAutoWatchThreshold(autoWatchThresholdInput && autoWatchThresholdInput.value);
     const nextOpedSkipEnabled = Boolean(opedSkipEnabledInput && opedSkipEnabledInput.checked);
     const nextOpedSkipSeconds = normalizeOpedSkipSeconds(opedSkipSecondsInput && opedSkipSecondsInput.value);
-    const nextOpedSkipHotkey = normalizeHotkey(opedSkipHotkeyInput && opedSkipHotkeyInput.dataset.hotkey || opedSkipHotkeyInput && opedSkipHotkeyInput.value);
+    const hotkey = readSettingsHotkey(settings);
     const tokenChanged = nextToken !== state.token;
+    const secondsDraft = opedSkipSecondsInput?.value;
+    const thresholdDraft = autoWatchThresholdInput?.value;
     const characterStripChanged = nextCharacterStripEnabled !== state.characterStripEnabled;
     const subjectInfoPanelChanged = nextSubjectInfoPanelEnabled !== state.subjectInfoPanelEnabled;
-    const normalizedLongVideoOffsetSeconds = normalizeLongVideoOffsetSeconds(nextLongVideoOffsetSeconds);
-    const longVideoSettingsChanged = nextLongVideoEpisodeGuessEnabled !== state.longVideoEpisodeGuessEnabled
-      || Boolean(longVideoContext.ownerKey
-        && normalizedLongVideoOffsetSeconds !== normalizeLongVideoOffsetSeconds(state.longVideoEpisodeOffsets[longVideoContext.ownerKey]));
-
-    setAccessTokenState(nextToken);
-    if (saveRelay) state.apiRelayAutoFallbackEnabled = nextApiRelayAutoFallbackEnabled;
-    state.characterStripEnabled = nextCharacterStripEnabled;
-    state.subjectInfoPanelEnabled = nextSubjectInfoPanelEnabled;
-    state.longVideoEpisodeGuessEnabled = nextLongVideoEpisodeGuessEnabled;
-    if (longVideoContext.ownerKey) {
-      state.longVideoEpisodeOffsets = {
-        ...state.longVideoEpisodeOffsets,
-        [longVideoContext.ownerKey]: normalizedLongVideoOffsetSeconds,
-      };
-    }
+    const offsetChanged = longVideoContext.ownerKey && !offsetIsInvalid
+      && nextLongVideoOffsetSeconds !== normalizeLongVideoOffsetSeconds(state.longVideoEpisodeOffsets[longVideoContext.ownerKey]);
+    const longVideoSettingsChanged = nextLongVideoEpisodeGuessEnabled !== state.longVideoEpisodeGuessEnabled || offsetChanged;
     const parsedWhitelist = parseWhitelistInput(String(whitelistInput && whitelistInput.value || ""));
-    state.whitelist = parsedWhitelist.items;
-    state.whitelistLabels = pruneWhitelistLabels({ ...state.whitelistLabels, ...parsedWhitelist.labels }, state.whitelist);
-    setAutoWatchThreshold(nextAutoWatchThreshold);
-    state.opedSkipSeconds = nextOpedSkipSeconds;
-    setOpedSkipEnabled(nextOpedSkipEnabled);
-    state.opedSkipHotkey = nextOpedSkipHotkey;
+    const changes = {
+      whitelist: parsedWhitelist.items,
+      whitelistLabels: pruneWhitelistLabels({ ...state.whitelistLabels, ...parsedWhitelist.labels }, parsedWhitelist.items),
+      characterStripEnabled: nextCharacterStripEnabled,
+      subjectInfoPanelEnabled: nextSubjectInfoPanelEnabled,
+      longVideoEpisodeGuessEnabled: nextLongVideoEpisodeGuessEnabled,
+      opedSkipSeconds: nextOpedSkipSeconds,
+    };
+    if (hotkey !== null) changes.opedSkipHotkey = hotkey;
+    if (hasValidReplacementToken) changes.token = nextToken;
+    if (saveRelay) changes.apiRelayAutoFallbackEnabled = nextApiRelayAutoFallbackEnabled;
 
-    if (hasValidReplacementToken) writeValue(STORAGE.token, nextToken);
-    if (saveRelay) writeValue(STORAGE.apiRelayAutoFallback, state.apiRelayAutoFallbackEnabled ? "1" : "0");
-    writeListValue(STORAGE.whitelist, state.whitelist);
-    writeJsonValue(STORAGE.whitelistLabels, state.whitelistLabels);
-    writeValue(STORAGE.characterStrip, state.characterStripEnabled ? "1" : "0");
-    writeValue(STORAGE.subjectInfoPanel, state.subjectInfoPanelEnabled ? "1" : "0");
-    writeValue(STORAGE.longVideoEpisodeGuess, state.longVideoEpisodeGuessEnabled ? "1" : "0");
-    writeJsonValue(STORAGE.longVideoEpisodeOffsets, state.longVideoEpisodeOffsets);
-    writeJsonValue(STORAGE.autoWatchThresholds, state.autoWatchThresholds);
-    writeJsonValue(STORAGE.opedSkips, state.opedSkips);
-    writeValue(STORAGE.opedSkipSeconds, String(state.opedSkipSeconds));
-    writeValue(STORAGE.opedSkipHotkey, state.opedSkipHotkey);
+    const subjectId = state.subjectId;
+    const scopeKey = getAutoWatchScopeKey();
+    await withBindingsLock(async () => {
+      changes.autoWatchThresholds = await readJsonValueFresh(STORAGE.autoWatchThresholds, {});
+      changes.opedSkips = await readJsonValueFresh(STORAGE.opedSkips, {});
+      if (offsetChanged) {
+        changes.longVideoEpisodeOffsets = await readJsonValueFresh(STORAGE.longVideoEpisodeOffsets, {});
+        changes.longVideoEpisodeOffsets[longVideoContext.ownerKey] = nextLongVideoOffsetSeconds;
+      }
+      setAutoWatchThreshold(nextAutoWatchThreshold, changes, scopeKey);
+      setOpedSkipEnabled(nextOpedSkipEnabled, subjectId, changes);
+      await persistDialogSettings(changes);
+    });
 
     if (longVideoSettingsChanged) {
       state.longVideoDetectionCache = null;
+      state.longVideoDetectionKeyMemo = null;
       resetAutoWatchObservationState();
       if (state.longVideoEpisodeGuessEnabled) {
         state.longVideoIdentifyDismissedKey = "";
@@ -92,16 +87,16 @@
       }
     }
 
-    if (tokenInput && hasValidReplacementToken) tokenInput.value = "";
+    if (tokenInput && hasValidReplacementToken && normalizeAccessTokenInput(tokenInput.value) === replacementToken) tokenInput.value = "";
     refreshSettingsTokenHelp(settings, {
       invalidToken: hasInvalidReplacementToken,
       draftToken: hasInvalidReplacementToken ? replacementToken : "",
     });
-    if (autoWatchThresholdInput) {
+    if (autoWatchThresholdInput && autoWatchThresholdInput.value === thresholdDraft) {
       autoWatchThresholdInput.value = String(nextAutoWatchThreshold);
       updateAutoWatchThresholdPreview(settings);
     }
-    if (opedSkipSecondsInput) opedSkipSecondsInput.value = String(nextOpedSkipSeconds);
+    if (opedSkipSecondsInput && opedSkipSecondsInput.value === secondsDraft) opedSkipSecondsInput.value = String(nextOpedSkipSeconds);
 
     if (characterStripChanged || subjectInfoPanelChanged) {
       syncSubjectInfoPanel();

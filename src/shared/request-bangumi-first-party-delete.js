@@ -39,7 +39,7 @@
       if (bridgeTab && bridgeTab.ready && typeof bridgeTab.ready.then === "function") await bridgeTab.ready;
     } catch (_) {
       await clearDeleteBridgeTask(nonce);
-      throw new Error("无法打开 Bangumi 登录页面，请允许 Tampermonkey 打开新标签页后重试。");
+      throw new Error("无法打开 Bangumi 登录页面，请允许打开新标签页后重试。");
     }
 
     let loginNoticeShown = false;
@@ -57,10 +57,11 @@
         if (current.status === "error") {
           throw new Error(getDeleteBridgeErrorMessage(current, expectedUsername));
         }
-        if (current.status === "awaiting-login" && bridgeTab && (closedTab === bridgeTab || bridgeTab.closed === true)) {
-          // A login redirect can finish and start the delete before the close
-          // notification arrives. Never cancel processing or skip verification.
-          cancelled = await clearDeleteBridgeTask(nonce, "awaiting-login");
+        if ((current.status === "pending" || current.status === "awaiting-login")
+          && bridgeTab && (closedTab === bridgeTab || bridgeTab.closed === true)) {
+          // The tab may close before login starts, or after the page claims
+          // the task. Recheck the exact state before cancelling either wait.
+          cancelled = await clearDeleteBridgeTask(nonce, current.status);
           if (cancelled) {
             throw new Error("已关闭 Bangumi 登录页，已取消等待登录。可重新点击删除。");
           }

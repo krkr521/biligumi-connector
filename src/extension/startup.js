@@ -1,3 +1,4 @@
+  let settingsPersistQueue = Promise.resolve();
   let routeRefreshSeq = 0;
   let extensionUpdateCheckSeq = 0;
   let subjectSearchSeq = 0;

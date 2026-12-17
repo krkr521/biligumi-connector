@@ -53,7 +53,7 @@ for (const [label, source] of [["userscript", userscriptSource], ["extension", e
     `${label} scheduleRouteRefresh must settle pending confirms immediately`,
   );
   const bindBody = extractFunction(source, "bindSubject", { async: true });
-  const routeCheck = label === "userscript" ? "isCurrentPageContext(context)" : "isRouteContextCurrent(routeContext)";
+  const routeCheck = "isRouteContextCurrent(routeContext)";
   assert.ok(bindBody.includes(`const isCurrent = () => ${routeCheck} && isCurrentRequest();`), `${label} bind guard must include both route and request identity`);
   const guard = "if (!isCurrent()) return;";
   assert.ok(
@@ -61,15 +61,13 @@ for (const [label, source] of [["userscript", userscriptSource], ["extension", e
     `${label} collection bind cancel must not write the cancel message onto a new page`,
   );
   const unbindBody = extractFunction(source, "unbindSubject", { async: true });
-  const captureLine = label === "userscript"
-    ? "const context = { pageKey: state.pageKey, routeSeq: routeRefreshSeq };"
-    : "const routeContext = captureRouteContext();";
+  const captureLine = "const routeContext = captureRouteContext();";
   assert.ok(
     unbindBody.indexOf(captureLine) !== -1 && unbindBody.indexOf(captureLine) < unbindBody.indexOf("const ok = await requestInlineConfirm"),
     `${label} unbindSubject must capture the route context before the confirm`,
   );
   assert.ok(
-    unbindBody.includes(`if (!ok || ${label === "userscript" ? "!isCurrentPageContext(context)" : "!isRouteContextCurrent(routeContext)"}) return;`),
+    unbindBody.includes(`if (!ok || !isRouteContextCurrent(routeContext)) return;`),
     `${label} unbindSubject must re-validate the route context after the confirm`,
   );
 }

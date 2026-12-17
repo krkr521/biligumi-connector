@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ES2022", "WebWorker", "WebWorker.Iterable"],
+    "types": ["chrome"],
+    // @types/chrome also declares APIs that reference page-only DOM types.
+    // Keep the worker's own code strict and its global scope free of the DOM.
+    "skipLibCheck": true
+  },
+  "include": ["src/worker/**/*.ts", "tests/types/worker.ts"],
+  "exclude": ["src/worker/options.ts"]
+}

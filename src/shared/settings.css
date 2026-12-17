@@ -4,6 +4,9 @@
       gap: 8px;
       margin-top: 8px;
     }
+    #${SETTINGS_ID} .biligumi-oped-hotkey-line.browser-command {
+      grid-template-columns: 1fr;
+    }
     #${SETTINGS_ID} .biligumi-oped-hotkey-line input {
       height: 32px;
       padding: 4px 8px;

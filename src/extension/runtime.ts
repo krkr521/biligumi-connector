@@ -3,8 +3,8 @@ import type { BilibiliPageState } from "../types/inference";
 
 export type {
   preloadChromeStorage, bindStorageMirrorUpdates,
-  refreshBridgedInitialState, refreshBridgedInitialStateWithRetry, invalidateBridgedInitialState, getBridgedInitialState,
-  GM_getValue, GM_getValueFresh, GM_setValue, GM_setValueAsync, GM_deleteValue, GM_deleteValueAsync,
+  refreshBridgedInitialStateWithRetry, invalidateBridgedInitialState, getBridgedInitialState,
+  GM_getValue, GM_getValueFresh, GM_setValue, GM_setValueAsync, GM_setValuesAsync, GM_deleteValue, GM_deleteValueAsync,
   GM_openInTab, GM_closeTab, GM_addStyle, GM_xmlhttpRequest, isExtensionRuntimeAvailable,
 };
 
@@ -32,7 +32,7 @@ type BridgedPageState = BilibiliPageState & {
 
 type BridgeOptions = { active?: boolean; insert?: boolean; setParent?: boolean };
 type ExtensionBridgeTab = DeleteBridgeTab & Required<Omit<DeleteBridgeTab, "onclose">>;
-type HttpFailure = { error?: string; errorKind?: "network" | "timeout" | "validation" };
+type HttpFailure = { error?: string; errorKind?: "network" | "timeout" | "validation" | "unavailable" | "ipc" };
 type WorkerReply<Payload = unknown> = ({ ok: true } & Payload) | ({ ok: false } & HttpFailure);
 type HttpResponse = {
   status: number;
@@ -65,11 +65,13 @@ declare const HTTP_REQUEST_MESSAGE: "biligumi-http-request";
 declare const PAGE_STATE_MESSAGE: "biligumi-read-page-state-v1";
 declare const DELETE_BRIDGE_STORAGE_KEY: "biligumi.deleteBridge";
 declare const storageCache: Record<string, unknown>;
+declare const storageCacheRevisions: Map<string, { issued: number; committed: number }>;
 declare let tokenStorageChangeHandler: ((value: unknown) => void) | null;
 declare let relayStorageChangeHandler: ((value: unknown) => void) | null;
 declare let bridgedInitialState: BridgedPageState;
 declare let bridgedInitialStateHref: string;
 declare let bridgedInitialStateRequestSeq: number;
+declare let cancelBridgedInitialState: (() => void) | null;
 
   function preloadChromeStorage(keys: string[] | null, done: (ready: boolean) => void): void {
     if (!isChromeStorageAvailable()) {
@@ -77,93 +79,78 @@ declare let bridgedInitialStateRequestSeq: number;
       done(false);
       return;
     }
-    chrome.storage.local.get(keys, (items) => {
-      if (chrome.runtime.lastError) {
-        console.warn("[Biligumi Connector] Failed to preload chrome.storage.local:", chrome.runtime.lastError.message);
-        showExtensionReloadRequired();
-        done(false);
-        return;
-      } else {
+    try {
+      chrome.storage.local.get(keys, (items) => {
+        if (chrome.runtime.lastError) {
+          console.warn("[Biligumi Connector] Failed to preload chrome.storage.local:", chrome.runtime.lastError.message);
+          showExtensionReloadRequired();
+          done(false);
+          return;
+        }
         Object.assign(storageCache, items || {});
-      }
-      done(true);
-    });
-  }
-
-  function refreshBridgedInitialState(): Promise<BridgedPageState> {
-    if (location.hostname !== "www.bilibili.com" || !isExtensionRuntimeAvailable()) return Promise.resolve({});
-    const requestHref = location.href;
-    const requestSeq = ++bridgedInitialStateRequestSeq;
-    return new Promise((resolve) => {
-      let settled = false;
-      let timeoutId = 0;
-      const finish = (value: BridgedPageState) => {
-        if (settled) return;
-        settled = true;
-        window.clearTimeout(timeoutId);
-        resolve(value);
-      };
-      timeoutId = window.setTimeout(() => finish({}), 1500);
-      try {
-        chrome.runtime.sendMessage({ type: PAGE_STATE_MESSAGE }, (result?: WorkerReply<{ state: PageSnapshot }>) => {
-          if (chrome.runtime.lastError || !result || !result.ok) {
-            finish({});
-            return;
-          }
-          const compatible = toInitialStateCompat(result.state, requestHref);
-          if (
-            requestSeq !== bridgedInitialStateRequestSeq
-            || location.href !== requestHref
-            || !Object.keys(compatible).length
-          ) {
-            finish({});
-            return;
-          }
-          bridgedInitialState = compatible;
-          bridgedInitialStateHref = requestHref;
-          finish(compatible);
-        });
-      } catch (_error) {
-        finish({});
-      }
-    });
+        done(true);
+      });
+    } catch (_error) {
+      showExtensionReloadRequired();
+      done(false);
+    }
   }
 
   function refreshBridgedInitialStateWithRetry(retryDelays = [0, 350, 900], maxWaitMs = 2500): Promise<BridgedPageState> {
+    cancelBridgedInitialState?.();
     if (location.hostname !== "www.bilibili.com" || !isExtensionRuntimeAvailable()) return Promise.resolve({});
-    const delays = Array.isArray(retryDelays)
-      ? retryDelays.map(Number).filter((delay) => Number.isFinite(delay) && delay >= 0)
-      : [0];
+    const requestHref = location.href;
+    const requestSeq = ++bridgedInitialStateRequestSeq;
+    const delays = retryDelays.map(Number).filter((delay) => Number.isFinite(delay) && delay >= 0);
+    if (!delays.length) delays.push(0);
+    // A slow first response can still win after another attempt has started.
+    // All attempts share a deadline and are invalidated together on navigation.
     return new Promise((resolve) => {
       let settled = false;
+      let remaining = delays.length;
       const timerIds: number[] = [];
       const finish = (value: BridgedPageState) => {
         if (settled) return;
         settled = true;
+        cancelBridgedInitialState = null;
         timerIds.forEach((timerId) => window.clearTimeout(timerId));
         resolve(value);
       };
-      const attempt = () => {
-        refreshBridgedInitialState().then((value) => {
-          if (value && Object.keys(value).length) finish(value);
-        }, () => {});
-      };
-      delays.forEach((delay) => {
-        if (delay === 0) {
-          attempt();
-        } else {
-          timerIds.push(window.setTimeout(attempt, delay));
+      const isCurrent = () => requestSeq === bridgedInitialStateRequestSeq && location.href === requestHref;
+      const receive = (snapshot?: PageSnapshot) => {
+        if (settled || !isCurrent()) return finish({});
+        const compatible = toInitialStateCompat(snapshot, requestHref);
+        if (Object.keys(compatible).length) {
+          bridgedInitialState = compatible;
+          bridgedInitialStateHref = requestHref;
+          finish(compatible);
+        } else if (--remaining === 0) {
+          finish(getBridgedInitialState());
         }
+      };
+      const attempt = () => {
+        if (settled || !isCurrent() || !isExtensionRuntimeAvailable()) return finish({});
+        try {
+          chrome.runtime.sendMessage({ type: PAGE_STATE_MESSAGE }, (result?: WorkerReply<{ state: PageSnapshot }>) => {
+            receive(!chrome.runtime.lastError && result?.ok ? result.state : undefined);
+          });
+        } catch (_error) {
+          receive();
+        }
+      };
+      cancelBridgedInitialState = () => finish({});
+      timerIds.push(window.setTimeout(() => finish(isCurrent() ? getBridgedInitialState() : {}), Math.max(1, Number(maxWaitMs) || 2500)));
+      delays.forEach((delay) => {
+        if (settled) return;
+        if (delay === 0) attempt();
+        else timerIds.push(window.setTimeout(attempt, delay));
       });
-      timerIds.push(window.setTimeout(
-        () => finish(getBridgedInitialState()),
-        Math.max(1, Number(maxWaitMs) || 2500),
-      ));
     });
   }
 
   function invalidateBridgedInitialState(): void {
     bridgedInitialStateRequestSeq += 1;
+    cancelBridgedInitialState?.();
     bridgedInitialState = {};
     bridgedInitialStateHref = "";
   }
@@ -239,11 +226,7 @@ declare let bridgedInitialStateRequestSeq: number;
       if (areaName !== "local") return;
       Object.entries(changes).forEach(([key, change]) => {
         if (location.hostname === "bgm.tv" && key !== DELETE_BRIDGE_STORAGE_KEY) return;
-        if (Object.prototype.hasOwnProperty.call(change, "newValue")) {
-          storageCache[key] = change.newValue;
-        } else {
-          delete storageCache[key];
-        }
+        beginStorageCacheUpdate(key)(change.newValue);
         if (key === "biligumi.token" && tokenStorageChangeHandler) {
           tokenStorageChangeHandler(change.newValue);
         }
@@ -260,6 +243,20 @@ declare let bridgedInitialStateRequestSeq: number;
     return fallback;
   }
 
+  // Publish only confirmed operations. An older completion cannot overwrite
+  // a later successful write, fresh read, or cross-tab onChanged notification.
+  function beginStorageCacheUpdate(key: string): (value: unknown) => void {
+    const revisions = storageCacheRevisions.get(key) || { issued: 0, committed: 0 };
+    storageCacheRevisions.set(key, revisions);
+    const revision = ++revisions.issued;
+    return (value) => {
+      if (revision <= revisions.committed) return;
+      revisions.committed = revision;
+      if (value === undefined) delete storageCache[key];
+      else storageCache[key] = value;
+    };
+  }
+
   function GM_getValueFresh(key: string, fallback: unknown): Promise<unknown> {
     const storageKey = normalizeStorageKey(key);
     return new Promise((resolve, reject) => {
@@ -268,6 +265,7 @@ declare let bridgedInitialStateRequestSeq: number;
         reject(new Error("扩展上下文已失效，请刷新页面后重试。"));
         return;
       }
+      const publish = beginStorageCacheUpdate(storageKey);
       try {
         chrome.storage.local.get(storageKey, (items) => {
           if (chrome.runtime.lastError) {
@@ -275,13 +273,8 @@ declare let bridgedInitialStateRequestSeq: number;
             reject(new Error(chrome.runtime.lastError.message || "读取扩展存储失败"));
             return;
           }
-          if (items && Object.prototype.hasOwnProperty.call(items, storageKey)) {
-            storageCache[storageKey] = items[storageKey];
-            resolve(items[storageKey]);
-            return;
-          }
-          delete storageCache[storageKey];
-          resolve(fallback);
+          publish(items && Object.prototype.hasOwnProperty.call(items, storageKey) ? items[storageKey] : undefined);
+          resolve(GM_getValue(key, fallback));
         });
       } catch (error) {
         showExtensionReloadRequired();
@@ -290,146 +283,137 @@ declare let bridgedInitialStateRequestSeq: number;
     });
   }
 
-  function GM_setValue(key: string, value: string): void {
-    const storageKey = normalizeStorageKey(key);
+  function changeChromeStorage(change: { set: Record<string, string> } | { remove: string }, done?: (error?: Error) => void): void {
     if (!isChromeStorageAvailable() || !isExtensionRuntimeAvailable()) {
       showExtensionReloadRequired();
       throw new Error("扩展上下文已失效，请刷新页面后重试。");
     }
-    const hadPrevious = Object.prototype.hasOwnProperty.call(storageCache, storageKey);
-    const previousValue = storageCache[storageKey];
-    storageCache[storageKey] = value;
-    try {
-      chrome.storage.local.set({ [storageKey]: value }, () => {
-        if (chrome.runtime.lastError) {
-          console.warn("[Biligumi Connector] Failed to write chrome.storage.local:", chrome.runtime.lastError.message);
-          if (hadPrevious) storageCache[storageKey] = previousValue;
-          else delete storageCache[storageKey];
-          showExtensionReloadRequired();
-        }
+    const entries: [string, string | undefined][] = "remove" in change
+      ? [[normalizeStorageKey(change.remove), undefined]]
+      : Object.entries(change.set).map(([key, value]) => {
+        if (typeof value !== "string") throw new Error("扩展存储写入值必须为字符串。");
+        return [normalizeStorageKey(key), value];
       });
+    if (!entries.length) return done?.();
+    const publishers = entries.map(([key]) => beginStorageCacheUpdate(key));
+    const complete = () => {
+      if (chrome.runtime.lastError) {
+        const error = new Error(chrome.runtime.lastError.message || "更新扩展存储失败");
+        showExtensionReloadRequired();
+        if (done) done(error);
+        else console.warn("[Biligumi Connector] Failed to update chrome.storage.local:", error.message);
+        return;
+      }
+      publishers.forEach((publish, index) => publish(entries[index][1]));
+      done?.();
+    };
+    try {
+      if ("remove" in change) chrome.storage.local.remove(entries[0][0], complete);
+      else chrome.storage.local.set(Object.fromEntries(entries), complete);
     } catch (error) {
-      if (hadPrevious) storageCache[storageKey] = previousValue;
-      else delete storageCache[storageKey];
       showExtensionReloadRequired();
       throw error;
     }
   }
 
+  function GM_setValue(key: string, value: string): void {
+    changeChromeStorage({ set: { [key]: value } });
+  }
+
   function GM_setValueAsync(key: string, value: string): Promise<void> {
-    const storageKey = normalizeStorageKey(key);
+    return GM_setValuesAsync({ [key]: value });
+  }
+
+  function GM_setValuesAsync(values: Record<string, string>): Promise<void> {
     return new Promise((resolve, reject) => {
-      if (!isChromeStorageAvailable() || !isExtensionRuntimeAvailable()) {
-        showExtensionReloadRequired();
-        reject(new Error("扩展上下文已失效，请刷新页面后重试。"));
-        return;
-      }
-      const hadPrevious = Object.prototype.hasOwnProperty.call(storageCache, storageKey);
-      const previousValue = storageCache[storageKey];
-      storageCache[storageKey] = value;
-      try {
-        chrome.storage.local.set({ [storageKey]: value }, () => {
-          if (chrome.runtime.lastError) {
-            if (hadPrevious) storageCache[storageKey] = previousValue;
-            else delete storageCache[storageKey];
-            showExtensionReloadRequired();
-            reject(new Error(chrome.runtime.lastError.message || "写入扩展存储失败"));
-            return;
-          }
-          resolve();
-        });
-      } catch (error) {
-        if (hadPrevious) storageCache[storageKey] = previousValue;
-        else delete storageCache[storageKey];
-        showExtensionReloadRequired();
-        reject(error);
-      }
+      changeChromeStorage({ set: values }, (error) => error ? reject(error) : resolve());
     });
   }
 
   function GM_deleteValue(key: string): void {
-    const storageKey = normalizeStorageKey(key);
-    delete storageCache[storageKey];
-    if (!isChromeStorageAvailable() || !isExtensionRuntimeAvailable()) {
-      showExtensionReloadRequired();
-      throw new Error("扩展上下文已失效，请刷新页面后重试。");
-    }
-    chrome.storage.local.remove(storageKey, () => {
-      if (chrome.runtime.lastError) {
-        console.warn("[Biligumi Connector] Failed to remove chrome.storage.local value:", chrome.runtime.lastError.message);
-        showExtensionReloadRequired();
-      }
-    });
+    changeChromeStorage({ remove: key });
   }
 
   function GM_deleteValueAsync(key: string): Promise<void> {
-    const storageKey = normalizeStorageKey(key);
     return new Promise((resolve, reject) => {
-      if (!isChromeStorageAvailable() || !isExtensionRuntimeAvailable()) {
-        showExtensionReloadRequired();
-        reject(new Error("扩展上下文已失效，请刷新页面后重试。"));
-        return;
-      }
-      delete storageCache[storageKey];
-      chrome.storage.local.remove(storageKey, () => {
-        if (chrome.runtime.lastError) {
-          showExtensionReloadRequired();
-          reject(new Error(chrome.runtime.lastError.message || "移除扩展存储失败"));
-          return;
-        }
-        resolve();
-      });
+      changeChromeStorage({ remove: key }, (error) => error ? reject(error) : resolve());
     });
   }
 
   function GM_openInTab(url: string, options?: BridgeOptions): ExtensionBridgeTab {
     if (!isExtensionRuntimeAvailable()) throw new Error("扩展上下文已失效，请刷新页面后重试。");
-    const active = Boolean(options && options.active);
+    const active = Boolean(options?.active);
     let bridgeTabId: number | null = null;
-    const onClosed = (message: { type?: string; tabId?: number }) => {
-      if (!message || message.type !== "biligumi-delete-bridge-closed" || message.tabId !== bridgeTabId) return;
-      chrome.runtime.onMessage.removeListener(onClosed);
+    let closeRequested = false;
+    const earlyClosures = new Set<number>();
+    const stopListening = () => chrome.runtime.onMessage.removeListener(onClosed);
+    const markClosed = () => {
+      if (handle.closed) return;
       handle.closed = true;
-      if (typeof handle.onclose === "function") handle.onclose();
+      stopListening();
+      handle.onclose?.();
     };
-    let resolveReady: () => void;
-    let rejectReady: (error: Error) => void;
+    const onClosed = (message: { type?: string; tabId?: number }) => {
+      if (message?.type !== "biligumi-delete-bridge-closed" || !Number.isInteger(message.tabId)) return;
+      if (bridgeTabId === null) earlyClosures.add(message.tabId!);
+      else if (message.tabId === bridgeTabId) markClosed();
+    };
+    let resolveReady!: () => void;
+    let rejectReady!: (error: Error) => void;
     const ready = new Promise<void>((resolve, reject) => {
       resolveReady = resolve;
       rejectReady = reject;
-    });
-    chrome.runtime.sendMessage({ type: "biligumi-open-delete-bridge", url: String(url || ""), active }, (result?: WorkerReply<{ tabId: number | null }>) => {
-      if (chrome.runtime.lastError || !result || !result.ok) {
-        rejectReady(new Error("Failed to open delete bridge tab"));
-        return;
-      }
-      bridgeTabId = Number.isInteger(result.tabId) ? result.tabId : null;
-      chrome.runtime.onMessage.addListener(onClosed);
-      resolveReady();
     });
     const handle: ExtensionBridgeTab = {
       ready,
       closed: false,
       focus() {
-        if (!bridgeTabId || !isExtensionRuntimeAvailable()) return;
+        if (handle.closed || closeRequested || bridgeTabId === null || !isExtensionRuntimeAvailable()) return;
         chrome.runtime.sendMessage({ type: "biligumi-focus-delete-bridge", tabId: bridgeTabId }, (result?: WorkerReply) => {
-          void chrome.runtime.lastError;
-          if (result && !result.ok) {
-            console.warn("[Biligumi Connector] Failed to focus delete bridge tab:", result.error);
-          }
+          if (chrome.runtime.lastError || !result?.ok) console.warn("[Biligumi Connector] Failed to focus delete bridge tab");
         });
       },
       close() {
-        chrome.runtime.onMessage.removeListener(onClosed);
-        if (handle.closed || !bridgeTabId || !isExtensionRuntimeAvailable()) return;
-        chrome.runtime.sendMessage({ type: "biligumi-close-delete-bridge", tabId: bridgeTabId }, (result?: WorkerReply) => {
-          void chrome.runtime.lastError;
-          if (result && !result.ok) {
-            console.warn("[Biligumi Connector] Failed to close delete bridge tab:", result.error);
-          }
-        });
+        if (handle.closed || closeRequested) return;
+        closeRequested = true;
+        if (bridgeTabId === null) return;
+        if (!isExtensionRuntimeAvailable()) return stopListening();
+        try {
+          chrome.runtime.sendMessage({ type: "biligumi-close-delete-bridge", tabId: bridgeTabId }, (result?: WorkerReply) => {
+            if (chrome.runtime.lastError || !result?.ok) {
+              stopListening();
+              console.warn("[Biligumi Connector] Failed to close delete bridge tab");
+              return;
+            }
+            markClosed();
+          });
+        } catch (_error) {
+          stopListening();
+        }
       },
     };
+    const failed = () => {
+      stopListening();
+      rejectReady(new Error("Failed to open delete bridge tab"));
+    };
+    // A fast close can arrive before the worker's open response identifies
+    // the tab. Never apply another opener's or another task's notification.
+    chrome.runtime.onMessage.addListener(onClosed);
+    try {
+      chrome.runtime.sendMessage({ type: "biligumi-open-delete-bridge", url: String(url || ""), active }, (result?: WorkerReply<{ tabId: number | null }>) => {
+        if (chrome.runtime.lastError || !result?.ok || !Number.isInteger(result.tabId)) return failed();
+        bridgeTabId = result.tabId!;
+        resolveReady();
+        if (earlyClosures.has(bridgeTabId)) markClosed();
+        else if (closeRequested) {
+          closeRequested = false;
+          handle.close();
+        }
+        earlyClosures.clear();
+      });
+    } catch (_error) {
+      failed();
+    }
     return handle;
   }
 
@@ -480,71 +464,41 @@ declare let bridgedInitialStateRequestSeq: number;
 
   function GM_xmlhttpRequest(details: RequestDetails): { abort(): void } {
     const request = normalizeHttpRequestDetails(details);
+    let settled = false;
+    const handle = { abort() { settled = true; } };
+    const unavailable = () => {
+      if (settled) return;
+      settled = true;
+      callHandler(details.onerror, { error: "扩展上下文已失效，请刷新页面后重试。", errorKind: "unavailable" });
+    };
     if (!isExtensionRuntimeAvailable()) {
-      fetchHttpRequest(request, details);
-      return { abort() {} };
+      unavailable();
+      return handle;
     }
 
-    let aborted = false;
-    chrome.runtime.sendMessage({ type: HTTP_REQUEST_MESSAGE, request }, (result?: WorkerReply<{ response: HttpResponse }>) => {
-      if (aborted) return;
-      if (chrome.runtime.lastError) {
-        callHandler(details.onerror, { error: chrome.runtime.lastError.message });
-        return;
-      }
-      if (!result || !result.ok) {
-        const payload: HttpFailure = {
-          error: result && result.error || "Extension HTTP request failed",
-          errorKind: result && result.errorKind || "network",
-        };
-        if (payload.errorKind === "timeout") callHandler(details.ontimeout, payload);
-        else callHandler(details.onerror, payload);
-        return;
-      }
-      callHandler(details.onload, result.response);
-    });
-
-    return {
-      abort() {
-        aborted = true;
-      },
-    };
-  }
-
-  function fetchHttpRequest(request: HttpRequest, details: RequestDetails): void {
-    const controller = new AbortController();
-    const timeout = window.setTimeout(() => {
-      controller.abort();
-      callHandler(details.ontimeout, { error: "timeout" });
-    }, request.timeout || 30000);
-
-    fetch(request.url, {
-      method: request.method,
-      headers: request.headers,
-      body: request.data,
-      credentials: request.withCredentials ? "include" : "omit",
-      redirect: request.url.startsWith("https://bgm.tv/") ? "follow" : "error",
-      signal: controller.signal,
-    }).then(async (response) => {
-      window.clearTimeout(timeout);
-      const responseText = await response.text();
-      const responseHeaders: string[] = [];
-      response.headers.forEach((value, key) => {
-        responseHeaders.push(`${key}: ${value}`);
+    // Only the worker may issue HTTP requests. An absent reply is an IPC
+    // failure, not evidence that the official API was unreachable.
+    try {
+      chrome.runtime.sendMessage({ type: HTTP_REQUEST_MESSAGE, request }, (result?: WorkerReply<{ response: HttpResponse }>) => {
+        const lastError = chrome.runtime.lastError;
+        if (settled) return;
+        settled = true;
+        if (lastError || !result || (result.ok
+          ? !Number.isInteger(result.response?.status) || typeof result.response?.responseText !== "string"
+          : !result.errorKind)) {
+          callHandler(details.onerror, { error: "扩展通信中断，请刷新页面并核对操作结果。", errorKind: "ipc" });
+        } else if (result.ok) {
+          callHandler(details.onload, result.response);
+        } else if (result.errorKind === "timeout") {
+          callHandler(details.ontimeout, result);
+        } else {
+          callHandler(details.onerror, result);
+        }
       });
-      callHandler(details.onload, {
-        status: response.status,
-        statusText: response.statusText,
-        responseText,
-        response: request.responseType === "json" ? tryParseExtensionJson(responseText) : responseText,
-        responseHeaders: responseHeaders.join("\r\n"),
-        finalUrl: response.url,
-      });
-    }).catch((error: Error) => {
-      window.clearTimeout(timeout);
-      if (error && error.name === "AbortError") return;
-      callHandler(details.onerror, { error: String(error && error.message || error) });
-    });
+    } catch (_error) {
+      unavailable();
+    }
+    return handle;
   }
 
   function normalizeHttpRequestDetails(details: RequestDetails): HttpRequest {
@@ -575,18 +529,10 @@ declare let bridgedInitialStateRequestSeq: number;
     return STORAGE_PREFIX + String(key || "");
   }
 
-  function isChromeStorageAvailable(): chrome.storage.StorageArea | false {
-    return typeof chrome !== "undefined" && chrome.storage && chrome.storage.local;
+  function isChromeStorageAvailable(): boolean {
+    return typeof chrome !== "undefined" && Boolean(chrome.storage?.local);
   }
 
-  function isExtensionRuntimeAvailable(): string | false {
-    return typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.id;
-  }
-
-  function tryParseExtensionJson(value: string): unknown {
-    try {
-      return value ? JSON.parse(value) : null;
-    } catch (_error) {
-      return null;
-    }
+  function isExtensionRuntimeAvailable(): boolean {
+    return typeof chrome !== "undefined" && Boolean(chrome.runtime?.id);
   }

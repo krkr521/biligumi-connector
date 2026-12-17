@@ -71,7 +71,7 @@ assert.ok(!checkFunctionSource.includes("autoWatchSeekStartTime = null"), "check
 
 // Token changes must release the auth gate in both builds (source-level guard).
 assert.ok(
-  extractFunction(userscriptSource, "applySettingsFromDialog").includes("setAccessTokenState(nextToken)"),
+  extractFunction(userscriptSource, "persistDialogSettings", { async: true }).includes("setAccessTokenState(nextToken)"),
   "userscript settings save must release the auth gate on token change",
 );
 assert.ok(
@@ -79,7 +79,7 @@ assert.ok(
   "userscript token clear must release the auth gate",
 );
 assert.ok(
-  extractFunction(extensionSource, "applySettingsFromDialog", { async: true }).includes("setAccessTokenState(nextToken)"),
+  extractFunction(extensionSource, "persistDialogSettings", { async: true }).includes("setAccessTokenState(nextToken)"),
   "extension settings save must release the auth gate on token change",
 );
 assert.ok(
@@ -94,8 +94,8 @@ assert.ok(
 const GATING_SOURCE = [
   extractFunction(userscriptSource, "captureCollectionOperationContext"),
   extractFunction(userscriptSource, "isCollectionOperationContextCurrent"),
-  extractFunction(userscriptSource, "capturePageContext"),
-  extractFunction(userscriptSource, "isCurrentPageContext"),
+  extractFunction(userscriptSource, "captureRouteContext"),
+  extractFunction(userscriptSource, "isRouteContextCurrent"),
   extractFunction(userscriptSource, "bindAutoWatchProgressEvents"),
   extractFunction(userscriptSource, "inferLongVideoEpisode"),
   extractFunction(userscriptSource, "checkAutoWatchProgress", { async: true }),
@@ -140,7 +140,7 @@ function createSandbox() {
       autoWatchAuthBlocked: false,
       autoWatchRateLimitRetryAt: 0,
       autoWatchFailures: {},
-      busy: true,
+      busy: false,
       message: "",
       error: "",
     },
@@ -176,6 +176,7 @@ function createSandbox() {
     getAutoWatchScopeKey: () => "scope",
     getAutoWatchThreshold: () => sandbox.autoWatchThreshold,
     patchEpisodes: (...args) => {
+      sandbox.state.collectionRefreshContext = args[4];
       sandbox.patchCalls += 1;
       return Promise.resolve(sandbox.patchImpl(...args)).then((result) => result !== false);
     },
@@ -260,6 +261,34 @@ function rejectWith(status, extra = {}) {
     assert.equal(sandbox.state.autoEpisodeSyncLastKey, "7:11:scope");
     await playTo(sandbox, [7300, 7400, 7500]);
     assert.equal(sandbox.patchCalls, 1, "the same episode must never be marked twice");
+  }
+
+  {
+    const { sandbox, listeners } = createLongPlayback(90);
+    sandbox.video.currentTime = 700;
+    sandbox.api.handleAutoWatchSeekEnd(sandbox.video);
+    assert.equal(sandbox.state.autoWatchBlockedKey, "", "seeked without seeking has no starting time");
+    await playTo(sandbox, [10, 15]);
+    const preview = { ...sandbox.video, currentTime: 1350 };
+    listeners.seeking({ target: preview });
+    assert.equal(sandbox.state.autoWatchSeekStartTime, null);
+    sandbox.video.currentTime = 700;
+    listeners.seeking({ target: sandbox.video });
+    sandbox.video.currentTime = 800;
+    listeners.seeking({ target: sandbox.video });
+    listeners.seeked({ target: preview });
+    assert.equal(sandbox.state.autoWatchSeekStartTime, 15, "track the last played position, ignoring preview events");
+    listeners.seeked({ target: sandbox.video });
+    assert.equal(sandbox.state.autoWatchBlockedKey, "7:11:scope");
+  }
+  {
+    const { sandbox, writes } = createLongPlayback(100);
+    await playTo(sandbox, [1438, 1439]);
+    sandbox.state.autoEpisodeSyncing = true;
+    await playTo(sandbox, [1440]);
+    sandbox.state.autoEpisodeSyncing = false;
+    await playTo(sandbox, [1440.25]);
+    assert.deepEqual(writes, [11], "temporary sync activity must not erase the only 100% boundary");
   }
 
   // Sample actual inferred episode boundaries, including the outro with no active episode.

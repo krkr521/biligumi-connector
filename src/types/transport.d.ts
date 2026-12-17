@@ -30,10 +30,10 @@ export interface TransportRequest {
   ontimeout(): void;
 }
 
-export type CollectionEditorContext<Page extends PageContext = PageContext> = Page & { subjectId: number | null; saving?: boolean };
-export type EditorState<Page extends PageContext = PageContext> = Pick<CollectionState,
-  "subjectId" | "collection" | "pendingCollection" | "collectionEditContext" | "collectionRefreshContext" | "busy"
-> & { collectionEditorOpen: boolean; collectionEditorContext: CollectionEditorContext<Page> | null };
+export type CollectionEditorContext = PageContext & { subjectId: number | null; saving?: boolean };
+export type EditorState = Pick<CollectionState,
+  "subjectId" | "collection" | "pendingCollection" | "ratingWrite" | "collectionEditContext" | "collectionRefreshContext" | "busy"
+> & { collectionEditorOpen: boolean; collectionEditorContext: CollectionEditorContext | null };
 
 export interface SubjectBundleRequest {
   promise: Promise<void>;
@@ -60,5 +60,6 @@ export type SubjectBundleState = Pick<CollectionState,
   characters: SubjectCharacters["characters"];
   characterError: string;
   longVideoDetectionCache: object | null;
+  longVideoDetectionKeyMemo: object | null;
   apiRelayRetryNotice: { mode: RelayMode } | null;
 };

@@ -40,6 +40,7 @@
   ];
   let runtimeStateUpdateQueue = Promise.resolve();
   let pendingUpdateQueue = Promise.resolve();
+  const openingDeleteBridges = new Map<number, Promise<void>>();
 
   type Sender = chrome.runtime.MessageSender;
   type Tab = chrome.tabs.Tab;
@@ -211,7 +212,7 @@
         (error: HttpError) => sendResponse({
           ok: false,
           error: String(error && error.message || error),
-          errorKind: String(error && error.errorKind || "network"),
+          errorKind: String(error && error.errorKind || "ipc"),
         }),
       );
       return true;
@@ -227,16 +228,26 @@
 
   async function openDeleteBridgeTab(url: string, active: boolean | undefined, sender: Sender) {
     if (!isDeleteBridgeUrl(url)) throw new Error("Blocked delete bridge URL");
-    if (!sender || !sender.tab || !Number.isInteger(sender.tab.id) || !isBilibiliVideoUrl(sender.tab.url)) {
+    if (sender?.frameId !== 0 || !sender.tab || !Number.isInteger(sender.tab.id)
+      || !isBilibiliVideoUrl(sender.url || sender.tab.url)) {
       throw new Error("Blocked delete bridge sender");
     }
     const createProperties: chrome.tabs.CreateProperties = { url, active: Boolean(active) };
     createProperties.openerTabId = sender.tab.id;
     const tab = await tabsCreate(createProperties);
-    if (tab && Number.isInteger(tab.id)) {
-      // Keep the opener association across MV3 service-worker suspensions.
-      const key = DELETE_BRIDGE_OPENER_PREFIX + tab.id;
-      await new Promise<void>((resolve) => getStorageArea().set({ [key]: sender.tab!.id }, resolve));
+    if (!tab || !Number.isInteger(tab.id)) throw new Error("Failed to open delete bridge tab");
+    // Wait for persistence on an immediate close, then use the same stored
+    // association across future MV3 service-worker suspensions.
+    const tabId = tab.id!;
+    const saved = setRuntimeValue(DELETE_BRIDGE_OPENER_PREFIX + tabId, sender.tab.id);
+    openingDeleteBridges.set(tabId, saved);
+    try {
+      await saved;
+    } catch (error) {
+      await closeDeleteBridgeTab(sender, tabId).catch(() => {});
+      throw error;
+    } finally {
+      openingDeleteBridges.delete(tabId);
     }
     return tab;
   }
@@ -245,11 +256,13 @@
     const senderTab = sender && sender.tab;
     const tab = Number.isInteger(requestedTabId) ? await tabsGet(requestedTabId) : null;
     if (
-      !senderTab
+      sender?.frameId !== 0
+      || !senderTab
       || !Number.isInteger(senderTab.id)
       || !tab
+      || tab.id !== requestedTabId
       || tab.openerTabId !== senderTab.id
-      || !isDeleteBridgeTabUrl(tab.url)
+      || !isDeleteBridgeTabUrl(tab.pendingUrl || tab.url)
     ) {
       throw new Error("Blocked delete bridge tab focus");
     }
@@ -257,15 +270,18 @@
   }
 
   async function closeDeleteBridgeTab(sender: Sender, requestedTabId?: number) {
+    if (sender?.frameId !== 0 || (requestedTabId !== undefined && !Number.isInteger(requestedTabId))) {
+      throw new Error("Blocked delete bridge tab close");
+    }
     const senderTab = sender && sender.tab;
     let tab: Tab | null | undefined = senderTab;
     if (Number.isInteger(requestedTabId)) {
       tab = await tabsGet(requestedTabId!);
-      if (!senderTab || !Number.isInteger(senderTab.id) || !tab || tab.openerTabId !== senderTab.id) {
+      if (!senderTab || !Number.isInteger(senderTab.id) || !tab || tab.id !== requestedTabId || tab.openerTabId !== senderTab.id) {
         throw new Error("Blocked delete bridge tab close");
       }
     }
-    if (!tab || !Number.isInteger(tab.id) || !isDeleteBridgeTabUrl(tab.url)) {
+    if (!tab || !Number.isInteger(tab.id) || !isDeleteBridgeTabUrl(tab.pendingUrl || tab.url)) {
       throw new Error("Blocked delete bridge tab close");
     }
     await tabsRemove(tab.id!);
@@ -291,7 +307,8 @@
   }
 
   function collectBilibiliPublicPageState(): RawPageState {
-    const initial = (window as Window & { __INITIAL_STATE__?: PageInitialState }).__INITIAL_STATE__;
+    // This function runs in MAIN via scripting.executeScript, not in the worker.
+    const initial = (globalThis as typeof globalThis & { __INITIAL_STATE__?: PageInitialState }).__INITIAL_STATE__;
     if (!initial || typeof initial !== "object") {
       return { schemaVersion: 1, href: location.href };
     }
@@ -398,8 +415,7 @@
   function isDeleteBridgeUrl(url: unknown) {
     try {
       const parsed = new URL(String(url || ""));
-      return parsed.protocol === "https:"
-        && parsed.hostname === "bgm.tv"
+      return parsed.origin === "https://bgm.tv" && !parsed.username && !parsed.password
         && /^\/subject\/\d+\/?$/.test(parsed.pathname)
         && /^[a-f0-9]{32}$/.test(parsed.searchParams.get("biligumi_delete_bridge") || "");
     } catch (_error) {
@@ -591,6 +607,7 @@
   function getExtensionUpdateCache(): Promise<UpdateCache | null> {
     return new Promise((resolve) => {
       chrome.storage.local.get(EXTENSION_UPDATE_CACHE_KEY, (items: Record<string, UpdateCache>) => {
+        if (chrome.runtime.lastError) return resolve(null);
         resolve(items && items[EXTENSION_UPDATE_CACHE_KEY] && typeof items[EXTENSION_UPDATE_CACHE_KEY] === "object"
           ? items[EXTENSION_UPDATE_CACHE_KEY]
           : null);
@@ -600,7 +617,11 @@
 
   function setExtensionUpdateCache(value: UpdateCache): Promise<void> {
     return new Promise((resolve) => {
-      chrome.storage.local.set({ [EXTENSION_UPDATE_CACHE_KEY]: value }, resolve);
+      chrome.storage.local.set({ [EXTENSION_UPDATE_CACHE_KEY]: value }, () => {
+        // A cache failure must not discard an already validated update.
+        if (chrome.runtime.lastError) console.warn("[Biligumi Connector] Failed to cache update:", chrome.runtime.lastError.message);
+        resolve();
+      });
     });
   }
 
@@ -608,7 +629,7 @@
     if (isDeleteBridgeUrl(url)) return true;
     try {
       const parsed = new URL(String(url || ""));
-      return parsed.protocol === "https:" && parsed.hostname === "bgm.tv" && parsed.pathname === "/login";
+      return parsed.origin === "https://bgm.tv" && !parsed.username && !parsed.password && parsed.pathname === "/login";
     } catch (_error) {
       return false;
     }
@@ -881,11 +902,14 @@
   chrome.tabs.onRemoved.addListener((tabId) => {
     const storage = getStorageArea();
     const key = DELETE_BRIDGE_OPENER_PREFIX + tabId;
-    storage.get(key, (items: Record<string, number>) => {
+    const notifyOpener = () => storage.get(key, (items: Record<string, number>) => {
       if (chrome.runtime.lastError || !Number.isInteger(items?.[key])) return;
       storage.remove(key, () => { void chrome.runtime.lastError; });
       tabsSendMessage(items[key], { type: "biligumi-delete-bridge-closed", tabId }).catch(() => {});
     });
+    const pending = openingDeleteBridges.get(tabId);
+    if (pending) pending.then(notifyOpener).catch(() => {});
+    else notifyOpener();
     queuePendingUpdateTask(() => removePendingUpdateTab(tabId)).catch(() => {});
   });
 
@@ -971,9 +995,9 @@
         nextState.lastPiPUrl = "";
       }
 
-      await setRuntimeState(nextState);
+      await setRuntimeValue(RUNTIME_STATE_KEY, nextState);
     });
-    runtimeStateUpdateQueue = update;
+    runtimeStateUpdateQueue = update.catch(() => {});
     await update;
   }
 
@@ -993,8 +1017,9 @@
   }
 
   function getRuntimeState(): Promise<RuntimeState> {
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       getStorageArea().get(RUNTIME_STATE_KEY, (items: Record<string, RuntimeState>) => {
+        if (chrome.runtime.lastError) return reject(new Error(chrome.runtime.lastError.message));
         resolve(items && items[RUNTIME_STATE_KEY] && typeof items[RUNTIME_STATE_KEY] === "object"
           ? items[RUNTIME_STATE_KEY]
           : {});
@@ -1002,9 +1027,12 @@
     });
   }
 
-  function setRuntimeState(state: RuntimeState): Promise<void> {
-    return new Promise((resolve) => {
-      getStorageArea().set({ [RUNTIME_STATE_KEY]: state }, resolve);
+  function setRuntimeValue(key: string, value: unknown): Promise<void> {
+    return new Promise((resolve, reject) => {
+      getStorageArea().set({ [key]: value }, () => {
+        if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
+        else resolve();
+      });
     });
   }
 
@@ -1058,6 +1086,7 @@
 
   function tabsUpdate(tabId: number | undefined, updateProperties: chrome.tabs.UpdateProperties): Promise<Tab | null> {
     return new Promise((resolve, reject) => {
+      if (!Number.isInteger(tabId)) return reject(new Error("Invalid tab ID"));
       chrome.tabs.update(tabId, updateProperties, (tab) => {
         if (chrome.runtime.lastError) {
           reject(new Error(chrome.runtime.lastError.message));

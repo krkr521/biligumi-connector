@@ -162,7 +162,8 @@ for (const [label, source] of [["userscript", userscriptSource], ["extension", e
     isEditableTarget: (target) => target.editable,
     getKeyboardEventHotkey: () => "Ctrl+Alt+ArrowRight",
   });
-  const names = ["shouldShowOpedSkipButton", "skipOpedForActiveVideo", "handleOpedSkipHotkey"];
+  const names = ["shouldShowOpedSkipButton", "skipOpedForActiveVideo"];
+  if (label === "userscript") names.push("handleOpedSkipHotkey");
   if (label === "extension") names.push("executeExtensionOpedSkipCommand");
   runInSandbox(names.map((name) => extractFunction(source, name)).join("\n"), sandbox);
   state.opedSkipHotkey = "Ctrl+Alt+ArrowRight";
@@ -171,12 +172,18 @@ for (const [label, source] of [["userscript", userscriptSource], ["extension", e
   assert.equal(video.currentTime, 95, `${label}: unbound skip advances by the global duration`);
   assert.equal(state.autoWatchLastVideoTime, 95, `${label}: skip still updates the auto-watch baseline`);
 
-  const event = { target: {}, preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {} };
-  sandbox.handleOpedSkipHotkey(event);
-  assert.equal(video.currentTime, 180, `${label}: unbound hotkey works`);
-  sandbox.handleOpedSkipHotkey({ ...event, repeat: true });
-  sandbox.handleOpedSkipHotkey({ ...event, target: { editable: true } });
-  assert.equal(video.currentTime, 180, `${label}: repeated and editable-target keys are ignored`);
+  if (label === "userscript") {
+    const event = { target: {}, preventDefault() {}, stopPropagation() {}, stopImmediatePropagation() {} };
+    sandbox.handleOpedSkipHotkey(event);
+    assert.equal(video.currentTime, 180, `${label}: unbound hotkey works`);
+    sandbox.handleOpedSkipHotkey({ ...event, repeat: true });
+    sandbox.handleOpedSkipHotkey({ ...event, target: { editable: true } });
+    assert.equal(video.currentTime, 180, `${label}: repeated and editable-target keys are ignored`);
+  } else {
+    assert.doesNotMatch(source, /function (?:handleOpedSkipHotkey|captureOpedSkipHotkeyInput|setOpedSkipHotkeyInputValue)\(/);
+    assert.equal(sandbox.executeExtensionOpedSkipCommand().ok, true);
+    assert.equal(video.currentTime, 180);
+  }
 
   state.opedSkips = { "123": { enabled: false, seconds: 90 } };
   assert.deepEqual(writes, [], label + ": button and hotkey never write duration settings");
@@ -252,13 +259,23 @@ for (const [label, source] of [["userscript", userscriptSource], ["extension", e
       parseWhitelistInput: () => ({ items: [], labels: {} }), pruneWhitelistLabels: () => ({}),
       setAccessTokenState: (token) => { state.token = token; },
       requestInlineConfirm: async () => true,
+      settingsPersistQueue: Promise.resolve(), withBindingsLock: callback => callback(), getAutoWatchScopeKey: () => "scope",
+      readJsonValueFresh: async (key, fallback) => snapshot(key === sandbox.STORAGE.opedSkips ? state.opedSkips : fallback),
+      writeSettingsValues: async (values, committed) => {
+        for (const [key, value] of Object.entries(values)) {
+          store[key] = value.startsWith("{") || value.startsWith("[") ? JSON.parse(value) : value;
+          committed(key);
+        }
+      },
       writeValue: write, writeJsonValue: write, writeListValue: write,
       writeValueAsync: async (...args) => write(...args),
       writeJsonValueAsync: async (...args) => write(...args), writeListValueAsync: async (...args) => write(...args),
     });
     for (const name of ["setAutoWatchThreshold", "refreshSettingsTokenHelp", "updateAutoWatchThresholdPreview", "syncSubjectInfoPanel", "syncCharacterStrip", "layoutPanelWithoutOwningBiliDom", "refreshOpedSkipButton", "resetAutoWatchObservationState", "remountSettingsDialog", "render"]) sandbox[name] = noop;
     runInSandbox(
-      extractFunction(source, "applySettingsFromDialog", { async: label === "extension" })
+      extractFunction(source, "applySettingsFromDialog", { async: true })
+      + extractFunction(source, "persistDialogSettings", { async: true })
+      + extractFunction(source, "readSettingsHotkey")
       + extractFunction(source, "resetSettingsToDefaults", { async: true }), sandbox,
     );
     assert.equal(await sandbox.applySettingsFromDialog(), true);

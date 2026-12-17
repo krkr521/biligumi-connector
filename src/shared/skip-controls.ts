@@ -2,6 +2,7 @@ import type { AutoWatchObservation, Episode, EpisodeListState } from "../types/e
 
 export type {
   applySingleEpisodeProgress,
+  skipOpedForActiveVideo,
   getCurrentNormalEpisode,
   handleAutoWatchSeekEnd,
   resetAutoWatchObservationState,
@@ -12,26 +13,15 @@ type EpisodeInference = { episodeId: number };
 type SkipButtonPlacement = { host: HTMLElement; after: Element };
 
 declare const state: EpisodeListState & AutoWatchObservation & {
-  opedSkipHotkey: string;
   standaloneEpisodeInference: { result: EpisodeInference | null } | null;
 };
-declare const AUTO_WATCH_LARGE_FORWARD_JUMP_SECONDS: number;
-declare function handleOpedSkipButtonClick(event: KeyboardEvent | MouseEvent): void;
-declare function isCapturingOpedSkipHotkey(target: EventTarget | null): boolean;
-declare function isEditableTarget(target: EventTarget | null): boolean;
-declare function getKeyboardEventHotkey(event: KeyboardEvent): string;
-declare function getOpedSkipConfig(): { enabled: boolean; seconds: number };
 declare const getActiveVideoElement: typeof import("./auto-watch").getActiveVideoElement;
-declare function render(): void;
 declare const showError: typeof import("./relay").showError;
-declare function isVisible(element: Element): boolean;
 declare const isVideoCollectionSelectionAheadOfRoute: typeof import("./episode-recognition").isVideoCollectionSelectionAheadOfRoute;
 declare const isCurrentVideoAutoProgressDisabled: typeof import("./long-video").isCurrentVideoAutoProgressDisabled;
 declare const refreshLongVideoEpisodeGuess: typeof import("./timeline").refreshLongVideoEpisodeGuess;
 declare const getLongVideoEpisodeModeDecision: typeof import("./long-video").getLongVideoEpisodeModeDecision;
-declare function getAutoWatchScopeKey(): string;
 declare const getAutoWatchProgressSample: typeof import("./auto-watch").getAutoWatchProgressSample;
-declare function getAutoWatchThreshold(): number;
 declare const getNormalEpisodes: typeof import("./episodes").getNormalEpisodes;
 declare const getEpisodeLabelLocalNo: typeof import("./parts").getEpisodeLabelLocalNo;
 declare const getStandaloneEpisodeInferenceResult: typeof import("./inference").getStandaloneEpisodeInferenceResult;
@@ -50,16 +40,7 @@ declare const isCurrentEpisodeNumber: typeof import("./episodes").isCurrentEpiso
     handleOpedSkipButtonClick(event);
   }
 
-  function handleOpedSkipHotkey(event: KeyboardEvent): void {
-    if (event.repeat) return;
-    if (isCapturingOpedSkipHotkey(event.target) || isEditableTarget(event.target)) return;
-    const hotkey = getKeyboardEventHotkey(event);
-    if (!hotkey || hotkey !== state.opedSkipHotkey || !shouldShowOpedSkipButton()) return;
-    event.preventDefault();
-    event.stopPropagation();
-    if (event.stopImmediatePropagation) event.stopImmediatePropagation();
-    skipOpedForActiveVideo();
-  }
+  // @userscript oped-hotkey.ts
 
   function skipOpedForActiveVideo(): void {
     const config = getOpedSkipConfig();
@@ -129,16 +110,12 @@ declare const isCurrentEpisodeNumber: typeof import("./episodes").isCurrentEpiso
   }
 
   function handleAutoWatchSeekEnd(video: HTMLVideoElement): void {
-    state.autoWatchBoundary = null;
-    if (state.routeRefreshPending || isVideoCollectionSelectionAheadOfRoute()) return;
-    if (isCurrentVideoAutoProgressDisabled()) {
-      state.autoWatchSeekStartTime = null;
-      return;
-    }
-    const start = Number(state.autoWatchSeekStartTime);
-    const end = Number(video.currentTime);
+    const start = state.autoWatchSeekStartTime;
     state.autoWatchSeekStartTime = null;
-    if (!Number.isFinite(start) || !Number.isFinite(end)) return;
+    state.autoWatchBoundary = null;
+    if (state.routeRefreshPending || isVideoCollectionSelectionAheadOfRoute() || isCurrentVideoAutoProgressDisabled()) return;
+    const end = Number(video.currentTime);
+    if (start == null || !Number.isFinite(start) || !Number.isFinite(end)) return;
     const longVideoGuess = refreshLongVideoEpisodeGuess(video);
     if (getLongVideoEpisodeModeDecision() === true && (!longVideoGuess || !longVideoGuess.active || !longVideoGuess.episode || !longVideoGuess.autoMarkSafe)) return;
     const currentEpisode = getCurrentNormalEpisode();
@@ -195,6 +172,7 @@ declare const isCurrentEpisodeNumber: typeof import("./episodes").isCurrentEpiso
     ) {
       state.autoWatchBlockedKey = "";
     }
+    state.autoWatchLastVideo = video;
     state.autoWatchLastVideoKey = syncKey;
     state.autoWatchLastVideoTime = currentTime;
     state.autoWatchLastObservedAt = now;
@@ -203,6 +181,7 @@ declare const isCurrentEpisodeNumber: typeof import("./episodes").isCurrentEpiso
 
   function resetAutoWatchObservationState(): void {
     state.autoWatchBoundary = null;
+    state.autoWatchLastVideo = null;
     state.autoWatchLastVideoKey = "";
     state.autoWatchLastVideoTime = 0;
     state.autoWatchLastObservedAt = 0;

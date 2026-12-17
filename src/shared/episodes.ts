@@ -20,6 +20,8 @@ export type {
   isCurrentEpisodeNumber,
   pad2,
   parseStoredJsonForUpdate,
+  readJsonValueFresh,
+  writeJsonValueAsync,
   readJsonValue,
   sleep,
   stripTrailingDurationText,
@@ -36,12 +38,8 @@ declare const state: EpisodeListState & {
   collection: (CollectionPatch & { updated_at?: string | number }) | null;
 };
 declare const SUBJECT_TYPES: Readonly<Record<number, string>>;
-declare const BGM_WEB_BASE: string;
-declare const EPISODE_TOOLTIP_ID: string;
 declare const episodeTooltipPointer: { x: number; y: number };
-declare let episodeTooltipViewportBound: boolean;
 declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBangumiPage;
-declare function isVisible(element: Element): boolean;
 declare const getCurrentCollectionPartContext: typeof import("./collection-layout").getCurrentCollectionPartContext;
 declare const isCurrentOrdinaryEpisodeCollection: typeof import("./collection-layout").isCurrentOrdinaryEpisodeCollection;
 declare const getCollectionMappingRule: typeof import("./collection-layout").getCollectionMappingRule;
@@ -53,6 +51,8 @@ declare const getEpisodeDisplayDurationSeconds: typeof import("./timeline").getE
 declare const formatTimecode: typeof import("./timeline").formatTimecode;
 declare const readValue: Platform["readValue"];
 declare const writeValue: Platform["writeValue"];
+declare const readValueFresh: Platform["readValueFresh"];
+declare const writeValueAsync: Platform["writeValueAsync"];
 
   function getOfficialBangumiProgressEpisodeNo(): number | null {
     if (!isOfficialBangumiPage()) return null;
@@ -73,7 +73,7 @@ declare const writeValue: Platform["writeValue"];
   }
 
   function parseOfficialBangumiProgressEpisodeNo(text: string | null): number | null {
-    const match = String(text || "").match(/[（(]\s*0*([0-9]{1,3}(?:\.[0-9]+)?)\s*\/\s*0*([0-9]{1,3}(?:\.[0-9]+)?)\s*[）)]/);
+    const match = String(text || "").match(/[（(]\s*(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)\s*[）)]/);
     if (!match) return null;
     const current = Number(match[1]);
     const total = Number(match[2]);
@@ -84,8 +84,10 @@ declare const writeValue: Platform["writeValue"];
 
   function getCurrentPartNoFromUrl(): number | null {
     try {
-      const value = Number(new URL(location.href).searchParams.get("p"));
-      return Number.isFinite(value) && value > 0 ? value : null;
+      const raw = new URL(location.href).searchParams.get("p");
+      if (!raw || !/^\d+$/.test(raw)) return null;
+      const value = Number(raw);
+      return Number.isSafeInteger(value) && value > 0 ? value : null;
     } catch (_) {
       return null;
     }
@@ -241,7 +243,7 @@ declare const writeValue: Platform["writeValue"];
 
   function getEpisodeDisplayNo(episode: Episode, localNo = getEpisodeLocalNo(episode), episodes = getNormalEpisodes()): number {
     const rawSort = episode && episode.sort;
-    const bangumiSort = rawSort == null || rawSort === "" ? NaN : Number(rawSort);
+    const bangumiSort = rawSort == null || String(rawSort).trim() === "" ? NaN : Number(rawSort);
     if (!Number.isFinite(bangumiSort) || bangumiSort < 0) return localNo;
     // Invert the season offset used by getEpisodeLabelLocalNo. A fractional
     // chapter changes array positions without changing subsequent labels.
@@ -262,7 +264,7 @@ declare const writeValue: Platform["writeValue"];
     const nameCn = String(episode && episode.name_cn || "").trim();
     const airdate = String(episode && episode.airdate || "").trim();
     const durationSeconds = getEpisodeDisplayDurationSeconds(episode);
-    const bangumiSort = Number(episode && episode.sort);
+    const bangumiSort = episode?.sort == null || String(episode.sort).trim() === "" ? NaN : Number(episode.sort);
     const rows: string[] = [];
     if (nameCn && nameCn !== name) rows.push(`<div class="biligumi-episode-tip-row">中文标题: ${escapeHtml(nameCn)}</div>`);
     if (Number.isFinite(bangumiSort) && bangumiSort !== Number(localNo)) {
@@ -421,15 +423,26 @@ declare const writeValue: Platform["writeValue"];
 
   // @platform storage.ts
 
-  function readJsonValue(key: string, fallback: unknown): unknown {
+  function readJsonValue(key: string, fallback: object | null): unknown {
     const value = readValue(key, "");
     if (!value) return fallback;
-    return tryParseJson(value) || fallback;
+    const parsed = tryParseJson(value);
+    return parsed && typeof parsed === "object" && Array.isArray(parsed) === Array.isArray(fallback)
+      ? parsed : fallback;
+  }
+
+  async function readJsonValueFresh(key: string, fallback: object | null): Promise<unknown> {
+    const value = await readValueFresh(key, JSON.stringify(fallback));
+    return parseStoredJsonForUpdate(value, fallback);
+  }
+
+  async function writeJsonValueAsync(key: string, value: unknown): Promise<void> {
+    await writeValueAsync(key, JSON.stringify(value));
   }
 
   // The storage adapter supplies the serialized default only for an absent key.
   // Never turn damaged data into an empty draft that a subsequent write replaces.
-  function parseStoredJsonForUpdate(raw: unknown, fallback: unknown): unknown {
+  function parseStoredJsonForUpdate(raw: unknown, fallback: object | null): unknown {
     if (typeof raw === "string") {
       if (fallback === null && raw.trim() === "null") return null;
       const value = tryParseJson(raw);
@@ -438,10 +451,6 @@ declare const writeValue: Platform["writeValue"];
     throw new Error("本地存储数据格式异常，已取消操作以保留原有数据。");
   }
 
-  // @userscript read-json-value-fresh.ts
-
   function writeJsonValue(key: string, value: unknown): void {
     writeValue(key, JSON.stringify(value));
   }
-
-  // @userscript write-json-value-async.ts

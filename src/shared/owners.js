@@ -57,10 +57,10 @@
     return normalizeAutoWatchThreshold(state.autoWatchThresholds[getAutoWatchScopeKey()]);
   }
 
-  function setAutoWatchThreshold(value) {
-    state.autoWatchThresholds = {
-      ...(state.autoWatchThresholds || {}),
-      [getAutoWatchScopeKey()]: normalizeAutoWatchThreshold(value),
+  function setAutoWatchThreshold(value, target = state, scopeKey = getAutoWatchScopeKey()) {
+    target.autoWatchThresholds = {
+      ...(target.autoWatchThresholds || {}),
+      [scopeKey]: normalizeAutoWatchThreshold(value),
     };
   }
 
@@ -94,11 +94,11 @@
     return Boolean(raw && Object.prototype.hasOwnProperty.call(raw, "seconds"));
   }
 
-  function setOpedSkipEnabled(enabled, subjectId = state.subjectId) {
+  function setOpedSkipEnabled(enabled, subjectId = state.subjectId, target = state) {
     const key = String(Number(subjectId) || "default");
-    const existing = state.opedSkips && typeof state.opedSkips === "object" ? state.opedSkips[key] : null;
-    state.opedSkips = {
-      ...(state.opedSkips && typeof state.opedSkips === "object" ? state.opedSkips : {}),
+    const existing = target.opedSkips && typeof target.opedSkips === "object" ? target.opedSkips[key] : null;
+    target.opedSkips = {
+      ...(target.opedSkips && typeof target.opedSkips === "object" ? target.opedSkips : {}),
       [key]: {
         ...(existing && typeof existing === "object" ? existing : {}),
         enabled: Boolean(enabled),
@@ -106,15 +106,15 @@
     };
   }
 
-  function clearOpedSkipSecondsOverride(subjectId = state.subjectId) {
+  function clearOpedSkipSecondsOverride(subjectId = state.subjectId, target = state) {
     const key = String(Number(subjectId) || "");
     if (!key) return;
-    const existing = state.opedSkips && typeof state.opedSkips === "object" ? state.opedSkips[key] : null;
+    const existing = target.opedSkips && typeof target.opedSkips === "object" ? target.opedSkips[key] : null;
     if (!existing || typeof existing !== "object" || !Object.prototype.hasOwnProperty.call(existing, "seconds")) return;
     const next = { ...existing };
     delete next.seconds;
-    state.opedSkips = {
-      ...(state.opedSkips && typeof state.opedSkips === "object" ? state.opedSkips : {}),
+    target.opedSkips = {
+      ...(target.opedSkips && typeof target.opedSkips === "object" ? target.opedSkips : {}),
       [key]: next,
     };
   }
@@ -125,113 +125,7 @@
     return Math.max(1, Math.min(600, Math.round(raw)));
   }
 
-  function captureOpedSkipHotkeyInput(event) {
-    if (event.isComposing) return;
-    event.preventDefault();
-    event.stopPropagation();
-    if (event.stopImmediatePropagation) event.stopImmediatePropagation();
-    const input = event.currentTarget;
-    if (event.key === "Backspace" || event.key === "Delete" || event.key === "Escape") {
-      setOpedSkipHotkeyInputValue(input, "");
-      return;
-    }
-    const hotkey = getKeyboardEventHotkey(event);
-    if (!hotkey || isModifierOnlyKey(event.key)) return;
-    setOpedSkipHotkeyInputValue(input, hotkey);
-  }
-
-  function clearOpedSkipHotkeyInput() {
-    const input = document.querySelector(`#${SETTINGS_ID} [data-role='settings-oped-skip-hotkey']`);
-    if (input) setOpedSkipHotkeyInputValue(input, "");
-  }
-
   // @platform hotkey-input.js
-
-  function getKeyboardEventHotkey(event) {
-    if (!event || isModifierOnlyKey(event.key)) return "";
-    const key = normalizeHotkeyKey(event.key);
-    if (!key) return "";
-    const parts = [];
-    if (event.ctrlKey) parts.push("Ctrl");
-    if (event.altKey) parts.push("Alt");
-    if (event.shiftKey) parts.push("Shift");
-    if (event.metaKey) parts.push("Meta");
-    parts.push(key);
-    return normalizeHotkey(parts.join("+"));
-  }
-
-  function normalizeHotkey(value) {
-    const text = String(value || "").trim();
-    if (!text) return "";
-    const parts = text.split("+").map((part) => part.trim()).filter(Boolean);
-    const modifiers = [];
-    let key = "";
-    for (const part of parts) {
-      const normalizedPart = normalizeHotkeyKey(part);
-      if (!normalizedPart) continue;
-      if (["Ctrl", "Alt", "Shift", "Meta"].includes(normalizedPart)) {
-        if (!modifiers.includes(normalizedPart)) modifiers.push(normalizedPart);
-      } else {
-        key = normalizedPart;
-      }
-    }
-    if (!key) return "";
-    const orderedModifiers = ["Ctrl", "Alt", "Shift", "Meta"].filter((modifier) => modifiers.includes(modifier));
-    return [...orderedModifiers, key].join("+");
-  }
-
-  function normalizeHotkeyKey(value) {
-    const key = String(value || "").trim();
-    if (!key) return "";
-    const lower = key.toLowerCase();
-    const aliases = {
-      control: "Ctrl",
-      ctrl: "Ctrl",
-      alt: "Alt",
-      option: "Alt",
-      shift: "Shift",
-      meta: "Meta",
-      cmd: "Meta",
-      command: "Meta",
-      win: "Meta",
-      arrowright: "ArrowRight",
-      right: "ArrowRight",
-      "→": "ArrowRight",
-      arrowleft: "ArrowLeft",
-      left: "ArrowLeft",
-      "←": "ArrowLeft",
-      arrowup: "ArrowUp",
-      up: "ArrowUp",
-      "↑": "ArrowUp",
-      arrowdown: "ArrowDown",
-      down: "ArrowDown",
-      "↓": "ArrowDown",
-      spacebar: "Space",
-      " ": "Space",
-      esc: "Escape",
-    };
-    if (aliases[lower]) return aliases[lower];
-    if (/^f(?:[1-9]|1\d|2[0-4])$/i.test(key)) return key.toUpperCase();
-    if (key.length === 1) return key.toUpperCase();
-    return key;
-  }
-
-  function formatHotkey(value) {
-    return normalizeHotkey(value).replace("ArrowRight", "→").replace("ArrowLeft", "←").replace("ArrowUp", "↑").replace("ArrowDown", "↓");
-  }
-
-  function isModifierOnlyKey(key) {
-    return ["Control", "Ctrl", "Alt", "Shift", "Meta"].includes(String(key || ""));
-  }
-
-  function isCapturingOpedSkipHotkey(target) {
-    return Boolean(target && target.closest && target.closest(`#${SETTINGS_ID} [data-role='settings-oped-skip-hotkey']`));
-  }
-
-  function isEditableTarget(target) {
-    const node = target && target.closest && target.closest("input, textarea, select, [contenteditable]");
-    return Boolean(node);
-  }
 
   function getWhitelistHint() {
     const preferred = getPreferredWhitelistCandidate();

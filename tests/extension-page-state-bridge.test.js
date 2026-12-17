@@ -44,21 +44,19 @@ globalThis.api = { ${names.join(", ")} };`,
 test("MAIN-world collector returns only the public page-state allowlist", () => {
   const sandbox = {
     location: { href: "https://www.bilibili.com/video/BV1PUBLIC" },
-    window: {
-      __INITIAL_STATE__: {
-        token: "must-not-leak",
-        season_id: 123,
-        media_id: 456,
+    __INITIAL_STATE__: {
+      token: "must-not-leak",
+      season_id: 123,
+      media_id: 456,
+      bvid: "BV1PUBLIC",
+      duration: 1440,
+      mediaInfo: { title: "番名", season_title: "番名 第二季" },
+      epInfo: { id: 789, title: "2", long_title: "第二话", share_copy: "番名 第二话" },
+      videoData: {
         bvid: "BV1PUBLIC",
         duration: 1440,
-        mediaInfo: { title: "番名", season_title: "番名 第二季" },
-        epInfo: { id: 789, title: "2", long_title: "第二话", share_copy: "番名 第二话" },
-        videoData: {
-          bvid: "BV1PUBLIC",
-          duration: 1440,
-          pages: [{ page: 1, part: "第11话" }],
-          owner: { mid: 42, name: "UP 主", secret: "must-not-leak" },
-        },
+        pages: [{ page: 1, part: "第11话" }],
+        owner: { mid: 42, name: "UP 主", secret: "must-not-leak" },
       },
     },
   };
@@ -117,7 +115,7 @@ test("page counts cross the bridge as bounded numbers without exposing the page 
   const href = "https://www.bilibili.com/video/BV1PUBLIC";
   const api = loadBackgroundApi({
     location: { href },
-    window: { __INITIAL_STATE__: { videoData: { bvid: "BV1PUBLIC", videos: 8, pages: [{ page: 1 }] } } },
+    __INITIAL_STATE__: { videoData: { bvid: "BV1PUBLIC", videos: 8, pages: [{ page: 1 }] } },
   }).api;
   const content = { URL };
   runInSandbox(extractFunction(contentSource, "toInitialStateCompat"), content);
@@ -179,7 +177,7 @@ test("page-state read is fixed to the validated top-level sender tab and MAIN wo
 });
 
 test("isolated content consumes the bridge snapshot instead of page globals", () => {
-  assert.doesNotMatch(contentSource, /window\.__INITIAL_STATE__/);
+  assert.doesNotMatch(contentSource, /(?:window|globalThis)\.__INITIAL_STATE__/);
   const sandbox = { URL, location: { href: "https://www.bilibili.com/video/BV1VALID" } };
   runInSandbox(
     `${extractFunction(contentSource, "toInitialStateCompat")}
@@ -243,98 +241,76 @@ globalThis.convert = toInitialStateCompat;`,
   );
 });
 
-test("bridge cache rejects a response from a stale SPA route", async () => {
-  const callbacks = [];
+function createBridge() {
+  const timers = new Map(), callbacks = [];
   const sandbox = {
-    URL,
-    location: {
-      hostname: "www.bilibili.com",
-      href: "https://www.bilibili.com/video/BV1FIRST",
-    },
+    URL, location: { hostname: "www.bilibili.com", href: "https://www.bilibili.com/video/BV1FIRST" },
     window: {
-      setTimeout,
-      clearTimeout,
+      setTimeout(callback, ms) { timers.set(ms, callback); return ms; },
+      clearTimeout(ms) { timers.delete(ms); },
     },
-    chrome: {
-      runtime: {
-        id: "test-extension",
-        lastError: null,
-        sendMessage(_message, callback) {
-          callbacks.push(callback);
-        },
-      },
-    },
+    chrome: { runtime: {
+      id: "test-extension",
+      sendMessage(_message, callback) { callbacks.push(callback); },
+    } },
+    PAGE_STATE_MESSAGE: "biligumi-read-page-state-v1",
+    bridgedInitialState: {}, bridgedInitialStateHref: "", bridgedInitialStateRequestSeq: 0,
+    cancelBridgedInitialState: null,
   };
-  runInSandbox(
-    `const PAGE_STATE_MESSAGE = "biligumi-read-page-state-v1";
-let bridgedInitialState = {};
-let bridgedInitialStateHref = "";
-let bridgedInitialStateRequestSeq = 0;
-${extractFunction(contentSource, "refreshBridgedInitialState")}
-${extractFunction(contentSource, "invalidateBridgedInitialState")}
-${extractFunction(contentSource, "getBridgedInitialState")}
-${extractFunction(contentSource, "toInitialStateCompat")}
-function isExtensionRuntimeAvailable() {
-  return typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.id;
+  const api = runInSandbox([
+    "refreshBridgedInitialStateWithRetry", "invalidateBridgedInitialState",
+    "getBridgedInitialState", "toInitialStateCompat", "isExtensionRuntimeAvailable",
+  ].map(name => extractFunction(contentSource, name)).join("\n"), sandbox);
+  const reply = (bvid, title = "current") => ({
+    ok: true, state: { schemaVersion: 1, href: api.location.href, identity: { bvid }, titles: { mediaTitle: title } },
+  });
+  return { api, timers, callbacks, reply };
 }
-globalThis.api = { refreshBridgedInitialState, invalidateBridgedInitialState, getBridgedInitialState };`,
-    sandbox,
-  );
 
-  const first = sandbox.api.refreshBridgedInitialState();
-  sandbox.location.href = "https://www.bilibili.com/video/BV1SECOND";
-  sandbox.api.invalidateBridgedInitialState();
-  callbacks.shift()({
-    ok: true,
-    state: {
-      schemaVersion: 1,
-      href: "https://www.bilibili.com/video/BV1FIRST",
-      identity: { bvid: "BV1FIRST" },
-    },
-  });
-  assert.deepEqual(JSON.parse(JSON.stringify(await first)), {});
-  assert.deepEqual(JSON.parse(JSON.stringify(sandbox.api.getBridgedInitialState())), {});
-
-  const second = sandbox.api.refreshBridgedInitialState();
-  callbacks.shift()({
-    ok: true,
-    state: {
-      schemaVersion: 1,
-      href: sandbox.location.href,
-      identity: { bvid: "BV1SECOND" },
-    },
-  });
+test("route invalidation settles the old bridge, cancels its timers and ignores late replies", async () => {
+  const { api, timers, callbacks, reply } = createBridge();
+  const first = api.refreshBridgedInitialStateWithRetry();
+  const old = reply("BV1FIRST");
+  assert.equal(timers.size, 3);
+  api.location.href = "https://www.bilibili.com/video/BV1SECOND";
+  api.invalidateBridgedInitialState();
+  assert.equal(timers.size, 0);
+  assert.deepEqual(Object.keys(await first), []);
+  const second = api.refreshBridgedInitialStateWithRetry();
+  callbacks[0](old);
+  assert.equal(timers.size, 3, "a late callback cannot cancel the new route's requests");
+  assert.deepEqual(Object.keys(api.getBridgedInitialState()), []);
+  callbacks[1](reply("BV1SECOND"));
   await second;
-  assert.equal(sandbox.api.getBridgedInitialState().videoData.bvid, "BV1SECOND");
+  assert.equal(api.getBridgedInitialState().videoData.bvid, "BV1SECOND");
+  assert.equal(timers.size, 0);
 });
 
-test("bridge retries when the first current-route snapshot is still stale", async () => {
-  let attempts = 0;
-  let cached = {};
-  const valid = { videoData: { bvid: "BV1CURRENT" } };
-  const sandbox = {
-    location: {
-      hostname: "www.bilibili.com",
-      href: "https://www.bilibili.com/video/BV1CURRENT",
-    },
-    window: { setTimeout, clearTimeout },
-    isExtensionRuntimeAvailable: () => true,
-    refreshBridgedInitialState() {
-      attempts += 1;
-      if (attempts === 1) return Promise.resolve({});
-      cached = valid;
-      return Promise.resolve(valid);
-    },
-    getBridgedInitialState: () => cached,
-  };
-  runInSandbox(
-    `${extractFunction(contentSource, "refreshBridgedInitialStateWithRetry")}
-globalThis.retry = refreshBridgedInitialStateWithRetry;`,
-    sandbox,
-  );
-  const result = await sandbox.retry([0, 0], 100);
-  assert.equal(attempts, 2);
-  assert.deepEqual(JSON.parse(JSON.stringify(result)), valid);
+test("a slow first bridge snapshot can win after another attempt starts", async () => {
+  const { api, timers, callbacks, reply } = createBridge();
+  const request = api.refreshBridgedInitialStateWithRetry();
+  timers.get(350)();
+  assert.equal(callbacks.length, 2);
+  callbacks[0](reply("BV1FIRST"));
+  assert.equal((await request).videoData.bvid, "BV1FIRST");
+  callbacks[1](reply("BV1FIRST", "late"));
+  assert.equal(api.getBridgedInitialState().mediaInfo.title, "current");
+  assert.equal(timers.size, 0);
+});
+
+test("bridge retries a stale snapshot and ignores responses after its deadline", async () => {
+  const { api, timers, callbacks, reply } = createBridge();
+  const request = api.refreshBridgedInitialStateWithRetry();
+  callbacks[0](reply("BV1OLD"));
+  timers.get(350)();
+  callbacks[1](reply("BV1FIRST"));
+  assert.equal((await request).videoData.bvid, "BV1FIRST");
+  const stalled = api.refreshBridgedInitialStateWithRetry();
+  timers.get(2500)();
+  await stalled;
+  callbacks[2](reply("BV1FIRST", "late"));
+  assert.equal(api.getBridgedInitialState().mediaInfo.title, "current");
+  assert.equal(timers.size, 0);
 });
 
 test("route refresh waits for the page-state bridge before consuming the new route", async () => {

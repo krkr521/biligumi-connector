@@ -50,12 +50,8 @@ declare const subjectInfoLinkCache: Map<string, SubjectSupplement>;
 declare const subjectInfoLinkRequests: Map<string, Promise<SubjectSupplement>>;
 declare const bgmRequest: typeof import("./relay").bgmRequest;
 declare const bgmWebRequest: typeof import("./api").bgmWebRequest;
-declare function syncCharacterStrip(): void;
-declare function syncSubjectInfoPanel(): void;
-declare function normalizeSubjectInfoLinkText(value: string): string;
-declare function getSubjectInfoHref(value: string): string;
 
-  // @platform load-subject-bundle.ts
+  // @shared load-subject-bundle.ts
 
   async function loadSubjectCharacters(subjectId: number, relayScope: RelayScope | null = null): Promise<{ characters: SubjectCharacter[]; error: string }> {
     try {

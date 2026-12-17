@@ -1,3 +1,4 @@
+  let settingsPersistQueue = Promise.resolve();
   let routeRefreshSeq = 0;
   let scriptUpdateCheckSeq = 0;
   let subjectSearchSeq = 0;
@@ -18,4 +19,5 @@
   let autoWatchTimeupdateLastRunAt = 0;
   let longVideoAutoAcceptInFlight = false;
 
+  state.opedSkipHotkey = normalizeHotkey(readValue(STORAGE.opedSkipHotkey, DEFAULT_OPED_SKIP_HOTKEY));
   init();

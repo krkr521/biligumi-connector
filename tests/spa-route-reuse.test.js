@@ -108,7 +108,7 @@ function routeHarness(source, extension, extraNames = []) {
     "scheduleRouteRefresh", "refreshAfterRouteChange", "schedulePanelReposition", "resetAutoWatchObservationState",
     "refreshCurrentEpisodeRecognitionState", "trackCollectionWrite", "collectionMatchesPatch",
     "captureCollectionOperationContext", "isCollectionOperationContextCurrent",
-    ...(extension ? ["captureRouteContext", "isRouteContextCurrent"] : ["capturePageContext", "isCurrentPageContext"]),
+    "captureRouteContext", "isRouteContextCurrent",
     ...extraNames,
   ];
   runInSandbox(functions(source, [...new Set(names)]), scope);
@@ -626,8 +626,9 @@ for (const [label, file, extension] of [["userscript", USERSCRIPT_PATH, false], 
     assert.equal(watchChecks, 0);
     assert.equal(seekChecks, 0);
     assert.equal(episodeChecks, 0);
-    assert.equal(scope.state.autoWatchSeekStartTime, 690);
+    assert.equal(scope.state.autoWatchSeekStartTime, null, "a stale seek must not carry into a later route");
     scope.state.routeRefreshPending = false;
+    scope.state.autoWatchSeekStartTime = 690;
     scope.isVideoCollectionSelectionAheadOfRoute = () => true;
     await scope.checkAutoWatchProgress();
     scope.handleAutoWatchSeekEnd({ currentTime: 900 });
@@ -635,7 +636,7 @@ for (const [label, file, extension] of [["userscript", USERSCRIPT_PATH, false], 
     assert.equal(watchChecks, 0);
     assert.equal(seekChecks, 0);
     assert.equal(episodeChecks, 0);
-    assert.equal(scope.state.autoWatchSeekStartTime, 690);
+    assert.equal(scope.state.autoWatchSeekStartTime, null, "a stale seek must not carry into a later route");
     scope.isVideoCollectionSelectionAheadOfRoute = () => false;
     scope.state.currentEpisodeNo = null;
     await scope.checkAutoWatchProgress();

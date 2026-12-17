@@ -3,6 +3,7 @@ import type { CollectionOperationContext, CollectionState } from "../types/colle
 import type { AutoWatchObservation, AutoWatchSample, Episode, LongVideoGuess } from "../types/episodes";
 
 export type {
+  AutoWatchFailure,
   checkAutoWatchProgress,
   getActiveVideoElement,
   getAutoWatchProgressSample,
@@ -16,34 +17,23 @@ export type AutoWatchSync = {
 };
 
 declare const window: Window & { __biligumiAutoWatchEventsBound?: boolean };
-declare const state: AutoWatchObservation & AutoWatchSync & Pick<CollectionState, "token" | "busy"> & {
+declare const state: AutoWatchObservation & AutoWatchSync & Pick<CollectionState, "token" | "busy" | "collectionRefreshContext"> & {
   autoWatchAuthBlocked: boolean;
   autoWatchRateLimitRetryAt: number;
   autoWatchFailures: Record<string, AutoWatchFailure>;
 };
-declare const AUTO_WATCH_TIMEUPDATE_MIN_INTERVAL_MS: number;
-declare const AUTO_WATCH_LARGE_FORWARD_JUMP_SECONDS: number;
-declare const AUTO_WATCH_FAILURE_RECORD_MAX_KEYS: number;
-declare const AUTO_WATCH_RATE_LIMIT_MAX_SECONDS: number;
-declare const AUTO_WATCH_RATE_LIMIT_DEFAULT_SECONDS: number;
-declare const AUTO_WATCH_MAX_FAILURE_ROUNDS: number;
-declare const AUTO_WATCH_FAILURE_COOLDOWN_BASE_MS: number;
-declare let autoWatchTimeupdateLastRunAt: number;
 declare const showError: typeof import("./relay").showError;
 declare const handleAutoWatchSeekEnd: typeof import("./skip-controls").handleAutoWatchSeekEnd;
 declare const isVideoCollectionSelectionAheadOfRoute: typeof import("./episode-recognition").isVideoCollectionSelectionAheadOfRoute;
 declare const isSupportedWatchPage: typeof import("./api").isSupportedWatchPage;
 declare const isCurrentVideoAutoProgressDisabled: typeof import("./long-video").isCurrentVideoAutoProgressDisabled;
-declare function maybeOfferLongVideoAutoIdentify(video: HTMLVideoElement | null): boolean;
 declare const refreshLongVideoEpisodeGuess: typeof import("./timeline").refreshLongVideoEpisodeGuess;
 declare const getLongVideoEpisodeModeDecision: typeof import("./long-video").getLongVideoEpisodeModeDecision;
 declare const hasCollection: typeof import("./episodes").hasCollection;
-declare function getAutoWatchThreshold(): number;
 declare const isCurrentCollectionPartAutoMarkEligible: typeof import("./mapping").isCurrentCollectionPartAutoMarkEligible;
 declare const getCurrentNormalEpisode: typeof import("./skip-controls").getCurrentNormalEpisode;
 declare const getEpisodeCollectionType: typeof import("./episodes").getEpisodeCollectionType;
 declare const captureCollectionOperationContext: Platform["captureCollectionOperationContext"];
-declare function getAutoWatchScopeKey(): string;
 declare const updateAutoWatchJumpState: typeof import("./skip-controls").updateAutoWatchJumpState;
 declare const recordCurrentCollectionSegmentProgressIfNeeded: typeof import("./mapping").recordCurrentCollectionSegmentProgressIfNeeded;
 declare const isCollectionOperationContextCurrent: Platform["isCollectionOperationContextCurrent"];
@@ -52,7 +42,6 @@ declare const applySingleEpisodeProgress: typeof import("./skip-controls").apply
 declare const clearCurrentCollectionSegmentProgress: typeof import("./mapping").clearCurrentCollectionSegmentProgress;
 declare const getEpisodeDisplayNo: typeof import("./episodes").getEpisodeDisplayNo;
 declare const formatEpisodeSort: typeof import("./episodes").formatEpisodeSort;
-declare function render(): void;
 declare const loadSubjectBundle: Platform["loadSubjectBundle"];
 declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
 
@@ -72,15 +61,20 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     });
     document.addEventListener("seeking", (event) => {
       const video = event.target && (event.target as Element).tagName === "VIDEO" ? event.target as HTMLVideoElement : null;
-      if (video) {
-        // At "seeking", currentTime may already be the destination.
-        state.autoWatchSeekStartTime = state.autoWatchBoundary?.guess.currentTime ?? (Number(video.currentTime) || 0);
-        state.autoWatchBoundary = null;
+      if (!video || video !== getActiveVideoElement()) return;
+      // currentTime may already be the destination. Keep the first observed
+      // position over a burst of seeking events from the same scrub gesture.
+      if (state.autoWatchSeekStartTime == null) {
+        state.autoWatchSeekStartTime = state.autoWatchBoundary?.video === video
+          ? state.autoWatchBoundary.guess.currentTime
+          : state.autoWatchLastVideo === video ? state.autoWatchLastVideoTime : null;
       }
+      state.autoWatchBoundary = null;
     }, true);
     document.addEventListener("seeked", (event) => {
       const video = event.target && (event.target as Element).tagName === "VIDEO" ? event.target as HTMLVideoElement : null;
-      if (video) handleAutoWatchSeekEnd(video);
+      if (!video || video !== getActiveVideoElement()) return;
+      handleAutoWatchSeekEnd(video);
       checkAutoWatchProgress().catch(showError);
     }, true);
     document.addEventListener("visibilitychange", () => {
@@ -94,8 +88,6 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
   }
 
   async function checkAutoWatchProgress(): Promise<void> {
-    const previous = state.autoWatchBoundary;
-    state.autoWatchBoundary = null;
     if (state.routeRefreshPending || isVideoCollectionSelectionAheadOfRoute()) return;
     if (!isSupportedWatchPage()) return;
     if (isCurrentVideoAutoProgressDisabled()) return;
@@ -104,6 +96,8 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     let longVideoGuess = video ? refreshLongVideoEpisodeGuess(video) : null;
     const longVideoModeEnabled = getLongVideoEpisodeModeDecision() === true;
     if (!video || !state.token || !state.subjectId || !hasCollection() || state.autoEpisodeSyncing) return;
+    if (video.seeking || state.autoWatchSeekStartTime != null) return;
+    const previous = state.autoWatchBoundary;
     const threshold = getAutoWatchThreshold();
     const trackBoundary = longVideoModeEnabled && threshold === 100 && longVideoGuess?.active
       && longVideoGuess.autoMarkSafe && longVideoGuess.timeline && !video.seeking && state.autoWatchSeekStartTime == null;
@@ -130,6 +124,7 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     const context = captureCollectionOperationContext();
     const syncKey = `${state.subjectId}:${Number(currentEpisode.id)}:${getAutoWatchScopeKey()}`;
     if (finishedEpisode && previous?.syncKey !== syncKey) return;
+    state.autoWatchBoundary = null;
     updateAutoWatchJumpState(video, syncKey, watchedPercent);
     if (state.autoWatchBlockedKey === syncKey) return;
     if (watchedPercent < threshold) {
@@ -152,23 +147,38 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     state.autoEpisodeSyncLastKey = syncKey;
     const ownsSync = () => state.autoEpisodeSyncing === context && isCollectionOperationContextCurrent(context);
     try {
-      if (!(await patchEpisodes([Number(currentEpisode.id)], 2, "", false, context))) return;
+      try {
+        if (!(await patchEpisodes([Number(currentEpisode.id)], 2, "", false, context))) return;
+      } catch (error) {
+        if (!ownsSync()) return;
+        state.autoEpisodeSyncLastKey = "";
+        handleAutoWatchSyncFailure(error, syncKey);
+        return;
+      }
       if (!ownsSync()) return;
       applySingleEpisodeProgress(Number(currentEpisode.id), 2);
-      await clearCurrentCollectionSegmentProgress();
-      if (!ownsSync()) return;
       clearAutoWatchFailureRecord(syncKey);
-      state.busy = false;
+      let cleanupFailed = false;
+      try {
+        await clearCurrentCollectionSegmentProgress();
+      } catch (_) {
+        // The episode has already been committed. A local cleanup error must
+        // never schedule a second PATCH or trip the network circuit breaker.
+        cleanupFailed = true;
+      }
+      if (!ownsSync()) return;
+      if (state.collectionRefreshContext !== context || state.busy) {
+        render();
+        return;
+      }
       state.message = `已自动标记第 ${formatEpisodeSort(getEpisodeDisplayNo(currentEpisode))} 集看过。`;
-      state.error = "";
+      state.error = cleanupFailed ? "章节已标记，但未能清除本地分段记录。" : "";
       render();
       window.setTimeout(() => {
-        if (isCollectionOperationContextCurrent(context)) loadSubjectBundle().catch(showError);
+        if (isCollectionOperationContextCurrent(context) && state.collectionRefreshContext === context && !state.busy) {
+          loadSubjectBundle().catch(showError);
+        }
       }, 900);
-    } catch (error) {
-      if (!ownsSync()) return;
-      state.autoEpisodeSyncLastKey = "";
-      handleAutoWatchSyncFailure(error, syncKey);
     } finally {
       if (state.autoEpisodeSyncing === context) state.autoEpisodeSyncing = false;
     }

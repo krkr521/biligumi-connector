@@ -4,7 +4,7 @@
       const current = await readJsonValueFresh(STORAGE.deleteBridge, null);
       if (!matches(current)) return false;
       try {
-        await GM_deleteValueAsync(STORAGE.deleteBridge);
+        await deleteValueAsync(STORAGE.deleteBridge);
       } catch (_) {
         const latest = await readJsonValueFresh(STORAGE.deleteBridge, null);
         if (!matches(latest)) return false;

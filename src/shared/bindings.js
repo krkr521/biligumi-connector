@@ -1,4 +1,4 @@
-  // @platform binding-writes.ts
+  // @shared binding-writes.ts
 
   function resolveLongVideoBindingSubject(subjectId) {
     return state.searchResults.find((item) => Number(item && item.id) === Number(subjectId))
@@ -31,7 +31,7 @@
     return `${state.pageKey}|${getLongVideoPartCacheKey()}|${state.subjectId || 0}`;
   }
 
-  // @platform long-video-prompt.js
+  // @shared long-video-prompt.js
 
   function cancelLongVideoBindingPrompt() {
     const pending = state.longVideoBindingPrompt;
@@ -137,7 +137,7 @@
     if (target && target.focus) target.focus();
   }
 
-  // @platform binding-wait.js
+  // @shared binding-wait.js
 
   function getCollectionBindingSourceSignature(context) {
     if (!context) return "";
@@ -176,7 +176,7 @@
     return current;
   }
 
-  // @platform bind-subject.js
+  // @shared bind-subject.js
 
   function getBindingKeysForCurrentPage() {
     const longVideoPartKey = getCurrentLongVideoPartBindingKey();

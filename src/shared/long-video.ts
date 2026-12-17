@@ -1,7 +1,7 @@
 import type { Platform } from "../types/platform";
 import type { BgmPage, CollectionState } from "../types/collection";
 import type { ActiveDetection, Episode, EpisodeListState, LongVideoDetection, LongVideoGuess } from "../types/episodes";
-import type { BilibiliPageState, InferenceSubject } from "../types/inference";
+import type { VideoOwner as Owner, InferenceSubject } from "../types/inference";
 
 export type {
   getCurrentVideoProgressKey,
@@ -19,9 +19,6 @@ export type {
   setLongVideoEpisodeModeDecision,
 };
 
-type Owner = { mid?: number | string; uid?: number | string; name?: string; username?: string };
-type VideoInfo = { bvid?: string; duration?: number; owner?: Owner };
-type VideoPage = BilibiliPageState & VideoInfo & { videoData?: VideoInfo; videoInfo?: VideoInfo };
 type VideoOffset = { key: string; seconds: number };
 type VideoSettings = {
   ownerKey: string;
@@ -31,46 +28,33 @@ type VideoSettings = {
   videoOffsetSeconds: number | null;
   statusText: string;
 };
-type MovieSubject = InferenceSubject & { platform?: string };
+type MovieSubject = InferenceSubject;
 type MovieClassification = { isMovie: boolean; checkedAt: number | string };
 type MovieCache = Record<string, MovieClassification>;
 type VideoFlags = Record<string, boolean>;
+type LongVideoMaps = {
+  longVideoEpisodeVideoOffsets: Record<string, number>;
+  longVideoEpisodeModes: VideoFlags;
+  disabledAutoProgressVideos: VideoFlags;
+  animeMovieClassifications: MovieCache;
+};
 type BindReadiness =
   | { action: "bind"; reason: "not_applicable" | "anime_movie" | "decision_known" | "short_duration"; durationSeconds?: number }
   | { action: "wait"; reason: "duration_unknown"; waitingFor: "duration"; statusText: string; durationSeconds: 0 }
   | { action: "auto"; reason: "auto_identify"; durationSeconds: number }
   | { action: "prompt"; reason: "long_duration"; durationSeconds: number };
 
-declare const state: Pick<CollectionState, "subjectId" | "message" | "error"> & Pick<EpisodeListState, "currentEpisodeNo"> & {
+export type LongVideoState = Pick<CollectionState, "subjectId" | "message" | "error"> & Pick<EpisodeListState, "currentEpisodeNo"> & LongVideoMaps & {
   rawTitle: string;
   autoEpisodeSyncLastKey: string;
-  disabledAutoProgressVideos: VideoFlags;
   longVideoEpisodeGuessEnabled: boolean;
-  longVideoEpisodeModes: VideoFlags;
   longVideoEpisodeOffsets: Record<string, number>;
-  longVideoEpisodeVideoOffsets: Record<string, number>;
-  animeMovieClassifications: MovieCache;
   longVideoEpisodeGuess: LongVideoGuess | null;
   longVideoDetectionCache: { key: string; value: ActiveDetection } | null;
   longVideoDetectionKeyMemo: { cheapKey: string; fullKey: string; stamp: number } | null;
 };
-declare const STORAGE: {
-  longVideoEpisodeVideoOffsets: string;
-  disabledAutoProgressVideos: string;
-  longVideoEpisodeModes: string;
-  animeMovieClassifications: string;
-};
-declare const DEFAULT_LONG_VIDEO_EPISODE_OFFSET_SECONDS: number;
-declare const ANIME_MOVIE_CLASSIFICATION_CACHE_MAX_AGE_MS: number;
-declare const ANIME_MOVIE_CLASSIFICATION_CACHE_MAX_ENTRIES: number;
-declare const ANIME_MOVIE_MIN_EPISODE_DURATION_SECONDS: number;
-declare const LONG_VIDEO_MIN_DURATION_SECONDS: number;
-declare const LONG_VIDEO_DISPLAY_OVERFLOW_TOLERANCE_SECONDS: number;
-declare const LONG_VIDEO_AUTO_MARK_OVERFLOW_TOLERANCE_SECONDS: number;
+declare const state: LongVideoState;
 declare const animeMovieClassificationRequests: Map<string, Promise<boolean>>;
-declare function getPrimaryDomOwnerInfo(): Owner;
-declare function getPageInitialState(): VideoPage;
-declare function getInitialOwnerInfo(initial: VideoPage, videoData: VideoInfo): Owner;
 declare const getLongVideoOwnerKey: typeof import("./parts").getLongVideoOwnerKey;
 declare const getLongVideoOwnerLabel: typeof import("./parts").getLongVideoOwnerLabel;
 declare const normalizeLongVideoOffsetSeconds: typeof import("./timeline").normalizeLongVideoOffsetSeconds;
@@ -80,19 +64,15 @@ declare const readJsonValueFresh: Platform["readJsonValueFresh"];
 declare const withBindingsLock: Platform["withBindingsLock"];
 declare const resetAutoWatchObservationState: typeof import("./skip-controls").resetAutoWatchObservationState;
 declare const getActiveVideoElement: typeof import("./auto-watch").getActiveVideoElement;
-declare function render(): void;
 declare const formatTimecode: typeof import("./timeline").formatTimecode;
 declare const refreshLongVideoEpisodeGuess: typeof import("./timeline").refreshLongVideoEpisodeGuess;
 declare const resetLongVideoEpisodeGuess: typeof import("./timeline").resetLongVideoEpisodeGuess;
-declare function remountSettingsDialog(): void;
 declare const detectCurrentEpisodeNo: typeof import("./titles").detectCurrentEpisodeNo;
-declare function getPageTitle(): string;
 declare const refreshStandaloneEpisodeInference: typeof import("./inference").refreshStandaloneEpisodeInference;
 declare const getCurrentVideoPartContext: typeof import("./parts").getCurrentVideoPartContext;
 declare const isExplicitLongVideoPartRange: typeof import("./parts").isExplicitLongVideoPartRange;
 declare const getEpisodeDisplayDurationSeconds: typeof import("./timeline").getEpisodeDisplayDurationSeconds;
 declare const getNormalEpisodes: typeof import("./episodes").getNormalEpisodes;
-declare function resolveLongVideoBindingSubject(subjectId: number | null): MovieSubject | null;
 declare const bgmRequest: typeof import("./relay").bgmRequest;
 declare const getLongVideoEpisodeSegment: typeof import("./parts").getLongVideoEpisodeSegment;
 declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLongVideoEpisodeTimeline;
@@ -110,10 +90,8 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
   }
 
   function getLongVideoOffsetSeconds(ownerKey = getLongVideoOwnerKey()): number {
-    const stored = ownerKey && state.longVideoEpisodeOffsets && state.longVideoEpisodeOffsets[ownerKey];
-    return stored === undefined
-      ? DEFAULT_LONG_VIDEO_EPISODE_OFFSET_SECONDS
-      : normalizeLongVideoOffsetSeconds(stored);
+    if (!ownerKey) return DEFAULT_LONG_VIDEO_EPISODE_OFFSET_SECONDS;
+    return normalizeLongVideoOffsetSeconds(state.longVideoEpisodeOffsets?.[ownerKey]);
   }
 
   function getCurrentVideoProgressKey(): string {
@@ -153,32 +131,47 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
     return getLongVideoOffsetSeconds(ownerKey);
   }
 
+  // Each key stores a map shared by many videos and tabs. Publish the new
+  // snapshot only after it is durable, while still holding the shared lock.
+  function updateLongVideoMap<K extends keyof LongVideoMaps>(
+    name: K,
+    update: (draft: (typeof state)[K]) => (typeof state)[K] | null,
+  ): Promise<boolean> {
+    return withBindingsLock(async () => {
+      const latest = await readJsonValueFresh(STORAGE[name], {}) as (typeof state)[K];
+      const next = update({ ...latest });
+      if (next) await writeJsonValueAsync(STORAGE[name], next);
+      state[name] = next ?? latest;
+      state.longVideoDetectionCache = null;
+      state.longVideoDetectionKeyMemo = null;
+      return next !== null;
+    });
+  }
+
   async function setLongVideoVideoOffsetSeconds(seconds: number): Promise<boolean> {
     const key = getCurrentVideoProgressKey() || getLongVideoDecisionKey();
     if (!key) return false;
     const normalized = normalizeLongVideoOffsetSeconds(seconds);
-    state.longVideoEpisodeVideoOffsets = {
-      ...(state.longVideoEpisodeVideoOffsets && typeof state.longVideoEpisodeVideoOffsets === "object" ? state.longVideoEpisodeVideoOffsets : {}),
-      [key]: normalized,
-    };
-    await writeJsonValueAsync(STORAGE.longVideoEpisodeVideoOffsets, state.longVideoEpisodeVideoOffsets);
-    state.longVideoDetectionCache = null;
-    resetAutoWatchObservationState();
+    await updateLongVideoMap("longVideoEpisodeVideoOffsets", (next) => {
+      next[key] = normalized;
+      return next;
+    });
+    if (key === getCurrentVideoProgressKey()) resetAutoWatchObservationState();
     return true;
   }
 
   async function clearLongVideoVideoOffset(): Promise<boolean> {
     const key = getCurrentVideoProgressKey() || getLongVideoDecisionKey();
-    if (!key || !state.longVideoEpisodeVideoOffsets || typeof state.longVideoEpisodeVideoOffsets !== "object") return false;
+    if (!key) return false;
     const legacyKey = getLongVideoLegacyDecisionKey();
-    const next = { ...state.longVideoEpisodeVideoOffsets };
-    let changed = false;
-    if (Object.prototype.hasOwnProperty.call(next, key)) { delete next[key]; changed = true; }
-    if (legacyKey && legacyKey !== key && Object.prototype.hasOwnProperty.call(next, legacyKey)) { delete next[legacyKey]; changed = true; }
-    if (!changed) return false;
-    state.longVideoEpisodeVideoOffsets = next;
-    await writeJsonValueAsync(STORAGE.longVideoEpisodeVideoOffsets, state.longVideoEpisodeVideoOffsets);
-    state.longVideoDetectionCache = null;
+    const hadOffset = getLongVideoVideoOffsetSeconds() !== null;
+    const changed = await updateLongVideoMap("longVideoEpisodeVideoOffsets", (next) => {
+      if (!(key in next) && !(legacyKey && legacyKey in next)) return null;
+      delete next[key];
+      if (legacyKey) delete next[legacyKey];
+      return next;
+    });
+    if ((!changed && !hadOffset) || key !== getCurrentVideoProgressKey()) return false;
     resetAutoWatchObservationState();
     return true;
   }
@@ -192,7 +185,9 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
       render();
       return;
     }
+    const key = getCurrentVideoProgressKey();
     const ok = await setLongVideoVideoOffsetSeconds(currentTime);
+    if (key !== getCurrentVideoProgressKey()) return;
     if (!ok) {
       state.error = "当前页面无法保存本视频首集开始时间。";
       state.message = "";
@@ -221,19 +216,15 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
     const key = getCurrentVideoProgressKey();
     if (!key) return;
     const legacyKey = getLongVideoLegacyDecisionKey();
-    await withBindingsLock(async () => {
-      const stored = await readJsonValueFresh(STORAGE.disabledAutoProgressVideos, {});
-      const next: VideoFlags = stored && typeof stored === "object" && !Array.isArray(stored) ? { ...stored } : {};
+    await updateLongVideoMap("disabledAutoProgressVideos", (next) => {
       if (disabled) next[key] = true;
       else {
         delete next[key];
         if (legacyKey && legacyKey !== key) delete next[legacyKey];
       }
-      await writeJsonValueAsync(STORAGE.disabledAutoProgressVideos, next);
-      state.disabledAutoProgressVideos = next;
+      return next;
     });
     if (key !== getCurrentVideoProgressKey()) return;
-    state.longVideoDetectionCache = null;
     if (disabled) {
       if (state.longVideoEpisodeGuess) resetLongVideoEpisodeGuess(false);
     }
@@ -292,8 +283,21 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
     const currentBvidMatch = location.pathname.match(/\/video\/(BV[\w]+)/i);
     const currentBvid = currentBvidMatch ? currentBvidMatch[1].toUpperCase() : "";
     const initialBvid = String(videoData.bvid || initial.bvid || "").toUpperCase();
+    if (currentBvid && initialBvid && currentBvid !== initialBvid) return 0;
+    // On a multi-P upload the root duration is the sum of all parts. The
+    // extension bridge may expose only the count, so wait for metadata then.
+    const pages = Array.isArray(videoData.pages) ? videoData.pages : [];
+    if (!pages.length && Number(videoData.videos) > 1) return 0;
+    const part = getCurrentVideoPartContext();
+    if (pages.length > 1 || Number(videoData.videos) > 1 || (part?.partCount ?? 0) > 1) {
+      const partNo = part?.partNo ?? 1;
+      const page = pages[partNo - 1];
+      if (page?.page != null && Number(page.page) !== partNo) return 0;
+      const duration = Number(page?.duration);
+      return Number.isFinite(duration) && duration > 0 ? duration : 0;
+    }
     const fallback = Number(videoData.duration || initial.duration);
-    return (!currentBvid || !initialBvid || currentBvid === initialBvid) && Number.isFinite(fallback) && fallback > 0 ? fallback : 0;
+    return Number.isFinite(fallback) && fallback > 0 ? fallback : 0;
   }
 
   function normalizeAnimeMovieClassifications(value: unknown): MovieCache {
@@ -325,13 +329,10 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
   async function cacheAnimeMovieClassification(subjectId: number, isMovie: boolean): Promise<void> {
     const key = String(Number(subjectId) || "");
     if (!key) return;
-    state.animeMovieClassifications = normalizeAnimeMovieClassifications({
-      ...state.animeMovieClassifications,
-      [key]: { isMovie: Boolean(isMovie), checkedAt: Date.now() },
+    await updateLongVideoMap("animeMovieClassifications", (next) => {
+      next[key] = { isMovie: Boolean(isMovie), checkedAt: Date.now() };
+      return normalizeAnimeMovieClassifications(next);
     });
-    await writeJsonValueAsync(STORAGE.animeMovieClassifications, state.animeMovieClassifications);
-    state.longVideoDetectionCache = null;
-    state.longVideoDetectionKeyMemo = null;
   }
 
   function isSingleEpisodeAnimeMovie(episodes: Episode[]): boolean {
@@ -382,9 +383,11 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
         } catch (_) {
           return false;
         }
-        const total = Number(response && response.total);
-        const data = Array.isArray(response?.data) ? response.data : [];
-        if (!Number.isInteger(total) || total < 0 || (total === 1 && data.length !== 1)) return false;
+        const total = response?.total;
+        const data = response?.data;
+        if (typeof total !== "number" || !Number.isSafeInteger(total) || total < 0
+          || !Array.isArray(data) || data.length !== Math.min(2, total)
+          || data.some((item) => !item || typeof item !== "object")) return false;
         episodes = total === 1 ? data : [];
         const isMovie = total === 1 && isSingleEpisodeAnimeMovie(episodes);
         await cacheAnimeMovieClassification(safeSubjectId, isMovie);
@@ -480,29 +483,28 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
   async function setLongVideoEpisodeModeDecision(enabled: boolean): Promise<void> {
     const key = getLongVideoDecisionKey();
     if (!key) return;
-    state.longVideoEpisodeModes = { ...state.longVideoEpisodeModes, [key]: Boolean(enabled) };
-    await writeJsonValueAsync(STORAGE.longVideoEpisodeModes, state.longVideoEpisodeModes);
-    state.longVideoDetectionCache = null;
-    resetAutoWatchObservationState();
+    await updateLongVideoMap("longVideoEpisodeModes", (next) => {
+      next[key] = Boolean(enabled);
+      return next;
+    });
+    if (key === getLongVideoDecisionKey()) resetAutoWatchObservationState();
   }
 
   async function clearLongVideoEpisodeModeDecision(): Promise<void> {
     const key = getLongVideoDecisionKey();
     const legacyKey = getLongVideoLegacyDecisionKey();
     if (!key) return;
-    const next = { ...state.longVideoEpisodeModes };
-    delete next[key];
-    if (legacyKey) {
+    await updateLongVideoMap("longVideoEpisodeModes", (next) => {
+      delete next[key];
+      if (!legacyKey) return next;
       delete next[legacyKey];
       const partPrefix = `${legacyKey}:p`;
       for (const k of Object.keys(next)) {
         if (k.startsWith(partPrefix)) delete next[k];
       }
-    }
-    state.longVideoEpisodeModes = next;
-    await writeJsonValueAsync(STORAGE.longVideoEpisodeModes, state.longVideoEpisodeModes);
-    state.longVideoDetectionCache = null;
-    resetAutoWatchObservationState();
+      return next;
+    });
+    if (key === getLongVideoDecisionKey()) resetAutoWatchObservationState();
   }
 
   function getLongVideoDetection(video: HTMLVideoElement | null): LongVideoDetection {

@@ -2,12 +2,14 @@
 
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { USERSCRIPT_PATH, EXTENSION_PATH, readSource, extractFunction, extractObjectConstant, runInSandbox } = require("./_source");
+const { USERSCRIPT_PATH, EXTENSION_PATH, readSource, extractFunction, extractConstants, extractObjectConstant, runInSandbox } = require("./_source");
 
 const noop = () => {};
 function fixture(file, favorites = [], paused = {}) {
   const source = readSource(file);
   const STORAGE = extractObjectConstant(source, "STORAGE");
+  const constants = extractConstants(source, ["DEFAULT_LONG_VIDEO_EPISODE_OFFSET_SECONDS",
+    "ANIME_MOVIE_CLASSIFICATION_CACHE_MAX_AGE_MS", "ANIME_MOVIE_CLASSIFICATION_CACHE_MAX_ENTRIES"]);
   const store = new Map([
     [STORAGE.danmakuFavorites, JSON.stringify(favorites)],
     [STORAGE.disabledAutoProgressVideos, JSON.stringify(paused)],
@@ -30,39 +32,127 @@ function fixture(file, favorites = [], paused = {}) {
   };
   function tab(key) {
     const mirror = new Map(store);
+    const fresh = (name, fallback) => {
+      assert.equal(activeLock, true, "fresh read outside the shared lock");
+      return store.has(name) ? store.get(name) : fallback;
+    };
+    const write = (name, value) => {
+      assert.equal(activeLock, true, "write outside the shared lock");
+      store.set(name, value);
+    };
     const api = {
+      ...constants,
       Date: { now: () => 1712345678901 }, crypto: require("node:crypto").webcrypto,
       STORAGE, BINDINGS_LOCK_NAME: "bindings", navigator: { locks }, key,
       state: { rawTitle: key, disabledAutoProgressVideos: read(STORAGE.disabledAutoProgressVideos),
+        longVideoEpisodeVideoOffsets: {}, longVideoEpisodeModes: {}, animeMovieClassifications: {},
         danmakuFavorites: read(STORAGE.danmakuFavorites) },
       document: {}, location: { href: "https://www.bilibili.com/video/" + key },
       getCurrentVideoProgressKey: () => api.key, getLongVideoLegacyDecisionKey: () => api.key.split(":p")[0],
+      getLongVideoDecisionKey: () => api.key, resetAutoWatchObservationState: noop,
       render: noop, renderDanmakuFavoritesList: noop, refreshCurrentEpisodeRecognitionState: noop,
       getActiveVideoElement: () => null, showDanmakuToast: message => api.toasts.push(message), toasts: [],
       findVisibleElement: () => ({ value: "当前输入" }), getDanmakuActionText: async () => "收藏弹幕",
-      tryParseJson: JSON.parse, GM_getValue: name => store.get(name), readValue: name => store.get(name),
-      readValueFresh: async name => store.get(name),
-      readJsonValue: name => JSON.parse((file === EXTENSION_PATH ? mirror : store).get(name)),
-      writeJsonValue: (name, value) => store.set(name, JSON.stringify(value)),
-      writeJsonValueAsync: async (name, value) => {
+      readValue: (name, fallback) => (file === EXTENSION_PATH ? mirror : store).get(name) ?? fallback,
+      GM_getValue: fresh, GM_getValueFresh: fresh, GM_setValue: write,
+      GM_setValueAsync: async (name, value) => {
         await new Promise(setImmediate);
-        store.set(name, JSON.stringify(value));
+        write(name, value);
       },
     };
     const names = [
       "withBindingsLock", "isCurrentVideoAutoProgressDisabled", "setCurrentVideoAutoProgressDisabled",
       "runDanmakuEnhancementAction", "addCurrentDanmakuInputToFavorites", "addDanmakuFavorite",
       "deleteDanmakuFavorite", "normalizeDanmakuFavorites", "normalizeDanmakuText", "normalizeStoredDanmakuFavoriteText",
-      "parseStoredJsonForUpdate", "readJsonValueFresh", "updateStoredDanmakuFavorites",
+      "tryParseJson", "readJsonValue", "parseStoredJsonForUpdate", "readValueFresh", "readJsonValueFresh",
+      "writeValue", "writeValueAsync", "writeJsonValueAsync", "updateStoredDanmakuFavorites",
+      "updateLongVideoMap", "getLongVideoVideoOffsetSeconds", "normalizeLongVideoOffsetSeconds",
+      "setLongVideoVideoOffsetSeconds", "clearLongVideoVideoOffset",
+      "setLongVideoEpisodeModeDecision", "clearLongVideoEpisodeModeDecision",
+      "normalizeAnimeMovieClassifications", "cacheAnimeMovieClassification",
     ];
     return runInSandbox(names.map(name => extractFunction(source, name, {
       async: source.includes("  async function " + name + "("),
     })).join("\n"), api);
   }
-  return { tab, paused: () => read(STORAGE.disabledAutoProgressVideos), favorites: () => read(STORAGE.danmakuFavorites) };
+  return { tab, store, STORAGE, read, paused: () => read(STORAGE.disabledAutoProgressVideos), favorites: () => read(STORAGE.danmakuFavorites) };
 }
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
+  test(label + ": two tabs can change independent offsets, modes and movie classifications without overwriting each other", async () => {
+    const { tab, STORAGE, read } = fixture(file);
+    const a = tab("A:p2"), b = tab("B");
+    const invalidate = async (action) => {
+      a.state.longVideoDetectionCache = { stale: true };
+      a.state.longVideoDetectionKeyMemo = { stale: true };
+      await action();
+      assert.equal(a.state.longVideoDetectionCache, null);
+      assert.equal(a.state.longVideoDetectionKeyMemo, null);
+    };
+    await invalidate(() => Promise.all([a.setLongVideoVideoOffsetSeconds(0), b.setLongVideoVideoOffsetSeconds(120)]));
+    await invalidate(() => Promise.all([a.setLongVideoEpisodeModeDecision(true), b.setLongVideoEpisodeModeDecision(false)]));
+    await invalidate(() => Promise.all([a.cacheAnimeMovieClassification(1, true), b.cacheAnimeMovieClassification(2, false)]));
+    assert.deepEqual(read(STORAGE.longVideoEpisodeVideoOffsets), { "A:p2": 0, B: 120 });
+    assert.deepEqual(read(STORAGE.longVideoEpisodeModes), { "A:p2": true, B: false });
+    const movies = read(STORAGE.animeMovieClassifications);
+    assert.equal(movies[1].isMovie, true);
+    assert.equal(movies[2].isMovie, false);
+    await invalidate(() => a.clearLongVideoVideoOffset());
+    await invalidate(() => a.clearLongVideoEpisodeModeDecision());
+    assert.deepEqual(read(STORAGE.longVideoEpisodeVideoOffsets), { B: 120 });
+    assert.deepEqual(read(STORAGE.longVideoEpisodeModes), { B: false });
+  });
+
+  test(label + ": failed long-video writes leave memory, disk and detection caches intact", async () => {
+    const { tab, store } = fixture(file);
+    const a = tab("A");
+    await a.setLongVideoVideoOffsetSeconds(123);
+    await a.setLongVideoEpisodeModeDecision(true);
+    a.state.longVideoDetectionCache = { active: true };
+    a.state.longVideoDetectionKeyMemo = { fresh: true };
+    const before = structuredClone(a.state);
+    const persisted = new Map(store);
+    a.writeJsonValueAsync = async () => { throw new Error("storage"); };
+    for (const action of [
+      () => a.setLongVideoVideoOffsetSeconds(456), () => a.clearLongVideoVideoOffset(),
+      () => a.setLongVideoEpisodeModeDecision(false), () => a.clearLongVideoEpisodeModeDecision(),
+      () => a.cacheAnimeMovieClassification(123, true),
+    ]) {
+      await assert.rejects(action, /storage/);
+      assert.deepEqual(structuredClone(a.state), before);
+      assert.deepEqual(store, persisted);
+    }
+  });
+
+  test(label + ": corrupted JSON or wrong containers are never replaced with a new preference map or favorites list", async () => {
+    const { tab, store, STORAGE } = fixture(file);
+    const a = tab("A");
+    for (const [key, action, wrongShape] of [
+      [STORAGE.disabledAutoProgressVideos, () => a.setCurrentVideoAutoProgressDisabled(true), "[]"],
+      [STORAGE.longVideoEpisodeModes, () => a.setLongVideoEpisodeModeDecision(true), "[]"],
+      [STORAGE.longVideoEpisodeVideoOffsets, () => a.clearLongVideoVideoOffset(), "[]"],
+      [STORAGE.animeMovieClassifications, () => a.cacheAnimeMovieClassification(1, true), "[]"],
+      [STORAGE.danmakuFavorites, () => a.addDanmakuFavorite("新增"), "{}"],
+    ]) {
+      for (const raw of ["{", "", "null", "false", "1", '"string"', wrongShape]) {
+        store.set(key, raw);
+        await assert.rejects(action, /格式异常/);
+        assert.equal(store.get(key), raw);
+      }
+    }
+  });
+
+  test(label + ": initial reads keep the requested JSON container shape", () => {
+    const { tab, store, STORAGE } = fixture(file);
+    const fallback = {};
+    for (const raw of ["[]", "42", '"token"', "true", "{"]) {
+      store.set(STORAGE.bindings, raw);
+      assert.equal(tab("A").readJsonValue(STORAGE.bindings, fallback), fallback);
+    }
+    store.set(STORAGE.bindings, '{"BV":42}');
+    assert.equal(tab("A").readJsonValue(STORAGE.bindings, fallback).BV, 42);
+  });
+
   test(label + ": simultaneous pauses survive reloading both videos and resuming just one", async () => {
     const db = fixture(file, [], { legacy: true, A: true });
     const a = db.tab("A:p2"), b = db.tab("B");
@@ -120,7 +210,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
   test(label + ": failed fresh reads cannot turn into replacement writes", async () => {
     const db = fixture(file, [{ id: "old", text: "原内容" }], { A: true });
     const b = db.tab("B");
-    b.GM_getValue = b.readValueFresh = () => { throw new Error("read error"); };
+    b.GM_getValue = b.GM_getValueFresh = () => { throw new Error("read error"); };
     await assert.rejects(b.setCurrentVideoAutoProgressDisabled(true), /read error/);
     await assert.rejects(b.addDanmakuFavorite("新增"), /read error/);
     assert.deepEqual(db.paused(), { A: true });

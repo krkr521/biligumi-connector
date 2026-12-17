@@ -115,6 +115,7 @@ export interface AutoWatchObservation {
   message: string;
   error: string;
   autoWatchBoundary: { video: HTMLVideoElement; guess: PlayingEpisode; syncKey: string } | null;
+  autoWatchLastVideo: HTMLVideoElement | null;
   autoWatchLastVideoKey: string;
   autoWatchLastVideoTime: number;
   autoWatchLastObservedAt: number;

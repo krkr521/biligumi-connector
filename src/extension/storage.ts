@@ -1,14 +1,14 @@
 export type {
-  readValue, writeValue, readValueFresh, readJsonValueFresh,
-  writeValueAsync, writeJsonValueAsync, writeListValueAsync,
+  readValue, writeValue, readValueFresh,
+  writeValueAsync, deleteValueAsync, writeSettingsValues,
 };
 
+declare const GM_setValuesAsync: typeof import("./runtime").GM_setValuesAsync;
+declare const GM_deleteValueAsync: typeof import("./runtime").GM_deleteValueAsync;
 declare const GM_getValue: typeof import("./runtime").GM_getValue;
 declare const GM_setValue: typeof import("./runtime").GM_setValue;
 declare const GM_getValueFresh: typeof import("./runtime").GM_getValueFresh;
 declare const GM_setValueAsync: typeof import("./runtime").GM_setValueAsync;
-declare const parseStoredJsonForUpdate: typeof import("../shared/episodes").parseStoredJsonForUpdate;
-declare const parseList: typeof import("../shared/input").parseList;
 
   function readValue<T extends string | number>(key: string, fallback: T): string | T {
     try {
@@ -34,19 +34,15 @@ declare const parseList: typeof import("../shared/input").parseList;
     return value;
   }
 
-  async function readJsonValueFresh(key: string, fallback: unknown): Promise<unknown> {
-    const value = await readValueFresh(key, JSON.stringify(fallback));
-    return parseStoredJsonForUpdate(value, fallback);
+  async function deleteValueAsync(key: string): Promise<void> {
+    await GM_deleteValueAsync(key);
   }
 
-  function writeValueAsync(key: string, value: string): Promise<void> {
+  async function writeValueAsync(key: string, value: string): Promise<void> {
     return GM_setValueAsync(key, value);
   }
 
-  function writeJsonValueAsync(key: string, value: unknown): Promise<void> {
-    return writeValueAsync(key, JSON.stringify(value));
-  }
-
-  function writeListValueAsync(key: string, value: readonly string[]): Promise<void> {
-    return writeValueAsync(key, JSON.stringify(parseList(value.join("\n"))));
+  async function writeSettingsValues(values: Record<string, string>, committed: (key: string) => void): Promise<void> {
+    await GM_setValuesAsync(values);
+    for (const key of Object.keys(values)) committed(key);
   }

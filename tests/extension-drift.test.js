@@ -1,10 +1,7 @@
 "use strict";
 
-// Userscript/extension drift guards for the long-video binding flow.
-// - Functions without adapter usage must stay byte-identical.
-// - Functions touching the extension-only route/storage adapters are compared
-//   after explicit canonicalization; the raw sources are also asserted to be
-//   different, so a lost adapter cannot hide behind the normalization.
+// Compare the installed implementations directly, including all route and
+// persistence guards. Adapter normalization used to mask real divergences.
 
 const assert = require("node:assert/strict");
 
@@ -13,7 +10,6 @@ const {
   EXTENSION_PATH,
   readSource,
   extractFunction,
-  canonicalizeAdapterSyntax,
   runInSandbox,
 } = require("./_source");
 
@@ -153,52 +149,20 @@ for (const name of [
   assert.equal(extensionBlock, userscriptBlock, `${name} must stay identical between userscript and extension`);
 }
 
-// Adapter-touching functions: normalize the intentional extension adapters,
-// then require full equality.
-const ADAPTER_FUNCTIONS = [
-  ["requestBindSubject", { async: true }],
-  ["applyLongVideoAutoAccept", { async: true }],
-  ["beginLongVideoBindingWait"],
-  ["retryLongVideoBindingWait"],
-  ["resolveLongVideoBindingPrompt", { async: true }],
-  ["bindSubject", { async: true }],
-  ["unbindSubject", { async: true }],
-  ["maybeOfferLongVideoAutoIdentify"],
-];
-for (const [name, options] of ADAPTER_FUNCTIONS) {
-  const userscriptBlock = extractFunction(userscriptSource, name, options);
-  const extensionBlock = extractFunction(extensionSource, name, options);
-  assert.match(userscriptBlock, /capturePageContext|isCurrentPageContext/, `${name}: userscript must keep its route guard`);
-  assert.match(extensionBlock, /captureRouteContext|isRouteContextCurrent|ensureRouteContext/, `${name}: extension must keep its route guard`);
-  assert.notEqual(extensionBlock, userscriptBlock, `${name}: raw sources are expected to differ by adapters only`);
-  assert.equal(
-    canonicalizeAdapterSyntax(extensionBlock),
-    canonicalizeAdapterSyntax(userscriptBlock),
-    `${name}: adapter-normalized sources must match between userscript and extension`,
-  );
+for (const name of [
+  "requestBindSubject", "applyLongVideoAutoAccept", "beginLongVideoBindingWait", "retryLongVideoBindingWait",
+  "resolveLongVideoBindingPrompt", "bindSubject", "unbindSubject", "maybeOfferLongVideoAutoIdentify",
+  "captureRouteContext", "isRouteContextCurrent", "ensureRouteContext", "resetSubjectSessionState",
+  "updateBindings", "mergeBindingKeys", "migrateCurrentBindingKeys", "updateStoredBindingSubjects",
+  "updateStoredCollectionMappings", "updateStoredCollectionSegmentProgress", "writeCollectionEdit",
+  "loadSubjectBundle", "loadSubjectBundleFresh", "loadSubjectBundlePreservingLocal",
+  "openCollectionEditor", "saveCollectionEditor", "refreshAfterRouteChange", "clearDeleteBridgeTask",
+  "requestBangumiFirstPartyDelete", "applySettingsFromDialog", "closeSettings", "bindModalEvents", "bindSettingsAutoSave",
+]) {
+  const options = { async: userscriptSource.includes("  async function " + name + "(") };
+  assert.equal(extractFunction(extensionSource, name, options), extractFunction(userscriptSource, name, options),
+    name + " must stay identical between installed scripts");
 }
-
-// Canonicalizer self-checks: it must only collapse the known adapters.
-assert.equal(canonicalizeAdapterSyntax("captureRouteContext()"), canonicalizeAdapterSyntax("capturePageContext()"));
-assert.equal(canonicalizeAdapterSyntax("isRouteContextCurrent(x)"), canonicalizeAdapterSyntax("isCurrentPageContext(x)"));
-assert.equal(
-  canonicalizeAdapterSyntax("{ pageKey: state.pageKey, routeSeq: routeRefreshSeq }"),
-  "__ROUTE_CTX__()",
-);
-assert.equal(
-  canonicalizeAdapterSyntax('ensureRouteContext(routeContext, "页面已切换");'),
-  "if (!__IS_ROUTE_CTX_CURRENT__(__ctx)) return;",
-);
-assert.equal(
-  canonicalizeAdapterSyntax("updateStoredBindings(fn)"),
-  canonicalizeAdapterSyntax("updateBindings(fn)"),
-);
-const canonicalSelfCheck = "state.collection = null; render();";
-assert.equal(canonicalizeAdapterSyntax(canonicalSelfCheck), canonicalSelfCheck, "canonicalizer must leave unrelated code untouched");
-
-// ---------------------------------------------------------------------------
-// Extension route adapter: independent behavioral test.
-// ---------------------------------------------------------------------------
 
 const routeAdapterSource = [
   extractFunction(extensionSource, "captureRouteContext"),
@@ -228,15 +192,9 @@ assert.throws(
   "stale contexts must abort the pending write",
 );
 
-// ---------------------------------------------------------------------------
-// Extension storage adapter: structural assertions (it intentionally differs
-// from the userscript GM_* storage path and must not be "unified" by mistake).
-// ---------------------------------------------------------------------------
-
-const extUpdateBindings = extractFunction(extensionSource, "updateBindings", { async: true });
-assert.ok(extUpdateBindings.includes("withBindingsLock("), "extension updateBindings must take the bindings lock");
-assert.ok(extUpdateBindings.includes("readJsonValueFresh("), "extension updateBindings must fresh-read inside the lock");
-assert.ok(!extractFunction(extensionSource, "bindSubject", { async: true }).includes("updateStoredBindings("), "extension bindSubject must go through the fresh-read adapter");
-assert.ok(extractFunction(userscriptSource, "bindSubject", { async: true }).includes("updateStoredBindings("), "userscript bindSubject keeps the GM_* storage adapter");
+const updateBindings = extractFunction(extensionSource, "updateBindings", { async: true });
+assert.ok(updateBindings.includes("withBindingsLock("), "updates must take the bindings lock");
+assert.ok(updateBindings.includes("readJsonValueFresh("), "updates must fresh-read inside the lock");
+assert.ok(extractFunction(extensionSource, "bindSubject", { async: true }).includes("updateBindings("));
 
 console.log("extension drift guard tests passed");

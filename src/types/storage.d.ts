@@ -2,7 +2,7 @@ import type { CollectionState } from "./collection";
 import type { InferenceSubject } from "./inference";
 import type { MappingTable, SegmentProgress } from "./mapping";
 
-export type { PageContext, ExtensionRouteContext as RouteContext } from "./collection";
+export type { PageContext, PageContext as RouteContext } from "./collection";
 export type IsCurrentRequest = () => boolean;
 export type BindingMode = "bind" | "identify";
 export type BindingPrompt = { phase: "prompt"; durationSeconds: number; isCurrentRequest: IsCurrentRequest };

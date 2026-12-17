@@ -75,6 +75,24 @@ function setupGrid(source, sorts) {
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
   const source = readSource(file);
+  test(label + ": only an actual zero sort can identify EP0", () => {
+    const api = setup(source);
+    const rows = episodes([null, "", " ", "0", 1]);
+    assert.equal(api.getEpisodeLabelLocalNo(0, rows.slice(0, 3)), null);
+    assert.equal(api.getEpisodeLabelLocalNo(0, rows), 4);
+    assert.equal(api.getEpisodeLabelLocalNo(null, rows), null);
+    assert.equal(api.getEpisodeDisplayNo(rows[2], 3, rows), 3);
+    assert.equal(api.getEpisodeDisplayNo(rows[3], 4, rows), 0);
+  });
+
+  test(label + ": official progress supports long-running series past episode 999", () => {
+    const api = runInSandbox(extractFunction(source, "parseOfficialBangumiProgressEpisodeNo"), {});
+    assert.equal(api.parseOfficialBangumiProgressEpisodeNo("正片（1024 / 1200）"), 1024);
+    assert.equal(api.parseOfficialBangumiProgressEpisodeNo("正片 (999/1200)"), 999);
+    assert.equal(api.parseOfficialBangumiProgressEpisodeNo("正片 (1201/1200)"), null);
+    assert.equal(api.parseOfficialBangumiProgressEpisodeNo("正片 (0/1200)"), null);
+  });
+
   test(`${label}: ordinary labels and official ordinals select different EP0 positions`, () => {
     const api = setup(source);
     api.state.episodes = episodes(Array.from({ length: 13 }, (_, index) => index));

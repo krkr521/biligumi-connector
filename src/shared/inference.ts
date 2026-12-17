@@ -1,8 +1,9 @@
 import type { BgmPage } from "../types/collection";
 import type { Episode, EpisodeListState, LongVideoGuess } from "../types/episodes";
-import type { BilibiliPageState, InferenceSubject } from "../types/inference";
+import type { InferenceSubject } from "../types/inference";
 
 export type {
+  StandaloneCache,
   getStandaloneEpisodeInferenceResult,
   inferCollectionRangeBindingStart,
   refreshStandaloneEpisodeInference,
@@ -76,13 +77,10 @@ declare const state: Pick<EpisodeListState, "currentEpisodeNo" | "currentEpisode
   longVideoEpisodeGuess: LongVideoGuess | null;
   standaloneEpisodeInference: StandaloneCache | null;
 };
-declare let routeRefreshSeq: number;
 declare const getCollectionInferenceSeasonInfo: typeof import("./collection-layout").getCollectionInferenceSeasonInfo;
 declare const bgmRequest: typeof import("./relay").bgmRequest;
 declare const bgmRequestPagedData: typeof import("./api").bgmRequestPagedData;
 declare const getEpisodeLabelLocalNo: typeof import("./parts").getEpisodeLabelLocalNo;
-declare function getPageTitle(): string;
-declare function getBvIdFromUrl(): string;
 declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBangumiPage;
 declare const isCurrentVideoAutoProgressDisabled: typeof import("./long-video").isCurrentVideoAutoProgressDisabled;
 declare const getLongVideoEpisodeModeDecision: typeof import("./long-video").getLongVideoEpisodeModeDecision;
@@ -91,9 +89,7 @@ declare const isNonMainEpisodeTitle: typeof import("./titles").isNonMainEpisodeT
 declare const getVideoPartListNodes: typeof import("./parts").getVideoPartListNodes;
 declare const getCurrentCollectionLayoutContext: typeof import("./collection-layout").getCurrentCollectionLayoutContext;
 declare const getCurrentVideoPartContext: typeof import("./parts").getCurrentVideoPartContext;
-declare function getPageInitialState(): BilibiliPageState;
 declare const detectEpisodeNo: typeof import("./titles").detectEpisodeNo;
-declare function render(): void;
 
   function getCollectionInferenceSubjectTitles(subject: InferenceSubject): string[] {
     const aliases = (Array.isArray(subject && subject.infobox) ? subject.infobox! : [])

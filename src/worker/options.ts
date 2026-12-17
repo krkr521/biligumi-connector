@@ -32,7 +32,7 @@
     }
 
     chrome.commands.getAll((commands) => {
-      const command = Array.isArray(commands)
+      const command = !chrome.runtime.lastError && Array.isArray(commands)
         ? commands.find((item) => item.name === "skip-oped")
         : null;
       shortcutNode.textContent = command && command.shortcut ? command.shortcut : "未分配";
@@ -46,9 +46,10 @@
     checkUpdateButton.disabled = true;
     openUpdateButton.disabled = true;
     chrome.runtime.sendMessage({ type: "biligumi-check-extension-update", force: Boolean(force) }, (result?: UpdateReply) => {
+      const lastError = chrome.runtime.lastError;
       if (checkSeq !== updateCheckSeq) return;
       checkUpdateButton.disabled = false;
-      if (chrome.runtime.lastError || !result || !result.ok || !result.update) {
+      if (lastError || !result || !result.ok || !result.update) {
         updateStatusNode.classList.add("error");
         updateStatusNode.textContent = "暂时无法检查插件更新。";
         openUpdateButton.disabled = false;

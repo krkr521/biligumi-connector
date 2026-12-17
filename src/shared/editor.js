@@ -1,4 +1,4 @@
-  // @platform open-collection-editor.js
+  // @shared open-collection-editor.js
 
   function closeCollectionEditor() {
     if (state.collectionEditorContext?.saving) return;
@@ -18,17 +18,19 @@
     });
   }
 
-  // @platform save-collection-editor.ts
+  // @shared save-collection-editor.ts
 
-  async function refreshCollectionAfterSave(context, pendingCollection, searchSeq = subjectSearchSeq) {
-    const isCurrent = () => isCollectionOperationContextCurrent(context)
-      && state.collectionRefreshContext === context
-      && (!state.pendingCollection || state.pendingCollection === pendingCollection);
+  async function refreshCollectionAfterSave(context, searchSeq = subjectSearchSeq) {
+    // The confirmed draft can replace its optimistic copy while reading back.
+    // The edit and refresh tokens identify the operation throughout both phases.
+    const ownsEdit = () => isCollectionOperationContextCurrent(context) && state.collectionEditContext === context;
+    const isCurrent = () => ownsEdit() && state.collectionRefreshContext === context;
     const ownsStatus = () => isCurrent() && subjectSearchSeq === searchSeq;
     if (!isCurrent()) return;
     const relayScope = createBgmApiRelayScope();
+    const syncing = "记录已保存，正在同步最新数据...";
     if (ownsStatus()) {
-      state.message = "记录已保存，正在同步最新数据...";
+      state.message = syncing;
       state.error = "";
       render();
     }
@@ -63,6 +65,11 @@
       }
     } finally {
       finishBgmApiRelayScope(relayScope);
+      if (ownsEdit() && state.collectionRefreshContext !== context && subjectSearchSeq === searchSeq && state.message === syncing) {
+        state.busy = false;
+        state.message = "记录已保存。";
+        render();
+      }
     }
     if (!isCurrent()) return;
     if (ownsStatus()) {
@@ -85,7 +92,7 @@
     bindModalEvents(wrapper);
   }
 
-  // @platform bind-modal-events.js
+  // @shared bind-modal-events.js
 
   function isModalBackdropTarget(wrapper, target) {
     return target === wrapper

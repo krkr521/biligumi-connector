@@ -8,6 +8,7 @@ const assert = require("node:assert/strict");
 const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
+const ts = require("typescript");
 
 const repoRoot = path.resolve(__dirname, "..");
 const USERSCRIPT_PATH = path.join(repoRoot, "userscript", "biligumi-connector.user.js");
@@ -17,78 +18,79 @@ function readSource(filePath) {
   return fs.readFileSync(filePath, "utf8");
 }
 
-// Extracts one top-level (two-space indented) function body from the connector IIFE.
-// The end anchor is the next top-level function, so moved/renamed functions fail loudly.
-function extractFunction(source, name, options = {}) {
-  const marker = options.async ? `  async function ${name}(` : `  function ${name}(`;
-  const start = source.indexOf(marker);
-  assert.notEqual(start, -1, `Missing function ${name} in source`);
-  const rest = source.slice(start + 1);
-  const next = /\n  (?:async )?function [A-Za-z0-9_]+\(/.exec(rest);
-  assert.ok(next, `Missing end of function ${name} in source`);
-  return source.slice(start, start + 1 + next.index).replace(/\r\n/g, "\n");
+// Parse each installed script once per test process. Only index declarations
+// at script scope or in the connector and runtime IIFEs, excluding local helpers.
+const scriptIndexes = new Map();
+
+function isScriptScope(node) {
+  if (ts.isSourceFile(node)) return true;
+  if (!ts.isBlock(node)) return false;
+  let scope = node.parent;
+  if (!ts.isFunctionExpression(scope) && !ts.isArrowFunction(scope)) return false;
+  while (ts.isParenthesizedExpression(scope.parent)) scope = scope.parent;
+  return ts.isCallExpression(scope.parent) && scope.parent.expression === scope;
 }
 
-// Evaluates `const NAME = <expression>;` lines in order inside a fresh vm context,
-// so expressions referencing earlier constants still resolve. Only single-line
-// literal-style constants are supported; anything else fails the test.
+function indexScript(source) {
+  if (scriptIndexes.has(source)) return scriptIndexes.get(source);
+  const file = ts.createSourceFile("installed.js", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  const functions = new Map();
+  const constants = new Map();
+  function visit(node) {
+    if (ts.isFunctionDeclaration(node) && node.name && isScriptScope(node.parent)) {
+      const name = node.name.text;
+      const start = node.getStart(file);
+      const line = source.lastIndexOf("\n", start - 1) + 1;
+      const entry = {
+        start: /^\s*$/.test(source.slice(line, start)) ? line : start,
+        end: node.end,
+        async: !!node.modifiers?.some(token => token.kind === ts.SyntaxKind.AsyncKeyword),
+      };
+      functions.set(name, functions.has(name) ? null : entry);
+    }
+    if (ts.isVariableStatement(node) && node.declarationList.flags & ts.NodeFlags.Const && isScriptScope(node.parent)) {
+      for (const declaration of node.declarationList.declarations) {
+        if (!ts.isIdentifier(declaration.name) || !declaration.initializer) continue;
+        const name = declaration.name.text;
+        const entry = {
+          expression: declaration.initializer.getText(file),
+          object: ts.isObjectLiteralExpression(declaration.initializer),
+        };
+        constants.set(name, constants.has(name) ? null : entry);
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(file);
+  const index = { functions, constants };
+  scriptIndexes.set(source, index);
+  return index;
+}
+
+function extractFunction(source, name, options = {}) {
+  const entry = indexScript(source).functions.get(name);
+  assert.notEqual(entry, null, "Ambiguous function " + name + " in source");
+  assert.ok(entry, "Missing function " + name + " in source");
+  assert.equal(entry.async, !!options.async, "Unexpected async modifier for " + name);
+  return source.slice(entry.start, entry.end).replace(/\r\n/g, "\n");
+}
+
+// Evaluate only the requested initializers, in dependency order.
 function extractConstants(source, names) {
-  const sandbox = {};
-  vm.createContext(sandbox);
-  const lines = source.split(/\r?\n/);
+  const sandbox = vm.createContext({});
+  const { constants } = indexScript(source);
   for (const name of names) {
-    const prefix = `  const ${name} = `;
-    const line = lines.find((row) => row.startsWith(prefix) && row.trimEnd().endsWith(";"));
-    assert.ok(line, `Missing constant ${name} in source`);
-    const expression = line.slice(prefix.length).trim().replace(/;$/, "");
-    sandbox[name] = vm.runInContext(`(${expression})`, sandbox);
+    const entry = constants.get(name);
+    assert.ok(entry, "Missing or ambiguous constant " + name + " in source");
+    sandbox[name] = vm.runInContext("(" + entry.expression + ")", sandbox);
   }
   return sandbox;
 }
 
-// Evaluates a `const NAME = { ... };` object literal from source (e.g. STORAGE).
-function extractObjectConstant(source, name) {
-  const startMarker = `  const ${name} = {`;
-  const start = source.indexOf(startMarker);
-  assert.notEqual(start, -1, `Missing object constant ${name} in source`);
-  const end = source.indexOf("\n  };", start);
-  assert.notEqual(end, -1, `Missing end of object constant ${name} in source`);
-  const startBrace = source.indexOf("{", start);
-  const literal = source.slice(startBrace, end + 4);
-  const sandbox = {};
-  vm.createContext(sandbox);
-  return vm.runInContext(`(${literal})`, sandbox);
-}
-
-// Maps the extension-only route/storage adapters onto the userscript idioms so the
-// long-video binding flow can be compared without demanding byte-identical files.
-// Only intentional adapter differences are normalized; everything else must match.
-function canonicalizeAdapterSyntax(source) {
-  return source
-    .replace(/^      && context\.pageContext && "href" in context\.pageContext\r?\n/m, "")
-    .replace(/\{ pageKey: state\.pageKey, routeSeq: routeRefreshSeq \}/g, "__ROUTE_CTX__()")
-    .replace(/\bcaptureRouteContext\(\)/g, "__ROUTE_CTX__()")
-    .replace(/\bcapturePageContext\(\)/g, "__ROUTE_CTX__()")
-    .replace(/\bisRouteContextCurrent\(/g, "__IS_ROUTE_CTX_CURRENT__(")
-    .replace(/\bisCurrentPageContext\(/g, "__IS_ROUTE_CTX_CURRENT__(")
-    .replace(/\brouteContext\b/g, "__ctx")
-    .replace(/\borigin\b/g, "__ctx")
-    .replace(/\bcontext\b/g, "__ctx")
-    .replace(/\bensureRouteContext\(__ctx, "[^"]*"\);/g, "if (!__IS_ROUTE_CTX_CURRENT__(__ctx)) return;")
-    .replace(
-      /( *)const bindingKeys = getBindingKeysForCurrentPage\(\);\n( *)if \(!__IS_ROUTE_CTX_CURRENT__\(__ctx\)\) return;/,
-      "$2if (!__IS_ROUTE_CTX_CURRENT__(__ctx)) return;\n$1const bindingKeys = getBindingKeysForCurrentPage();",
-    )
-    .replace(/\bupdateStoredBindings\(/g, "updateBindings(")
-    .replace(
-      /let changed = false;\s+for \(const key of bindingKeys\) \{\s+if \(Number\(bindings\[key\]\) !== subjectId\) continue;\s+delete bindings\[key\];\s+changed = true;\s+\}\s+return changed;/,
-      "__DELETE_MATCHED_KEYS__();",
-    )
-    .replace(
-      /for \(const key of bindingKeys\) \{\s+if \(Number\(bindings\[key\]\) === subjectId\) delete bindings\[key\];\s+\}\s+return true;/,
-      "__DELETE_MATCHED_KEYS__();",
-    )
-    .replace(/\r\n/g, "\n");
+function extractObjectConstant(source, name, sandbox = {}) {
+  const entry = indexScript(source).constants.get(name);
+  assert.ok(entry?.object, "Missing or ambiguous object literal " + name + " in source");
+  return vm.runInNewContext("(" + entry.expression + ")", sandbox);
 }
 
 function runInSandbox(code, sandbox) {
@@ -105,6 +107,5 @@ module.exports = {
   extractFunction,
   extractConstants,
   extractObjectConstant,
-  canonicalizeAdapterSyntax,
   runInSandbox,
 };

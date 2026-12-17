@@ -49,6 +49,19 @@ const rejected = [
 ];
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
+  test(label + ": an English subtitle starting with A or B is a whole episode", () => {
+    const api = setup(file);
+    for (const title of ["S1E1 A New World", "S1E1 a promise", "S1E1 B Side", "第二季 第2集 A New Start"]) {
+      assert.equal(api.parseCollectionPartTitle(title)?.fragmentCount, 1, title);
+    }
+    for (const title of ["1 A Promise", "2 B Side"]) {
+      assert.equal(api.parseCollectionPartTitle(title), null, title);
+    }
+    for (const title of ["S1E1 A", "S1E1-B Afterword", "1A The First Half", "1.B"]) {
+      assert.equal(api.parseCollectionPartTitle(title)?.fragmentCount, 2, title);
+    }
+  });
+
   test(`${label}: common explicit season and episode notation resolves to the same logical episode`, () => {
     const api = setup(file);
     for (const title of seasonFourEpisodeTwelve) {

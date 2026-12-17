@@ -38,6 +38,10 @@
       state.subjectInfoWebRows = [];
       state.characters = [];
       state.characterError = "";
+      state.collectionEditContext = null;
+      state.collectionRefreshContext = null;
+      state.pendingCollection = null;
+      state.ratingWrite = null;
       state.collection = null;
       state.episodes = [];
       state.episodeCollections = [];
@@ -48,6 +52,7 @@
     state.previewCharacterError = "";
     state.previewCharacterKey = "";
     state.previewCharacterBusy = false;
+    state.previewCharacterFailedKey = "";
     state.collectionDeleteConfirmContext = null;
     state.apiRelayRetryNotice = null;
     if (typeof removeBgmApiRelayPrompt === "function") removeBgmApiRelayPrompt();

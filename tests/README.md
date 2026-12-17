@@ -10,7 +10,9 @@ npm run build
 npm run check
 ```
 
-`npm run check:build` 只比较文件，不回写脚本。构建回归会在临时目录重建四份产物，校验平台隔离和类型擦除后的可执行行为，并确认遗漏嵌套源码、同作用域函数重名、版本号非法和手改产物都能触发失败。
+- `npm run typecheck` 分别使用[共享与油猴](../tsconfig.json)、[扩展内容脚本与选项页](../tsconfig.extension.json)、[后台服务](../tsconfig.worker.json)配置。[环境测试](types/)确保共享代码不能直接调用 Chrome 扩展 API，后台也不能直接访问 `window` 和 `document`。
+- `npm run check:build` 比较四份产物，不回写脚本。它还会检查两端拼接后缺失的变量、函数和部分调用错误。油猴接口按元数据中的 `@grant` 识别。这些检查不能替代对剩余 JavaScript 的完整类型检查。
+- [构建回归](build.test.js)在系统临时目录重建产物，校验类型擦除、平台插槽、版本、函数重名和初始化顺序。[源码提取工具](_source.js)按语法树定位函数和常量，测试直接使用生成脚本中的实现。
 
 ## 隔离浏览器
 

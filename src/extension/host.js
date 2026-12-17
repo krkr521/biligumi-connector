@@ -13,6 +13,8 @@
   let bridgedInitialState = {};
   let bridgedInitialStateHref = "";
   let bridgedInitialStateRequestSeq = 0;
+  let cancelBridgedInitialState = null;
+  const storageCacheRevisions = new Map();
 
   bootstrapConnector();
 
@@ -92,9 +94,9 @@
   let bindingsUpdateQueue = Promise.resolve();
 
   if (location.hostname === "bgm.tv") {
-    runBangumiDeleteBridgePage().catch(() => {
-      failBangumiDeleteBridgeFromPage("bridge-failed");
-    });
+    runBangumiDeleteBridgePage()
+      .catch(() => failBangumiDeleteBridgeFromPage("bridge-failed"))
+      .catch(() => {});
     return;
   }
 
@@ -187,10 +189,6 @@
     } catch (_) {
       // Extension context can disappear during reloads or updates.
     }
-  }
-
-  function isExtensionRuntimeAvailable() {
-    return typeof chrome !== "undefined" && chrome.runtime && chrome.runtime.id;
   }
 
 })();

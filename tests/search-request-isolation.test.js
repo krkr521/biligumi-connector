@@ -39,7 +39,7 @@ function loadDirectSearch(file) {
   api.rememberBindingSubject = async (subject) => { api.rememberedSubjects.push(subject.id); };
   api.requestBindSubject = async (id) => { api.bound = id; api.state.subjectId = id; };
   api.captureRouteContext = () => ({ pageKey: api.state.pageKey, routeSeq: api.routeRefreshSeq });
-  api.isCurrentPageContext = api.isRouteContextCurrent = (context) => (
+  api.isRouteContextCurrent = (context) => (
     context.pageKey === api.state.pageKey && context.routeSeq === api.routeRefreshSeq
   );
   api.ensureRouteContext = (context) => {
@@ -98,12 +98,10 @@ function loadBindingSearch(file, pauseStage) {
     readJsonValueFresh: async (key, fallback) => { await pause("storage-read"); return clone(storage[key] || fallback); },
     writeJsonValue: (key, value) => { writes.push(clone(value)); storage[key] = clone(value); },
     writeJsonValueAsync: async (key, value) => { writes.push(clone(value)); storage[key] = clone(value); },
-    refreshCurrentEpisodeRecognitionState() {}, loadSubjectBundle: async () => {},
+    resetSubjectSessionState(id) { api.state.subjectId = id; }, refreshCurrentEpisodeRecognitionState() {}, loadSubjectBundle: async () => {},
   });
   api.state.bindings = {};
-  const names = ["bindSubject", "resolveLongVideoBindingSubject", "withBindingsLock", ...(extension
-    ? ["updateBindings", "captureRouteContext", "isRouteContextCurrent", "ensureRouteContext"]
-    : ["updateStoredBindings", "capturePageContext", "isCurrentPageContext"])];
+  const names = ["bindSubject", "resolveLongVideoBindingSubject", "withBindingsLock", "updateBindings", "captureRouteContext", "isRouteContextCurrent", "ensureRouteContext"];
   runInSandbox(names.map((name) => extractFunction(source, name, { async: source.includes(`  async function ${name}(`) })).join("\n"), api);
   harness.readiness.resolve({ action: "bind" });
   return { ...harness, entered, gate, storage, writes, bindingKey };
@@ -476,7 +474,7 @@ test("search request isolation through lookup, prompts and real binding storage"
     for (const mode of ["auto-identify", "prompt-identify"]) {
       const harness = loadInteractiveBindingSearch(file);
       const { api: direct, modeEntered, modeGate, writes } = harness;
-      const context = file === EXTENSION_PATH ? direct.captureRouteContext() : direct.capturePageContext();
+      const context = direct.captureRouteContext();
       if (mode === "prompt-identify") direct.showLongVideoBindingPrompt(101, context, { mode: "identify" });
       const identify = mode === "auto-identify"
         ? direct.applyLongVideoAutoAccept(101, context, "identify")
@@ -502,6 +500,18 @@ test("search request isolation through lookup, prompts and real binding storage"
     assert.equal(sameSubject.storage.bindings[sameSubject.bindingKey], 101);
     assert.equal(sameSubject.api.state.subject.id, 101);
     assert.equal(sameSubject.api.state.subject.name, "same subject refreshed");
+
+    {
+      const { api: direct, bundleGate, bundleEntered } = loadSharedBundleSearch(file);
+      direct.keyword = "123";
+      const binding = direct.searchSubjects().catch(direct.showError);
+      await bundleEntered.promise;
+      bundleGate.reject(new Error("new subject failed"));
+      await binding;
+      assert.equal(direct.state.subjectId, 123);
+      assert.equal(direct.state.error, "new subject failed", "rebinding must not suppress the new subject's own error");
+      assert.equal(direct.state.busy, false);
+    }
 
     // Keep the actual shared bundle loader in the direct-ID flow: a new
     // same-ID consumer owns completion/error UI, whereas a newer text search

@@ -22,7 +22,7 @@ function harness(file) {
     state.episodeCollections = [];
   };
   const scope = {
-    state, routeRefreshSeq: 1, location: { href: "https://www.bilibili.com/video/BVtest" },
+    state, subjectSearchSeq: 0, subjectBindRequestSeq: 0, finishPanelLoad: noop, routeRefreshSeq: 1, location: { href: "https://www.bilibili.com/video/BVtest" },
     window: { setTimeout: (callback) => timers.push(callback) },
     isSupportedWatchPage: () => true, isVideoCollectionSelectionAheadOfRoute: () => false,
     isCurrentVideoAutoProgressDisabled: () => false, isCurrentCollectionPartAutoMarkEligible: () => true,
@@ -38,7 +38,7 @@ function harness(file) {
     },
     getCurrentCollectionPartContext: () => null, getCollectionPartBindingKey: () => "",
     getCurrentLongVideoBindingSource: () => null, getBindingKeysForCurrentPage: () => ["BVtest"],
-    requestInlineConfirm: async () => true, updateStoredBindings: update, updateBindings: update,
+    requestInlineConfirm: async () => true, updateBindings: update,
     buildCollectionRangeBindingProposal: async () => null, buildLongVideoRangeGroupBindingProposal: async () => null,
     getStoredSubjectDeclaredTotalEpisodeCount: () => null, resolveLongVideoBindingSubject: (id) => ({ id }),
     getPageTitle: () => "第1集", detectCurrentEpisodeNo: () => 1, refreshStandaloneEpisodeInference: async () => null,
@@ -50,11 +50,10 @@ function harness(file) {
     "captureCollectionOperationContext", "isCollectionOperationContextCurrent", "patchEpisodes",
     "hasCollection", "ensureCollectionForEpisodeSync", "getNormalEpisodes", "getEpisodeCollectionType",
     "getCurrentNormalEpisode", "isCurrentEpisodeNumber", "updateAutoWatchJumpState", "applySingleEpisodeProgress",
-    "bindSubject", "unbindSubject", "refreshCurrentEpisodeRecognitionState", "resetAutoWatchObservationState",
+    "resetSubjectSessionState", "writeCollectionEdit", "bindSubject", "unbindSubject", "refreshCurrentEpisodeRecognitionState", "resetAutoWatchObservationState",
     "rateSubject", "ensureToken", "getCollectionType", "getRateLevel", "mergePendingCollection", "collectionMatchesPatch",
     "clearLongVideoBindingPrompt", "stopLongVideoBindingWaitLoop",
-    ...(file === USERSCRIPT_PATH ? ["capturePageContext", "isCurrentPageContext"]
-      : ["captureRouteContext", "isRouteContextCurrent", "ensureRouteContext"]),
+    "captureRouteContext", "isRouteContextCurrent", "ensureRouteContext",
   ];
   runInSandbox(names.map((name) => extractFunction(source, name, {
     async: source.includes("  async function " + name + "("),
@@ -165,12 +164,69 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     const gate = Promise.withResolvers();
     scope.requestInlineConfirm = () => gate.promise;
     const unbind = scope.unbindSubject();
-    const route = ++scope.routeRefreshSeq;
+    const route = scope.routeRefreshSeq;
     scope.state.routeRefreshPending = true;
     gate.resolve(true);
     await unbind;
     assert.equal(scope.routeRefreshSeq, route);
     assert.equal(scope.state.bindings.BVtest, 101);
     assert.equal(scope.state.subjectId, 101);
+  });
+
+  test(label + ": direct A to B to A rebinding retires writes, failures and open dialogs", async () => {
+    const { scope, writes } = harness(file);
+    const state = scope.state;
+    const closed = [];
+    scope.settleInlineConfirm = (ok) => { closed.push(ok); state.inlineConfirm = null; };
+    scope.removeBgmApiRelayPrompt = () => { closed.push("relay"); state.apiRelayPrompt = null; };
+    scope.removeModal = () => closed.push("editor");
+    const rating = scope.rateSubject(9);
+    Object.assign(state, {
+      autoWatchFailures: { stale: {} }, autoWatchBlockedKey: "old", autoEpisodeSyncLastKey: "old",
+      inlineConfirm: {}, apiRelayPrompt: {}, apiRelayRetryNotice: {}, previewCharacterFailedKey: "old",
+      collectionDeleteConfirmContext: {}, collectionEditorOpen: true, collectionEditorContext: {},
+      subjectBundleContext: { subjectId: 101 },
+    });
+    await scope.bindSubject(202);
+    assert.deepEqual(closed, ["editor", false, "relay"]);
+    assert.deepEqual(Object.keys(state.autoWatchFailures), []);
+    for (const field of ["ratingWrite", "pendingCollection", "subjectBundleContext", "apiRelayRetryNotice",
+      "collectionEditContext", "collectionRefreshContext", "collectionDeleteConfirmContext", "collectionEditorContext"]) {
+      assert.equal(state[field], null, field);
+    }
+    assert.equal(state.previewCharacterFailedKey, "");
+    assert.equal(state.autoEpisodeSyncLastKey, "");
+    assert.equal(state.autoWatchBlockedKey, "");
+    await scope.bindSubject(101);
+    writes[0].resolve();
+    await rating;
+    assert.equal(state.collection.rate, 4);
+    assert.equal(state.pendingCollection, null);
+  });
+
+  test(label + ": local cleanup after a successful episode PATCH cannot cause a retry or affect a new binding", async () => {
+    for (const switchSubject of [false, true]) {
+      const { scope, writes, recorded, timers, crossThreshold } = harness(file);
+      const cleanup = Promise.withResolvers();
+      scope.clearCurrentCollectionSegmentProgress = () => cleanup.promise;
+      const task = crossThreshold();
+      await flush();
+      writes[0].resolve();
+      await flush();
+      assert.equal(scope.getEpisodeCollectionType(1011), 2);
+      if (switchSubject) await scope.bindSubject(202);
+      cleanup.reject(new Error("local quota"));
+      await task;
+      assert.deepEqual(recorded, [1011]);
+      assert.deepEqual(Object.keys(scope.state.autoWatchFailures), []);
+      if (switchSubject) {
+        assert.equal(scope.state.error, "");
+        assert.equal(timers.length, 0);
+      } else {
+        assert.match(scope.state.error, /清除本地分段/);
+        await crossThreshold();
+        assert.equal(writes.length, 1);
+      }
+    }
   });
 }

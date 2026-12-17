@@ -1,34 +1,60 @@
 import type { Platform } from "../types/platform";
-import type { CollectionState, CollectionWriteScope } from "../types/collection";
-import type { EpisodeListState, AutoWatchObservation } from "../types/episodes";
-import type { MappingTable, SegmentProgress } from "../types/mapping";
-import type { AutoWatchSync } from "./auto-watch";
+import type { CollectionWriteScope } from "../types/collection";
+import type { ConnectorState } from "../types/initial-state";
+import type { BindingEvidence } from "../types/storage";
 
-declare const STORAGE: Readonly<Record<string, string>>;
-declare const DEFAULT_OPED_SKIP_SECONDS: number;
-declare const DEFAULT_OPED_SKIP_HOTKEY: string;
 declare const readValue: Platform["readValue"];
 
-declare function normalizeDanmakuFavorites(raw: unknown): { id: string; text: string }[];
-declare function normalizeScoreDetailMode(mode: string): "simple" | "complex";
-declare function normalizeOpedSkipSeconds(seconds: string | number): number;
-declare function normalizeHotkey(key: string): string;
 declare const readJsonValue: typeof import("./episodes").readJsonValue;
 declare const readListValue: typeof import("./input").readListValue;
 declare const normalizeCollectionMappings: typeof import("./episode-recognition").normalizeCollectionMappings;
 declare const normalizeCollectionSegmentProgress: typeof import("./collection-layout").normalizeCollectionSegmentProgress;
 declare const normalizeAnimeMovieClassifications: typeof import("./long-video").normalizeAnimeMovieClassifications;
 
-type CoreState = CollectionState & EpisodeListState & AutoWatchObservation & AutoWatchSync & {
-  pageKey: string;
-  routeSelectionKey: string;
-  collectionMappings: MappingTable;
-  collectionSegmentProgress: Record<string, SegmentProgress>;
-  whitelist: string[];
-  apiRelayAutoFallbackEnabled: boolean;
-  autoWatchAuthBlocked: boolean;
-  autoWatchRateLimitRetryAt: number;
-};
+  // Validate the startup snapshot without writing defaults over damaged data.
+  function isInitialRecord(value: unknown): value is Record<string, unknown> {
+    return value !== null && typeof value === "object" && !Array.isArray(value);
+  }
+
+  function readInitialMap<T>(key: string, parse: (item: unknown) => T | undefined): Record<string, T> {
+    const stored = readJsonValue(key, {});
+    if (!isInitialRecord(stored)) return {};
+    const entries: [string, T][] = [];
+    for (const [id, raw] of Object.entries(stored)) {
+      const item = parse(raw);
+      if (item !== undefined) entries.push([id, item]);
+    }
+    return Object.fromEntries(entries);
+  }
+
+  function initialNumber(value: unknown): number | undefined {
+    if (typeof value === "string" && value.trim()) value = Number(value);
+    return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+  }
+
+  function initialBindingEvidence(value: unknown): BindingEvidence | undefined {
+    if (!isInitialRecord(value)) return;
+    const evidence: BindingEvidence = {};
+    if (Array.isArray(value.names)) evidence.names = value.names.filter((name): name is string => typeof name === "string");
+    const count = initialNumber(value.totalEpisodes);
+    if (count !== undefined && count >= 0) evidence.totalEpisodes = count;
+    const updated = initialNumber(value.updatedAt);
+    if (updated !== undefined) evidence.updatedAt = updated;
+    return evidence;
+  }
+
+  function initialSyncEntry(value: unknown): ConnectorState["syncHistory"][string] | undefined {
+    if (!isInitialRecord(value)) return;
+    const subjectId = value.subjectId === null ? null : initialNumber(value.subjectId);
+    const episodeId = initialNumber(value.episodeId);
+    const syncedAt = initialNumber(value.syncedAt);
+    if (subjectId === undefined || episodeId === undefined || syncedAt === undefined) return;
+    return {
+      subjectId, episodeId, syncedAt,
+      episodeSort: initialNumber(value.episodeSort) ?? null,
+      subjectName: typeof value.subjectName === "string" ? value.subjectName : "",
+    };
+  }
 
   const state = {
     pageKey: "",
@@ -40,12 +66,15 @@ type CoreState = CollectionState & EpisodeListState & AutoWatchObservation & Aut
     accountId: null,
     accountVersion: 0,
     token: readValue(STORAGE.token, ""),
-    bindings: readJsonValue(STORAGE.bindings, {}),
-    bindingSubjects: readJsonValue(STORAGE.bindingSubjects, {}),
+    bindings: readInitialMap(STORAGE.bindings, (value) => {
+      const id = initialNumber(value);
+      return id !== undefined && id > 0 && Number.isSafeInteger(id) ? id : undefined;
+    }),
+    bindingSubjects: readInitialMap(STORAGE.bindingSubjects, initialBindingEvidence),
     collectionMappings: normalizeCollectionMappings(readJsonValue(STORAGE.collectionMappings, {})),
     collectionSegmentProgress: normalizeCollectionSegmentProgress(readJsonValue(STORAGE.collectionSegmentProgress, {})),
     whitelist: readListValue(STORAGE.whitelist, []),
-    whitelistLabels: readJsonValue(STORAGE.whitelistLabels, {}),
+    whitelistLabels: readInitialMap(STORAGE.whitelistLabels, (value) => typeof value === "string" ? value : undefined),
     subjectId: null,
     subject: null,
     subjectSearchOpen: false,
@@ -91,19 +120,26 @@ type CoreState = CollectionState & EpisodeListState & AutoWatchObservation & Aut
     error: "",
     searchResults: [],
     nonMainPreviewEnabled: true,
-    autoWatchThresholds: readJsonValue(STORAGE.autoWatchThresholds, {}),
-    opedSkips: readJsonValue(STORAGE.opedSkips, {}),
+    autoWatchThresholds: readInitialMap(STORAGE.autoWatchThresholds, initialNumber),
+    opedSkips: readInitialMap(STORAGE.opedSkips, (value) => {
+      if (!isInitialRecord(value)) return;
+      const settings: ConnectorState["opedSkips"][string] = {};
+      if (typeof value.enabled === "boolean") settings.enabled = value.enabled;
+      const seconds = initialNumber(value.seconds);
+      if (seconds !== undefined) settings.seconds = seconds;
+      return settings;
+    }),
     opedSkipSeconds: normalizeOpedSkipSeconds(readValue(STORAGE.opedSkipSeconds, DEFAULT_OPED_SKIP_SECONDS)),
-    opedSkipHotkey: normalizeHotkey(readValue(STORAGE.opedSkipHotkey, DEFAULT_OPED_SKIP_HOTKEY)),
+    opedSkipHotkey: "",
     subjectInfoPanelEnabled: readValue(STORAGE.subjectInfoPanel, "0") === "1",
     characterStripEnabled: readValue(STORAGE.characterStrip, "1") !== "0",
     danmakuFavorites: normalizeDanmakuFavorites(readJsonValue(STORAGE.danmakuFavorites, [])),
     longVideoEpisodeGuessEnabled: readValue(STORAGE.longVideoEpisodeGuess, "0") === "1",
-    longVideoEpisodeOffsets: readJsonValue(STORAGE.longVideoEpisodeOffsets, {}),
-    longVideoEpisodeVideoOffsets: readJsonValue(STORAGE.longVideoEpisodeVideoOffsets, {}),
-    longVideoEpisodeModes: readJsonValue(STORAGE.longVideoEpisodeModes, {}),
+    longVideoEpisodeOffsets: readInitialMap(STORAGE.longVideoEpisodeOffsets, initialNumber),
+    longVideoEpisodeVideoOffsets: readInitialMap(STORAGE.longVideoEpisodeVideoOffsets, initialNumber),
+    longVideoEpisodeModes: readInitialMap(STORAGE.longVideoEpisodeModes, (value) => typeof value === "boolean" ? value : undefined),
     animeMovieClassifications: normalizeAnimeMovieClassifications(readJsonValue(STORAGE.animeMovieClassifications, {})),
-    disabledAutoProgressVideos: readJsonValue(STORAGE.disabledAutoProgressVideos, {}),
+    disabledAutoProgressVideos: readInitialMap(STORAGE.disabledAutoProgressVideos, (value) => typeof value === "boolean" ? value : undefined),
     longVideoEpisodeGuess: null,
     longVideoEpisodeRenderKey: "",
     longVideoDetectionCache: null,
@@ -120,10 +156,11 @@ type CoreState = CollectionState & EpisodeListState & AutoWatchObservation & Aut
     nonMainSearched: false,
     nonMainSearchSeq: 0,
     standaloneSearchExpanded: false,
-    syncHistory: readJsonValue(STORAGE.syncHistory, {}),
+    syncHistory: readInitialMap(STORAGE.syncHistory, initialSyncEntry),
     autoEpisodeSyncing: false,
     autoEpisodeSyncLastKey: "",
     autoWatchBoundary: null,
+    autoWatchLastVideo: null,
     autoWatchLastVideoKey: "",
     autoWatchLastVideoTime: 0,
     autoWatchLastObservedAt: 0,
@@ -133,4 +170,4 @@ type CoreState = CollectionState & EpisodeListState & AutoWatchObservation & Aut
     autoWatchAuthBlocked: false,
     autoWatchRateLimitRetryAt: 0,
     autoWatchFailures: {},
-  } satisfies CoreState & Record<string, unknown>;
+  } satisfies ConnectorState;

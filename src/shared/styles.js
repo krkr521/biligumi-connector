@@ -2219,7 +2219,7 @@
       min-width: auto;
       text-align: left;
     }
-    /* @platform settings.css */
+    /* @shared settings.css */
     #${PANEL_ID} .biligumi-collapsed-note {
       padding: 0 12px 10px;
       color: #7b8794;

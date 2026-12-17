@@ -184,19 +184,3 @@
     checkExtensionUpdate().catch(() => {});
     render();
   }
-
-  async function closeSettings() {
-    settleInlineConfirm(false);
-    // Keep settingsOpen true while flushing so a concurrent render() /
-    // syncSettingsDialog() cannot tear down the modal mid-await (which would
-    // make the queued apply see no DOM and drop the last edit). Only flip the
-    // flag and remove the DOM after the persist queue has finished.
-    try {
-      await queueApplySettingsFromDialog();
-    } catch (error) {
-      showError(error);
-    }
-    state.settingsOpen = false;
-    removeModal();
-    render();
-  }

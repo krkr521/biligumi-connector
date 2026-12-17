@@ -12,7 +12,7 @@ function createTab(file) {
     "renderSearchOrSubject", "renderSubjectLoadingSkeleton", "renderSearchForm", "renderInlineAutoPreview",
     "renderSearchResults", "renderSearchResult", "renderNonMainCandidate", "displaySubjectName",
     "escapeHtml", "parseBangumiSubjectId", "handlePanelClick",
-    ...(file === EXTENSION_PATH ? ["captureRouteContext", "isRouteContextCurrent"] : ["isCurrentPageContext", "blockPanelEvent"]),
+    "captureRouteContext", "isRouteContextCurrent", "blockPanelEvent", "handlePlatformAction",
   ];
   const noop = () => {};
   const tab = {

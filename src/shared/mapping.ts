@@ -2,11 +2,10 @@ import type { Platform } from "../types/platform";
 import type { BgmPage, CollectionState } from "../types/collection";
 import type { Episode, LongVideoGuess } from "../types/episodes";
 import type { InferenceSubject } from "../types/inference";
-import type {
-  CollectionPart, MappingDraft, MappingProposal, MappingRule, SegmentProgress,
-} from "../types/mapping";
+import type { CollectionPart, MappingDraft, MappingProposal, MappingRule } from "../types/mapping";
 
 export type {
+  RangeProposal,
   clearCurrentCollectionSegmentProgress,
   isCurrentCollectionPartAutoMarkEligible,
   recordCurrentCollectionSegmentProgressIfNeeded,
@@ -42,7 +41,6 @@ declare const state: Pick<CollectionState, "accountId" | "subjectId"> & {
   subject: InferenceSubject | null;
   longVideoEpisodeGuess: LongVideoGuess | null;
 };
-declare const STORAGE: { bindings: string };
 declare const getCurrentCollectionPartContext: typeof import("./collection-layout").getCurrentCollectionPartContext;
 declare const getCurrentCollectionLayoutContext: typeof import("./collection-layout").getCurrentCollectionLayoutContext;
 declare const getCollectionMappingResolution: typeof import("./collection-layout").getCollectionMappingResolution;
@@ -52,14 +50,10 @@ declare const getCollectionMappedEpisodeNo: typeof import("./collection-layout")
 declare const isCollectionRangeMappingEligible: typeof import("./collection-layout").isCollectionRangeMappingEligible;
 declare const isCurrentOrdinaryEpisodeCollection: typeof import("./collection-layout").isCurrentOrdinaryEpisodeCollection;
 declare const inferCollectionRangeBindingStart: typeof import("./inference").inferCollectionRangeBindingStart;
-declare function getCollectionBindingStartOptions(context: CollectionPart): { sourceStart: number }[];
-declare function reviseCollectionRangeBindingProposal(proposal: RangeProposal, sourceStart: number): RangeProposal;
 declare const getCurrentLongVideoRangeGroupContext: typeof import("./parts").getCurrentLongVideoRangeGroupContext;
 declare const getLongVideoEpisodeModeDecision: typeof import("./long-video").getLongVideoEpisodeModeDecision;
 declare const getNormalEpisodes: typeof import("./episodes").getNormalEpisodes;
-declare function getDeclaredTotalEpisodeCount(subject: InferenceSubject): number | null;
 declare const rememberBindingSubject: typeof import("./video-page").rememberBindingSubject;
-declare function resolveLongVideoBindingSubject(subjectId: number): InferenceSubject | null;
 declare const displaySubjectName: typeof import("./episodes").displaySubjectName;
 declare const formatEpisodeSort: typeof import("./episodes").formatEpisodeSort;
 declare const readJsonValue: typeof import("./episodes").readJsonValue;
@@ -78,8 +72,7 @@ declare const updateStoredCollectionSegmentProgress: Platform["updateStoredColle
     if (!isCurrent()) return null;
     if (!isCollectionRangeMappingEligible(context, declaredTotalEpisodes)
       && !(declaredTotalEpisodes > 0 && context.seasonKey !== 'default')) return null;
-    const inspectEpisodeZero = context.groupStart === 0
-      || Number(existingResolution.rule && existingResolution.rule.sourceStart) === 0;
+    const inspectEpisodeZero = context.groupStart === 0 || existingResolution.rule?.sourceStart === 0;
     const episodeInfo = await getSubjectMainEpisodeInfoForMapping(subjectId, inspectEpisodeZero);
     if (!isCurrent()) return null;
     const availableEpisodeCount = Number(episodeInfo && episodeInfo.episodeCount);
@@ -142,9 +135,16 @@ declare const updateStoredCollectionSegmentProgress: Platform["updateStoredColle
     if (!getCollectionBindingStartOptions(context).some((option) => option.sourceStart === sourceStart)) {
       return { ...proposal, startConfirmed: false, reason: '建议起点的首个分P不在当前列表中，请重新选择本条目第一集对应的分P。' };
     }
-    const revised = reviseCollectionRangeBindingProposal(proposal, sourceStart);
-    revised.startConfirmed = startConfirmed;
-    return revised;
+    try {
+      const revised = reviseCollectionRangeBindingProposal(proposal, sourceStart);
+      revised.startConfirmed = startConfirmed;
+      return revised;
+    } catch (error) {
+      // A saved start can exclude the playing P when rebinding to a shorter
+      // subject. Keep the replacement target but require a new valid start.
+      if (!(error instanceof Error) || error.name !== "Error") throw error;
+      return { ...proposal, startConfirmed: false, reason: error.message };
+    }
   }
 
   async function buildLongVideoRangeGroupBindingProposal(subjectId: number): Promise<GroupProposal | null> {
@@ -195,8 +195,8 @@ declare const updateStoredCollectionSegmentProgress: Platform["updateStoredColle
     }
     // Never trust search-result eps/total_episodes; they are often stale or include specials.
     const response = await bgmRequest(`/v0/episodes?subject_id=${safeSubjectId}&type=0&limit=1&offset=0`) as Partial<BgmPage<Episode>> | null;
-    const total = Number(response && response.total);
-    if (Number.isFinite(total) && total > 0) return Math.round(total);
+    const total = Number(response?.total);
+    if (Number.isSafeInteger(total) && total > 0) return total;
     // This request intentionally uses limit=1, so data.length is not a total.
     throw new Error("无法读取该 Bangumi 条目的正片话数");
   }
@@ -218,11 +218,13 @@ declare const updateStoredCollectionSegmentProgress: Platform["updateStoredColle
 
   async function getSubjectMainEpisodeInfoForMapping(subjectId: number, inspectEpisodeZero = false): Promise<EpisodeInfo> {
     const safeSubjectId = Number(subjectId);
+    const isZero = (episode: Episode) => episode?.sort === 0
+      || (typeof episode?.sort === "string" && episode.sort.trim() !== "" && Number(episode.sort) === 0);
     const localEpisodes = Number(state.subjectId) === safeSubjectId ? getNormalEpisodes() : [];
     if (localEpisodes.length) {
       return {
         episodeCount: localEpisodes.length,
-        hasEpisodeZero: localEpisodes.some((episode) => Number(episode && episode.sort) === 0),
+        hasEpisodeZero: localEpisodes.some(isZero),
       };
     }
     if (!inspectEpisodeZero) {
@@ -240,7 +242,7 @@ declare const updateStoredCollectionSegmentProgress: Platform["updateStoredColle
     }
     return {
       episodeCount,
-      hasEpisodeZero: episodes.some((episode) => Number(episode && episode.sort) === 0),
+      hasEpisodeZero: episodes.some(isZero),
     };
   }
 

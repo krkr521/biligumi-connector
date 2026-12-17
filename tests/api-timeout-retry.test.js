@@ -110,7 +110,7 @@ function setupRelayPanel(source) {
     collectionDeleteConfirmContext: null,
   });
   const names = [
-    "handlePanelClick", "shouldHandleModalAction", "togglePanelCollapsed",
+    "handlePanelClick", "handlePlatformAction", "shouldHandleModalAction", "togglePanelCollapsed",
     "createBgmApiRelayScope", "replaceBgmApiRelayScope", "requestBgmApiFallbackChoice", "settleBgmApiRelayPrompt",
     "pruneBgmApiRelayPrompt", "getCurrentBgmApiRelayRetryNotice", "finishBgmApiRelayScope",
     "mountBgmApiRelayPrompt", "removeBgmApiRelayPrompt", "handleBgmApiRelayKeydown",
@@ -119,8 +119,7 @@ function setupRelayPanel(source) {
     "getSearchKeywordFromInput", "renderSearchForm", "renderNonMainPreviewStatus",
     "parseBangumiSubjectId", "bindSubjectFromDirectInput",
     "retryNonMainPreviewSearch", "ensureNonMainPreviewSearch", "loadNonMainPreviewCandidates",
-    ...(source.includes("  function captureRouteContext(")
-      ? ["captureRouteContext", "isRouteContextCurrent", "ensureRouteContext"] : ["isCurrentPageContext", "blockPanelEvent"]),
+    "captureRouteContext", "isRouteContextCurrent", "ensureRouteContext", "blockPanelEvent",
   ];
   runInSandbox(names.map((name) => extractFunction(source, name, {
     async: source.includes(`  async function ${name}(`),
@@ -140,6 +139,47 @@ function setupRelayPanel(source) {
 
 const flushPanel = () => new Promise((resolve) => setImmediate(resolve));
 
+test("extension: unavailable runtime and lost IPC replies never send credentials to a relay or page fetch", async () => {
+  const source = readSource(EXTENSION_PATH);
+  for (const cause of ["unavailable", "throws", "lastError", "empty", "malformed", "validation"]) {
+    const api = setup(source);
+    api.state.apiRelayAutoFallbackEnabled = true;
+    api.BGM_API_REQUEST_TIMEOUT_MS = 4000;
+    api.HTTP_REQUEST_MESSAGE = "biligumi-http-request";
+    api.SCRIPT_VERSION = "test";
+    const destinations = [];
+    api.fetch = url => destinations.push("page:" + url);
+    api.chrome = { runtime: {
+      id: cause === "unavailable" ? undefined : "extension",
+      sendMessage({ request }, done) {
+        destinations.push(request.url);
+        if (cause === "throws") throw new Error("context invalidated");
+        queueMicrotask(() => {
+          if (cause === "lastError") this.lastError = { message: "message port closed" };
+          if (cause === "malformed") done({ ok: true, response: {} });
+          else done(cause === "validation" ? { ok: false, errorKind: "validation" } : undefined);
+          delete this.lastError;
+        });
+      },
+    } };
+    runInSandbox(["bgmRequestOnce", "sendBgmApiRequest", "GM_xmlhttpRequest", "normalizeHttpRequestDetails",
+      "isExtensionRuntimeAvailable", "callHandler", "makeNetworkError"]
+      .map(name => extractFunction(source, name)).join("\n"), api);
+    const path = "/v0/users/-/collections/100";
+    const write = api.bgmRequest(path, { method: "PATCH", auth: true, body: { rate: 6 } });
+    const scope = api.state.collectionWriteScopes.values().next().value;
+    const lostReply = ["lastError", "empty", "malformed"].includes(cause);
+    await assert.rejects(write, error => {
+      assert.equal(api.isRelayEligibleTransportError(error), false, cause);
+      assert.equal(error.transportKind, lostReply ? "ipc" : undefined, cause);
+      return true;
+    });
+    assert.equal(scope.uncertain, lostReply, cause);
+    assert.deepEqual(destinations, cause === "unavailable" ? [] : [api.API_BASE + path], cause);
+    assert.deepEqual(api.delays, [], cause);
+  }
+});
+
 async function keepCollapsedWarning(api, start = () => api.loadSubjectBundle()) {
   start().catch(api.showError);
   await flushPanel();
@@ -158,6 +198,41 @@ test("retry implementation and notice remain identical across both builds", () =
 });
 
 for (const [label, source] of sources) {
+  test(`${label}: falsey exceptions and malformed statuses do not cause retries`, async () => {
+    const api = setup(source);
+    for (const failure of [null, undefined, false, "", { status: null }, { status: "" }, { status: false }]) {
+      assert.equal(api.isRetryableApiError(failure), false);
+      api.respond = async () => { throw failure; };
+      await assert.rejects(api.bgmRequestWithRetry("PATCH", "https://api.bgm.tv/v0/users/-/collections/100", "{}", {
+        writeScope: { uncertain: false },
+      }), (error) => error === failure);
+    }
+    assert.deepEqual(api.delays, []);
+  });
+
+  test(`${label}: manual official retry keeps its normal budget when automatic relay is on`, async () => {
+    const api = setup(source);
+    api.state.apiRelayAutoFallbackEnabled = true;
+    api.respond = async () => { throw timeout(); };
+    await assert.rejects(api.bgmRequest("/v0/me", {
+      auth: true, relayScope: { choice: "official" },
+    }), /超时/);
+    assert.equal(api.calls.length, 1 + api.REQUEST_MAX_RETRIES);
+    for (const call of api.calls) {
+      assert.equal(call.url, "https://api.bgm.tv/v0/me");
+      assert.equal(call.options.requestTimeoutMs, undefined);
+      assert.equal(call.options.maxRetries, undefined);
+    }
+  });
+
+  test(`${label}: GET deduplication respects 404 and no-content handling`, async () => {
+    const api = setup(source);
+    const path = "/v0/subjects/100";
+    await Promise.all([{}, { allow404: true }, { expectNoContent: true }, { allow404: true }]
+      .map(options => api.bgmRequest(path, options)));
+    assert.equal(api.calls.length, 3);
+  });
+
   test(`${label}: timeouts retry with backoff and clear the red notice on recovery`, async () => {
     const api = setup(source);
     api.respond = () => api.calls.length < 4 ? Promise.reject(timeout()) : Promise.resolve({ ok: true });
@@ -779,6 +854,23 @@ for (const [label, source] of sources) {
   const path = "/v0/users/-/collections/100";
   const rating = (rate) => ({ method: "PATCH", body: { type: 3, rate }, auth: true });
   const episodes = (ids, type) => ({ method: "PATCH", body: { episode_id: ids, type }, auth: true });
+
+  test(label + ": transient verification failures retry only the GET until a mismatch is known", async () => {
+    for (const failure of [timeout(), Object.assign(new Error("unavailable"), { status: 503 })]) {
+      for (const applied of [true, false]) {
+        const api = setup(source);
+        api.state.username = "account";
+        api.respond = async () => {
+          if (api.calls.length === 1) throw timeout();
+          if (api.calls.length === 2) throw failure;
+          return { type: 3, rate: applied ? 6 : 4 };
+        };
+        await api.bgmRequest(path, rating(6));
+        assert.deepEqual(api.calls.map(call => call.method),
+          applied ? ["PATCH", "GET", "GET"] : ["PATCH", "GET", "GET", "PATCH"]);
+      }
+    }
+  });
 
   test(label + ": recheck relay authorization before forwarding a credential and during relay backoff", async () => {
     for (const when of ["before", "during", "unavailable"]) {

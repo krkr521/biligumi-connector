@@ -1,7 +1,9 @@
-  async function bindSubject(subjectId, context = { pageKey: state.pageKey, routeSeq: routeRefreshSeq }, isCurrentRequest = () => true) {
+  async function bindSubject(subjectId, routeContext = captureRouteContext(), isCurrentRequest = () => true) {
     if (!isCurrentRequest()) return;
-    if (!isCurrentPageContext(context)) return;
-    const isCurrent = () => isCurrentPageContext(context) && isCurrentRequest();
+    ensureRouteContext(routeContext, "页面已切换，已取消绑定；请在当前页面重新操作。");
+    if (typeof subjectId === "string") subjectId = Number(subjectId);
+    if (!Number.isSafeInteger(subjectId) || subjectId <= 0) throw new Error("无效的 Bangumi 条目 ID。");
+    const isCurrent = () => isRouteContextCurrent(routeContext) && isCurrentRequest();
     const legacyBindingKeys = getBindingKeysForCurrentPage();
     const collectionProposal = await buildCollectionRangeBindingProposal(subjectId, { isCurrent });
     if (!isCurrent()) return;
@@ -40,7 +42,7 @@
         return true;
       });
       if (applied && isCurrent()) {
-        await updateStoredBindings((bindings) => {
+        await updateBindings((bindings) => {
           if (!isCurrent()) return false;
           let changed = false;
           for (const key of legacyBindingKeys) {
@@ -58,7 +60,7 @@
           || await requestInlineConfirm({ message: formatLongVideoRangeGroupBindingPrompt(longVideoRangeProposal, subjectId) }))
       );
       if (!isCurrent()) return;
-      await updateStoredBindings((bindings) => {
+      await updateBindings((bindings) => {
         if (!isCurrent()) return false;
         if (useLongVideoRangeGroup) {
           rangeGroupWriteOutcome = applyLongVideoRangeGroupBinding(
@@ -76,32 +78,31 @@
     }
     if (!applied || !isCurrent()) return;
     state.bindingGuardMessage = "";
-    if (Number(state.subjectId) !== Number(subjectId)) {
-      // A playback event can arrive before the replacement bundle loads.
-      state.autoEpisodeSyncing = false;
-      state.collection = null;
-      state.episodes = [];
-      state.episodeCollections = [];
+    const subject = resolveLongVideoBindingSubject(subjectId);
+    if (Number(state.subjectId) !== subjectId) {
+      routeRefreshSeq += 1;
+      resetSubjectSessionState(subjectId);
     }
-    state.subject = resolveLongVideoBindingSubject(subjectId);
+    // A committed rebind invalidates the old route, including the caller's
+    // search guard. Report load failures against the newly bound subject.
+    const boundRoute = captureRouteContext();
+    const searchSeq = subjectSearchSeq;
+    const bindSeq = subjectBindRequestSeq;
+    const token = state.token;
+    const stillBound = () => isRouteContextCurrent(boundRoute) && Number(state.subjectId) === subjectId
+      && searchSeq === subjectSearchSeq && bindSeq === subjectBindRequestSeq && token === state.token;
+    state.subject = subject;
     state.subjectImageRelayBase = "";
-    state.subjectId = subjectId;
     refreshCurrentEpisodeRecognitionState();
     state.collectionDeleteConfirmContext = null;
-    state.subjectInfoLinks = {};
-    state.subjectInfoWebRows = [];
-    state.characters = [];
-    state.characterError = "";
-    state.previewSubject = null;
-    state.previewImageRelayBase = "";
-    state.previewCharacters = [];
-    state.previewCharacterError = "";
-    state.previewCharacterKey = "";
-    state.previewCharacterBusy = false;
-    state.previewCharacterFailedKey = "";
     state.searchResults = [];
-    await loadSubjectBundle();
-    if (!isCurrent()) return;
+    try {
+      await loadSubjectBundle();
+    } catch (error) {
+      if (stillBound()) showError(error);
+      return;
+    }
+    if (!stillBound()) return;
     if (rangeGroupWriteOutcome === "part-conflict") {
       state.message = "该连续范围组刚被其他页面绑定到不同条目；为避免覆盖，本次只绑定了当前分P。";
       state.error = "";
@@ -124,7 +125,7 @@
       && Number(state.bindings && state.bindings[isolatedCollectionPartKey]) === Number(state.subjectId)
     );
     const longVideoBindingSource = collectionRule ? null : getCurrentLongVideoBindingSource(state.subjectId);
-    const context = { pageKey: state.pageKey, routeSeq: routeRefreshSeq };
+    const routeContext = captureRouteContext();
     const subjectId = Number(state.subjectId);
     const ok = await requestInlineConfirm({
       danger: true,
@@ -136,13 +137,14 @@
         ? "当前分P存在单独覆盖；删除后会恢复同一范围组的继承绑定。确定吗？"
         : "只解除当前 B站页面和 Bangumi 条目的绑定，不会删除 Bangumi 记录。确定解绑吗？",
     });
-    if (!ok || !isCurrentPageContext(context)) return;
+    if (!ok || !isRouteContextCurrent(routeContext)) return;
+    if (state.routeRefreshPending || Number(state.subjectId) !== subjectId) return;
     let applied = false;
     if (collectionRule) {
       const progressBvid = collectionContext.bvid;
       const progressRuleId = collectionRule.id;
       await updateStoredCollectionMappings((mappings) => {
-        if (!isCurrentPageContext(context)) return false;
+        if (!isRouteContextCurrent(routeContext)) return false;
         applied = removeCollectionMappingRule(mappings, progressBvid, progressRuleId);
         return applied;
       });
@@ -153,8 +155,8 @@
         : hasIsolatedCollectionBinding
         ? [isolatedCollectionPartKey]
         : getBindingKeysForCurrentPage();
-      await updateStoredBindings((bindings) => {
-        if (!isCurrentPageContext(context)) return false;
+      await updateBindings((bindings) => {
+        if (!isRouteContextCurrent(routeContext)) return false;
         applied = true;
         let changed = false;
         for (const key of bindingKeys) {
@@ -165,7 +167,7 @@
         return changed;
       });
     }
-    if (!applied || !isCurrentPageContext(context)) return;
+    if (!applied || !isRouteContextCurrent(routeContext)) return;
     if (state.routeRefreshPending || Number(state.subjectId) !== subjectId) return;
     if (longVideoBindingSource && longVideoBindingSource.type === "part" && longVideoBindingSource.fallbackSubjectId) {
       const changed = refreshCurrentBindingIfChanged();
@@ -176,35 +178,7 @@
     }
     // Invalidate callbacks even if the next binding has the same URL and subject.
     const unbindSeq = ++routeRefreshSeq;
-    state.autoEpisodeSyncing = false;
-    state.autoEpisodeSyncLastKey = "";
-    state.autoWatchFailures = {};
-    state.subjectId = null;
-    state.subjectBundleContext = null;
-    state.collectionEditContext = null;
-    state.collectionRefreshContext = null;
-    state.collectionDeleteConfirmContext = null;
-    state.pendingCollection = null;
-    state.ratingWrite = null;
-    state.busy = false;
-    if (state.longVideoBindingPrompt) clearLongVideoBindingPrompt();
-    state.subject = null;
-    state.subjectSearchOpen = false;
-    state.subjectImageRelayBase = "";
-    state.subjectInfoLinks = {};
-    state.subjectInfoWebRows = [];
-    state.characters = [];
-    state.characterError = "";
-    state.previewSubject = null;
-    state.previewImageRelayBase = "";
-    state.previewCharacters = [];
-    state.previewCharacterError = "";
-    state.previewCharacterKey = "";
-    state.previewCharacterBusy = false;
-    state.previewCharacterFailedKey = "";
-    state.collection = null;
-    state.episodes = [];
-    state.episodeCollections = [];
+    resetSubjectSessionState(null);
     await clearLongVideoEpisodeModeDecision();
     if (routeRefreshSeq !== unbindSeq || state.subjectId) return;
     state.message = collectionRule ? "已删除当前合集范围映射。" : "已解除当前 B站页面和 Bangumi 条目的绑定。";

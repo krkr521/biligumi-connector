@@ -126,7 +126,7 @@
     });
   }
 
-  // @platform refresh-after-route-change.js
+  // @shared refresh-after-route-change.js
 
   function refreshPageContext() {
     const rawTitle = getPageTitle();
@@ -180,9 +180,10 @@
     }
     const collectionLayout = getCurrentCollectionLayoutContext();
     for (const key of getDirectBindingKeysForCurrentPage()) {
-      const directSubjectId = state.bindings[key];
-      if (!directSubjectId || !canReuseOfficialDirectBinding(directSubjectId, key)) continue;
-      if (!/^bili:BV[\w]+:range:s\d+:\d+-\d+$/i.test(key)) migrateCurrentBindingKeys(directSubjectId);
+      const raw = state.bindings[key];
+      const directSubjectId = typeof raw === "string" ? Number(raw) : raw;
+      if (!Number.isSafeInteger(directSubjectId) || directSubjectId <= 0 || !canReuseOfficialDirectBinding(directSubjectId, key)) continue;
+      if (!/^bili:BV[\w]+:range:s\d+:\d+-\d+$/i.test(key)) migrateCurrentBindingKeys(directSubjectId, key);
       return directSubjectId;
     }
     if (collectionLayout) return null;
@@ -192,19 +193,20 @@
     // season and then migrate it onto the current season.
     if (isOfficialBangumiPage() && getOfficialBangumiBaseBindingKeys().length) return null;
     const titleKey = getTitleBindingKey();
-    const sameOwnerSubjectId = titleKey && state.bindings[titleKey];
-    if (sameOwnerSubjectId && canReuseTitleBinding(sameOwnerSubjectId)) {
-      migrateCurrentBindingKeys(sameOwnerSubjectId);
+    const sameOwner = titleKey && state.bindings[titleKey];
+    const sameOwnerSubjectId = typeof sameOwner === "string" ? Number(sameOwner) : sameOwner;
+    if (Number.isSafeInteger(sameOwnerSubjectId) && sameOwnerSubjectId > 0 && canReuseTitleBinding(sameOwnerSubjectId)) {
+      migrateCurrentBindingKeys(sameOwnerSubjectId, titleKey);
       return sameOwnerSubjectId;
     }
     const crossOwnerSubjectId = getCrossOwnerTitleBinding();
     if (crossOwnerSubjectId && canReuseTitleBinding(crossOwnerSubjectId)) {
-      migrateCurrentBindingKeys(crossOwnerSubjectId);
+      migrateCurrentBindingKeys(crossOwnerSubjectId, "", getTitleBindingTitleToken());
       return crossOwnerSubjectId;
     }
     const nonMainSubjectId = getNonMainTitleBinding();
     if (nonMainSubjectId && canReuseTitleBinding(nonMainSubjectId)) {
-      migrateCurrentBindingKeys(nonMainSubjectId);
+      migrateCurrentBindingKeys(nonMainSubjectId, "", getNonMainPreviewTitleToken());
       return nonMainSubjectId;
     }
     const titleInfo = getTitleBindingInfo();
@@ -246,7 +248,7 @@
     return true;
   }
 
-  // @platform migrate-current-binding-keys.js
+  // @shared migrate-current-binding-keys.js
 
   function injectWhenReady(forceRefresh) {
     if (!isSupportedWatchPage()) {

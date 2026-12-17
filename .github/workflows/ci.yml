@@ -4,6 +4,9 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -34,17 +37,25 @@ jobs:
           node --check extension/content.js
           node --check extension/background.js
           node --check extension/options.js
+          node --check scripts/browser-smoke.cjs
 
       - name: Validate extension manifest
         run: |
-          node -e "
+          node <<'NODE'
             const fs = require('fs');
+            const path = require('path');
+            const assert = require('node:assert/strict');
             const manifest = JSON.parse(fs.readFileSync('extension/manifest.json', 'utf8'));
-            if (!manifest.manifest_version || !manifest.name || !manifest.version) {
-              throw new Error('extension/manifest.json is missing required fields');
+            assert.equal(manifest.manifest_version, 3);
+            assert.equal(manifest.name, 'Biligumi Connector');
+            assert.ok(manifest.version);
+            const scripts = manifest.content_scripts.flatMap(entry => entry.js);
+            assert.ok(scripts.includes('content.js'));
+            for (const file of [manifest.background.service_worker, manifest.options_page, ...scripts]) {
+              assert.ok(fs.statSync(path.join('extension', file)).isFile(), 'Missing extension file ' + file);
             }
             console.log('manifest.json ok:', manifest.name, manifest.version);
-          "
+          NODE
 
       - name: Run tests
         run: npm test

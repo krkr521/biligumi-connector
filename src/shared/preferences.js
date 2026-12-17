@@ -1,5 +1,42 @@
   // @platform updates.js
 
+  async function closeSettings() {
+    const root = document.getElementById(SETTINGS_ID);
+    settleInlineConfirm(false);
+    // Retain the draft if the write failed, or a newer dialog took its place.
+    if (!await queueApplySettingsFromDialog() || root !== document.getElementById(SETTINGS_ID)) return;
+    state.settingsOpen = false;
+    removeModal();
+    render();
+  }
+
+  async function persistDialogSettings(changes) {
+    const storageNames = {
+      apiRelayAutoFallbackEnabled: "apiRelayAutoFallback",
+      characterStripEnabled: "characterStrip",
+      subjectInfoPanelEnabled: "subjectInfoPanel",
+      longVideoEpisodeGuessEnabled: "longVideoEpisodeGuess",
+    };
+    const fields = {};
+    const values = {};
+    for (const [field, value] of Object.entries(changes)) {
+      const key = STORAGE[storageNames[field] || field];
+      fields[key] = field;
+      values[key] = typeof value === "boolean" ? (value ? "1" : "0")
+        : typeof value === "object" ? JSON.stringify(value) : String(value);
+    }
+    const tokenSnapshot = state.token;
+    await writeSettingsValues(values, (key) => {
+      const field = fields[key];
+      if (field === "token") {
+        const nextToken = changes.token;
+        if (state.token === tokenSnapshot) setAccessTokenState(nextToken);
+      } else {
+        state[field] = changes[field];
+      }
+    });
+  }
+
   function setAccessTokenState(token) {
     const nextToken = String(token || "");
     if (nextToken === state.token) return false;
@@ -47,7 +84,7 @@
     return Boolean(input && input.checked);
   }
 
-  // @platform apply-settings-from-dialog.js
+  // @shared apply-settings-from-dialog.js
 
   function normalizeAccessTokenInput(value) {
     return String(value == null ? "" : value).trim();
@@ -58,6 +95,8 @@
     // Bangumi stores access tokens as varchar(40); reject short/partial input.
     return token.length === BANGUMI_ACCESS_TOKEN_LENGTH && !/\s/.test(token);
   }
+
+  // @shared reset-settings-to-defaults.js
 
   // @platform reset-settings-to-defaults.js
 
@@ -111,7 +150,7 @@
     return true;
   }
 
-  // @platform refresh-settings-token-help.js
+  // @shared refresh-settings-token-help.js
 
   function openWhitelistSpace(target) {
     const url = target && target.dataset ? String(target.dataset.url || "") : "";
@@ -126,14 +165,15 @@
     const value = String(row.dataset.value || "").trim();
     const label = value || "这条白名单";
     if (!(await requestInlineConfirm({ context: "settings", danger: true, message: `确定删除白名单「${label}」吗？` }))) return;
+    const sibling = row.nextSibling;
+    const parent = row.parentNode;
     row.remove();
     syncSettingsWhitelistInput(settings);
-    const whitelistInput = settings.querySelector("[data-role='settings-whitelist']");
-    const parsedWhitelist = parseWhitelistInput(String(whitelistInput && whitelistInput.value || ""));
-    state.whitelist = parsedWhitelist.items;
-    state.whitelistLabels = pruneWhitelistLabels({ ...state.whitelistLabels, ...parsedWhitelist.labels }, state.whitelist);
-    writeListValue(STORAGE.whitelist, state.whitelist);
-    writeJsonValue(STORAGE.whitelistLabels, state.whitelistLabels);
+    if (!await queueApplySettingsFromDialog()) {
+      if (parent) parent.insertBefore(row, sibling);
+      syncSettingsWhitelistInput(settings);
+      return;
+    }
     const list = settings.querySelector("[data-role='settings-whitelist-list']");
     if (list && !list.querySelector("[data-role='settings-whitelist-row']")) {
       list.replaceWith(createWhitelistEmptyNode());

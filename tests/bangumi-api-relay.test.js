@@ -70,8 +70,12 @@ assert.ok(userscriptSource.includes('confirmLabel: "启用自动回退"'), "enab
 assert.ok(userscriptSource.includes("该站点不是 Bangumi 官方服务，可能读取或记录这些信息"));
 assert.ok(userscriptSource.includes("apiRelayAutoFallback: \"biligumi.apiRelayAutoFallback\""));
 assert.ok(userscriptSource.includes("readValue(STORAGE.apiRelayAutoFallback, \"0\") === \"1\""), "automatic relay fallback must be opt-in by default");
-assert.ok(userscriptSource.includes("writeValue(STORAGE.apiRelayAutoFallback, state.apiRelayAutoFallbackEnabled ? \"1\" : \"0\")"));
-assert.ok(extensionSource.includes("writeValueAsync(STORAGE.apiRelayAutoFallback, state.apiRelayAutoFallbackEnabled ? \"1\" : \"0\")"));
+for (const source of [userscriptSource, extensionSource]) {
+  const apply = extractFunction(source, "applySettingsFromDialog", { async: true });
+  const save = extractFunction(source, "persistDialogSettings", { async: true });
+  assert.ok(apply.includes("if (saveRelay) changes.apiRelayAutoFallbackEnabled = nextApiRelayAutoFallbackEnabled;"));
+  assert.ok(save.includes('apiRelayAutoFallbackEnabled: "apiRelayAutoFallback"'));
+}
 assert.ok(userscriptSource.includes("Bangumi Access Token"));
 assert.ok(userscriptSource.includes("color: #bd2441;"));
 assert.ok(userscriptSource.includes("class=\"biligumi-button danger\""));

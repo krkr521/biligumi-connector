@@ -78,7 +78,7 @@
 
 <span style="color:#bd2441"><strong>危险：</strong>手动选择 <code>api.bgmapi.com</code> 或启用自动回退后，失败请求的 Bangumi Access Token、<code>Authorization</code> 请求头和 API 内容会经过第三方服务器；它不是 Bangumi 官方服务，可能读取或记录这些信息。</span>
 - Manifest commands 能否在浏览器完全非焦点时触发，取决于 Chrome/Edge、操作系统和快捷键是否被系统占用。
-- 插件版由 userscript 主体迁移而来，后续如果 userscript 更新，需要同步重新生成或移植 `extension/content.js`。
+- 插件和油猴脚本共用 `src/shared/`。修改源码后在仓库根目录运行 `npm run build` 生成两端产物，再运行 `npm run check` 验证。
 - 当前更新功能只自动检测版本；已解压扩展需要人工覆盖文件并重新加载。
 - 如果目标标签页还没有加载 content script，或 Bilibili 页面结构阻止脚本访问播放器，命令可能不会生效。
 - 删除 Bangumi 收藏时会在后台打开 `bgm.tv` 第一方标签页完成登录态与账号校验；仅在未登录、需要手动操作时切到前台，登录并删除成功后自动关闭。扩展不会读取、复制或记录登录 Cookie。

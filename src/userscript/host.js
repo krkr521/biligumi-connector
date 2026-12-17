@@ -107,9 +107,9 @@
   let bindingsUpdateQueue = Promise.resolve();
 
   if (location.hostname === "bgm.tv") {
-    runBangumiDeleteBridgePage().catch(() => {
-      failBangumiDeleteBridgeFromPage("bridge-failed");
-    });
+    runBangumiDeleteBridgePage()
+      .catch(() => failBangumiDeleteBridgeFromPage("bridge-failed"))
+      .catch(() => {});
     return;
   }
 

@@ -1,4 +1,6 @@
-import type { BilibiliPageState, InfoboxValue, InferenceSubject } from "../types/inference";
+import type { Platform } from "../types/platform";
+import type { BindingEvidence, BindingSubjects } from "../types/storage";
+import type { InfoboxValue, InferenceSubject } from "../types/inference";
 
 export type {
   getOfficialBangumiSectionBindingKey,
@@ -23,8 +25,6 @@ type TitleBindingInfo = {
   subdivisionTitles: string[];
 };
 type SubdivisionInfo = { explicit: boolean; number: number; ambiguous: boolean };
-type BindingEvidence = { names?: string[]; totalEpisodes?: number; updatedAt?: number };
-type BindingSubjects = Record<string, BindingEvidence | undefined>;
 
 declare const state: {
   pageTitle: string;
@@ -34,25 +34,16 @@ declare const state: {
   message: string;
   whitelist: string[];
 };
-declare function getPageInitialState(): BilibiliPageState;
-declare function getPageOwnerInfo(): { mid?: number | string; uid?: number | string; name?: string };
 declare const getOfficialBangumiDistinctSectionTitle: typeof import("./titles").getOfficialBangumiDistinctSectionTitle;
 declare const getOfficialBangumiContextTitle: typeof import("./titles").getOfficialBangumiContextTitle;
-declare function getSeriesTitle(): string;
-declare function getPageTitle(): string;
 declare const shouldUseRawTitleForPreview: typeof import("./titles").shouldUseRawTitleForPreview;
 declare const resolveCurrentPageTitle: typeof import("./titles").resolveCurrentPageTitle;
 declare const normalizeTitleText: typeof import("./titles").normalizeTitleText;
 declare const extractAnimeWorkTitle: typeof import("./titles").extractAnimeWorkTitle;
 declare const extractQuotedWorkTitle: typeof import("./titles").extractQuotedWorkTitle;
-declare function getDeclaredTotalEpisodeCount(subject: InferenceSubject): number | null;
-declare function updateStoredBindingSubjects(update: (subjects: BindingSubjects) => boolean): Promise<BindingSubjects>;
-declare function normalizeSubjectInfoKey(key: string): string;
-declare function isWhitelistedOwner(): boolean;
+declare const updateStoredBindingSubjects: Platform["updateStoredBindingSubjects"];
 declare const isNonMainPreviewPage: typeof import("./titles").isNonMainPreviewPage;
 declare const getNonMainPreviewTitleToken: typeof import("./titles").getNonMainPreviewTitleToken;
-declare function getWhitelistCandidates(): string[];
-declare function normalizeWhitelistToken(value: string): string;
 
   function isOfficialBangumiPage(): boolean {
     return /\/bangumi\/play\//i.test(location.pathname);
@@ -429,29 +420,30 @@ declare function normalizeWhitelistToken(value: string): string;
     });
   }
 
-  function getCrossOwnerTitleBinding(): string | null {
+  function getCrossOwnerTitleBinding(): number | null {
     if (!isWhitelistedOwner()) return null;
     const titleToken = getTitleBindingTitleToken();
     return getUniqueTitleBindingByToken(titleToken, getTitleBindingKey());
   }
 
-  function getNonMainTitleBinding(): string | null {
+  function getNonMainTitleBinding(): number | null {
     if (!isNonMainPreviewPage()) return null;
     const titleToken = getNonMainPreviewTitleToken();
     return getUniqueTitleBindingByToken(titleToken, getTitleBindingKey());
   }
 
-  function getUniqueTitleBindingByToken(titleToken: string, excludeKey: string): string | null {
+  function getUniqueTitleBindingByToken(titleToken: string, excludeKey: string): number | null {
     const uniqueSubjectIds = getTitleBindingSubjectIdsByToken(titleToken, excludeKey);
     return uniqueSubjectIds.length === 1 ? uniqueSubjectIds[0] : null;
   }
 
-  function getTitleBindingSubjectIdsByToken(titleToken: string, excludeKey = ""): string[] {
+  function getTitleBindingSubjectIdsByToken(titleToken: string, excludeKey = ""): number[] {
     if (!titleToken) return [];
     const titleSuffix = `|${titleToken}`;
     const subjectIds = Object.entries(state.bindings || {})
       .filter(([key, subjectId]) => key.startsWith("title:") && key.endsWith(titleSuffix) && key !== excludeKey && subjectId)
-      .map(([, subjectId]) => String(subjectId));
+      .map(([, subjectId]) => typeof subjectId === "string" ? Number(subjectId) : subjectId)
+      .filter(subjectId => Number.isSafeInteger(subjectId) && subjectId > 0);
     return subjectIds.filter((subjectId, index, list) => list.indexOf(subjectId) === index);
   }
 

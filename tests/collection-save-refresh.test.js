@@ -70,11 +70,11 @@ function createHarness(sourcePath, behavior = {}) {
     },
   };
   const names = [
-    "saveCollectionEditor", "setCollectionEditorSaving", "refreshCollectionAfterSave", "collectionMatchesPatch", "mergePendingCollection",
+    "writeCollectionEdit", "saveCollectionEditor", "setCollectionEditorSaving", "refreshCollectionAfterSave", "collectionMatchesPatch", "mergePendingCollection",
     "captureCollectionOperationContext", "isCollectionOperationContextCurrent", "getCollectionReadPath", "getCurrentUsername",
     "ensureToken", "hasCollection", "getCollectionType", "isRetryableApiError",
     "createBgmApiRelayScope", "replaceBgmApiRelayScope", "isBgmApiRelayScopeActive", "finishBgmApiRelayScope",
-    ...(extension ? ["captureRouteContext", "isRouteContextCurrent", "ensureRouteContext"] : ["capturePageContext", "isCurrentPageContext"]),
+    "captureRouteContext", "isRouteContextCurrent", "ensureRouteContext",
   ];
   vm.createContext(scope);
   vm.runInContext(names.map((name) => extractFunction(source, name, {
@@ -354,6 +354,22 @@ for (const [label, sourcePath] of [["userscript", USERSCRIPT_PATH], ["extension"
       assert.equal(harness.delays.length, 0);
     });
   }
+
+  test(label + ": silent episode updates during editor readback release the old spinner", async () => {
+    const entered = deferred();
+    const gate = deferred();
+    const harness = createHarness(sourcePath, {
+      collection: async () => { entered.resolve(); await gate.promise; return plain(oldFields); },
+    });
+    const save = harness.scope.api.saveCollectionEditor();
+    await entered.promise;
+    harness.state.collectionRefreshContext = harness.scope.api.captureCollectionOperationContext();
+    gate.resolve();
+    await save;
+    assert.equal(harness.state.busy, false);
+    assert.equal(harness.state.message, "记录已保存。");
+    assert.equal(harness.state.collection.comment, savedFields.comment);
+  });
 
   test(`${label}: a newer search keeps its status while a saved collection finishes refreshing`, async () => {
     const entered = deferred();

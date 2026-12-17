@@ -1,8 +1,6 @@
 import type { Platform } from "../types/platform";
-import type { CollectionState } from "../types/collection";
-import type { EpisodeListState, LongVideoGuess } from "../types/episodes";
+import type { ConnectorState } from "../types/initial-state";
 import type { MappingProposal, MappingRule, MappingTable } from "../types/mapping";
-import type { AutoWatchSync } from "./auto-watch";
 
 export type {
   isVideoCollectionSelectionAheadOfRoute,
@@ -11,51 +9,17 @@ export type {
   refreshEpisodeContextIfChanged,
 };
 
-declare const state: CollectionState & EpisodeListState & AutoWatchSync & {
-  routeRefreshPending: boolean;
-  rawTitle: string;
-  subject: object | null;
-  subjectSearchOpen: boolean;
-  subjectImageRelayBase: string;
-  subjectInfoLinks: Record<string, string>;
-  subjectInfoWebRows: unknown[];
-  characters: unknown[];
-  characterError: string;
-  previewSubject: object | null;
-  previewImageRelayBase: string;
-  previewCharacters: unknown[];
-  previewCharacterError: string;
-  previewCharacterKey: string;
-  previewCharacterBusy: boolean;
-  searchResults: unknown[];
-  bindingGuardMessage: string;
-  autoWatchFailures: Record<string, unknown>;
-  longVideoEpisodeGuess: LongVideoGuess | null;
-  longVideoEpisodeRenderKey: string;
-  longVideoDetectionCache: object | null;
-  longVideoDetectionKeyMemo: object | null;
-  longVideoIdentifyDismissedKey: string;
-};
-declare const MAX_COLLECTION_SEGMENTS: number;
-declare const episodeContextRefreshSeq: number;
-declare let routeRefreshSeq: number;
-declare function getPageTitle(): string;
+declare const state: ConnectorState;
+declare const resetAutoWatchObservationState: typeof import("./skip-controls").resetAutoWatchObservationState;
+declare const removeBgmApiRelayPrompt: typeof import("./relay").removeBgmApiRelayPrompt;
 declare const refreshStandaloneEpisodeInference: typeof import("./inference").refreshStandaloneEpisodeInference;
 declare const isCurrentVideoAutoProgressDisabled: typeof import("./long-video").isCurrentVideoAutoProgressDisabled;
-declare function render(preserveFocus?: boolean): void;
 declare const getLongVideoEpisodeModeDecision: typeof import("./long-video").getLongVideoEpisodeModeDecision;
 declare const detectCurrentEpisodeNo: typeof import("./titles").detectCurrentEpisodeNo;
 declare const getCurrentCollectionLayoutContext: typeof import("./collection-layout").getCurrentCollectionLayoutContext;
-declare function getBvIdFromUrl(): string;
 declare const isActiveVideoPartNode: typeof import("./parts").isActiveVideoPartNode;
 declare const getCurrentPartNoFromUrl: typeof import("./episodes").getCurrentPartNoFromUrl;
-declare function getCurrentBinding(): number | null;
-declare function clearLongVideoBindingPrompt(): void;
-declare function finishPanelLoad(): void;
-declare function removeSubjectInfoPanel(): void;
-declare function removeCharacterStrip(): void;
 declare const refreshCurrentEpisodeRecognitionState: typeof import("./long-video").refreshCurrentEpisodeRecognitionState;
-declare function shouldRenderFullPanel(): boolean;
 declare const loadSubjectBundle: Platform["loadSubjectBundle"];
 declare const showError: typeof import("./relay").showError;
 
@@ -116,13 +80,7 @@ declare const showError: typeof import("./relay").showError;
     return activeParts.length === 1 && activeParts[0] !== (getCurrentPartNoFromUrl() || 1);
   }
 
-  function refreshCurrentBindingIfChanged() {
-    const nextSubjectId = Number(getCurrentBinding()) || null;
-    const currentSubjectId = Number(state.subjectId) || null;
-    if (nextSubjectId === currentSubjectId) return false;
-    // The multi-P list can appear after the panel has already read a legacy
-    // whole-BV binding. Invalidate that early load once the real layout settles.
-    routeRefreshSeq += 1;
+  function resetSubjectSessionState(nextSubjectId: number | null): void {
     state.subjectId = nextSubjectId;
     state.subject = null;
     state.subjectSearchOpen = false;
@@ -137,6 +95,22 @@ declare const showError: typeof import("./relay").showError;
     state.previewCharacterError = "";
     state.previewCharacterKey = "";
     state.previewCharacterBusy = false;
+    state.previewCharacterFailedKey = "";
+    state.subjectBundleContext = null;
+    state.routeSubjectReuse = null;
+    state.pendingCollection = null;
+    state.ratingWrite = null;
+    state.collectionEditContext = null;
+    state.collectionRefreshContext = null;
+    state.collectionDeleteConfirmContext = null;
+    state.standaloneEpisodeInference = null;
+    state.apiRelayRetryNotice = null;
+    if (state.collectionEditorOpen) removeModal();
+    state.collectionEditorOpen = false;
+    state.collectionEditorContext = null;
+    if (state.inlineConfirm) settleInlineConfirm(false);
+    if (state.apiRelayPrompt) removeBgmApiRelayPrompt();
+    resetAutoWatchObservationState();
     state.collection = null;
     state.episodes = [];
     state.episodeCollections = [];
@@ -154,6 +128,16 @@ declare const showError: typeof import("./relay").showError;
     clearLongVideoBindingPrompt();
     state.longVideoIdentifyDismissedKey = "";
     finishPanelLoad();
+  }
+
+  function refreshCurrentBindingIfChanged() {
+    const nextSubjectId = Number(getCurrentBinding()) || null;
+    const currentSubjectId = Number(state.subjectId) || null;
+    if (nextSubjectId === currentSubjectId) return false;
+    // The multi-P list can appear after the panel has already read a legacy
+    // whole-BV binding. Invalidate that early load once the real layout settles.
+    routeRefreshSeq += 1;
+    resetSubjectSessionState(nextSubjectId);
     removeSubjectInfoPanel();
     removeCharacterStrip();
     refreshCurrentEpisodeRecognitionState();
@@ -221,13 +205,20 @@ declare const showError: typeof import("./relay").showError;
   function normalizeCollectionMappingRule(value: unknown): MappingRule | null {
     const rule = value && typeof value === "object" ? value as Record<string, unknown> : {};
     const seasonKey = String(rule.seasonKey || "").trim();
-    const sourceStart = Number(rule.sourceStart);
-    const sourceEnd = Number(rule.sourceEnd);
-    const targetStart = rule.targetStart == null ? null : Number(rule.targetStart);
-    const subjectId = Number(rule.subjectId);
-    if (!seasonKey || !Number.isFinite(sourceStart) || !Number.isFinite(sourceEnd) || sourceEnd < sourceStart) return null;
-    if (!Number.isFinite(subjectId) || subjectId <= 0) return null;
-    if (targetStart != null && (!Number.isFinite(targetStart) || targetStart <= 0)) return null;
+    // Old records may contain decimal digit strings. Blank fields must never
+    // become an explicit episode zero via Number(null) or Number("").
+    const integer = (field: unknown) => {
+      const numeric = typeof field === "string" && /^\d+$/.test(field.trim()) ? Number(field) : field;
+      return typeof numeric === "number" && Number.isSafeInteger(numeric) ? numeric : NaN;
+    };
+    const sourceStart = integer(rule.sourceStart);
+    const sourceEnd = integer(rule.sourceEnd);
+    const targetStart = rule.targetStart == null ? null : integer(rule.targetStart);
+    const subjectId = integer(rule.subjectId);
+    const segmentCount = rule.segmentCount === undefined ? 1 : integer(rule.segmentCount);
+    if (!seasonKey || !(sourceStart >= 0 && sourceEnd >= sourceStart && subjectId > 0)) return null;
+    if (targetStart != null && !(targetStart > 0)) return null;
+    if (!(segmentCount > 0 && segmentCount <= MAX_COLLECTION_SEGMENTS)) return null;
     return {
       id: String(rule.id || `${seasonKey}:${sourceStart}-${sourceEnd}`),
       seasonKey,
@@ -236,7 +227,7 @@ declare const showError: typeof import("./relay").showError;
       targetStart,
       subjectId,
       targetEpisodeZero: rule.targetEpisodeZero === true,
-      segmentCount: Math.max(1, Math.min(MAX_COLLECTION_SEGMENTS, Math.round(Number(rule.segmentCount) || 1))),
+      segmentCount,
       autoProgress: rule.autoProgress !== false && targetStart != null,
       createdAt: Number(rule.createdAt) || Date.now(),
     };

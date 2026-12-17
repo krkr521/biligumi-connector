@@ -1,40 +1,21 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { dirname, resolve } from "node:path";
+import { dirname, relative, resolve } from "node:path";
+import { parseArgs } from "node:util";
 import { Script } from "node:vm";
-import { stripTypeScriptTypes } from "node:module";
+import { eraseTypes } from "./erase-types.mjs";
 import ts from "typescript";
 
-const root = fileURLToPath(new URL("../", import.meta.url));
-const check = process.argv.includes("--check");
+const { values } = parseArgs({ options: { root: { type: "string" }, check: { type: "boolean" } } });
+const root = values.root ? resolve(values.root) : fileURLToPath(new URL("../", import.meta.url));
+const check = values.check;
 const used = new Map();
 const read = path => readFileSync(resolve(root, path), "utf8").replace(/\r\n?/g, "\n");
-
-// Node pads erased types with spaces. Only drop a gap before unambiguous
-// punctuation. A gap between tokens can be essential, e.g. key!in(record).
-function compile(text) {
-  const lines = text.split("\n");
-  return stripTypeScriptTypes(text).split("\n").map((line, i) => {
-    const original = lines[i];
-    if (line === original) return line;
-    if (!line.trim()) return null;
-    if (original.length !== line.length) return line;
-    return line.replace(/ +/g, (spaces, start) => {
-      const before = original.slice(start, start + spaces.length);
-      if (before === spaces) return spaces;
-      const end = start + spaces.length;
-      if (!start || end === line.length) return "";
-      if (before.endsWith(" ")) return " ";
-      const memberAccess = line[end] === "." && !/[\d.?]/.test(line[start - 1]) && !/[\d.]/.test(line[end + 1]);
-      return /[(),;\]]/.test(line[end]) || memberAccess ? "" : " ";
-    });
-  }).filter(line => line !== null).join("\n").replace(/^(?: *\n)+/, "").trimEnd();
-}
 
 function source(path) {
   if (!used.has(path)) {
     const text = read("src/" + path).trimEnd();
-    used.set(path, path.endsWith(".ts") ? compile(text) : text);
+    used.set(path, path.endsWith(".ts") ? eraseTypes(path, text) : text);
   }
   return used.get(path);
 }
@@ -58,11 +39,43 @@ function insert(text, slot, body) {
   return text.replace(slot, () => body);
 }
 
+function userscriptVersion(host) {
+  const metadata = host.match(/^\/\/ ==UserScript==[ \t]*$([\s\S]*?)^\/\/ ==\/UserScript==[ \t]*$/m);
+  const lines = metadata?.[1].match(/^\/\/[ \t]*@version\b.*$/gm);
+  return lines?.length === 1 ? lines[0].match(/^\/\/[ \t]*@version[ \t]+(\S+)[ \t]*$/)?.[1] : undefined;
+}
+
+// tsc checks each TS module strictly. This additional link check resolves
+// names and calls across the actual JS + TS fragments in each classic script.
+// Only the userscript may refer to the GM globals granted by its header.
+function checkConnectorGlobals(path, extension) {
+  const program = ts.createProgram([path], {
+    target: ts.ScriptTarget.ES2022, allowJs: true, checkJs: true, noEmit: true,
+    types: extension ? ["chrome"] : [], skipLibCheck: true,
+  });
+  const file = program.getSourceFile(path);
+  const header = extension ? "" : file.text.split("// ==/UserScript==")[0];
+  const grants = new Set(Array.from(header.matchAll(/^\/\/\s*@grant\s+(GM_\w+)\s*$/gm), match => match[1]));
+  // Missing names (including shorthand properties), use before declaration,
+  // const writes, non-callable expressions, and incompatible argument counts.
+  const codes = new Set([2304, 2552, 18004, 2448, 2454, 2588, 2349, 2554, 2555, 2556]);
+  const errors = program.getSemanticDiagnostics(file).filter(diagnostic => {
+    if (!codes.has(diagnostic.code)) return false;
+    const token = file.text.slice(diagnostic.start, diagnostic.start + diagnostic.length);
+    return !grants.has(token);
+  });
+  if (errors.length) {
+    throw new Error(ts.formatDiagnostics(errors, {
+      getCurrentDirectory: () => root, getCanonicalFileName: file => file, getNewLine: () => "\n",
+    }));
+  }
+}
+
 function connector(target) {
   let host = source(target + "/host.js");
   const version = target === "extension"
     ? JSON.parse(read("extension/manifest.json")).version
-    : host.match(/^\/\/ @version\s+(\S+)/m)?.[1];
+    : userscriptVersion(host);
   if (typeof version !== "string" || !/^\d+(?:\.\d+){2,3}$/.test(version)
     || (target === "extension" && version.split(".").some(part => /^0\d/.test(part) || Number(part) > 65535))) {
     throw new Error("Invalid version for " + target);
@@ -74,12 +87,19 @@ function connector(target) {
   const shared = [
     source("shared/constants.js"),
     source("shared/initial-state.ts"),
-    insert(source("shared/styles.js"), "    /* @platform settings.css */", source(target + "/settings.css")),
+    insert(source("shared/styles.js"), "    /* @shared settings.css */", source("shared/settings.css")),
     source(target + "/startup.js"),
     ...sections.map(name => source("shared/" + name)),
   ].join("\n\n");
-  const body = shared.replace(/^  \/\/ @(platform|userscript|extension) ([\w-]+\.[jt]s)(\n\n?|$)/gm,
-    (_, scope, file, gap) => scope === "platform" || scope === target ? source(target + "/" + file) + gap : "");
+  const slots = new Set();
+  const body = shared.replace(/^  \/\/ @(platform|shared|userscript|extension) ([\w-]+\.[jt]s)(\n\n?|$)/gm,
+    (_, scope, file, gap) => {
+      if (scope !== "platform" && scope !== "shared" && scope !== target) return "";
+      const path = (scope === "shared" ? "shared" : target) + "/" + file;
+      if (slots.has(path)) throw new Error("Duplicate source slot " + path);
+      slots.add(path);
+      return source(path) + gap;
+    });
   return insert(host, "  // @connector", body.trimEnd()) + "\n";
 }
 
@@ -89,24 +109,50 @@ const outputs = {
   "extension/options.js": source("worker/options.ts") + "\n",
   "extension/background.js": source("worker/background.ts") + "\n",
 };
-for (const file of readdirSync(resolve(root, "src"), { recursive: true })) {
-  const path = file.replaceAll("\\", "/");
+for (const file of readdirSync(resolve(root, "src"), { recursive: true, withFileTypes: true })) {
+  if (!file.isFile()) continue;
+  const path = relative(resolve(root, "src"), resolve(file.parentPath, file.name)).replaceAll("\\", "/");
   if (/\.(?:js|ts|css)$/.test(path) && !path.endsWith(".d.ts") && !used.has(path)) {
     throw new Error("Unused source " + path);
   }
 }
 
-// TS checks modules separately, but classic scripts allow a later function
-// declaration to replace an earlier one in the same function body.
-function checkFunctionNames(path, code) {
-  const file = ts.createSourceFile(path, code, ts.ScriptTarget.Latest, false, ts.ScriptKind.JS);
+// Classic scripts allow a later function declaration to override an earlier
+// one or a parameter. The nested connector IIFE must also not shadow the
+// runtime it is assembled with. Local function scopes stay independent.
+function checkDeclarations(path, code) {
+  const file = ts.createSourceFile(path, code, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  const scriptNames = new Map();
+  const lineAt = node => file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1;
+  function addParameter(names, binding) {
+    if (ts.isIdentifier(binding)) names.set(binding.text, lineAt(binding));
+    else for (const item of binding.elements) {
+      if (ts.isBindingElement(item)) addParameter(names, item.name);
+    }
+  }
   function visit(node) {
+    if (ts.isVariableDeclarationList(node) && !(node.flags & ts.NodeFlags.BlockScoped)) {
+      throw new Error("Use let or const instead of var in " + path + " at line " + lineAt(node));
+    }
     if (ts.isSourceFile(node) || ts.isBlock(node)) {
-      const names = new Map();
+      let parent = node.parent;
+      while (parent?.parent && ts.isParenthesizedExpression(parent.parent)) parent = parent.parent;
+      const scriptScope = ts.isSourceFile(node) || parent.parent && ts.isCallExpression(parent.parent) && parent.parent.expression === parent;
+      const names = scriptScope ? scriptNames : new Map();
+      for (const parameter of node.parent?.parameters || []) addParameter(names, parameter.name);
+      let startup = "";
       for (const statement of node.statements) {
+        if (scriptScope && ts.isExpressionStatement(statement) && ts.isCallExpression(statement.expression)
+          && ["init", "bootstrapConnector"].includes(statement.expression.expression.text)) {
+          startup = statement.expression.expression.text;
+        }
+        const lexical = ts.isVariableStatement(statement) && (statement.declarationList.flags & ts.NodeFlags.BlockScoped);
+        if (startup && (lexical || ts.isClassDeclaration(statement))) {
+          throw new Error("Initialize script variables before " + startup + "() in " + path + " at line " + lineAt(statement));
+        }
         if (!ts.isFunctionDeclaration(statement) || !statement.name) continue;
         const name = statement.name.text;
-        const line = file.getLineAndCharacterOfPosition(statement.name.getStart(file)).line + 1;
+        const line = lineAt(statement.name);
         if (names.has(name)) {
           throw new Error('Duplicate function ' + name + ' in ' + path + ' at lines ' + names.get(name) + ' and ' + line);
         }
@@ -120,11 +166,11 @@ function checkFunctionNames(path, code) {
 
 // Validate every output before writing any file.
 for (const [path, code] of Object.entries(outputs)) {
-  if (/^\s*\/\/ @(connector|platform|runtime|extension|userscript)\b/m.test(code)) {
+  if (/(?:^\s*\/\/|\/\*)\s*@(connector|platform|runtime|shared|extension|userscript)\b/m.test(code)) {
     throw new Error("Unresolved source slot in " + path);
   }
   new Script(code, { filename: path });
-  checkFunctionNames(path, code);
+  checkDeclarations(path, code);
 }
 for (const [path, code] of Object.entries(outputs)) {
   if (existsSync(resolve(root, path)) && code === read(path)) continue;
@@ -136,4 +182,8 @@ for (const [path, code] of Object.entries(outputs)) {
     writeFileSync(resolve(root, path), code);
     console.log("Built " + path);
   }
+}
+if (check && !process.exitCode) {
+  checkConnectorGlobals(resolve(root, "userscript/biligumi-connector.user.js"), false);
+  checkConnectorGlobals(resolve(root, "extension/content.js"), true);
 }

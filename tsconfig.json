@@ -9,16 +9,13 @@
       "DOM",
       "DOM.Iterable"
     ],
-    "types": [
-      "chrome"
-    ],
+    "types": [],
     "strict": true,
     "noEmit": true,
     "erasableSyntaxOnly": true,
     "verbatimModuleSyntax": true,
     "forceConsistentCasingInFileNames": true
   },
-  "include": [
-    "src/**/*.ts"
-  ]
+  "include": ["src/shared/**/*.ts", "src/userscript/**/*.ts", "src/types/**/*.d.ts", "tests/types/userscript.ts"],
+  "exclude": ["src/types/extension-contract.d.ts"]
 }

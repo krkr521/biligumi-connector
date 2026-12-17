@@ -1,5 +1,6 @@
+import type { ApiErrorResponse, TransportRequest, TransportResponse } from "../types/transport";
 import type { Platform } from "../types/platform";
-import type { BgmAccount, BgmApiError, BgmMethod, BgmPage, BgmRequestOptions, BgmTransportOptions, CollectionBody, CollectionPatch, CollectionState, RelayHost, RetryContext, RetryNotice } from "../types/collection";
+import type { BgmAccount, BgmApiError, BgmMethod, BgmPage, BgmRequestOptions, BgmTransportOptions, CollectionBody, CollectionPatch, CollectionState } from "../types/collection";
 import type { Episode, EpisodeCollection } from "../types/episodes";
 
 export type {
@@ -15,18 +16,14 @@ export type {
   makeNetworkError,
   parseBangumiWebUsername,
   parseSubjectRemoveHash,
+  sendBgmApiRequest,
   trackCollectionWrite,
 };
 
 type EpisodeItem = EpisodeCollection | Episode;
 type EpisodePage<T> = Pick<BgmPage<T>, "data"> & Partial<Pick<BgmPage<T>, "total" | "limit" | "offset">>;
-type ApiErrorBody = { description?: string; title?: string; message?: string };
-interface BgmResponse {
-  status: number;
-  responseHeaders?: string;
-  responseText: string;
-  response?: ApiErrorBody;
-}
+type ApiErrorBody = NonNullable<ApiErrorResponse["response"]>;
+type TransportFailure = Parameters<TransportRequest["onerror"]>[0];
 
 interface WebRequest {
   method: "GET";
@@ -35,7 +32,7 @@ interface WebRequest {
   anonymous: boolean;
   withCredentials: boolean;
   timeout: number;
-  onload(response: BgmResponse): void;
+  onload(response: TransportResponse): void;
   onerror(): void;
   ontimeout(): void;
 }
@@ -43,14 +40,6 @@ interface WebRequest {
 declare const state: Pick<CollectionState,
   "token" | "username" | "collectionWriteCount" | "collectionWriteVersion" | "subjectBundleContext"
 >;
-declare const STORAGE: { token: string };
-declare const API_BASE: string;
-declare const BGM_WEB_BASE: string;
-declare const BGM_API_RELAYS: Readonly<Record<RelayHost, string>>;
-declare const SCRIPT_VERSION: string;
-declare const REQUEST_MAX_RETRIES: number;
-declare const REQUEST_RETRY_BASE_MS: number;
-declare const bgmApiRetryRequests: Map<object, RetryNotice>;
 declare const bgmRequest: typeof import("./relay").bgmRequest;
 declare const bgmRequestOnce: Platform["bgmRequestOnce"];
 declare function GM_xmlhttpRequest(options: WebRequest): void;
@@ -58,9 +47,7 @@ declare const tryParseJson: typeof import("./episodes").tryParseJson;
 declare const readValueFresh: Platform["readValueFresh"];
 declare const hasAutomaticRelayConsent: typeof import("./relay").hasAutomaticRelayConsent;
 declare const isBgmApiRelayScopeActive: typeof import("./relay").isBgmApiRelayScopeActive;
-declare function captureBgmApiRetryContext(): RetryContext;
 declare const collectionMatchesPatch: typeof import("./subject-data").collectionMatchesPatch;
-declare function render(): void;
 declare const sleep: typeof import("./episodes").sleep;
 declare const getOfficialBangumiSectionBindingKey: typeof import("./video-page").getOfficialBangumiSectionBindingKey;
 declare const getStableBiliSubjectKey: typeof import("./video-page").getStableBiliSubjectKey;
@@ -218,19 +205,22 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
     try {
       if (waiting) await waiting;
       for (let attempt = 0; ; attempt += 1) {
-        if (write?.uncertain) {
-          if (await verifyTimedOutCollectionWrite(url, data!, options)) return null;
-          write.uncertain = false;
-        }
-        if (waiting || attempt || options.replay) await assertBgmReplayAllowed(options);
         try {
+          // A transient failure during verification retries the read, never
+          // the mutation. Only a confirmed mismatch permits another write.
+          if (write?.uncertain) {
+            if (await verifyTimedOutCollectionWrite(url, data!, options)) return null;
+            write.uncertain = false;
+          }
+          if (waiting || attempt || options.replay) await assertBgmReplayAllowed(options);
           const transport = bgmRequestOnce(method, url, data, options);
           if (write) write.transport = transport;
           return await transport;
         } catch (error) {
-          if (write && (error as BgmApiError).transportKind === "timeout") write.uncertain = true;
+          const kind = (error as BgmApiError | null)?.transportKind;
+          if (write && (kind === "timeout" || kind === "ipc")) write.uncertain = true;
           if (!isRetryableApiError(error) || attempt >= maxRetries || !canRetry()) throw error;
-          const message = (error as BgmApiError).transportKind === "timeout"
+          const message = kind === "timeout"
             ? "Bangumi API 请求超时，正在自动重试…"
             : "Bangumi API 请求暂时失败，正在自动重试…";
           bgmApiRetryRequests.set(retryId, { context, consumers: options.relayConsumers, message });
@@ -242,6 +232,50 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
     } finally {
       if (bgmApiRetryRequests.delete(retryId)) render();
     }
+  }
+
+  function sendBgmApiRequest(
+    method: BgmMethod, url: string, data: string | undefined, options: BgmTransportOptions,
+    send: (details: TransportRequest) => void, transportError: (response: TransportFailure) => Error,
+  ): Promise<unknown> {
+    const headers: Record<string, string> = {
+      "Accept": "application/json",
+      "Content-Type": "application/json",
+      "User-Agent": `biligumi-connector/${SCRIPT_VERSION} (https://github.com/krkr521/biligumi-connector)`,
+    };
+    if (options.auth) headers.Authorization = `Bearer ${options.authToken != null ? options.authToken : state.token}`;
+
+    return new Promise((resolve, reject) => {
+      send({
+        method,
+        url,
+        headers,
+        data,
+        responseType: "json",
+        timeout: Number(options.requestTimeoutMs) > 0 ? Number(options.requestTimeoutMs) : BGM_API_REQUEST_TIMEOUT_MS,
+        onload: (response) => {
+          if (!isExpectedBgmApiFinalUrl(response.finalUrl, url)) {
+            reject(new Error("Bangumi API 请求发生了跨站重定向，已拒绝响应；Token 可能已被第三方转发，请立即吊销并重新生成。"));
+            return;
+          }
+          if (options.allow404 && response.status === 404) {
+            resolve(null);
+            return;
+          }
+          if (options.expectNoContent && response.status === 204) {
+            resolve(null);
+            return;
+          }
+          if (response.status < 200 || response.status >= 300) {
+            reject(makeApiError(response));
+            return;
+          }
+          resolve(response.response || tryParseJson(response.responseText) || {});
+        },
+        onerror: (response) => reject(transportError(response)),
+        ontimeout: () => reject(makeNetworkError("Bangumi API 请求超时", "timeout")),
+      });
+    });
   }
 
   // @platform bgm-request-once.ts
@@ -272,7 +306,7 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
     });
   }
 
-  function makeApiError(response: BgmResponse): BgmApiError {
+  function makeApiError(response: TransportResponse): BgmApiError {
     const error: BgmApiError = new Error(extractApiError(response));
     error.status = Number(response.status) || 0;
     const retryAfterSeconds = parseRetryAfterSeconds(response);
@@ -280,7 +314,7 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
     return error;
   }
 
-  function parseRetryAfterSeconds(response: BgmResponse): number | null {
+  function parseRetryAfterSeconds(response: TransportResponse): number | null {
     const headers = String(response && response.responseHeaders || "");
     const match = headers.match(/^\s*retry-after\s*:\s*(.+?)\s*$/im);
     if (!match) return null;
@@ -345,12 +379,12 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
   }
 
   function isRetryableApiError(error: unknown): boolean {
-    const status = Number(error && (error as BgmApiError).status);
-    return status === 0 || status >= 500;
+    const status = (error as BgmApiError | null)?.status;
+    return status === 0 || (typeof status === "number" && status >= 500 && status < 600);
   }
 
-  function extractApiError(response: BgmResponse): string {
-    const data = response.response || tryParseJson(response.responseText) as ApiErrorBody | null || {};
+  function extractApiError(response: TransportResponse): string {
+    const data = (response.response || tryParseJson(response.responseText) || {}) as ApiErrorBody;
     return data.description || data.title || data.message || `Bangumi API 返回 ${response.status}`;
   }
 

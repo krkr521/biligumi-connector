@@ -34,8 +34,10 @@
 
   async function clearSavedAccessToken() {
     if (!state.token) return;
-    setAccessTokenState("");
+    const tokenSnapshot = state.token;
     await writeValueAsync(STORAGE.token, "");
+    if (state.token && state.token !== tokenSnapshot) return;
+    setAccessTokenState("");
 
     const settings = document.getElementById(SETTINGS_ID);
     const tokenInput = settings && settings.querySelector("[data-role='settings-token']");

@@ -109,7 +109,6 @@ function setup(source, responses = fixture()) {
   api.getVideoPartListNodes = () => api.nodes;
   api.getCurrentCollectionPartContext = () => null;
   api.getCurrentCollectionLayoutContext = () => null;
-  api.isCurrentPageContext = (value) => value?.pageKey === api.state.pageKey && value?.routeSeq === api.routeRefreshSeq;
   api.render = () => { api.renders += 1; };
   api.resetAutoWatchObservationState = () => {};
   api.bgmRequest = async (path) => {

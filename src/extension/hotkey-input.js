@@ -1,5 +1,6 @@
-  function setOpedSkipHotkeyInputValue(input, hotkey) {
-    const normalized = normalizeHotkey(hotkey);
-    input.dataset.hotkey = normalized;
-    input.value = formatHotkey(normalized);
+  // Chrome owns the shortcut. The settings field is informational.
+  function bindPlatformHotkeyInput(_wrapper) {}
+
+  function readSettingsHotkey(_settings) {
+    return null;
   }

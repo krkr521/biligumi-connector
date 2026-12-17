@@ -24,12 +24,9 @@ type RangeGroup = {
   groupEnd: number;
   partCount: number;
 };
-type InitialVideo = { bvid?: string; pages?: unknown[]; videos?: number };
 
 declare const state: { bindings: Record<string, number> };
 declare const parseChineseNumber: typeof import("./collection-layout").parseChineseNumber;
-declare function getBvIdFromUrl(): string;
-declare function getPageInitialState(): { videoData?: InitialVideo };
 declare const stripTrailingDurationText: typeof import("./episodes").stripTrailingDurationText;
 declare const getCurrentPartNoFromUrl: typeof import("./episodes").getCurrentPartNoFromUrl;
 declare const getLongVideoEpisodeModeDecision: typeof import("./long-video").getLongVideoEpisodeModeDecision;
@@ -37,19 +34,21 @@ declare const getNormalEpisodes: typeof import("./episodes").getNormalEpisodes;
 declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoOwnerInfo;
 
   function parseLongVideoPartTitle(value: string): ParsedPart | null {
-    const text = String(value || "").replace(/\s+/g, " ").trim();
+    const text = String(value || "").normalize("NFKC").replace(/[‐‑‒–—−]/g, "-").replace(/\s+/g, " ").trim();
     if (!text) return null;
-    const chineseSeasonMatch = text.match(/(?:^|[^\d一二两兩三四五六七八九十百~～–—至到-])(?:第\s*)?([一二两兩三四五六七八九十百\d]{1,4})\s*季(.*)$/i);
-    const englishSeasonMatch = chineseSeasonMatch
-      ? null
-      : text.match(/(?:^|[^A-Z0-9])(?:S|SEASON)\s*0*(\d{1,2})(?=$|[^0-9])(.*)$/i);
-    const seasonToken = chineseSeasonMatch ? chineseSeasonMatch[1] : (englishSeasonMatch && englishSeasonMatch[1]);
-    const seasonNo = seasonToken ? parseChineseNumber(seasonToken) : 0;
+    // "第1-5季" and "S1-S2" describe the whole upload. Neither end of
+    // the range can serve as the season key for this part.
+    if (/[一二两兩三四五六七八九十百\d]\s*[-~至到]\s*(?:第\s*)?[一二两兩三四五六七八九十百\d]{1,4}\s*季/i.test(text)) return null;
+    const markers = text.matchAll(/(?<![A-Z0-9])(?:SEASON|S)\s*0*(\d{1,2})(?!\d)|(?<![一二两兩三四五六七八九十百\d])(?:第\s*)?([一二两兩三四五六七八九十百\d]{1,4})\s*季/gi);
+    const [marker, ...others] = markers;
+    if (!marker) return null;
+    const seasonNo = parseChineseNumber(marker[1] || marker[2]);
     if (!Number.isFinite(seasonNo) || seasonNo <= 0) return null;
+    if (others.some((next) => parseChineseNumber(next[1] || next[2]) !== seasonNo)) return null;
 
-    const chineseStyle = Boolean(chineseSeasonMatch);
+    const chineseStyle = Boolean(marker[2]);
     const rangeLabelPrefix = chineseStyle ? `第${seasonNo}季` : `S${seasonNo}`;
-    const remainder = String((chineseSeasonMatch || englishSeasonMatch)?.[2] || "").trim();
+    const remainder = text.slice(marker.index + marker[0].length).trim();
     const episodeToken = "([零〇一二两兩三四五六七八九十百\\d]{1,4})";
     const quantifiedRange = remainder.match(new RegExp(
       `^(?:第\\s*)?${episodeToken}\\s*(?:话|話|集)\\s*[-~～–—至到]\\s*(?:第\\s*)?${episodeToken}\\s*(?:话|話|集)`,
@@ -265,19 +264,18 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
   }
 
   function getEpisodeLabelLocalNo(label: number, episodes = getNormalEpisodes(), absoluteSort = false): number | null {
-    const number = Number(label);
-    if (!Number.isFinite(number) || number < 0 || !episodes.length) return null;
+    if (!Number.isFinite(label) || label < 0 || !episodes.length) return null;
     const firstSort = Number(episodes[0].sort);
     // A later season may retain global Bangumi numbering (13..24) while its
     // videos use season-local labels (1..12). EP0 and fractional labels keep
     // their explicit sort instead of shifting following episodes by position.
-    const targetSort = !absoluteSort && firstSort > 1 && number > 0 && number <= episodes.length
-      ? firstSort + number - 1
-      : number;
+    const targetSort = !absoluteSort && firstSort > 1 && label > 0 && label <= episodes.length
+      ? firstSort + label - 1
+      : label;
     let localNo: number | null = null;
     for (let index = 0; index < episodes.length; index += 1) {
       const sort = episodes[index].sort;
-      if (sort == null || Number(sort) !== targetSort) continue;
+      if (sort == null || String(sort).trim() === "" || Number(sort) !== targetSort) continue;
       if (localNo != null) return null; // A duplicate label is ambiguous.
       localNo = index + 1;
     }

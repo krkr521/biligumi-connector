@@ -24,14 +24,9 @@ declare namespace getCollectionPartRows {
     lastNode?: Element;
     rows: PartRow[];
     updatedAt: number;
-  } | undefined;
+  } | null | undefined;
 }
 
-declare const MIN_COLLECTION_PARSED_PARTS: number;
-declare const MAX_COLLECTION_SEGMENTS: number;
-declare const COLLECTION_SEGMENT_PROGRESS_MAX_AGE_MS: number;
-declare const COLLECTION_SEGMENT_PROGRESS_MAX_ENTRIES: number;
-declare const COLLECTION_PART_ROWS_CACHE_MS: number;
 declare const state: {
   subjectId: number | null;
   subject: { id: number; eps?: number; total_episodes?: number } | null;
@@ -41,15 +36,11 @@ declare const state: {
 };
 declare const stripTrailingDurationText: typeof import("./episodes").stripTrailingDurationText;
 declare const isNonMainEpisodeTitle: typeof import("./titles").isNonMainEpisodeTitle;
-declare function getBvIdFromUrl(): string;
 declare const getVideoPartNodeTitle: typeof import("./parts").getVideoPartNodeTitle;
 declare const isActiveVideoPartNode: typeof import("./parts").isActiveVideoPartNode;
 declare const getVideoPartListNodes: typeof import("./parts").getVideoPartListNodes;
 declare const parseLongVideoPartTitle: typeof import("./parts").parseLongVideoPartTitle;
 declare const getCurrentVideoPartContext: typeof import("./parts").getCurrentVideoPartContext;
-declare function getPageTitle(): string;
-declare function getDirectBindingKeysForCurrentPage(): string[];
-declare function getDeclaredTotalEpisodeCount(subject: NonNullable<typeof state.subject>): number | null;
 declare const normalizeCollectionMappingRule: typeof import("./episode-recognition").normalizeCollectionMappingRule;
 
   function normalizeCollectionSegmentProgress(value: unknown): Record<string, SegmentProgress> {
@@ -110,6 +101,9 @@ declare const normalizeCollectionMappingRule: typeof import("./episode-recogniti
       // A numeric hyphen after an episode denotes a range, not its second fragment.
       if (/^\s*[-~～至到/]\s*(?:(?:EPISODE|EP|E|第)\s*)?[\d零〇一二两兩三四五六七八九十百]/i.test(rest)) return null;
       if (/^\s*[-_.]?\s*(?:上\s*中\s*下|(?:上|前)(?:篇|半段|半|部分)?\s*(?:[/、&+和及-]\s*|\s+)(?:中|下|后|後))/.test(rest)) return null;
+      // A standalone A/B suffix can mark a fragment. In "E1 A New World"
+      // the same letter belongs to the subtitle. Keep explicit "E1-A …".
+      if (/^\s+[AB]\s+\S/i.test(rest)) return { episodeNo, fragmentIndex: null };
       const fragment = rest.match(/^\s*(?:[._]\s*0*([1-8])|[-_.]?\s*((?:上|下|前|后|後)(?:半(?:部分|段|部|集)?|篇|部分|部)?|A|B)|[-_.]?\s*(?:(?:第\s*)?([\d零〇一二两兩三四五六七八九十百]+)\s*(?:段|部分)|(?:PART|PT\.?)\s*0*(\d+)))(.*)$/i);
       if (fragment && hasDescriptionBoundary(fragment[5])) {
         const fragmentIndex = fragment[1] ? Number(fragment[1]) : fragment[4] ? Number(fragment[4])
@@ -433,7 +427,7 @@ declare const normalizeCollectionMappingRule: typeof import("./episode-recogniti
       && currentLongVideo.episodeEnd != null
       && Number.isInteger(Number(currentLongVideo.episodeStart))
       && Number.isInteger(Number(currentLongVideo.episodeEnd))
-      && Number(currentLongVideo.episodeEnd) >= Number(currentLongVideo.episodeStart);
+      && Number(currentLongVideo.episodeEnd) > Number(currentLongVideo.episodeStart);
     return {
       part,
       rows,
@@ -554,15 +548,17 @@ declare const normalizeCollectionMappingRule: typeof import("./episode-recogniti
 
   function getCollectionPartDirectBindingSubjectId(context = getCurrentCollectionPartContext()) {
     const key = getCollectionPartBindingKey(context);
-    const subjectId = Number(key && state.bindings && state.bindings[key]);
-    return subjectId > 0 ? subjectId : null;
+    const raw = key && state.bindings && state.bindings[key];
+    const subjectId = typeof raw === "string" ? Number(raw) : raw;
+    return Number.isSafeInteger(subjectId) && subjectId > 0 ? subjectId : null;
   }
 
   function getCurrentDirectBindingSubjectId() {
     const bindings: Record<string, number> = state.bindings && typeof state.bindings === "object" ? state.bindings : {};
     for (const key of getDirectBindingKeysForCurrentPage()) {
-      const subjectId = Number(bindings[key]);
-      if (subjectId > 0) return subjectId;
+      const raw = bindings[key];
+      const subjectId = typeof raw === "string" ? Number(raw) : raw;
+      if (Number.isSafeInteger(subjectId) && subjectId > 0) return subjectId;
     }
     return null;
   }

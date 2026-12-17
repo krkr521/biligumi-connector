@@ -18,24 +18,25 @@ export interface PendingCollection extends CollectionPatch {
   createdAt: number;
 }
 
-export type PageContext = { pageKey: string; routeSeq: number };
-export type ExtensionRouteContext = PageContext & { href: string };
+export type PageContext = { pageKey: string; routeSeq: number; href: string };
 
-export interface CollectionOperationContext<Page extends PageContext = PageContext | ExtensionRouteContext> {
+export interface CollectionOperationContext {
   readonly subjectId: number;
   readonly token: string;
   readonly accountVersion: number;
-  readonly pageContext: Page;
+  readonly pageContext: PageContext;
 }
 
 export interface CollectionState {
   subjectId: number | null;
   username: string;
   accountId: number | null;
+  accountVersion: number;
   token: string;
   collection: CollectionPatch | null;
   pendingCollection: PendingCollection | null;
   ratingWrite: {
+    exists: boolean;
     context: CollectionOperationContext;
     confirmed: Promise<Pick<CollectionState, "collection" | "pendingCollection">>;
   } | null;
@@ -143,7 +144,7 @@ export interface BgmTransportOptions extends BgmRequestOptions {
 
 export interface BgmApiError extends Error {
   status?: number;
-  transportKind?: "connection" | "timeout";
+  transportKind?: "connection" | "timeout" | "ipc";
   retryAfterSeconds?: number;
   isTransportFailure?: boolean;
 }

@@ -1,6 +1,7 @@
+import type { Platform } from "../types/platform";
 import type { MappingTable } from "../types/mapping";
 import type {
-  BindingKeys, Bindings, BindingStore, BindingSubjects, RouteContext, SegmentRecords, Update, UpdateMappings,
+  Bindings, BindingStore, BindingSubjects, RouteContext, SegmentRecords, Update, UpdateMappings,
 } from "../types/storage";
 
 export type {
@@ -9,14 +10,10 @@ export type {
 };
 
 declare const state: BindingStore;
-declare const readJsonValueFresh: typeof import("./storage").readJsonValueFresh;
-declare const writeJsonValueAsync: typeof import("./storage").writeJsonValueAsync;
-declare const STORAGE: BindingKeys;
-declare const BINDINGS_LOCK_NAME: string;
-declare let bindingsUpdateQueue: Promise<unknown>;
-declare let routeRefreshSeq: number;
-declare const normalizeCollectionMappings: typeof import("../shared/episode-recognition").normalizeCollectionMappings;
-declare const normalizeCollectionSegmentProgress: typeof import("../shared/collection-layout").normalizeCollectionSegmentProgress;
+declare const readJsonValueFresh: Platform["readJsonValueFresh"];
+declare const writeJsonValueAsync: Platform["writeJsonValueAsync"];
+declare const normalizeCollectionMappings: typeof import("./episode-recognition").normalizeCollectionMappings;
+declare const normalizeCollectionSegmentProgress: typeof import("./collection-layout").normalizeCollectionSegmentProgress;
 
   function captureRouteContext(): RouteContext {
     return {
@@ -37,8 +34,13 @@ declare const normalizeCollectionSegmentProgress: typeof import("../shared/colle
     if (!isRouteContextCurrent(context)) throw new Error(message || "页面已切换，请重新操作。");
   }
 
-  async function mergeBindingKeys(bindingKeys: readonly string[], subjectId: number): Promise<void> {
+  async function mergeBindingKeys(bindingKeys: readonly string[], subjectId: number, sourceKey: string, context: RouteContext, titleToken = ""): Promise<void> {
     await updateBindings((bindings) => {
+      const matches = (value: unknown) => (typeof value === "string" ? Number(value) : value) === subjectId;
+      if (!isRouteContextCurrent(context) || !matches(bindings[sourceKey])) return false;
+      if (bindingKeys.some(key => bindings[key] != null && !matches(bindings[key]))) return false;
+      if (titleToken && Object.keys(bindings).some(key => key.startsWith("title:")
+        && key.endsWith("|" + titleToken) && !matches(bindings[key]))) return false;
       let changed = false;
       for (const key of bindingKeys) {
         if (!bindings[key]) {
@@ -52,34 +54,35 @@ declare const normalizeCollectionSegmentProgress: typeof import("../shared/colle
 
   async function updateBindings(update: Update<Bindings>): Promise<Bindings> {
     return withBindingsLock(async () => {
-      const latest = await readJsonValueFresh(STORAGE.bindings, {});
-      const next: Bindings = { ...(latest && typeof latest === "object" && !Array.isArray(latest) ? latest : {}) };
+      const latest = await readJsonValueFresh(STORAGE.bindings, {}) as Bindings;
+      const next = { ...latest };
       const changed = update(next) !== false;
       if (changed) await writeJsonValueAsync(STORAGE.bindings, next);
-      state.bindings = next;
-      return next;
+      state.bindings = changed ? next : latest;
+      return state.bindings;
     });
   }
 
   async function updateStoredBindingSubjects(update: Update<BindingSubjects>): Promise<BindingSubjects> {
     return withBindingsLock(async () => {
-      const latest = await readJsonValueFresh(STORAGE.bindingSubjects, {});
-      const next: BindingSubjects = { ...(latest && typeof latest === "object" && !Array.isArray(latest) ? latest : {}) };
+      const latest = await readJsonValueFresh(STORAGE.bindingSubjects, {}) as BindingSubjects;
+      const next = JSON.parse(JSON.stringify(latest)) as BindingSubjects;
       const changed = update(next) !== false;
       if (changed) await writeJsonValueAsync(STORAGE.bindingSubjects, next);
-      state.bindingSubjects = next;
-      return next;
+      state.bindingSubjects = changed ? next : latest;
+      return state.bindingSubjects;
     });
   }
 
   async function updateStoredCollectionMappings(update: UpdateMappings): Promise<MappingTable> {
     return withBindingsLock(async () => {
-      const next = normalizeCollectionMappings(await readJsonValueFresh(STORAGE.collectionMappings, {}));
+      const stored = await readJsonValueFresh(STORAGE.collectionMappings, {});
+      const next = normalizeCollectionMappings(stored);
       const bindings = await readJsonValueFresh(STORAGE.bindings, {}) as Bindings;
       const changed = update(next, bindings) !== false;
       if (changed) await writeJsonValueAsync(STORAGE.collectionMappings, next);
-      state.collectionMappings = next;
-      return next;
+      state.collectionMappings = changed ? next : normalizeCollectionMappings(stored);
+      return state.collectionMappings;
     });
   }
 
@@ -89,9 +92,10 @@ declare const normalizeCollectionSegmentProgress: typeof import("../shared/colle
       const next = normalizeCollectionSegmentProgress(stored);
       const normalizedChanged = JSON.stringify(next) !== JSON.stringify(stored);
       const changed = update(next) !== false;
-      if (changed || normalizedChanged) await writeJsonValueAsync(STORAGE.collectionSegmentProgress, next);
-      state.collectionSegmentProgress = next;
-      return next;
+      const committed = changed ? next : normalizeCollectionSegmentProgress(stored);
+      if (changed || normalizedChanged) await writeJsonValueAsync(STORAGE.collectionSegmentProgress, committed);
+      state.collectionSegmentProgress = committed;
+      return committed;
     });
   }
 

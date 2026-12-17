@@ -3,10 +3,12 @@
 const assert = require("node:assert/strict");
 const { spawnSync } = require("node:child_process");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
-const { repoRoot } = require("./_source");
+const ts = require("typescript");
+const { repoRoot, extractFunction, extractConstants, extractObjectConstant } = require("./_source");
 
 const outputs = [
   "userscript/biligumi-connector.user.js",
@@ -17,22 +19,25 @@ const outputs = [
 const read = (root, file) => fs.readFileSync(path.join(root, file), "utf8").replace(/\r\n/g, "\n");
 
 function fixture(t) {
-  // Resolve the same locked TypeScript parser as the real build, without
-  // copying the repository's generated outputs into the fixture.
-  const root = fs.mkdtempSync(path.join(repoRoot, "node_modules", "biligumi-build-"));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "biligumi-build-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  for (const file of ["src", "extension/manifest.json", "scripts/build.mjs"]) {
+  for (const file of ["src", "extension/manifest.json"]) {
     fs.cpSync(path.join(repoRoot, file), path.join(root, file), { recursive: true });
   }
-  const build = (...args) => spawnSync(process.execPath, ["scripts/build.mjs", ...args], { cwd: root, encoding: "utf8" });
+  const build = (...args) => spawnSync(process.execPath, ["scripts/build.mjs", "--root", root, ...args],
+    { cwd: repoRoot, encoding: "utf8" });
   return { root, build };
 }
 
 test("a clean build needs no previous output and detects stale scripts without rewriting them", (t) => {
   const { root, build } = fixture(t);
+  fs.mkdirSync(path.join(root, "src", "empty-directory.ts"));
   const first = build();
   assert.equal(first.status, 0, first.stderr);
+  assert.doesNotMatch(first.stderr, /ExperimentalWarning/);
   for (const file of outputs) assert.equal(read(root, file), read(repoRoot, file), file);
+  const clean = build("--check");
+  assert.equal(clean.status, 0, clean.stderr);
   const broken = "extension/content.js";
   fs.appendFileSync(path.join(root, broken), "\n// manual change\n");
   const audit = build("--check");
@@ -50,17 +55,112 @@ test("shared TS runs on both platforms and a single-platform edit stays local", 
     '  function fixtureHas(key: string | null, record: object): boolean { return key!in(record); }\n' +
     '  function fixtureLocal() { function getRate() { return 1; } return getRate(); }\n');
   fs.appendFileSync(path.join(root, "src/extension/storage.ts"), "\n  function fixtureChromeOnly() {}\n");
+  fs.appendFileSync(path.join(root, "src/worker/background.ts"), '\nfunction fixtureWorker(s: "剧场版") { return s; }\n');
   const result = build();
   assert.equal(result.status, 0, result.stderr);
   const [user, extension] = outputs.slice(0, 2).map(file => read(root, file));
   for (const code of [user, extension]) {
     assert.equal(code.split("function fixtureLabel(").length, 2);
     assert.ok(code.includes('function fixtureLabel(value) { return "$&  $1" + value; }'));
-    const helpers = code.match(/  function fixture(?:Has|Local)\(.*$/gm).join("\n");
+    const helpers = ["fixtureHas", "fixtureLocal"].map(name => extractFunction(code, name)).join("\n");
     assert.equal(vm.runInNewContext(helpers + '\nfixtureHas("x", { x: 0 }) && fixtureLocal() === 1'), true);
   }
   assert.doesNotMatch(user, /fixtureChromeOnly/);
   assert.match(extension, /fixtureChromeOnly/);
+  for (const file of outputs) {
+    assert.equal(read(root, file).includes("function fixtureWorker(s)"), file === "extension/background.js", file);
+  }
+});
+
+test("type erasure preserves Unicode, literal spacing, indentation and token boundaries", async () => {
+  const { eraseTypes } = await import("../scripts/erase-types.mjs");
+  const code = eraseTypes("fixture.ts", [
+    '  const p:\t"剧场版" | "é" | "🔥" = "剧场版";',
+    "",
+    "  type Alias = '文字';",
+    "",
+    "  interface RecordData { value: string; }",
+    "",
+    "  class Sample {",
+    "    private readonly label: string = p;",
+    "    getLabel(this: Sample, fallback?: string) { return this.label || fallback; }",
+    "  }",
+    "  const f = <T>(x: T) => x;",
+    "  function higher() { return <T>(x: T) => x; }",
+    "  const v2: {",
+    "    prop: string;",
+    "  } = { prop: new Sample().getLabel() };",
+    "  const value = f(v2!.prop);",
+    "  const check = 2!.toString();",
+    '  const spaces = "a  \u2002\tb";',
+    '  const key = "value";',
+    "  const result = higher()(key!in({ value }));",
+  ].join("\n"));
+  assert.ok(code.startsWith('  const p = "剧场版";\n\n  class Sample {\n    label = p;'), code);
+  assert.match(code, /const f = \(x\) => x;/);
+  assert.match(code, /return \(x\) => x;/);
+  assert.match(code, /const value = f\(v2\.prop\);/);
+  assert.doesNotMatch(code.split("const spaces")[0], /[\u00a0\u2002\ufeff\t]/u);
+  assert.equal(vm.runInNewContext(code + "\nresult && value + check + spaces"), "剧场版2a  \u2002\tb");
+});
+
+test("every emitted module has the same JS syntax tree as TypeScript's own output", async () => {
+  const { eraseTypes } = await import("../scripts/erase-types.mjs");
+  const compilerOptions = { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.Preserve };
+  function shape(code) {
+    const file = ts.createSourceFile("output.js", code, ts.ScriptTarget.ESNext, false, ts.ScriptKind.JS);
+    const nodes = [];
+    function visit(node) {
+      // TS can drop extra parentheses when erasing assertions. Compare the
+      // resulting operation tree and optional-chain boundaries, not spelling.
+      if (ts.isParenthesizedExpression(node)) return visit(node.expression);
+      nodes.push(node.kind, node.flags & ts.NodeFlags.OptionalChain, node === file ? null : node.text);
+      ts.forEachChild(node, visit);
+      nodes.push(-1);
+    }
+    visit(file);
+    return nodes;
+  }
+  const dir = path.join(repoRoot, "src");
+  for (const name of fs.readdirSync(dir, { recursive: true })) {
+    if (!name.endsWith(".ts") || name.endsWith(".d.ts") || !fs.statSync(path.join(dir, name)).isFile()) continue;
+    const input = read(dir, name).trimEnd();
+    const expected = ts.transpileModule(input, { compilerOptions }).outputText;
+    assert.deepEqual(shape(eraseTypes(name, input)), shape(expected), name);
+  }
+});
+
+test("AST extraction stops at the closing brace and handles a final declaration", () => {
+  const code = [
+    "(() => {",
+    "  function first() { function inner() {} return 1; }",
+    "  let queue = Promise.resolve();",
+    "  const base = 4;",
+    "  const value = base +",
+    "    1;",
+    "  const object = { nested: { value: 8 } };",
+    "  async function last() { return queue; }",
+    "})();",
+  ].join("\r\n");
+  assert.equal(extractFunction(code, "first"), "  function first() { function inner() {} return 1; }");
+  assert.equal(extractFunction(code, "last", { async: true }), "  async function last() { return queue; }");
+  assert.throws(() => extractFunction(code, "last"), /async/);
+  assert.throws(() => extractFunction(code, "inner"), /Missing function/);
+  assert.equal(extractConstants(code, ["base", "value"]).value, 5);
+  assert.equal(extractObjectConstant(code, "object").nested.value, 8);
+});
+
+test("check resolves JS names against the assembled platform and granted APIs", t => {
+  const { root, build } = fixture(t);
+  fs.appendFileSync(path.join(root, "src/shared/routing.js"),
+    "\n  function fixtureUnknown() { chrome.runtime.sendMessage(); GM_withoutGrant(); missingHelper(); }\n");
+  const first = build();
+  assert.equal(first.status, 0, first.stderr);
+  const result = build("--check");
+  assert.equal(result.status, 1);
+  for (const name of ["chrome", "GM_withoutGrant", "missingHelper"]) {
+    assert.ok(result.stderr.includes("Cannot find name '" + name + "'"), result.stderr);
+  }
 });
 
 test("a second implementation in the same scope fails before any package is written", (t) => {
@@ -97,3 +197,35 @@ test("extension versions must be readable by the update checker", (t) => {
     assert.match(result.stderr, /Invalid version for extension/);
   }
 });
+
+test("the userscript has exactly one complete version tag in metadata", (t) => {
+  const { root, build } = fixture(t);
+  const file = "src/userscript/host.js";
+  const original = read(root, file);
+  for (const replacement of ["", "// @version 1.2.3 extra", "// @version 1.2.3\n// @version 1.2.4"]) {
+    const broken = original.replace(/^\/\/ @version.*$/m, replacement) + "\n// @version 1.2.3\n";
+    fs.writeFileSync(path.join(root, file), broken);
+    const result = build();
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Invalid version for userscript/);
+  }
+});
+
+for (const [description, addition, error] of [
+  ["duplicate adapter", "// @platform storage.ts", /Duplicate source slot userscript\/storage\.ts/],
+  ["unresolved line slot", "// @platform not-a-valid-file", /Unresolved source slot/],
+  ["unresolved block slot", "/* @platform forgotten.css */", /Unresolved source slot/],
+  ["var overwriting a function", "var getRate;", /instead of var/],
+  ["parameter shadowed by function", "function shadow({ arg }) { function arg() {} }", /Duplicate function arg/],
+  ["shadowing the outer runtime", "function isExtensionRuntimeAvailable() {}", /Duplicate function isExtensionRuntimeAvailable/],
+  ["initializer after init", "let tooLate = 123;", /before init\(\)/],
+]) {
+  test("rejects " + description + " before writing output", t => {
+    const { root, build } = fixture(t);
+    fs.appendFileSync(path.join(root, "src/shared/input.ts"), "\n  " + addition + "\n");
+    const result = build();
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, error);
+    for (const file of outputs) assert.equal(fs.existsSync(path.join(root, file)), false);
+  });
+}
