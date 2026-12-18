@@ -29,6 +29,7 @@
     if (saveRelay || (closing && state.apiRelayRevocationPending)) {
       const input = settings.querySelector("[data-role='settings-api-relay-auto-fallback']");
       const enabled = !state.apiRelayRevocationPending && getApiRelayAutoFallbackSetting(input);
+      if (saveRelay && !enabled) return false; // superseded by a queued revocation
       await persistDialogSettings({ apiRelayAutoFallbackEnabled: enabled });
       state.error = "";
       if (saveRelay) return true;
@@ -36,6 +37,10 @@
     }
 
     const snapshot = getSettingsDialogSnapshot(settings);
+    if (closing && snapshot.pendingTokenClear) {
+      await clearSavedAccessToken(settings);
+      if (settings !== document.getElementById(SETTINGS_ID)) return false;
+    }
     const tokenInput = settings.querySelector("[data-role='settings-token']");
     const whitelistInput = settings.querySelector("[data-role='settings-whitelist']");
     const characterStripInput = settings.querySelector("[data-role='settings-character-strip']");
@@ -131,6 +136,9 @@
     if (opedSkipSecondsInput && opedSkipSecondsInput.value === secondsDraft) opedSkipSecondsInput.value = String(draft.opedSkipSeconds);
 
     if ("characterStripEnabled" in changes || "subjectInfoPanelEnabled" in changes) {
+      if (changes.subjectInfoPanelEnabled && state.subjectId) {
+        refreshSubjectInfoLinksInBackground(state.subjectId);
+      }
       syncSubjectInfoPanel();
       syncCharacterStrip();
       layoutPanelWithoutOwningBiliDom();

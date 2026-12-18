@@ -71,7 +71,7 @@
         && bundle.subjectId === Number(state.subjectId)
         && bundle.token === String(state.token || "")
         && bundle.collectionRefreshContext === state.collectionRefreshContext
-        && !state.busy && !state.autoEpisodeSyncing && !state.collectionWriteCount
+        && !state.busy && !state.autoEpisodeSyncing && !getCollectionWriteState(bundle.subjectId).count
         && !state.pendingCollection && !state.error && !state.inlineConfirm
         && !state.longVideoBindingPrompt && !state.apiRelayPrompt
         && !state.searchResults.length && !subjectBundleRequests.size
@@ -229,7 +229,6 @@
       state.message = state.bindingGuardMessage;
       return false;
     }
-    if (doesCurrentTitleMatchSubjectEvidence(evidence, titleInfo)) return true;
     const currentSeason = titleInfo.seasonNo || getTitleSeasonNumber(titleInfo.sourceTitle);
     const evidenceSeasons = names.map(getTitleSeasonNumber).filter((value) => value > 0);
     const hasCurrentSeason = evidenceSeasons.includes(currentSeason);

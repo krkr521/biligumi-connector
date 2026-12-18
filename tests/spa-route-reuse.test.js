@@ -53,7 +53,7 @@ function routeHarness(source, extension, extraNames = []) {
       collection: { type: 3, rate: 8 }, episodes: [{ id: 1001, sort: 1 }, { id: 1002, sort: 2 }],
       episodeCollections: [{ episode: { id: 1001 }, type: 2 }],
       currentEpisodeNo: 1, currentEpisodeNumberSource: "label",
-      routeRefreshPending: false, routeSubjectReuse: null, collectionWriteCount: 0, collectionWriteVersion: 0,
+      routeRefreshPending: false, routeSubjectReuse: null, collectionWrites: new Map(), accountVersion: 0,
       busy: false, error: "", message: "Synced", searchResults: [], pendingCollection: null,
       autoEpisodeSyncing: false, autoEpisodeSyncLastKey: "old-episode",
       autoWatchFailures: { old: { retryAt: 123 } }, autoWatchLastVideoKey: "old-video",
@@ -106,7 +106,7 @@ function routeHarness(source, extension, extraNames = []) {
   scope.scheduleEpisodeContextRefresh = () => { scope.episodeScheduleCount += 1; };
   const names = [
     "scheduleRouteRefresh", "refreshAfterRouteChange", "schedulePanelReposition", "resetAutoWatchObservationState",
-    "refreshCurrentEpisodeRecognitionState", "trackCollectionWrite", "collectionMatchesPatch",
+    "refreshCurrentEpisodeRecognitionState", "getCollectionWriteState", "trackCollectionWrite", "collectionMatchesPatch",
     "captureCollectionOperationContext", "isCollectionOperationContextCurrent",
     "captureRouteContext", "isRouteContextCurrent",
     ...extraNames,
@@ -493,7 +493,7 @@ for (const [label, file, extension] of [["userscript", USERSCRIPT_PATH, false], 
     const cases = [
       ["busy", (scope) => { scope.state.busy = true; }],
       ["automatic episode mutation", (scope) => { scope.state.autoEpisodeSyncing = true; }],
-      ["write count despite idle UI", (scope) => { scope.state.collectionWriteCount = 1; }],
+      ["write count despite idle UI", (scope) => { scope.getCollectionWriteState(101).count = 1; }],
       ["pending optimistic collection", (scope) => { scope.state.pendingCollection = { subjectId: 101, rate: 9 }; }],
       ["failed prior operation", (scope) => { scope.state.error = "Read failed"; }],
       ["unfinished initial load", (scope) => { scope.state.subject = null; }],
@@ -564,20 +564,20 @@ for (const [label, file, extension] of [["userscript", USERSCRIPT_PATH, false], 
     const first = deferred();
     const second = deferred();
     beginRoute(scope);
-    const firstTask = scope.trackCollectionWrite(first.promise);
-    const secondTask = scope.trackCollectionWrite(second.promise);
-    assert.equal(scope.state.collectionWriteCount, 2);
+    const firstTask = scope.trackCollectionWrite(first.promise, 101, scope.state.accountVersion);
+    const secondTask = scope.trackCollectionWrite(second.promise, 101, scope.state.accountVersion);
+    assert.equal(scope.getCollectionWriteState(101).count, 2);
     assert.equal(scope.state.subjectBundleContext, null);
     scope.state.subjectBundleContext = { subjectId: 101, token: "token-a", collectionRefreshContext: scope.state.collectionRefreshContext };
     first.resolve("saved");
     assert.equal(await firstTask, "saved");
-    assert.equal(scope.state.collectionWriteCount, 1);
+    assert.equal(scope.getCollectionWriteState(101).count, 1);
     assert.equal(scope.state.subjectBundleContext, null, "a read racing the completed write cannot stay reusable");
     scope.state.subjectBundleContext = { subjectId: 101, token: "token-a", collectionRefreshContext: scope.state.collectionRefreshContext };
     const failed = assert.rejects(secondTask, /write rejected/);
     second.reject(new Error("write rejected"));
     await failed;
-    assert.equal(scope.state.collectionWriteCount, 0);
+    assert.equal(scope.getCollectionWriteState(101).count, 0);
     assert.equal(scope.state.subjectBundleContext, null);
     scope.state.busy = false;
     completeRoute(scope);
@@ -588,9 +588,9 @@ for (const [label, file, extension] of [["userscript", USERSCRIPT_PATH, false], 
     const scope = routeHarness(source, extension);
     beginRoute(scope);
     const original = scope.state.routeSubjectReuse;
-    await scope.trackCollectionWrite(Promise.resolve());
+    await scope.trackCollectionWrite(Promise.resolve(), 101, scope.state.accountVersion);
     scope.state.subjectBundleContext = { ...original };
-    assert.equal(scope.state.collectionWriteCount, 0);
+    assert.equal(scope.getCollectionWriteState(101).count, 0);
     completeRoute(scope);
     assertReloaded(scope, "equal values do not make a replacement snapshot the captured snapshot");
   });
@@ -654,7 +654,7 @@ for (const [label, file, extension] of [["userscript", USERSCRIPT_PATH, false], 
     for (const loader of ["loadSubjectBundle", "loadSubjectBundlePreservingLocal"]) {
       for (const writeCount of [0, 1]) {
         const scope = bundleHarness(source, extension);
-        scope.state.collectionWriteCount = writeCount;
+        scope.getCollectionWriteState(101).count = writeCount;
         await scope[loader](null);
         assert.equal(scope.state.subject.name, "Loaded Series");
         if (writeCount) assert.equal(scope.state.subjectBundleContext, null, loader);
@@ -702,10 +702,10 @@ for (const [label, file, extension] of [["userscript", USERSCRIPT_PATH, false], 
           const writeGate = deferred();
           scope.rememberBindingSubject = async () => { entered.resolve(); await readGate.promise; };
           let writing;
-          if (start === "write already pending") writing = scope.trackCollectionWrite(writeGate.promise);
+          if (start === "write already pending") writing = scope.trackCollectionWrite(writeGate.promise, 101, scope.state.accountVersion);
           const loading = scope[loader](null);
           await entered.promise;
-          if (start === "write starts during read") writing = scope.trackCollectionWrite(writeGate.promise);
+          if (start === "write starts during read") writing = scope.trackCollectionWrite(writeGate.promise, 101, scope.state.accountVersion);
           if (outcome === "failure") {
             const rejected = assert.rejects(writing, /write failed/);
             writeGate.reject(new Error("write failed"));
@@ -714,7 +714,7 @@ for (const [label, file, extension] of [["userscript", USERSCRIPT_PATH, false], 
             writeGate.resolve();
             await writing;
           }
-          assert.equal(scope.state.collectionWriteCount, 0);
+          assert.equal(scope.getCollectionWriteState(101).count, 0);
           readGate.resolve();
           await loading;
           const scenario = `${loader}: ${start}, ${outcome}`;
@@ -735,14 +735,15 @@ for (const [label, file, extension] of [["userscript", USERSCRIPT_PATH, false], 
 
   test(`${label}: authenticated collection mutation requests engage the write tracker while reads and searches do not`, async () => {
     const cases = [
-      ["POST", "/v0/users/-/collections/101", true, true],
-      ["PATCH", "/v0/users/-/collections/101", true, true],
-      ["PATCH", "/v0/users/-/collections/101/episodes", true, true],
-      ["DELETE", "/v0/users/-/collections/101", true, true],
-      ["GET", "/v0/users/-/collections/101", true, false],
-      ["POST", "/v0/search/subjects", false, false],
+      ["POST", "/v0/users/-/collections/101", true, 101],
+      ["PATCH", "/v0/users/-/collections/101", true, 101],
+      ["PATCH", "/v0/users/-/collections/101/episodes", true, 101],
+      ["PATCH", "/v0/users/-/collections/202/episodes", true, 202],
+      ["DELETE", "/v0/users/-/collections/101", true, 101],
+      ["GET", "/v0/users/-/collections/101", true, null],
+      ["POST", "/v0/search/subjects", false, null],
     ];
-    for (const [method, path, auth, tracked] of cases) {
+    for (const [method, path, auth, writeSubject] of cases) {
       const scope = routeHarness(source, extension, [
         "bgmRequest", "beginCollectionWrite", "applyBgmApiRequestScope", "captureBgmApiRetryContext", "isBgmApiRetryContextCurrent", "isBgmApiRelayScopeActive",
       ]);
@@ -756,12 +757,19 @@ for (const [label, file, extension] of [["userscript", USERSCRIPT_PATH, false], 
       scope.bgmRequestWithRetry = () => gate.promise;
       scope.isRelayEligibleTransportError = () => false;
       const request = scope.bgmRequest(path, { method, auth });
-      assert.equal(scope.state.collectionWriteCount, tracked ? 1 : 0, `${method} ${path}`);
-      assert.equal(scope.state.subjectBundleContext, tracked ? null : context, `${method} ${path}`);
+      const expectedBundle = writeSubject === 101 ? null : context;
+      for (const id of [101, 202]) {
+        assert.equal(scope.getCollectionWriteState(id).count, writeSubject === id ? 1 : 0, `${method} ${path}`);
+      }
+      assert.equal(scope.state.subjectBundleContext, expectedBundle, `${method} ${path}`);
       gate.resolve({ ok: true });
       await request;
-      assert.equal(scope.state.collectionWriteCount, 0);
-      assert.equal(scope.state.subjectBundleContext, tracked ? null : context);
+      for (const id of [101, 202]) {
+        const writes = scope.getCollectionWriteState(id);
+        assert.equal(writes.count, 0);
+        assert.equal(writes.version, writeSubject === id ? 2 : 0);
+      }
+      assert.equal(scope.state.subjectBundleContext, expectedBundle);
     }
   });
 }

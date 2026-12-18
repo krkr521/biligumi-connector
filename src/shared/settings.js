@@ -84,7 +84,7 @@
                 <input id="biligumi-auto-watch-threshold" type="range" min="10" max="100" step="10" data-role="settings-auto-watch-threshold" value="${autoWatchThreshold}">
                 <span class="biligumi-threshold-value" data-role="settings-auto-watch-threshold-value">${autoWatchThreshold}%</span>
               </div>
-              <div class="biligumi-settings-help">当前来源：${escapeHtml(autoWatchScopeLabel)}。普通视频按本视频进度，自动分集按推测到的当前集局部进度；达到此比例后自动标记。单次向前跳转超过 5 分钟或打开页面时已在标准线之后，不会触发。</div>
+              <div class="biligumi-settings-help">当前来源：${escapeHtml(autoWatchScopeLabel)}。普通视频按本视频进度，自动分集按推测到的当前集局部进度；达到此比例后自动标记。单次向前跳转达到 5 分钟或打开页面时已在标准线之后，不会触发。</div>
             </div>
             <div class="biligumi-settings-field">
               <label class="biligumi-settings-check">

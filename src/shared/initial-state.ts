@@ -1,5 +1,5 @@
 import type { Platform } from "../types/platform";
-import type { CollectionWriteScope, ManualProgressQueue } from "../types/collection";
+import type { CollectionWriteScope, CollectionWriteState, ManualProgressQueue } from "../types/collection";
 import type { ConnectorState } from "../types/initial-state";
 import type { BindingEvidence } from "../types/storage";
 
@@ -92,9 +92,7 @@ declare const normalizeAnimeMovieClassifications: typeof import("./long-video").
     subject: null,
     subjectSearchOpen: false,
     subjectBundleContext: null,
-    collectionWriteCount: 0,
-    collectionWriteVersion: 0,
-    collectionWritesIdle: null,
+    collectionWrites: new Map<string, CollectionWriteState>(),
     manualProgressWrites: new Map<string, ManualProgressQueue>(),
     routeRefreshPending: false,
     routeSubjectReuse: null,
@@ -124,6 +122,7 @@ declare const normalizeAnimeMovieClassifications: typeof import("./long-video").
     settingsOpen: false,
     apiRelayAutoFallbackEnabled: readValue(STORAGE.apiRelayAutoFallback, "0") === "1",
     apiRelayAutoFallbackConfirmationPending: false,
+    apiRelayEnablePending: false,
     apiRelayRevocationPending: false,
     collectionEditorOpen: false,
     collectionEditorContext: null,

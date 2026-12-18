@@ -1,6 +1,6 @@
 import type { ApiErrorResponse, TransportRequest, TransportResponse } from "../types/transport";
 import type { Platform } from "../types/platform";
-import type { BgmAccount, BgmApiError, BgmMethod, BgmPage, BgmRequestOptions, BgmTransportOptions, CollectionBody, CollectionPatch, CollectionState } from "../types/collection";
+import type { BgmAccount, BgmApiError, BgmMethod, BgmPage, BgmRequestOptions, BgmTransportOptions, CollectionBody, CollectionPatch, CollectionState, CollectionWriteState } from "../types/collection";
 import type { Episode, EpisodeCollection } from "../types/episodes";
 
 export type {
@@ -8,6 +8,8 @@ export type {
   bgmRequestWithRetry,
   bgmWebRequest,
   buildBgmApiUrl,
+  getCollectionWriteState,
+  getCurrentRouteSelectionKey,
   isExpectedBgmApiFinalUrl,
   isRelayEligibleTransportError,
   isRetryableApiError,
@@ -22,6 +24,8 @@ export type {
 
 type EpisodeItem = EpisodeCollection | Episode;
 type EpisodePage<T> = Pick<BgmPage<T>, "data"> & Partial<Pick<BgmPage<T>, "total" | "limit" | "offset">>;
+type ReadEpisodePage = (offset: number) => Promise<unknown>;
+type EpisodePageOptions = { progress: boolean; limit: number; allow404?: boolean; label?: string };
 type ApiErrorBody = NonNullable<ApiErrorResponse["response"]>;
 type TransportFailure = Parameters<TransportRequest["onerror"]>[0];
 
@@ -38,7 +42,7 @@ interface WebRequest {
 }
 
 declare const state: Pick<CollectionState,
-  "token" | "username" | "collectionWriteCount" | "collectionWriteVersion" | "collectionWritesIdle" | "subjectBundleContext"
+  "token" | "username" | "accountVersion" | "collectionWrites" | "subjectBundleContext"
 >;
 declare const bgmRequest: typeof import("./relay").bgmRequest;
 declare const bgmRequestOnce: Platform["bgmRequestOnce"];
@@ -63,26 +67,40 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
     return `${baseUrl}${normalizedPath}`;
   }
 
-  function trackCollectionWrite(promise: Promise<unknown>): Promise<unknown> {
-    state.collectionWriteCount = (state.collectionWriteCount || 0) + 1;
-    state.collectionWriteVersion = (state.collectionWriteVersion || 0) + 1;
-    state.subjectBundleContext = null;
+  function getCollectionWriteState(subjectId: number, accountVersion = state.accountVersion): CollectionWriteState {
+    const key = `${accountVersion}:${subjectId}`;
+    let writes = state.collectionWrites.get(key);
+    if (!writes) {
+      writes = { count: 0, version: 0, idle: null };
+      state.collectionWrites.set(key, writes);
+    }
+    return writes;
+  }
+
+  function trackCollectionWrite(promise: Promise<unknown>, subjectId: number, accountVersion: number): Promise<unknown> {
+    const writes = getCollectionWriteState(subjectId, accountVersion);
+    const invalidate = () => {
+      // Keep the version even while idle so reads spanning a completed write
+      // cannot publish stale progress. A late write only invalidates its owner.
+      writes.version += 1;
+      if (state.accountVersion === accountVersion && state.subjectBundleContext?.subjectId === subjectId) {
+        state.subjectBundleContext = null;
+      }
+    };
+    writes.count += 1;
+    invalidate();
     const tracked = Promise.resolve(promise).finally(() => {
-      state.collectionWriteCount -= 1;
-      state.collectionWriteVersion += 1;
-      if (!state.collectionWriteCount) state.collectionWritesIdle = null;
-      // A read that raced this write cannot become a reusable snapshot.
-      state.subjectBundleContext = null;
+      writes.count -= 1;
+      if (!writes.count) writes.idle = null;
+      invalidate();
     });
     // Readers wait for all overlapping transports, including failed writes.
-    state.collectionWritesIdle = Promise.allSettled([state.collectionWritesIdle, tracked]).then(() => {});
+    writes.idle = Promise.allSettled([writes.idle, tracked]).then(() => {});
     return tracked;
   }
 
   // Dropping malformed rows can shift episode numbers or silently clear progress.
   // Validate the whole page before publishing any part of a new snapshot.
-  function isEpisodePage(value: unknown, progress: true): value is EpisodePage<EpisodeCollection>;
-  function isEpisodePage(value: unknown, progress: boolean): value is EpisodePage<EpisodeItem>;
   function isEpisodePage(value: unknown, progress: boolean): value is EpisodePage<EpisodeItem> {
     const isRecord = (row: unknown): row is Record<string, unknown> =>
       row !== null && typeof row === "object" && !Array.isArray(row);
@@ -108,19 +126,35 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
     const { pageSize = 100, ...requestOptions } = options;
     const limit = Math.max(1, Math.min(1000, Number(pageSize) || 100));
     const progress = path.startsWith("/v0/users/-/collections/");
-    const label = progress ? "观看进度" : "章节列表";
+    return readEpisodePages(
+      (offset) => bgmRequest(appendQuery(path, { limit, offset }), requestOptions),
+      { progress, limit, allow404: requestOptions.allow404 },
+    );
+  }
+
+  // A timed-out write must be checked against a complete, consistent snapshot
+  // before absence or a mismatch can authorize success or another mutation.
+  function readEpisodePages(read: ReadEpisodePage, options: EpisodePageOptions & { progress: true }): Promise<BgmPage<EpisodeCollection>>;
+  function readEpisodePages(read: ReadEpisodePage, options: EpisodePageOptions): Promise<BgmPage<EpisodeItem>>;
+  async function readEpisodePages(read: ReadEpisodePage, options: EpisodePageOptions): Promise<BgmPage<EpisodeItem>> {
+    const { progress, limit, allow404, label = progress ? "观看进度" : "章节列表" } = options;
     let offset = 0;
     let total: number | null = null;
     const data: EpisodeItem[] = [];
     const episodeIds = new Set<number>();
 
     for (;;) {
-      const response = await bgmRequest(appendQuery(path, { limit, offset }), requestOptions);
-      if (response === null && requestOptions.allow404 && offset === 0) break;
-      if (!isEpisodePage(response, progress) || (response.offset != null && response.offset !== offset)) {
+      const response = await read(offset);
+      if (response === null && allow404 && offset === 0) break;
+      if (!isEpisodePage(response, progress) || (response.offset != null && response.offset !== offset)
+        || (total != null && response.total != null && response.total !== total)) {
         throw new Error(`Bangumi ${label}数据格式异常，请刷新后重试。`);
       }
+      if (response.total != null) total = response.total;
       const pageData = response.data;
+      if (total != null && offset + pageData.length > total) {
+        throw new Error(`Bangumi ${label}数据格式异常，请刷新后重试。`);
+      }
       for (const row of pageData) {
         // Valid offsets alone cannot detect pages that overlap after a list change.
         const id = progress ? (row as EpisodeCollection).episode.id : (row as Episode).id;
@@ -129,7 +163,6 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
         data.push(row);
       }
 
-      if (response.total != null) total = response.total;
       if (!pageData.length) {
         if (total != null && data.length < total) throw new Error(`Bangumi ${label}不完整，请刷新后重试。`);
         break;
@@ -162,7 +195,8 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
     if (automaticRelay && !(await hasAutomaticRelayConsent())) {
       throw new Error("自动回退已关闭，重试已取消。");
     }
-    if ((auth && authToken !== String(state.token || ""))
+    if ((options.retryContext && options.retryContext.accountVersion !== state.accountVersion)
+      || (auth && authToken !== String(state.token || ""))
       || (relayConsumers && !relayConsumers.some((item) => isBgmApiRelayScopeActive(item.relayScope)))) {
       throw new Error("这批 Bangumi API 请求已结束。");
     }
@@ -182,21 +216,13 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
     };
     if (Array.isArray(body.episode_id)) {
       const wanted = new Set(body.episode_id.map(Number));
-      let offset = 0;
-      while (wanted.size) {
-        const page = await read(pathname + "?episode_type=0&limit=200&offset=" + offset);
-        if (!isEpisodePage(page, true) || (page.offset != null && page.offset !== offset)
-          || (!page.data.length && page.total != null && offset < page.total)) {
-          throw new Error("写入超时，未能完整读取章节进度。请刷新后核对。");
-        }
-        const entries = page.data;
-        for (const entry of entries) {
-          const id = Number(entry.episode?.id);
-          if (wanted.has(id) && Number(entry.type) !== Number(body.type)) return false;
-          wanted.delete(id);
-        }
-        offset += entries.length;
-        if (!entries.length || (page.total == null ? entries.length < (page.limit || 200) : offset >= page.total)) break;
+      const { data: entries } = await readEpisodePages(
+        (offset) => read(pathname + "?episode_type=0&limit=200&offset=" + offset),
+        { progress: true, limit: 200, label: "写入超时，核对时读取的观看进度" },
+      );
+      for (const { episode, type } of entries) {
+        if (wanted.has(episode.id) && type !== body.type) return false;
+        wanted.delete(episode.id);
       }
       return !wanted.size || Number(body.type) === 0;
     }

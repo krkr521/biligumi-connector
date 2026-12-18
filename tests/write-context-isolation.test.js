@@ -18,7 +18,7 @@ function sandbox(source, extension, names, extra = {}) {
   const state = {
     subjectId: 101, pageKey: "page-A", token: "TOKEN_A", username: "account_A",
     subject: { id: 101, name: "A" }, collection: { type: 3, rate: 4, comment: "A" },
-    collectionWriteScopes: new Map(), pendingCollection: null, episodes: [{ id: 1001, type: 0, sort: 1 }, { id: 1002, type: 0, sort: 2 }],
+    collectionWrites: new Map(), collectionWriteScopes: new Map(), pendingCollection: null, episodes: [{ id: 1001, type: 0, sort: 1 }, { id: 1002, type: 0, sort: 2 }],
     episodeCollections: [], syncHistory: {}, manualProgressWrites: new Map(),
   };
   const scope = {
@@ -26,7 +26,7 @@ function sandbox(source, extension, names, extra = {}) {
     window: { setTimeout: (callback) => timers.push(callback) },
     document: { querySelector: () => ({ value: "1" }), getElementById: () => null },
     PANEL_ID: "panel", SETTINGS_ID: "settings", STORAGE: extractObjectConstant(source, "STORAGE"),
-    pendingRequests: new Map(), render: noop, showError: noop,
+    pendingRequests: new Map(), subjectBundleRequests: new Map(), render: noop, showError: noop,
     isVideoCollectionSelectionAheadOfRoute: () => false,
     writeJsonValue: noop, displaySubjectName: (subject) => subject.name,
     loadSubjectBundle: async () => {}, loadSubjectBundlePreservingLocal: async () => {}, refreshCollectionAfterSave: async () => {},
@@ -34,7 +34,7 @@ function sandbox(source, extension, names, extra = {}) {
     ...extra,
   };
   const functions = [...new Set([
-    "captureCollectionOperationContext", "isCollectionOperationContextCurrent", "setAccessTokenState", "trackCollectionWrite",
+    "captureCollectionOperationContext", "isCollectionOperationContextCurrent", "setAccessTokenState", "getCollectionWriteState", "trackCollectionWrite",
     "writeCollectionEdit", "handleCollectionOperationFailure", "applyProgressTarget", "ensureToken", "hasCollection", "getCollectionType", "ensureCollectionForEpisodeSync",
     "getNormalEpisodes", "getEpisodeCollectionType", "collectionMatchesPatch", "setBusy", "applySingleEpisodeProgress",
     "captureRouteContext", "isRouteContextCurrent", "ensureRouteContext",
@@ -321,6 +321,7 @@ function settingsSandbox(source, extension, store, tokenInput) {
     getAutoWatchScopeKey: () => "scope", withBindingsLock: callback => callback(), settingsDialogSnapshots: new WeakMap(),
     getAutoWatchThreshold: () => 80, getOpedSkipConfig: () => ({ enabled: true }),
     readJsonValueFresh: async (key, fallback) => JSON.parse(store[key] ?? JSON.stringify(fallback)),
+    readValueFresh: async (key, fallback) => store[key] ?? fallback,
     GM_setValuesAsync: async (values) => { Object.assign(store, values); },
     GM_setValue: (key, value) => { store[key] = value; },
     writeValueAsync: async (key, value) => { store[key] = value; },
@@ -342,7 +343,7 @@ async function testTokenPersistence(source, extension) {
   const a = settingsSandbox(source, extension, store, { value: "" });
   const inputB = { value: "" };
   const b = settingsSandbox(source, extension, store, inputB);
-  await a.api.clearSavedAccessToken();
+  await a.api.queueClearSavedAccessToken();
   assert.equal(store[key], "");
   // Even before a remote event is delivered, unrelated settings must not restore credentials.
   await b.api.applySettingsFromDialog();
@@ -481,6 +482,107 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(scope.state.message, "new foreground");
     assert.equal(scope.state.error, "new failure");
     assert.equal(scope.state.collection.rate, 9, "the same subject can still receive its data");
+  });
+
+  test(label + ": an outstanding delete login blocks only its account and subject", async () => {
+    for (const change of ["subject", "account"]) {
+      const login = deferred();
+      const entered = deferred();
+      const scope = bundleSandbox(source, extension, {
+        requestBangumiFirstPartyDelete: async () => { entered.resolve(); await login.promise; },
+        bgmRequest: async (path) => path.startsWith("/v0/subjects/") ? { id: scope.state.subjectId }
+          : { type: 3, comment: "new account or subject" },
+        getCollectionReadPath: async (id) => "/v0/users/new/collections/" + id,
+      }, ["deleteCollection", "getCurrentUsername", "refreshCollectionAfterSave"]);
+      scope.state.accountVersion = 1;
+      const deleting = scope.api.deleteCollection(101);
+      await entered.promise;
+      const old = scope.api.getCollectionWriteState(101, 1);
+      assert.equal(old.count, 1);
+      assert.ok(old.idle);
+      if (change === "subject") changeContext(scope, "route");
+      else changeContext(scope, "token");
+      scope.state.collectionRefreshContext = null;
+      const id = scope.state.subjectId;
+      const current = scope.api.getCollectionWriteState(id);
+      assert.notEqual(old, current);
+      const loading = scope.api.loadSubjectBundle();
+      await new Promise(setImmediate);
+      assert.equal(scope.state.busy, false, "new bundle finishes before login");
+      assert.equal(scope.state.subject.id, id);
+      assert.equal(scope.state.collection.comment, "new account or subject");
+      await loading;
+      const snapshot = scope.state.subjectBundleContext;
+      assert.ok(snapshot);
+      const editor = scope.api.captureCollectionOperationContext();
+      scope.state.collectionEditContext = scope.state.collectionRefreshContext = editor;
+      scope.api.setBusy("saving", editor);
+      const readback = scope.api.refreshCollectionAfterSave(editor);
+      await new Promise(setImmediate);
+      assert.equal(scope.state.busy, false, "editor readback also finishes before login");
+      assert.equal(old.count, 1);
+      await readback;
+      login.resolve();
+      await deleting;
+      assert.equal(old.idle, null);
+      assert.equal(old.version, 2, "version survives the transition to idle");
+      assert.equal(current.version, 0);
+      assert.equal(scope.state.subjectBundleContext, snapshot, "old completion cannot invalidate the new bundle");
+      assert.equal(scope.state.collection.comment, "new account or subject");
+    }
+  });
+
+  test(label + ": A to B to A starts three independent bundles even when /v0/me is delayed", async () => {
+    for (const staleFirst of [true, false]) {
+      const accounts = [];
+      const scope = bundleSandbox(source, extension, {
+        bgmRequest: async (path, options) => {
+          if (path === "/v0/me") {
+            const gate = deferred();
+            accounts.push({ gate, token: options.authToken });
+            return gate.promise;
+          }
+          if (path.startsWith("/v0/subjects/")) return { id: 101 };
+          assert.equal(path, "/v0/users/new_A/collections/101");
+          return { type: 3, rate: 9 };
+        },
+      }, ["getCurrentUsername", "getCollectionReadPath"]);
+      Object.assign(scope.state, { username: "", accountVersion: 0, collectionRefreshContext: null });
+      const first = scope.api.loadSubjectBundle();
+      assert.equal(scope.state.busy, true);
+      scope.api.setAccessTokenState("TOKEN_B");
+      assert.equal(scope.state.busy, false);
+      assert.equal(scope.state.busyOwner, null);
+      assert.equal(scope.subjectBundleRequests.size, 0);
+      const second = scope.api.loadSubjectBundle();
+      scope.api.setAccessTokenState("TOKEN_A");
+      const last = scope.api.loadSubjectBundle();
+      assert.deepEqual(accounts.map(({ token }) => token), ["TOKEN_A", "TOKEN_B", "TOKEN_A"]);
+      const owner = scope.state.busyOwner;
+      const finishStale = async () => {
+        accounts[0].gate.resolve({ username: "old_A", id: 11 });
+        accounts[1].gate.reject(new Error("stale B"));
+        await Promise.all([first, second]);
+      };
+      if (staleFirst) {
+        await finishStale();
+        assert.equal(scope.state.username, "");
+        assert.equal(scope.subjectBundleRequests.size, 1);
+        assert.equal(scope.state.busyOwner, owner);
+        assert.equal(scope.state.busy, true);
+      }
+      accounts[2].gate.resolve({ username: "new_A", id: 33 });
+      await last;
+      if (!staleFirst) await finishStale();
+      assert.equal(scope.subjectBundleRequests.size, 0);
+      assert.equal(scope.state.username, "new_A");
+      assert.equal(scope.state.accountId, 33);
+      assert.equal(scope.state.collection.rate, 9);
+      assert.equal(scope.state.busy, false);
+      assert.equal(scope.state.busyOwner, null);
+      assert.equal(scope.state.error, "");
+      assert.match(scope.state.message, /已同步/);
+    }
   });
 
   test(label + ": a failed episode PATCH is reported while a second episode is saving or after it finishes", async () => {
@@ -663,8 +765,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       input.value = "0";
       assert.deepEqual(writes, [[[1001], 2]], "the second target cannot compute a stale diff");
       gate.resolve();
-      if (outcome === "first failed") await assert.rejects(first, /batch rejected/);
-      else await first;
+      await first;
       await Promise.all([intermediate, latest]);
       assert.deepEqual(writes, outcome === "first failed" ? [[[1001], 2], [[1001], 2]] : [[[1001], 2]]);
       assert.equal(scope.api.getEpisodeCollectionType(1001), 2);
@@ -673,6 +774,54 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       assert.equal(scope.state.busyOwner, null);
       assert.equal(scope.timers.length, outcome === "first failed" ? 1 : 0);
       assert.equal(scope.state.manualProgressWrites.size, 0);
+    }
+  });
+
+  test(label + ": a superseded save's 403 cannot reach the panel click error handler or end the next save", async () => {
+    for (const latestFails of [false, true]) {
+      const input = { value: "1" };
+      const panel = { contains: () => true };
+      const target = { dataset: { action: "save-progress" }, closest() { return this; } };
+      const gates = [deferred(), deferred()];
+      const writes = [];
+      const errors = [];
+      const scope = progressSandbox(source, extension, {
+        API_RELAY_ID: "relay", handlePlatformAction: noop, shouldHandleModalAction: () => true,
+        document: { getElementById: id => id === "panel" ? panel : null, querySelector: () => input },
+        render: () => { if (scope.state.error) errors.push(scope.state.error); },
+        bgmRequest: (_path, { body }) => {
+          writes.push(Array.from(body.episode_id));
+          return gates[writes.length - 1].promise;
+        },
+      }, ["handlePanelClick", "blockPanelEvent", "showError"]);
+      const click = () => scope.api.handlePanelClick({ target, isTrusted: true, preventDefault: noop, stopPropagation: noop });
+      click();
+      input.value = "2";
+      click();
+      const queue = [...scope.state.manualProgressWrites.values()][0];
+      assert.deepEqual(writes, [[1001]]);
+      gates[0].reject(Object.assign(new Error("first rejected"), { status: 403 }));
+      await new Promise(setImmediate);
+      assert.deepEqual(writes, [[1001], [1001, 1002]]);
+      assert.equal(scope.state.busy, true);
+      assert.equal(scope.state.busyOwner, queue.latest);
+      assert.equal(scope.state.error, "");
+      if (latestFails) gates[1].reject(new Error("latest rejected"));
+      else {
+        scope.state.error = "stale notice";
+        gates[1].resolve();
+      }
+      await new Promise(setImmediate);
+      assert.equal(scope.state.busy, false);
+      assert.equal(scope.state.busyOwner, null);
+      assert.equal(scope.state.manualProgressWrites.size, 0);
+      assert.deepEqual(errors, latestFails ? ["latest rejected"] : []);
+      assert.equal(scope.state.error, latestFails ? "latest rejected" : "");
+      if (!latestFails) {
+        assert.match(scope.state.message, /2\/2/);
+        assert.equal(scope.api.getEpisodeCollectionType(1001), 2);
+        assert.equal(scope.api.getEpisodeCollectionType(1002), 2);
+      }
     }
   });
 
@@ -699,13 +848,9 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       input.value = "2";
       const latest = scope.api.saveProgressFromInput();
       assert.deepEqual(writes, [[[1001], 2], [[1002], 0]]);
-      if (failed) {
-        undo.reject(new Error("undo failed"));
-        await assert.rejects(first, /undo failed/);
-      } else {
-        undo.resolve();
-        await first;
-      }
+      if (failed) undo.reject(new Error("undo failed"));
+      else undo.resolve();
+      await first;
       await latest;
       assert.deepEqual(writes, failed ? [[[1001], 2], [[1002], 0]] : [[[1001], 2], [[1002], 0], [[1002], 2]]);
       assert.equal(scope.api.getEpisodeCollectionType(1001), 2);
@@ -769,7 +914,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       let reads = 0;
       const scope = bundleSandbox(source, extension, {
         bgmRequest: (path, options) => {
-          if (options.method === "PATCH") return scope.api.trackCollectionWrite(gates[options.body.episode_id[0] - 1001].promise);
+          if (options.method === "PATCH") return scope.api.trackCollectionWrite(gates[options.body.episode_id[0] - 1001].promise, 101, scope.state.accountVersion);
           return Promise.resolve(path.startsWith("/v0/subjects/") ? { id: 101 } : { type: 3, comment: reads ? "fresh" : "stale" });
         },
         bgmRequestPagedData: async (path, options) => {
@@ -779,7 +924,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
             entered.resolve();
             return stale.promise;
           }
-          assert.equal(scope.state.collectionWriteCount, 0);
+          assert.equal(scope.api.getCollectionWriteState(101).count, 0);
           assert.equal(scope.state.collection.comment, "A", "the first read was never published");
           assert.doesNotMatch(scope.state.message, /已同步/);
           return progress(episodes);
@@ -842,9 +987,9 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         getCollectionReadPath: () => { reads++; return gate.promise; },
       });
       let pending;
-      if (timing.includes("during")) pending = scope.api.trackCollectionWrite(write.promise);
+      if (timing.includes("during")) pending = scope.api.trackCollectionWrite(write.promise, 101, scope.state.accountVersion);
       const first = scope.api.loadSubjectBundle();
-      if (timing === "before") pending = scope.api.trackCollectionWrite(write.promise);
+      if (timing === "before") pending = scope.api.trackCollectionWrite(write.promise, 101, scope.state.accountVersion);
       if (timing !== "both during") {
         write.resolve();
         await pending;
@@ -1017,6 +1162,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       let refreshes = 0;
       const video = { currentTime: 120, duration: 1440 };
       const scope = sandbox(source, extension, ["rateSubject", "skipOpedForActiveVideo", "showCollectionDeleteConfirmation"], {
+        AUTO_WATCH_LARGE_FORWARD_JUMP_SECONDS: 300,
         getRateLevel: () => "", getOpedSkipConfig: () => ({ enabled: true, seconds: 85 }),
         getActiveVideoElement: () => video, document: { querySelector: () => null },
         bgmRequest: () => gate.promise,

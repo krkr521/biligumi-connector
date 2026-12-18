@@ -7,7 +7,7 @@ const { USERSCRIPT_PATH, EXTENSION_PATH, readSource, extractFunction, runInSandb
 function createTab(file) {
   const source = readSource(file);
   const functions = [
-    "loadSubjectBundle", "loadSubjectBundleFresh", "createBgmApiRelayScope", "finishBgmApiRelayScope",
+    "getCollectionWriteState", "loadSubjectBundle", "loadSubjectBundleFresh", "createBgmApiRelayScope", "finishBgmApiRelayScope",
     "setBusy", "showError", "searchSubjects", "clearSearchResults", "isSubjectDataLoading",
     "renderSearchOrSubject", "renderSubjectLoadingSkeleton", "renderSearchForm", "renderInlineAutoPreview",
     "renderSearchResults", "renderSearchResult", "renderNonMainCandidate", "displaySubjectName",
@@ -16,7 +16,7 @@ function createTab(file) {
   ];
   const noop = () => {};
   const tab = {
-    state: { pageKey: "video:A", subjectId: 101, subject: null, token: "", nonMainSearchSeq: 0,
+    state: { collectionWrites: new Map(), accountVersion: 0, pageKey: "video:A", subjectId: 101, subject: null, token: "", nonMainSearchSeq: 0,
       searchResults: [], busy: false, error: "", message: "", collectionDeleteConfirmSubjectId: null },
     subjectSearchSeq: 0, routeRefreshSeq: 1, location: { href: "https://www.bilibili.com/video/BV1A" },
     panelLoadProgress: { label: "" }, BGM_WEB_BASE: "https://bgm.tv", subjectBundleRequests: new Map(),

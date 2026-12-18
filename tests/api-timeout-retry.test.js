@@ -27,7 +27,7 @@ function setup(source) {
     API_BASE: "https://api.bgm.tv", BGM_API_RELAYS: { "api.bgmapi.com": "https://api.bgmapi.com" },
     state: {
       pageKey: "video:A", subjectId: 100, token: "test-token", nonMainSearchSeq: 1,
-      collectionWriteScopes: new Map(), busy: true, error: "", subject: null, apiRelayAutoFallbackEnabled: false,
+      collectionWriteScopes: new Map(), collectionWrites: new Map(), accountVersion: 0, busy: true, error: "", subject: null, apiRelayAutoFallbackEnabled: false,
     },
     routeRefreshSeq: 1, subjectSearchSeq: 1, routeKey: "/video/BVA:p1",
     STORAGE: { apiRelayAutoFallback: "biligumi.apiRelayAutoFallback", token: "biligumi.token" },
@@ -56,11 +56,12 @@ function setup(source) {
   runInSandbox([
     "bgmRequest", "beginCollectionWrite", "collectionMatchesPatch", "applyBgmApiRequestScope", "buildBgmApiUrl", "isRelayEligibleTransportError", "renderPanelNoticeSlot", "isEpisodePage",
     "renderBgmApiRetryNotice", "isBgmApiRelayConsumerCurrent", "isBgmApiRelayScopeActive", "isBgmApiRetryContextCurrent",
-    "captureBgmApiRetryContext", "isRetryableApiError", "isSubjectDataLoading",
+    "captureBgmApiRetryContext", "isRetryableApiError", "isSubjectDataLoading", "getCollectionWriteState",
   ].map((name) => extractFunction(source, name)).concat(
     extractFunction(source, "bgmRequestWithRetry", { async: true }),
     extractFunction(source, "assertBgmReplayAllowed", { async: true }),
     extractFunction(source, "hasAutomaticRelayConsent", { async: true }),
+    extractFunction(source, "readEpisodePages", { async: true }),
     extractFunction(source, "verifyTimedOutCollectionWrite", { async: true }),
   ).join("\n"), api);
   return api;
@@ -912,6 +913,44 @@ for (const [label, source] of sources) {
   const path = "/v0/users/-/collections/100";
   const rating = (rate) => ({ method: "PATCH", body: { type: 3, rate }, auth: true });
   const episodes = (ids, type) => ({ method: "PATCH", body: { episode_id: ids, type }, auth: true });
+
+  test(label + ": returning to the same token cannot replay or display an older account's retry", async () => {
+    for (const scoped of [true, false]) {
+      const api = setup(source);
+      const old = api.captureBgmApiRetryContext();
+      api.respond = async () => { throw timeout(); };
+      api.sleep = async () => {
+        api.state.accountVersion += 2;
+        assert.equal(api.isBgmApiRetryContextCurrent(old), false);
+        assert.equal(api.renderBgmApiRetryNotice(), "");
+      };
+      await assert.rejects(api.bgmRequest("/v0/me", { auth: true, relayScope: scoped ? { closed: false } : null }));
+      assert.equal(api.calls.length, 1);
+      assert.equal(api.bgmApiRetryRequests.size, 0);
+    }
+  });
+
+  for (const type of [0, 2]) {
+    test(label + ": a timed-out episode PATCH type " + type + " stays uncertain on overlapping or overfull pages", async () => {
+      for (const kind of ["duplicate", "overflow", "conflicting duplicate"]) {
+        const api = setup(source);
+        api.respond = async ({ method, url }) => {
+          if (api.calls.length === 1) throw timeout();
+          if (method !== "GET") return null;
+          const offset = Number(new URL(url).searchParams.get("offset"));
+          const row = (id) => ({ episode: { id }, type: offset ? type : 2 - type });
+          const data = kind === "overflow" && offset ? [row(1002), row(1003)]
+            : [row(kind === "conflicting duplicate" ? 1002 : 1001)];
+          return { data, offset, limit: 1, total: 2 };
+        };
+        await assert.rejects(api.bgmRequest(path + "/episodes", episodes([1002], type)),
+          kind === "overflow" ? /写入超时.*数据格式异常.*刷新/ : /写入超时.*章节 ID 重复.*刷新/);
+        assert.deepEqual(api.calls.map(({ method }) => method), ["PATCH", "GET", "GET"], kind);
+        assert.deepEqual(api.calls.slice(1).map(({ url }) => new URL(url).searchParams.get("offset")), ["0", "1"]);
+        assert.equal(api.calls[0].options.writeScope.uncertain, true);
+      }
+    });
+  }
 
   test(label + ": transient verification failures retry only the GET until a mismatch is known", async () => {
     for (const failure of [timeout(), Object.assign(new Error("unavailable"), { status: 503 })]) {

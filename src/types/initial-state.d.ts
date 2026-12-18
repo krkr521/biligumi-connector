@@ -80,6 +80,7 @@ export type ConnectorState = CollectionState & EpisodeListState & BindingStore &
     apiRelayRetryNotice: RelayRetryNotice | null;
     apiRelayAutoFallbackEnabled: boolean;
     apiRelayAutoFallbackConfirmationPending: boolean;
+    apiRelayEnablePending: boolean;
     apiRelayRevocationPending: boolean;
     danmakuFavorites: DanmakuFavorite[];
     opedSkips: Record<string, { enabled?: boolean; seconds?: number }>;

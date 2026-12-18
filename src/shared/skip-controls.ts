@@ -55,8 +55,10 @@ declare const isCurrentEpisodeNumber: typeof import("./episodes").isCurrentEpiso
     try {
       video.currentTime = target;
       state.autoWatchLastVideo = video;
-      state.autoWatchLastPlaybackTime = target;
-      state.autoWatchLastVideoTime = target;
+      // The browser dispatches seeking after currentTime has changed. Give
+      // that event the actual starting position, even between playback samples.
+      state.autoWatchLastPlaybackTime = currentTime;
+      if (target - currentTime < AUTO_WATCH_LARGE_FORWARD_JUMP_SECONDS) state.autoWatchLastVideoTime = target;
       state.message = `已跳过 ${config.seconds} 秒。`;
       state.error = "";
       render();

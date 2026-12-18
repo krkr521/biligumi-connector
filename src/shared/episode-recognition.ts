@@ -17,6 +17,9 @@ declare const refreshStandaloneEpisodeInference: typeof import("./inference").re
 declare const isCurrentVideoAutoProgressDisabled: typeof import("./long-video").isCurrentVideoAutoProgressDisabled;
 declare const getLongVideoEpisodeModeDecision: typeof import("./long-video").getLongVideoEpisodeModeDecision;
 declare const detectCurrentEpisodeNo: typeof import("./titles").detectCurrentEpisodeNo;
+declare const normalizeTitleText: typeof import("./titles").normalizeTitleText;
+declare const isNonMainEpisodeTitle: typeof import("./titles").isNonMainEpisodeTitle;
+declare const getCurrentRouteSelectionKey: typeof import("./api").getCurrentRouteSelectionKey;
 declare const getCurrentCollectionLayoutContext: typeof import("./collection-layout").getCurrentCollectionLayoutContext;
 declare const getCurrentCollectionPartContext: typeof import("./collection-layout").getCurrentCollectionPartContext;
 declare const isCurrentOrdinaryEpisodeCollection: typeof import("./collection-layout").isCurrentOrdinaryEpisodeCollection;
@@ -52,10 +55,14 @@ declare const showError: typeof import("./relay").showError;
       if (state.currentEpisodeNo == null) return;
       const layout = getCurrentCollectionLayoutContext();
       const part = layout?.currentKind === "episode" ? getCurrentCollectionPartContext() : null;
-      // A blank title can be transient while the normal player is loading.
-      // A settled, unnumbered title or a part without a usable mapping cannot
-      // safely inherit the previous episode's progress target.
-      if (rawTitle.trim() || layout?.currentKind === "unmapped" || layout?.currentKind === "long-range"
+      // The official episode list can briefly disappear while the subtitle
+      // stays visible. A season's page key is shared by many different EPs.
+      const officialOrdinal = previousNumberSource === "ordinal" && /^\/bangumi\/play\/ep\d+$/i.test(state.routeSelectionKey);
+      const keepEpisode = officialOrdinal
+        ? state.routeSelectionKey === getCurrentRouteSelectionKey()
+          && (!rawTitle.trim() || (normalizeTitleText(rawTitle) === normalizeTitleText(state.rawTitle) && !isNonMainEpisodeTitle(rawTitle)))
+        : !rawTitle.trim();
+      if (!keepEpisode || layout?.currentKind === "unmapped" || layout?.currentKind === "long-range"
         || (part && !isCurrentOrdinaryEpisodeCollection(part) && !getCollectionMappingRule(part))) {
         state.rawTitle = rawTitle;
         state.currentEpisodeNo = null;

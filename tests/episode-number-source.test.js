@@ -229,6 +229,40 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(`${label}: a hidden official list preserves the confirmed ordinal only for the same EP and subtitle`, () => {
+    for (const [title, route, layout, expected] of [
+      ["再会", "ep123", null, 3],
+      [" 再会_哔哩哔哩_bilibili", "ep123", null, 3],
+      ["   ", "ep123", null, 3],
+      ["   ", "ep124", null, null],
+      ["再会", "ep124", null, null],
+      ["新标题", "ep123", null, null],
+      ["再会 预告", "ep123", null, null],
+      ["再会", "ep123", "unmapped", null],
+      ["再会", "ep123", "long-range", null],
+    ]) {
+      const api = setup(source);
+      api.state.routeSelectionKey = "/bangumi/play/ep123";
+      api.getCurrentRouteSelectionKey = () => "/bangumi/play/" + route;
+      api.getLongVideoEpisodeModeDecision = () => null;
+      api.isOfficialBangumiPage = () => true;
+      api.rawTitle = "再会";
+      api.officialOrdinal = 3;
+      api.refreshEpisodeContextIfChanged(1);
+      assert.equal(api.state.currentEpisodeNo, 3);
+      assert.equal(api.state.currentEpisodeNumberSource, "ordinal");
+      api.officialOrdinal = null;
+      api.rawTitle = title;
+      api.getCurrentCollectionLayoutContext = () => layout && { currentKind: layout };
+      const renders = [];
+      api.render = keepPanel => renders.push(keepPanel);
+      api.refreshEpisodeContextIfChanged(1);
+      api.refreshEpisodeContextIfChanged(1);
+      assert.equal(api.state.currentEpisodeNo, expected, [title, route, layout].join(" "));
+      assert.deepEqual(renders, expected === 3 ? [] : [true]);
+    }
+  });
+
   test(`${label}: a late EP0 title refresh does not confuse zero with an unset number`, () => {
     const api = setup(source);
     api.state.episodes = episodes([0, 1, 2]);

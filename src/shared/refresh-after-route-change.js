@@ -26,7 +26,7 @@
       && bundle.subjectId === Number(state.subjectId)
       && bundle.token === String(state.token || "")
       && bundle.collectionRefreshContext === state.collectionRefreshContext
-      && !state.collectionWriteCount && shouldRenderFullPanel());
+      && !getCollectionWriteState(bundle.subjectId).count && shouldRenderFullPanel());
     state.routeRefreshPending = false;
     state.routeSubjectReuse = null;
     if (!reuseSubject) {

@@ -11,6 +11,7 @@ const functions = (source, names) => names.map(name =>
 function settingsFixture(source, store = new Map()) {
   const STORAGE = extractObjectConstant(source, "STORAGE");
   if (!store.has(STORAGE.apiRelayAutoFallback)) store.set(STORAGE.apiRelayAutoFallback, "1");
+  if (!store.has(STORAGE.token)) store.set(STORAGE.token, "A".repeat(40));
   const relayEnabled = store.get(STORAGE.apiRelayAutoFallback) === "1";
   const inputs = {
     token: { value: "" }, whitelist: { value: "" }, "character-strip": { checked: true },
@@ -43,20 +44,25 @@ function settingsFixture(source, store = new Map()) {
     "parseWhitelistInput", "sanitizeWhitelistToken", "stripWhitelistComment", "getWhitelistComment",
     "normalizeWhitelistToken", "isSuspiciousWhitelistToken", "cleanOwnerName", "isSuspiciousOwnerName",
     "pruneWhitelistLabels", "readJsonValueFresh", "tryParseJson", "parseStoredJsonForUpdate",
-    "queueClearSavedAccessToken",
+    "queueClearSavedAccessToken", "clearSavedAccessToken", "setAccessTokenState", "syncAccessTokenFromStorage",
+    "queueApiRelayRevocation", "clearOpedSkipSecondsOverride", "writeValueAsync",
   ]), {
     document: { getElementById: id => id === "settings" ? root : null },
     SETTINGS_ID: "settings", PANEL_ID: "panel", API_RELAY_ID: "relay", STORAGE,
-    state: { settingsOpen: true, token: "A".repeat(40), whitelist: [], whitelistLabels: {}, characterStripEnabled: true,
+    state: { settingsOpen: true, token: store.get(STORAGE.token), accountVersion: 1,
+      collectionWriteScopes: new Map(), collectionWrites: new Map(), whitelist: [], whitelistLabels: {}, characterStripEnabled: true,
       apiRelayAutoFallbackEnabled: relayEnabled, apiRelayRevocationPending: false,
       subjectInfoPanelEnabled: false, longVideoEpisodeGuessEnabled: false, opedSkipHotkey: "", opedSkipSeconds: 85,
       autoWatchThresholds: { scope: 80 }, opedSkips: { default: { enabled: true } } },
+    subjectBundleRequests: new Map(), pendingRequests: new Map(), shouldRenderFullPanel: () => false,
     BANGUMI_ACCESS_TOKEN_LENGTH: 40, getLongVideoSettingsContext: () => ({ ownerKey: "" }),
     parseTimecode: () => 0, normalizeLongVideoOffsetSeconds: () => 0, normalizeHotkey: String,
     getAutoWatchScopeKey: () => "scope", settingsPersistQueue: Promise.resolve(), withBindingsLock: run => run(),
     settingsDialogSnapshots: new WeakMap(), requestInlineConfirm: async () => true,
     readValueFresh: async key => { reads.push(key); return store.get(key) ?? "{"; },
+    GM_setValueAsync: async (key, value) => write(key, value),
     GM_setValue: write, GM_setValuesAsync: async values => Object.entries(values).forEach(([key, value]) => write(key, value)),
+    DEFAULT_AUTO_WATCH_THRESHOLD: 80, DEFAULT_OPED_SKIP_HOTKEY: "",
     DEFAULT_CHARACTER_STRIP_ENABLED: true, DEFAULT_SUBJECT_INFO_PANEL_ENABLED: false, DEFAULT_OPED_SKIP_SECONDS: 85,
     refreshSettingsTokenHelp: noop, updateAutoWatchThresholdPreview: noop, refreshOpedSkipButton: noop,
     syncSubjectInfoPanel: noop, syncCharacterStrip: noop, layoutPanelWithoutOwningBiliDom: noop,
@@ -70,7 +76,13 @@ function settingsFixture(source, store = new Map()) {
     input.checked = checked;
     return input.change();
   };
-  return { api, inputs, errors, store, toggleRelay, reads: () => reads.length, writes };
+  const dialog = root;
+  const reopen = () => {
+    root = { ...dialog };
+    api.state.settingsOpen = true;
+    api.bindSettingsAutoSave(root);
+  };
+  return { api, inputs, errors, store, toggleRelay, reads: () => reads.length, writes, reopen };
 }
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
@@ -181,6 +193,92 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(api.state.apiRelayAutoFallbackEnabled, false);
   });
 
+  test(label + ": a queued relay revocation survives BV navigation and a fresh tab reads it as off", async () => {
+    const { api, inputs, toggleRelay, store, writes } = settingsFixture(source);
+    const gate = Promise.withResolvers();
+    api.withBindingsLock = callback => gate.promise.then(callback);
+    inputs["character-strip"].checked = false;
+    inputs["character-strip"].change();
+    await new Promise(setImmediate);
+    const revoked = toggleRelay(false);
+    assert.equal(api.state.apiRelayAutoFallbackEnabled, false);
+    api.removeModal();
+    gate.resolve();
+    await revoked;
+    assert.deepEqual(writes, [api.STORAGE.apiRelayAutoFallback], "only the revocation outlives the dialog");
+    assert.equal(api.state.apiRelayRevocationPending, false);
+    assert.equal(settingsFixture(source, store).api.state.apiRelayAutoFallbackEnabled, false);
+  });
+
+  test(label + ": failed detached revocation pauses fallback through remote updates until retry", async () => {
+    const { api, toggleRelay, store, reopen } = settingsFixture(source);
+    const write = api.writeSettingsValues;
+    api.writeSettingsValues = async () => { throw new Error("storage offline"); };
+    const revoke = toggleRelay(false);
+    api.removeModal();
+    await revoke;
+    assert.equal(api.state.apiRelayRevocationPending, true);
+    api.syncApiRelayAutoFallbackFromStorage("1");
+    assert.equal(await api.hasAutomaticRelayConsent(), false);
+    reopen();
+    await api.closeSettings({ discard: true });
+    assert.equal(api.state.settingsOpen, true);
+    api.writeSettingsValues = write;
+    await api.closeSettings();
+    assert.equal(store.get(api.STORAGE.apiRelayAutoFallback), "0");
+    assert.equal(api.state.settingsOpen, false);
+  });
+
+  test(label + ": failed reset while relay is already off leaves discard available", async () => {
+    const { api, store, inputs } = settingsFixture(source);
+    const key = api.STORAGE.apiRelayAutoFallback;
+    store.set(key, "0");
+    api.syncApiRelayAutoFallbackFromStorage("0");
+    store.set(api.STORAGE.autoWatchThresholds, "{}");
+    store.set(api.STORAGE.opedSkips, "{}");
+    const writes = [];
+    api.writeSettingsValues = async values => { writes.push(values); throw new Error("quota"); };
+    await assert.rejects(api.resetSettingsToDefaults(), /quota/);
+    assert.equal(writes.length, 1);
+    assert.ok(!(key in writes[0]));
+    assert.equal(api.state.apiRelayRevocationPending, false);
+    assert.equal(inputs.discard.disabled, false);
+    await api.closeSettings({ discard: true });
+    assert.equal(api.state.settingsOpen, false);
+  });
+
+  test(label + ": reset protects stored consent, pending confirmation and in-flight enable", async () => {
+    for (const mode of ["remote", "confirm", "enable"]) {
+      const { api, store, toggleRelay, inputs } = settingsFixture(source);
+      const key = api.STORAGE.apiRelayAutoFallback;
+      api.syncApiRelayAutoFallbackFromStorage("0");
+      if (mode !== "remote") store.set(key, "0");
+      if (mode === "confirm") api.state.apiRelayAutoFallbackConfirmationPending = true;
+      const gate = Promise.withResolvers();
+      const write = api.writeSettingsValues;
+      api.writeSettingsValues = async (values, committed) => {
+        if (values[key] === "0") throw new Error("revocation failed");
+        await gate.promise;
+        await write(values, committed);
+      };
+      const enable = mode === "enable" ? toggleRelay(true) : null;
+      await new Promise(setImmediate);
+      const reset = api.resetSettingsToDefaults();
+      if (enable) {
+        await new Promise(setImmediate);
+        assert.equal(api.state.apiRelayRevocationPending, true, "pause before the enable commits");
+        gate.resolve();
+        await enable;
+      }
+      await assert.rejects(reset, /revocation failed/);
+      assert.equal(api.state.apiRelayAutoFallbackEnabled, false, mode);
+      assert.equal(api.state.apiRelayRevocationPending, true, mode);
+      assert.equal(inputs.discard.disabled, true, mode);
+      await api.closeSettings({ discard: true });
+      assert.equal(api.state.settingsOpen, true, mode);
+    }
+  });
+
   test(label + ": editing only a threshold in an older dialog preserves other tabs' globals and scopes", async () => {
     const older = settingsFixture(source);
     const { api, inputs, store, writes } = older;
@@ -285,6 +383,89 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(reads(), 2);
   });
 
+  test(label + ": the save-error retry button retries the confirmed token clear, including repeat failure", async () => {
+    const { api, inputs, store, writes } = settingsFixture(source);
+    const write = api.writeValueAsync;
+    let attempts = 0, prompts = 0;
+    api.requestInlineConfirm = async () => { prompts++; return true; };
+    api.writeValueAsync = async (...args) => {
+      if (++attempts < 3) throw new Error("clear failed");
+      await write(...args);
+    };
+    await api.queueClearSavedAccessToken();
+    assert.equal(inputs["save-error"].hidden, false);
+    assert.equal(store.get(api.STORAGE.token), "A".repeat(40));
+    inputs["character-strip"].checked = false;
+    await api.queueApplySettingsFromDialog();
+    assert.equal(inputs["save-error"].hidden, false, "an unrelated save cannot dismiss the error");
+    const target = { dataset: { action: "settings-cancel" }, closest() { return this; } };
+    for (const expected of [2, 3]) {
+      api.handlePanelClick({ target, isTrusted: true });
+      await api.settingsPersistQueue;
+      await new Promise(setImmediate);
+      assert.equal(attempts, expected);
+      assert.equal(api.state.settingsOpen, expected === 2);
+      assert.equal(api.state.token, expected === 2 ? "A".repeat(40) : "");
+      assert.equal(store.get(api.STORAGE.token), api.state.token);
+    }
+    assert.deepEqual(writes, [api.STORAGE.characterStrip, api.STORAGE.token]);
+    assert.equal(prompts, 1);
+  });
+
+  test(label + ": token clear retry cannot delete another draft, account, stored token or dialog", async () => {
+    for (const mode of ["paste", "remote", "undelivered", "ABA", "discard", "navigate", "during-read"]) {
+      const { api, store, inputs, reopen } = settingsFixture(source);
+      const key = api.STORAGE.token;
+      const original = store.get(key), next = "B".repeat(40);
+      const write = api.writeValueAsync;
+      api.writeValueAsync = async () => { throw new Error("clear failed"); };
+      await api.queueClearSavedAccessToken();
+      assert.equal(inputs["save-error"].hidden, false);
+      api.writeValueAsync = write;
+      if (mode === "paste") {
+        inputs.token.value = next;
+        inputs.token.input();
+        await api.settingsPersistQueue;
+      } else if (mode === "remote" || mode === "undelivered") {
+        store.set(key, next);
+        if (mode === "remote") api.syncAccessTokenFromStorage(next);
+      } else if (mode === "ABA") {
+        api.setAccessTokenState(next);
+        api.setAccessTokenState(original);
+      } else if (mode === "discard") {
+        await api.closeSettings({ discard: true });
+        reopen();
+      } else if (mode === "navigate") {
+        api.removeModal();
+        reopen();
+      } else {
+        api.readValueFresh = async () => {
+          store.set(key, next);
+          api.syncAccessTokenFromStorage(next);
+          return original;
+        };
+      }
+      await api.closeSettings();
+      assert.equal(api.state.settingsOpen, false, mode);
+      assert.equal(store.get(key), ["ABA", "discard", "navigate"].includes(mode) ? original : next, mode);
+      assert.equal(api.state.token, store.get(key), mode);
+    }
+  });
+
+  test(label + ": retrying clear via the clear button itself dismisses the save error notice", async () => {
+    const { api, store, inputs } = settingsFixture(source);
+    const write = api.writeValueAsync;
+    api.writeValueAsync = async () => { throw new Error("clear failed"); };
+    await api.queueClearSavedAccessToken();
+    assert.equal(inputs["save-error"].hidden, false);
+    assert.equal(api.state.token, "A".repeat(40));
+    api.writeValueAsync = write;
+    await api.queueClearSavedAccessToken();
+    assert.equal(api.state.token, "");
+    assert.equal(store.get(api.STORAGE.token), "");
+    assert.equal(inputs["save-error"].hidden, true);
+  });
+
   test(label + ": queued clear skips the confirmation if the account changed before it ran", async () => {
     const { api } = settingsFixture(source);
     let prompts = 0;
@@ -293,6 +474,43 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     api.state.token = "B".repeat(40);
     await queued;
     assert.equal(prompts, 0);
+  });
+
+  test(label + ": re-enabling subject info consumes the cached or pending supplement without a second request", async () => {
+    for (const finishWhileHidden of [true, false]) {
+      const { api, inputs } = settingsFixture(source);
+      const supplement = Promise.withResolvers();
+      const calls = [];
+      Object.assign(api.state, { subjectId: 101, subjectInfoLinks: {}, subjectInfoWebRows: [] });
+      Object.assign(api, {
+        subjectInfoLinkCache: new Map(), subjectInfoLinkRequests: new Map(),
+        bgmWebRequest: path => { calls.push(path); return supplement.promise; },
+        parseSubjectInfoSupplement: value => ({ rows: [{ key: "导演", value }], links: { director: value } }),
+      });
+      runInSandbox(functions(source, ["loadSubjectInfoSupplement", "refreshSubjectInfoLinksInBackground"]), api);
+      const checkbox = inputs["subject-info-panel"];
+      const toggle = async checked => {
+        checkbox.checked = checked;
+        checkbox.change();
+        assert.equal(await api.settingsPersistQueue, true);
+        assert.equal(api.state.subjectInfoPanelEnabled, checked);
+      };
+      await toggle(true);
+      assert.deepEqual(calls, ["/subject/101"]);
+      await toggle(false);
+      if (finishWhileHidden) {
+        supplement.resolve("制作人员");
+        await new Promise(setImmediate);
+        assert.equal(api.subjectInfoLinkCache.has("101"), true);
+        assert.deepEqual(api.state.subjectInfoWebRows, []);
+      }
+      await toggle(true);
+      if (!finishWhileHidden) supplement.resolve("制作人员");
+      await new Promise(setImmediate);
+      assert.deepEqual(api.state.subjectInfoWebRows, [{ key: "导演", value: "制作人员" }]);
+      assert.equal(api.state.subjectInfoLinks.director, "制作人员");
+      assert.deepEqual(calls, ["/subject/101"]);
+    }
   });
 
   test(label + ": failed consecutive whitelist deletions can roll back after the sibling disappears", async () => {

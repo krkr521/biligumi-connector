@@ -28,7 +28,7 @@ function createHarness(sourcePath, behavior = {}) {
     private: { checked: savedFields.private }, button: {},
   };
   const state = {
-    subjectId: 101, token: "TOKEN_A", username: "account_A", pageKey: "page-A",
+    subjectId: 101, token: "TOKEN_A", collectionWrites: new Map(), accountVersion: 0, username: "account_A", pageKey: "page-A",
     collection: { ...plain(oldFields), ep_status: 4 }, pendingCollection: null,
     episodeCollections: [{ episode: { id: 1001 }, type: 1 }],
     collectionEditorOpen: true,
@@ -69,7 +69,7 @@ function createHarness(sourcePath, behavior = {}) {
     },
   };
   const names = [
-    "writeCollectionEdit", "handleCollectionOperationFailure", "setBusy", "saveCollectionEditor", "setCollectionEditorSaving", "refreshCollectionAfterSave", "collectionMatchesPatch", "mergePendingCollection",
+    "getCollectionWriteState", "trackCollectionWrite", "writeCollectionEdit", "handleCollectionOperationFailure", "setBusy", "saveCollectionEditor", "setCollectionEditorSaving", "refreshCollectionAfterSave", "collectionMatchesPatch", "mergePendingCollection",
     "captureCollectionOperationContext", "isCollectionOperationContextCurrent", "getCollectionReadPath", "getCurrentUsername",
     "ensureToken", "hasCollection", "getCollectionType", "isRetryableApiError",
     "createBgmApiRelayScope", "replaceBgmApiRelayScope", "isBgmApiRelayScopeActive", "finishBgmApiRelayScope",
@@ -293,19 +293,19 @@ for (const [label, sourcePath] of [["userscript", USERSCRIPT_PATH], ["extension"
   test(`${label}: matching rate alone cannot discard pending status, tags, comment or privacy`, () => {
     const harness = createHarness(sourcePath);
     for (const key of ["type", "tags", "comment", "private"]) {
-      const pending = { subjectId: 101, ...plain(savedFields), createdAt: Date.now() };
+      const pending = { subjectId: 101, accountVersion: 0, ...plain(savedFields), createdAt: Date.now() };
       harness.state.pendingCollection = pending;
       const stale = { ...plain(savedFields), [key]: plain(oldFields[key]) };
       const merged = harness.scope.api.mergePendingCollection(stale);
       assert.equal(harness.state.pendingCollection, pending, `${key} is not acknowledged by an unchanged rate`);
       assert.deepEqual(plain(merged[key]), savedFields[key]);
     }
-    harness.state.pendingCollection = { subjectId: 101, ...plain(savedFields), createdAt: Date.now() };
+    harness.state.pendingCollection = { subjectId: 101, accountVersion: 0, ...plain(savedFields), createdAt: Date.now() };
     const normalized = { ...plain(savedFields), type: "2", rate: "8", private: 1, tags: ["已看", "动画"] };
     assert.equal(harness.scope.api.mergePendingCollection(normalized), normalized);
     assert.equal(harness.state.pendingCollection, null, "equivalent API values acknowledge every written field");
 
-    harness.state.pendingCollection = { subjectId: 101, rate: 8, createdAt: Date.now() };
+    harness.state.pendingCollection = { subjectId: 101, accountVersion: 0, rate: 8, createdAt: Date.now() };
     assert.equal(harness.scope.api.mergePendingCollection(oldFields), oldFields, "rating-only mutations compare only their written fields");
     assert.equal(harness.state.pendingCollection, null);
   });
@@ -461,7 +461,7 @@ for (const [label, sourcePath] of [["userscript", USERSCRIPT_PATH], ["extension"
     const save = harness.scope.api.saveCollectionEditor();
     await entered.promise;
     harness.state.episodeCollections[0].type = 2;
-    harness.state.collectionWriteVersion = 2;
+    await harness.scope.api.trackCollectionWrite(Promise.resolve(), 101, harness.state.accountVersion);
     harness.state.message = "已跳过 85 秒。";
     gate.resolve();
     await save;
@@ -521,7 +521,7 @@ for (const [label, sourcePath] of [["userscript", USERSCRIPT_PATH], ["extension"
       const harness = createHarness(sourcePath, { write: () => writeGate.promise });
       if (!existing) harness.state.collection = null;
       const previousCollection = harness.state.collection;
-      const previousPending = existing ? { subjectId: 101, rate: 8, createdAt: Date.now() } : null;
+      const previousPending = existing ? { subjectId: 101, accountVersion: 0, rate: 8, createdAt: Date.now() } : null;
       harness.state.pendingCollection = previousPending;
       const task = harness.scope.api.saveCollectionEditor();
       assert.ok(Object.values(harness.controls).every((control) => control.disabled));

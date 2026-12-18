@@ -40,8 +40,7 @@ export interface SubjectBundleRequest {
   uiContext: { searchSeq: number };
   relayScope: RelayScope;
   collectionRefreshContext: CollectionOperationContext | null;
-  collectionWriteCount: number;
-  collectionWriteVersion: number;
+  collectionWriteVersion: number | null;
 }
 
 export interface SubjectCharacters {
@@ -51,7 +50,7 @@ export interface SubjectCharacters {
 
 export type SubjectBundleState = Pick<CollectionState,
   "subjectId" | "token" | "collection" | "episodeCollections" | "message" | "error" | "busy"
-  | "collectionRefreshContext" | "collectionWriteCount" | "collectionWriteVersion" | "collectionWritesIdle" | "subjectBundleContext" | "busyOwner"
+  | "collectionRefreshContext" | "accountVersion" | "subjectBundleContext" | "busyOwner"
 > & Pick<EpisodeListState, "episodes"> & {
   pageKey: string;
   subjectSearchOpen: boolean;

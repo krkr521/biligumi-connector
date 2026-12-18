@@ -25,8 +25,9 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
   async function getCurrentUsername(tokenSnapshot = state.token || "", relayScope: RelayScope | null = null): Promise<string> {
     if (!tokenSnapshot) return "";
     if (state.username && String(tokenSnapshot) === String(state.token || "")) return state.username;
+    const accountVersion = state.accountVersion;
     const me = await bgmRequest("/v0/me", { auth: true, authToken: tokenSnapshot, relayScope }) as Partial<BgmAccount> | null;
-    if (String(state.token || "") !== String(tokenSnapshot || "")) return "";
+    if (state.accountVersion !== accountVersion || String(state.token || "") !== String(tokenSnapshot || "")) return "";
     state.username = me && me.username ? String(me.username) : "";
     const accountId = Number(me?.id);
     state.accountId = Number.isSafeInteger(accountId) && accountId > 0 ? accountId : null;
@@ -229,7 +230,7 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
     if (!isCollectionOperationContextCurrent(context)) return;
     if (!tokenUsername) throw new Error("无法读取 Access Token 对应的 Bangumi 账号，已停止删除。");
     try {
-      await trackCollectionWrite(requestBangumiFirstPartyDelete(subjectId, tokenUsername, context.token, context));
+      await trackCollectionWrite(requestBangumiFirstPartyDelete(subjectId, tokenUsername, context.token, context), subjectId, context.accountVersion);
     } catch (error) {
       if (isCollectionOperationContextCurrent(context)) throw error;
       return;

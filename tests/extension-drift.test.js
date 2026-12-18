@@ -26,6 +26,7 @@ const IDENTICAL_FUNCTIONS = [
   "isVideoCollectionSelectionAheadOfRoute",
   "getCurrentRouteSelectionKey",
   "refreshPageContext",
+  "getCollectionWriteState",
   "trackCollectionWrite",
   "getCollectionBindingSourceSignature",
   "ensureCollectionBindingSourceCurrent",
@@ -161,6 +162,8 @@ for (const name of [
   "updateStoredCollectionMappings", "updateStoredCollectionSegmentProgress", "writeCollectionEdit", "handleCollectionOperationFailure", "applyProgressTarget",
   "loadSubjectBundle", "loadSubjectBundleFresh", "loadSubjectBundlePreservingLocal",
   "openCollectionEditor", "saveCollectionEditor", "refreshAfterRouteChange", "clearDeleteBridgeTask",
+  "readEpisodePages", "verifyTimedOutCollectionWrite", "queueApiRelayRevocation", "resetSettingsToDefaults",
+  "queueClearSavedAccessToken", "clearSavedAccessToken", "queueApplySettingsFromDialog",
   "requestBangumiFirstPartyDelete", "applySettingsFromDialog", "closeSettings", "bindModalEvents", "bindSettingsAutoSave",
 ]) {
   const options = { async: userscriptSource.includes("  async function " + name + "(") };

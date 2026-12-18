@@ -95,6 +95,45 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(`${label}: a subdivision-only alias cannot supply season evidence for a different BV or official EP`, () => {
+    for (const part of ["Part-2", "Cour 2", "第二部"]) {
+      const api = setup(source);
+      api.rawTitle = `【第二季】Example Anime ${part} 第1集`;
+      api.state.bindingSubjects["111"].names = ["Example Anime Season 1 Part 2", `Example Anime ${part}`];
+      api.state.bindings[api.getTitleBindingKey()] = 111;
+      assert.equal(api.getTitleBindingInfo().seasonNo, 2);
+      assert.equal(api.getCurrentBinding(), null, part);
+      assert.match(api.state.bindingGuardMessage, /季度/);
+      api.official = true;
+      api.state.bindings["/video/BVNEW"] = 111;
+      assert.equal(api.getCurrentBinding(), null, "official direct binding also requires season evidence");
+      assert.deepEqual(api.migrations, []);
+      api.rawTitle = `【第一季】Example Anime ${part} 第1集`;
+      assert.equal(api.getCurrentBinding(), 111, "a matching season and subdivision can still be reused");
+      api.state.bindingSubjects["111"].names = ["Example Anime Season 2 Part 2", `Example Anime ${part}`];
+      assert.equal(api.getCurrentBinding(), null, "an unseasoned alias cannot override explicit season-two evidence either");
+      assert.deepEqual(api.migrations, [111]);
+    }
+  });
+
+  test(`${label}: a trailing episode equal to the season or subdivision number keeps the same title binding`, () => {
+    for (const marker of ["Part-2", "Part 2", "Cour 2", "Season 2", "S 2", "シーズン 2"]) {
+      const api = setup(source);
+      const name = "Example Anime " + marker;
+      api.state.bindingSubjects["111"].names = [name];
+      api.rawTitle = name;
+      const key = api.getTitleBindingKey();
+      assert.match(key, /2$/, "the marker itself keeps its number");
+      api.state.bindings[key] = 111;
+      for (const episode of ["01", "02"]) {
+        api.rawTitle = name + " " + episode;
+        assert.equal(api.getTitleBindingKey(), key, api.rawTitle);
+        assert.equal(api.getCurrentBinding(), 111, api.rawTitle);
+      }
+      assert.deepEqual(api.migrations, [111, 111]);
+    }
+  });
+
   test(`${label}: matching second-season evidence and ordinary first-season reuse still work`, () => {
     const api = setup(source);
     api.state.bindings["title:42|葬送的芙莉莲"] = 111;

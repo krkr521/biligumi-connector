@@ -60,7 +60,8 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
     for (const notation of ["Part 2", "2nd cour", "第2部", "Part-2", "Part.2", "Part:2", "Cour-2", "COUR_2"]) {
       const title = "Example Anime " + notation;
-      assert.equal(api.getTitleSeasonNumber(title), 2, title);
+      assert.equal(api.getTitleSeasonNumber(title), 0, title);
+      assert.equal(api.getTitleSubdivisionInfo(title).number, 2, title);
       assert.equal(api.getCollectionInferenceSeasonInfo(title), null, "a subdivision is insufficient for same-season offsets");
     }
     assert.equal(api.getCollectionInferenceSeasonInfo("Example Anime Season 4 Part 1-2")?.seasonNo, 4);

@@ -251,8 +251,10 @@ declare const refreshEpisodeContextIfChanged: typeof import("./episode-recogniti
       .replace(/^[【\[]([^】\]]+)[】\]]\s*/i, (match, content: string) => (isTitleMetaTag(content) ? " " : match))
       .replace(/【[^】]*(?:4K|1080P|720P|480P|HDR|SDR|BDRIP|WEBRIP|BD|WEB|简中|繁中|简体|繁体|中字|中日|中文字幕|中文|字幕组?|汉化组|漢化組|压制|超清|高清|标清|新番|完结|全集)[^】]*】/gi, " ")
       .replace(/\[[^\]]*(?:4K|1080P|720P|480P|HDR|SDR|BDRIP|WEBRIP|BD|WEB|简中|繁中|简体|繁体|中字|中日|中文字幕|中文|字幕组?|汉化组|漢化組|压制|超清|高清|标清|新番|完结|全集)[^\]]*\]/gi, " ")
-      .replace(/\s+0*([0-9]{1,3})\s*$/i, (match, value: string, _offset: number, whole: string) => (
-        isCommonResolutionNumber(value) || getTitleSeasonNumber(whole) === Number(value) ? match : " "
+      .replace(/\s+0*([0-9]{1,3})\s*$/i, (match, value: string, offset: number, whole: string) => (
+        isCommonResolutionNumber(value)
+          || /(?<![a-z0-9])(?:season|s|シーズン|part|cour)\s*[:._-]?$/iu.test(whole.slice(0, offset).normalize("NFKC"))
+          ? match : " "
       ))
       .replace(/\s+(?:NC\s*[-_ ]?\s*)?(?:OP|ED)\s*\d*(?:\s*[&＆/+]\s*(?:NC\s*[-_ ]?\s*)?(?:OP|ED)\s*\d*)+(?:\s*[【\[].*?[】\]])?\s*$/, "")
       .replace(/[《》『』【】\[\]]/g, " ")
@@ -410,10 +412,7 @@ declare const refreshEpisodeContextIfChanged: typeof import("./episode-recogniti
     ];
     const collectionContext = getCurrentCollectionPartContext();
     const partContext = collectionContext || getCurrentVideoPartContext();
-    const partTitle = String(partContext && partContext.title || "").normalize("NFKC").toLowerCase();
-    const explicitPartSeason = patterns.some((pattern, index) => Array.from(partTitle.matchAll(pattern)).some((match) => index !== 3 || !/(?<![a-z0-9])(?:part|cour|season|s|シーズン)\s*[:._-]?\s*$/iu.test(partTitle.slice(0, match.index))))
-      ? getTitleSeasonNumber(partTitle) : 0;
-    const seasonNo = Number(partContext && partContext.seasonNo) || explicitPartSeason;
+    const seasonNo = Number(partContext?.seasonNo) || getTitleSeasonNumber(partContext?.title || "");
     if (!Number.isInteger(seasonNo) || seasonNo <= 0) return "";
     let sourceTitle = String(state.rawTitle || getPageTitle() || "").normalize("NFKC");
     for (const pattern of rangePatterns) sourceTitle = sourceTitle.replace(new RegExp(pattern, "giu"), " ");

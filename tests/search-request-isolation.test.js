@@ -152,6 +152,7 @@ function loadSharedBundleSearch(file) {
   const bundleGate = deferred();
   const bundleEntered = deferred();
   let subjectReads = 0;
+  api.state.collectionWrites = new Map();
   Object.assign(api, {
     subjectBundleRequests: new Map(),
     pendingRequests: new Map(), bgmApiRetryRequests: new Map(), getCollectionReadPath: async () => "",
@@ -168,7 +169,7 @@ function loadSharedBundleSearch(file) {
     },
   });
   const names = [
-    "loadSubjectBundle", "loadSubjectBundleFresh", "createBgmApiRelayScope", "replaceBgmApiRelayScope",
+    "getCollectionWriteState", "loadSubjectBundle", "loadSubjectBundleFresh", "createBgmApiRelayScope", "replaceBgmApiRelayScope",
     "isBgmApiRelayScopeActive", "finishBgmApiRelayScope", "collectionMatchesPatch", "mergePendingCollection", "showError",
   ];
   runInSandbox(names.map((name) => extractFunction(source, name, { async: source.includes(`  async function ${name}(`) })).join("\n"), api);

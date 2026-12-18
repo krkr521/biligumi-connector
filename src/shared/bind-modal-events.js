@@ -73,12 +73,26 @@
         if (settings !== document.getElementById(SETTINGS_ID)) return false;
         const saved = await applySettingsFromDialog(options);
         const notice = settings?.querySelector("[data-role='settings-save-error']");
-        if (saved && notice && !state.apiRelayRevocationPending) notice.hidden = true;
+        if (saved && notice && !state.apiRelayRevocationPending && !settingsDialogSnapshots.get(settings)?.pendingTokenClear) {
+          notice.hidden = true;
+        }
         return saved;
       })
       .catch((error) => {
         showSettingsSaveError(error, settings);
         return false;
+      });
+    return settingsPersistQueue;
+  }
+
+  function queueApiRelayRevocation() {
+    // Persist an explicit revocation even if navigation removes the dialog.
+    // Pause now, then persist after any earlier enable has finished.
+    beginApiRelayRevocation();
+    settingsPersistQueue = settingsPersistQueue
+      .then(() => persistDialogSettings({ apiRelayAutoFallbackEnabled: false }))
+      .catch((error) => {
+        if (isSettingsDialogOpen()) showSettingsSaveError(error);
       });
     return settingsPersistQueue;
   }
@@ -105,8 +119,7 @@
     if (relayAutoFallbackInput) {
       relayAutoFallbackInput.addEventListener("change", async () => {
         if (!relayAutoFallbackInput.checked) {
-          // Pause before waiting behind any earlier settings writes.
-          beginApiRelayRevocation();
+          return queueApiRelayRevocation();
         } else if (!state.apiRelayAutoFallbackEnabled) {
           state.apiRelayAutoFallbackConfirmationPending = true;
           let confirmed = false;
@@ -130,8 +143,13 @@
           }
           if (wrapper !== document.getElementById(SETTINGS_ID) || !relayAutoFallbackInput.checked) return;
         }
-        if (!await queueApplySettingsFromDialog({ saveRelay: true }) && !state.apiRelayRevocationPending) {
-          relayAutoFallbackInput.checked = state.apiRelayAutoFallbackEnabled;
+        state.apiRelayEnablePending = true;
+        try {
+          if (!await queueApplySettingsFromDialog({ saveRelay: true }) && !state.apiRelayRevocationPending) {
+            relayAutoFallbackInput.checked = state.apiRelayAutoFallbackEnabled;
+          }
+        } finally {
+          state.apiRelayEnablePending = false;
         }
       });
     }
@@ -140,6 +158,7 @@
     if (tokenInput) {
       const handleTokenDraft = () => {
         const draft = normalizeAccessTokenInput(tokenInput.value);
+        if (draft) delete getSettingsDialogSnapshot(wrapper).pendingTokenClear;
         if (!draft) {
           refreshSettingsTokenHelp(wrapper);
           return;

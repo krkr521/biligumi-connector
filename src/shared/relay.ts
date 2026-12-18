@@ -327,7 +327,9 @@ declare const trackCollectionWrite: typeof import("./api").trackCollectionWrite;
     const authToken = options.authToken != null ? String(options.authToken || "") : String(state.token || "");
     const authKey = options.auth ? `auth:${authToken}` : "public";
     const retryContext = captureBgmApiRetryContext();
-    const isWrite = options.auth && /^(POST|PATCH|DELETE)$/i.test(method) && path.startsWith("/v0/users/-/collections/");
+    const writeSubjectId = options.auth && /^(POST|PATCH|DELETE)$/i.test(method)
+      ? Number(/^\/v0\/users\/-\/collections\/(\d+)(?:[/?]|$)/.exec(path)?.[1]) : 0;
+    const isWrite = Boolean(writeSubjectId);
     if (isWrite && authToken !== retryContext.token) return Promise.reject(new Error("账号已切换，写入已取消。"));
     const writeScope = isWrite ? beginCollectionWrite(path, options.body, retryContext) : null;
     const retryScope = writeScope || (options.relayScope && typeof options.relayScope === "object" ? options.relayScope : null);
@@ -383,7 +385,7 @@ declare const trackCollectionWrite: typeof import("./api").trackCollectionWrite;
       promise.then(() => window.setTimeout(forget, REQUEST_DEDUP_TTL), forget);
     }
     const result = applyBgmApiRequestScope(request, retryScope);
-    return writeScope ? trackCollectionWrite(result.finally(writeScope.release)) : result;
+    return writeScope ? trackCollectionWrite(result.finally(writeScope.release), writeSubjectId, retryContext.accountVersion) : result;
   }
 
   function applyBgmApiRequestScope(request: PendingRequest, relayScope: RelayScope | null): Promise<unknown> {

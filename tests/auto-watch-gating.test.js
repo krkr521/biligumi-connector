@@ -98,6 +98,7 @@ const GATING_SOURCE = [
   extractFunction(userscriptSource, "captureRouteContext"),
   extractFunction(userscriptSource, "isRouteContextCurrent"),
   extractFunction(userscriptSource, "bindAutoWatchProgressEvents"),
+  extractFunction(userscriptSource, "skipOpedForActiveVideo"),
   extractFunction(userscriptSource, "inferLongVideoEpisode"),
   extractFunction(userscriptSource, "checkAutoWatchProgress", { async: true }),
   extractFunction(userscriptSource, "getAutoWatchProgressSample"),
@@ -283,6 +284,41 @@ function rejectWith(status, extra = {}) {
     assert.equal(sandbox.state.autoWatchSeekStartTime, 15, "track the last played position, ignoring preview events");
     listeners.seeked({ target: sandbox.video });
     assert.equal(sandbox.state.autoWatchBlockedKey, "7:11:scope");
+  }
+  for (const seconds of [80, 299, 300, 360]) {
+    const { sandbox, listeners, writes } = createLongPlayback(100);
+    const { video, state } = sandbox;
+    sandbox.getOpedSkipConfig = () => ({ enabled: true, seconds });
+    await playTo(sandbox, [990]);
+    video.currentTime = 1000;
+    sandbox.skipOpedForActiveVideo();
+    assert.equal(video.currentTime, 1000 + seconds);
+    assert.equal(state.autoWatchLastVideoTime, seconds < 300 ? video.currentTime : 990);
+    video.seeking = true;
+    listeners.seeking({ target: video });
+    assert.equal(state.autoWatchSeekStartTime, 1000, "the skip starts at the precise pre-click position");
+    // Hidden tabs relax the wall-clock jump guard, but never explicit seeks.
+    state.autoWatchSawHiddenSinceLastObservation = true;
+    video.seeking = false;
+    listeners.seeked({ target: video });
+    await playTo(sandbox, [1300, 1439, 1440.1].filter(time => time > video.currentTime));
+    assert.deepEqual(writes, seconds < 300 ? [11] : [], "100% long-video boundary after skip " + seconds);
+  }
+  for (const remaining of [80, 300, 330]) {
+    const { sandbox, listeners, writes } = createLongPlayback(100);
+    const { video, state } = sandbox;
+    // Use a normal episode so that the clamped end is still a valid progress sample.
+    sandbox.longVideoMode = false;
+    sandbox.refreshLongVideoEpisodeGuess = () => null;
+    sandbox.getOpedSkipConfig = () => ({ enabled: true, seconds: 360 });
+    await playTo(sandbox, [video.duration - remaining]);
+    sandbox.skipOpedForActiveVideo();
+    assert.equal(video.currentTime, video.duration);
+    assert.equal(state.autoWatchLastVideoTime, remaining < 300 ? video.duration : video.duration - remaining);
+    listeners.seeking({ target: video });
+    listeners.seeked({ target: video });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(writes, remaining < 300 ? [11] : [], "the actual clamped jump determines gating");
   }
   for (const reason of ["hidden", "detached", "replaced", "replaced-seeked", "missing-seeked", "emptied", "abort", "reset"]) {
     const { sandbox, writes, listeners } = createLongPlayback(90);

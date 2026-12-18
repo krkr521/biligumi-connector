@@ -7,6 +7,7 @@
     if (!discard && !await queueApplySettingsFromDialog({ closing: true })) return;
     if (state.apiRelayRevocationPending || root !== document.getElementById(SETTINGS_ID)) return;
     state.settingsOpen = false;
+    settingsDialogSnapshots.delete(root);
     removeModal();
     render();
   }
@@ -64,6 +65,9 @@
     state.accountVersion = (state.accountVersion || 0) + 1;
     for (const scope of state.collectionWriteScopes.values()) scope.closed = true;
     state.collectionWriteScopes.clear();
+    state.collectionWrites.clear();
+    subjectBundleRequests.clear();
+    state.busy = false;
     state.busyOwner = null;
     state.collectionEditContext = null;
     state.collectionRefreshContext = null;
@@ -84,7 +88,10 @@
 
   function syncAccessTokenFromStorage(token) {
     if (!setAccessTokenState(token)) return;
-    refreshSettingsTokenHelp(document.getElementById(SETTINGS_ID));
+    const settings = document.getElementById(SETTINGS_ID);
+    const snapshot = settingsDialogSnapshots.get(settings);
+    if (snapshot) delete snapshot.pendingTokenClear;
+    refreshSettingsTokenHelp(settings);
     render();
     if (shouldRenderFullPanel() && state.subjectId) loadSubjectBundle().catch(showError);
   }

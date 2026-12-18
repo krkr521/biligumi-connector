@@ -1,6 +1,6 @@
 "use strict";
 // Run at the repository root with playwright-core and Chromium installed.
-// node scripts/browser-smoke.cjs [all|tabs|login|bench]
+// node scripts/browser-smoke.cjs [all|tabs|login|bench|recognition|requests|progress|settings]
 // No real services. Uses an ephemeral profile in headless Chromium.
 // All service-worker requests use a mock fetch. The userscript receives mock GM* APIs.
 // Every browser page request is fulfilled locally, including the two video page fixtures.
@@ -9,7 +9,8 @@ const fs = require("node:fs"),
   path = require("node:path");
 const { chromium } = require(process.env.BILIGUMI_PLAYWRIGHT || "playwright-core");
 const phase = process.argv[2] || "all";
-assert.ok(["all", "tabs", "login", "bench"].includes(phase));
+const regressions = ["recognition", "requests", "progress", "settings"];
+assert.ok(["all", "tabs", "login", "bench", ...regressions].includes(phase));
 const script = fs.readFileSync("userscript/biligumi-connector.user.js", "utf8");
 let ext = path.resolve("extension");
 const manifest = JSON.parse(fs.readFileSync(path.join(ext, "manifest.json"), "utf8"));
@@ -50,7 +51,7 @@ function benchmark() {
   }
   return results;
 }
-function storage() {
+function storage(updates) {
   const { SCRIPT_UPDATE_SOURCES } = require("../tests/_source").extractConstants(script, ["SCRIPT_UPDATE_SOURCES"]);
   const gitcode = SCRIPT_UPDATE_SOURCES.find(source => source.id === "gitcode");
   return {
@@ -78,12 +79,12 @@ function storage() {
       checkedAt: Date.now(),
       sourceId: gitcode.id,
       url: gitcode.rawUrlPrefix + "a".repeat(40) + gitcode.rawUrlSuffix,
-      remoteVersion: phase === "all" ? updateVersion : version,
+      remoteVersion: updates ? updateVersion : version,
     }),
     "biligumi.extensionUpdateCache": {
       checkedAt: Date.now(),
       sourceId: "github",
-      remoteVersion: phase === "all" ? updateVersion : manifest.version,
+      remoteVersion: updates ? updateVersion : manifest.version,
     },
   };
 }
@@ -308,7 +309,7 @@ function mock({ isExt, store, scenario }) {
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const results = [];
-async function run(isExt) {
+async function run(isExt, regression) {
   const args = ["--disable-background-networking", "--host-resolver-rules=MAP * ~NOTFOUND"];
   if (isExt) args.push("--disable-extensions-except=" + ext, "--load-extension=" + ext);
   const ctx = await chromium.launchPersistentContext("", {
@@ -318,13 +319,13 @@ async function run(isExt) {
     args,
     viewport: { width: 1280, height: 940 },
   });
-  const opts = { isExt, store: storage(), scenario: "initial" };
+  const opts = { isExt, store: storage(!regression && phase === "all"), scenario: "initial" };
   let io, page;
   const label = isExt ? "extension" : "userscript",
     errors = [];
   const log = (name, expected, actual) => {
     const outcome = require("node:util").isDeepStrictEqual(expected, actual) ? "OK" : "DIFF";
-    const row = { label, name, outcome, expected, actual };
+    const row = { label, suite: regression || phase, name, outcome, expected, actual };
     console.log(JSON.stringify(row));
     results.push(row);
   };
@@ -338,7 +339,7 @@ async function run(isExt) {
     } else await ctx.addInitScript(mock, opts);
     await ctx.route("**/*", (route) => {
       const u = new URL(route.request().url());
-      if (u.host === "bgm.tv" && phase === "login") {
+      if (u.host === "bgm.tv" && (phase === "login" || regression === "requests")) {
         assert.equal(route.request().method(), "GET");
         assert.ok(["/subject/101", "/login", "/favicon.ico"].includes(u.pathname));
         return route.fulfill({
@@ -368,11 +369,61 @@ async function run(isExt) {
     const panel = page.locator("#biligumi-connector-panel");
     const action = (name) => panel.locator('[data-action="' + name + '"]');
     const requests = () => io.evaluate(() => fixture.requests);
+    const readStorage = (key) => io.evaluate(
+      async ({ isExt, key }) => isExt ? (await chrome.storage.local.get(key))[key] : fixture.store[key],
+      { isExt, key },
+    );
     const setStorage = (key, value) =>
       io.evaluate(
         ({ isExt, key, value }) => (isExt ? chrome.storage.local.set({ [key]: value }) : fixture.remote(key, value)),
         { isExt, key, value },
       );
+    const openDeleteLogin = async () => {
+      if (!(await action("confirm-delete-collection").count())) await action("delete-collection").click();
+      const opened = ctx.waitForEvent("page", { timeout: 5000 });
+      await action("confirm-delete-collection").click();
+      const login = await opened;
+      // A worker-created tab can start navigation before Playwright attaches.
+      // If the offline DNS guard won the race, serve the same test URL locally.
+      await login.waitForLoadState("domcontentloaded");
+      if (login.url().startsWith("chrome-error:")) {
+        const target = await io.evaluate(
+          async () => (await chrome.tabs.query({ url: "https://bgm.tv/subject/*" }))[0]?.url,
+        );
+        assert.match(target, /^https:\/\/bgm\.tv\/subject\/101\?biligumi_delete_bridge=[a-f0-9]{32}$/);
+        await login.goto(target, { waitUntil: "commit" });
+      }
+      await login.waitForURL(/https:\/\/bgm\.tv\/login\?/, { timeout: 6000 });
+      await panel
+        .getByText(/请在已打开的 Bangumi 页面完成登录/)
+        .first()
+        .waitFor();
+      const bridge = await io.evaluate(async () =>
+        JSON.parse((await chrome.storage.local.get("biligumi.deleteBridge"))["biligumi.deleteBridge"]),
+      );
+      assert.equal(bridge.status, "awaiting-login");
+      return { login, bridge };
+    };
+    const switchBV = (bv, title) => page.evaluate(({ bv, title }) => {
+      history.pushState({}, "", "/video/" + bv + "/" + location.search);
+      document.querySelector("h1").textContent = title;
+      document.querySelector(".video-pod").textContent = title;
+      window.__INITIAL_STATE__ = {
+        bvid: bv,
+        videoData: { bvid: bv, title, videos: 1, duration: 1440, owner: { mid: 123456, name: "测试UP" } },
+      };
+      document.title = title + "_哔哩哔哩_bilibili";
+    }, { bv, title });
+    if (regression) {
+      const before = results.length;
+      await require("./browser-" + regression + ".cjs")({
+        ctx, io, page, isExt, log, panel, action, requests, setStorage, readStorage,
+        url, video, other, wait, html, loadMedia, openDeleteLogin, switchBV,
+      });
+      assert.ok(results.length > before, regression + " did not run checks for " + label);
+      assert.deepEqual(errors, []);
+      return;
+    }
     if (phase === "bench") {
       await page.goto(url);
       console.log(JSON.stringify(await page.evaluate(() => window.gridBenchmark())));
@@ -391,29 +442,7 @@ async function run(isExt) {
     if (phase === "login") {
       const ids = new Set();
       for (let i = 0; i < 2; i++) {
-        if (!(await action("confirm-delete-collection").count())) await action("delete-collection").click();
-        const opened = ctx.waitForEvent("page", { timeout: 5000 });
-        await action("confirm-delete-collection").click();
-        const login = await opened;
-        // A worker-created tab can start navigation before Playwright attaches.
-        // If the offline DNS guard won the race, serve the same test URL locally.
-        await login.waitForLoadState("domcontentloaded");
-        if (login.url().startsWith("chrome-error:")) {
-          const target = await io.evaluate(
-            async () => (await chrome.tabs.query({ url: "https://bgm.tv/subject/*" }))[0]?.url,
-          );
-          assert.match(target, /^https:\/\/bgm\.tv\/subject\/101\?biligumi_delete_bridge=[a-f0-9]{32}$/);
-          await login.goto(target, { waitUntil: "commit" });
-        }
-        await login.waitForURL(/https:\/\/bgm\.tv\/login\?/, { timeout: 6000 });
-        await panel
-          .getByText(/请在已打开的 Bangumi 页面完成登录/)
-          .first()
-          .waitFor();
-        const bridge = await io.evaluate(async () =>
-          JSON.parse((await chrome.storage.local.get("biligumi.deleteBridge"))["biligumi.deleteBridge"]),
-        );
-        assert.equal(bridge.status, "awaiting-login");
+        const { login, bridge } = await openDeleteLogin();
         ids.add(bridge.nonce);
         await login.close();
         await panel
@@ -430,10 +459,6 @@ async function run(isExt) {
       return;
     }
     const dialog = page.locator("#biligumi-connector-settings");
-    const readStorage = (key) => io.evaluate(
-      async ({ isExt, key }) => isExt ? (await chrome.storage.local.get(key))[key] : fixture.store[key],
-      { isExt, key },
-    );
     const banner = panel.locator(".biligumi-update-banner-actions");
     await banner.waitFor();
     const viewport = page.viewportSize();
@@ -669,17 +694,7 @@ async function run(isExt) {
       .getByText(/记录已保存，暂时无法刷新/)
       .first()
       .waitFor();
-    await page.evaluate((bv) => {
-      const title = "另一部动画 第2集";
-      history.pushState({}, "", "/video/" + bv + "/");
-      document.querySelector("h1").textContent = title;
-      document.querySelector(".video-pod").textContent = title;
-      window.__INITIAL_STATE__ = {
-        bvid: bv,
-        videoData: { bvid: bv, title, videos: 1, duration: 1440, owner: { mid: 123456, name: "测试UP" } },
-      };
-      document.title = title + "_哔哩哔哩_bilibili";
-    }, other);
+    await switchBV(other, "另一部动画 第2集");
     await panel.locator(".biligumi-title").filter({ hasText: "另一部动画" }).waitFor({ timeout: 8500 });
     await action("edit-collection").click();
     assert.equal(await comment.inputValue(), "B 的原评论");
@@ -718,6 +733,33 @@ async function run(isExt) {
   } finally {
     await ctx.close();
   }
+}
+async function loadMedia(el, { seconds = 120, start = 10 } = {}) {
+  el.style.width = "200px";
+  el.style.height = "110px";
+  el.muted = true;
+  const length = 8000 * seconds,
+    wave = new Uint8Array(length + 44);
+  const view = new DataView(wave.buffer);
+  const word = (i, s) => wave.set(new TextEncoder().encode(s), i);
+  const field = (i, value) => view.setUint32(i, value, true);
+  word(0, "RIFF");
+  field(4, length + 36);
+  word(8, "WAVEfmt ");
+  field(16, 16);
+  field(20, 65537);
+  field(24, 8000);
+  field(28, 8000);
+  field(32, 524289);
+  word(36, "data");
+  field(40, length);
+  wave.fill(128, 44);
+  el.src = URL.createObjectURL(new Blob([wave], { type: "audio/wav" }));
+  await new Promise((resolve, reject) => {
+    el.onloadedmetadata = resolve;
+    el.onerror = () => reject(new Error("media fixture"));
+  });
+  el.currentTime = start;
 }
 async function tabs({ ctx, io, page, isExt, log }) {
   const second = await ctx.newPage();
@@ -775,33 +817,7 @@ async function tabs({ ctx, io, page, isExt, log }) {
     const time = (tab) => tab.locator("video").evaluate((el) => el.currentTime);
     // An actual muted media element shares readyState across isolated worlds.
     for (const tab of [second, page])
-      await tab.locator("video").evaluate(async (el) => {
-        el.style.width = "200px";
-        el.style.height = "110px";
-        el.muted = true;
-        const length = 8000 * 120,
-          wave = new Uint8Array(length + 44);
-        const view = new DataView(wave.buffer);
-        const word = (i, s) => wave.set(new TextEncoder().encode(s), i);
-        const field = (i, value) => view.setUint32(i, value, true);
-        word(0, "RIFF");
-        field(4, length + 36);
-        word(8, "WAVEfmt ");
-        field(16, 16);
-        field(20, 65537);
-        field(24, 8000);
-        field(28, 8000);
-        field(32, 524289);
-        word(36, "data");
-        field(40, length);
-        wave.fill(128, 44);
-        el.src = URL.createObjectURL(new Blob([wave], { type: "audio/wav" }));
-        await new Promise((resolve, reject) => {
-          el.onloadedmetadata = resolve;
-          el.onerror = () => reject(new Error("media fixture"));
-        });
-        el.currentTime = 10;
-      });
+      await tab.locator("video").evaluate(loadMedia);
     await wait(200);
     const refused = await io.evaluate(() => globalThis.testSkip());
     log(
@@ -816,9 +832,11 @@ async function tabs({ ctx, io, page, isExt, log }) {
   }
 }
 (async () => {
-  if (phase !== "login") await run(false);
-  if (phase === "bench") return;
-  if (phase === "tabs") {
+  if (phase === "bench") return run(false);
+  if (phase === "login") {
+    await run(true);
+  } else if (phase === "tabs") {
+    await run(false);
     // Expose the existing command handler in an isolated copy. No keyboard input on the host.
     const tmp = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "biligumi-qa-"));
     try {
@@ -832,7 +850,18 @@ async function tabs({ ctx, io, page, isExt, log }) {
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
-  } else await run(true);
+  } else {
+    // npm run test:browser enters here with "all". Each suite gets a fresh
+    // profile on both platforms, and can also run by name for diagnosis.
+    if (phase === "all") {
+      await run(false);
+      await run(true);
+    }
+    for (const regression of phase === "all" ? regressions : [phase]) {
+      await run(false, regression);
+      await run(true, regression);
+    }
+  }
   assert.deepEqual(
     results.filter((x) => x.outcome !== "OK"),
     [],

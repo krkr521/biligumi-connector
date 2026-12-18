@@ -27,6 +27,7 @@
     const isCurrent = () => ownsEdit() && state.collectionRefreshContext === context;
     const canUpdateStatus = () => ownsEdit() && subjectSearchSeq === searchSeq && (!state.busy || state.busyOwner === context);
     if (!isCurrent()) return;
+    const writes = getCollectionWriteState(context.subjectId, context.accountVersion);
     const relayScope = createBgmApiRelayScope();
     const syncing = "记录已保存，正在同步最新数据...";
     if (canUpdateStatus()) {
@@ -43,11 +44,11 @@
           const collectionPath = await getCollectionReadPath(context.subjectId, context.token, relayScope);
           if (!isCurrent()) return;
           if (!collectionPath) throw new Error("暂时无法确认收藏读取路径");
-          while (state.collectionWritesIdle) {
-            await state.collectionWritesIdle;
+          while (writes.idle) {
+            await writes.idle;
             if (!isCurrent()) return;
           }
-          const readVersion = state.collectionWriteVersion;
+          const readVersion = writes.version;
           // Only mutable user data needs refreshing after an edit. Bypass reads
           // cached before the write; retries here must never repeat the write.
           const options = { auth: true, authToken: context.token, allow404: true, dedup: false, relayScope };
@@ -56,7 +57,7 @@
             bgmRequestPagedData(`/v0/users/-/collections/${context.subjectId}/episodes?episode_type=0`, { ...options, pageSize: 200 }),
           ]);
           if (!isCurrent()) return;
-          if (state.collectionWriteCount || state.collectionWriteVersion !== readVersion) continue;
+          if (writes.count || writes.version !== readVersion) continue;
           state.collection = mergePendingCollection(collection);
           if (episodeCollections && (collection || !state.collection || episodeCollections.data?.length)) {
             state.episodeCollections = episodeCollections.data || [];

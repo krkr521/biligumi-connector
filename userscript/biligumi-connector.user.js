@@ -311,9 +311,7 @@
     subject: null,
     subjectSearchOpen: false,
     subjectBundleContext: null,
-    collectionWriteCount: 0,
-    collectionWriteVersion: 0,
-    collectionWritesIdle: null,
+    collectionWrites: new Map(),
     manualProgressWrites: new Map(),
     routeRefreshPending: false,
     routeSubjectReuse: null,
@@ -343,6 +341,7 @@
     settingsOpen: false,
     apiRelayAutoFallbackEnabled: readValue(STORAGE.apiRelayAutoFallback, "0") === "1",
     apiRelayAutoFallbackConfirmationPending: false,
+    apiRelayEnablePending: false,
     apiRelayRevocationPending: false,
     collectionEditorOpen: false,
     collectionEditorContext: null,
@@ -3355,7 +3354,7 @@
         && bundle.subjectId === Number(state.subjectId)
         && bundle.token === String(state.token || "")
         && bundle.collectionRefreshContext === state.collectionRefreshContext
-        && !state.busy && !state.autoEpisodeSyncing && !state.collectionWriteCount
+        && !state.busy && !state.autoEpisodeSyncing && !getCollectionWriteState(bundle.subjectId).count
         && !state.pendingCollection && !state.error && !state.inlineConfirm
         && !state.longVideoBindingPrompt && !state.apiRelayPrompt
         && !state.searchResults.length && !subjectBundleRequests.size
@@ -3439,7 +3438,7 @@
       && bundle.subjectId === Number(state.subjectId)
       && bundle.token === String(state.token || "")
       && bundle.collectionRefreshContext === state.collectionRefreshContext
-      && !state.collectionWriteCount && shouldRenderFullPanel());
+      && !getCollectionWriteState(bundle.subjectId).count && shouldRenderFullPanel());
     state.routeRefreshPending = false;
     state.routeSubjectReuse = null;
     if (!reuseSubject) {
@@ -3599,7 +3598,6 @@
       state.message = state.bindingGuardMessage;
       return false;
     }
-    if (doesCurrentTitleMatchSubjectEvidence(evidence, titleInfo)) return true;
     const currentSeason = titleInfo.seasonNo || getTitleSeasonNumber(titleInfo.sourceTitle);
     const evidenceSeasons = names.map(getTitleSeasonNumber).filter((value) => value > 0);
     const hasCurrentSeason = evidenceSeasons.includes(currentSeason);
@@ -4921,7 +4919,7 @@
   function isBgmApiRetryContextCurrent(context, mode = "all") {
     if (context.pageKey !== state.pageKey || context.routeSeq !== routeRefreshSeq
       || context.routeKey !== getCurrentRouteSelectionKey() || context.subjectId !== Number(state.subjectId || 0)
-      || context.token !== String(state.token || "")) return false;
+      || context.accountVersion !== state.accountVersion || context.token !== String(state.token || "")) return false;
     if ((mode === "search" || mode === "all") && context.searchSeq !== subjectSearchSeq) return false;
     if ((mode === "preview" || mode === "all") && context.nonMainSearchSeq !== state.nonMainSearchSeq) return false;
     return true;
@@ -4934,6 +4932,7 @@
       routeKey: getCurrentRouteSelectionKey(),
       subjectId: Number(state.subjectId || 0),
       token: String(state.token || ""),
+      accountVersion: state.accountVersion,
       searchSeq: subjectSearchSeq,
       nonMainSearchSeq: state.nonMainSearchSeq,
     };
@@ -5341,7 +5340,7 @@
                 <input id="biligumi-auto-watch-threshold" type="range" min="10" max="100" step="10" data-role="settings-auto-watch-threshold" value="${autoWatchThreshold}">
                 <span class="biligumi-threshold-value" data-role="settings-auto-watch-threshold-value">${autoWatchThreshold}%</span>
               </div>
-              <div class="biligumi-settings-help">当前来源：${escapeHtml(autoWatchScopeLabel)}。普通视频按本视频进度，自动分集按推测到的当前集局部进度；达到此比例后自动标记。单次向前跳转超过 5 分钟或打开页面时已在标准线之后，不会触发。</div>
+              <div class="biligumi-settings-help">当前来源：${escapeHtml(autoWatchScopeLabel)}。普通视频按本视频进度，自动分集按推测到的当前集局部进度；达到此比例后自动标记。单次向前跳转达到 5 分钟或打开页面时已在标准线之后，不会触发。</div>
             </div>
             <div class="biligumi-settings-field">
               <label class="biligumi-settings-check">
@@ -7159,12 +7158,12 @@
     }
     const subjectId = Number(state.subjectId);
     const routeContext = captureRouteContext();
-    const requestKey = `${subjectId}|${state.token || ""}|${routeContext.pageKey}|${routeContext.routeSeq}|${routeContext.href}`;
+    const requestKey = `${state.accountVersion}|${subjectId}|${state.token || ""}|${routeContext.pageKey}|${routeContext.routeSeq}|${routeContext.href}`;
     const existing = subjectBundleRequests.get(requestKey);
-    const collectionWriteCount = state.collectionWriteCount || 0;
-    const collectionWriteVersion = state.collectionWriteVersion || 0;
+    const writes = getCollectionWriteState(subjectId);
+    const collectionWriteVersion = writes.count ? null : writes.version;
     if (existing && existing.collectionRefreshContext === state.collectionRefreshContext
-      && existing.collectionWriteCount === 0 && existing.collectionWriteVersion === collectionWriteVersion
+      && collectionWriteVersion !== null && existing.collectionWriteVersion === collectionWriteVersion
       && isBgmApiRelayScopeActive(existing.relayScope)
       && (!relayScope || existing.relayScope.choice === relayScope.choice)) {
       // A second direct-ID lookup has its own loading status, but subscribes
@@ -7184,13 +7183,15 @@
       });
     subjectBundleRequests.set(requestKey, {
       promise, uiContext, relayScope: scope, collectionRefreshContext: state.collectionRefreshContext,
-      collectionWriteCount, collectionWriteVersion,
+      collectionWriteVersion,
     });
     return promise;
   }
 
   async function loadSubjectBundleFresh(subjectId, tokenSnapshot, routeContext = captureRouteContext(), uiContext = { searchSeq: subjectSearchSeq }, relayScope = createBgmApiRelayScope(), preserveLocal = false) {
-    const reusableWriteVersion = state.collectionWriteCount ? null : (state.collectionWriteVersion || 0);
+    const accountVersion = state.accountVersion;
+    const writes = getCollectionWriteState(subjectId, accountVersion);
+    const reusableWriteVersion = writes.count ? null : writes.version;
     const loading = "正在读取 Bangumi 数据...";
     if (!preserveLocal) {
       if (state.apiRelayRetryNotice?.mode === "subject") state.apiRelayRetryNotice = null;
@@ -7198,7 +7199,7 @@
     }
     let loadId = 0;
     const collectionRefreshContext = state.collectionRefreshContext;
-    const isCurrentTarget = () => state.collectionRefreshContext === collectionRefreshContext
+    const isCurrentTarget = () => state.accountVersion === accountVersion && state.collectionRefreshContext === collectionRefreshContext
       && isRouteContextCurrent(routeContext) && Number(state.subjectId) === Number(subjectId) && String(state.token || "") === String(tokenSnapshot || "");
     const isCurrent = () => !relayScope.closed && isCurrentTarget();
     try {
@@ -7232,14 +7233,14 @@
       let collection = initialCollection;
       let episodeCollections = initialProgress;
       let readVersion = reusableWriteVersion;
-      const stable = () => !state.collectionWriteCount && readVersion === (state.collectionWriteVersion || 0);
+      const stable = () => !writes.count && readVersion === writes.version;
       if (tokenSnapshot && !stable()) {
-        while (state.collectionWritesIdle) {
-          await state.collectionWritesIdle;
+        while (writes.idle) {
+          await writes.idle;
           if (!isCurrent()) return;
         }
-        if (!state.collectionWriteCount) {
-          readVersion = state.collectionWriteVersion || 0;
+        if (!writes.count) {
+          readVersion = writes.version;
           [collection, episodeCollections] = await Promise.all([readCollection(), readProgress()]);
           if (!isCurrent()) return;
         }
@@ -7283,7 +7284,7 @@
     } finally {
       const interrupted = !preserveLocal && !relayScope.closed && state.collectionRefreshContext !== collectionRefreshContext
         && uiContext.searchSeq === subjectSearchSeq && state.busyOwner === relayScope && isRouteContextCurrent(routeContext)
-        && Number(state.subjectId) === subjectId && String(state.token || "") === tokenSnapshot;
+        && state.accountVersion === accountVersion && Number(state.subjectId) === subjectId && String(state.token || "") === tokenSnapshot;
       finishBgmApiRelayScope(relayScope);
       if (loadId) finishPanelLoad(loadId);
       if (interrupted) {
@@ -7531,8 +7532,9 @@
   async function getCurrentUsername(tokenSnapshot = state.token || "", relayScope = null) {
     if (!tokenSnapshot) return "";
     if (state.username && String(tokenSnapshot) === String(state.token || "")) return state.username;
+    const accountVersion = state.accountVersion;
     const me = await bgmRequest("/v0/me", { auth: true, authToken: tokenSnapshot, relayScope });
-    if (String(state.token || "") !== String(tokenSnapshot || "")) return "";
+    if (state.accountVersion !== accountVersion || String(state.token || "") !== String(tokenSnapshot || "")) return "";
     state.username = me && me.username ? String(me.username) : "";
     const accountId = Number(me?.id);
     state.accountId = Number.isSafeInteger(accountId) && accountId > 0 ? accountId : null;
@@ -7746,7 +7748,7 @@
     if (!isCollectionOperationContextCurrent(context)) return;
     if (!tokenUsername) throw new Error("无法读取 Access Token 对应的 Bangumi 账号，已停止删除。");
     try {
-      await trackCollectionWrite(requestBangumiFirstPartyDelete(subjectId, tokenUsername, context.token, context));
+      await trackCollectionWrite(requestBangumiFirstPartyDelete(subjectId, tokenUsername, context.token, context), subjectId, context.accountVersion);
     } catch (error) {
       if (isCollectionOperationContextCurrent(context)) throw error;
       return;
@@ -8173,18 +8175,30 @@
     // Each PATCH commits independently. Keep the first batch even if the
     // second fails, and leave unrelated automatic marks intact.
     let message = "正在标记已看章节...";
-    if (toDone.length) {
-      if (!await patchEpisodes(toDone, 2, message, false, context) || !isCollectionOperationContextCurrent(context)) return;
-      applyLocalEpisodeProgress(toDone, 2);
-    }
-    if (toUndone.length && queue.latest === context) {
-      message = "正在取消多余章节...";
-      if (!await patchEpisodes(toUndone, 0, message, false, context) || !isCollectionOperationContextCurrent(context)) return;
-      applyLocalEpisodeProgress(toUndone, 0);
+    // Own the foreground operation here. A superseded rejection must never
+    // reach the click handler's showError after the next queued save starts.
+    try {
+      if (toDone.length) {
+        setBusy(message, context);
+        if (!await patchEpisodes(toDone, 2, "", false, context) || !isCollectionOperationContextCurrent(context)) return;
+        applyLocalEpisodeProgress(toDone, 2);
+      }
+      if (toUndone.length && queue.latest === context) {
+        message = "正在取消多余章节...";
+        setBusy(message, context);
+        if (!await patchEpisodes(toUndone, 0, "", false, context) || !isCollectionOperationContextCurrent(context)) return;
+        applyLocalEpisodeProgress(toUndone, 0);
+      }
+    } catch (error) {
+      if (queue.latest === context) {
+        handleCollectionOperationFailure(context, message, error);
+        return;
+      }
     }
     if (state.busyOwner === context) {
       state.busy = false;
       state.busyOwner = null;
+      if (queue.latest === context) state.error = "";
       if (state.message === message) {
         state.message = queue.latest !== context ? "" : state.collectionRefreshContext === context
           ? `章节进度已提交为 ${count}/${episodes.length}。` : "章节进度已提交。";
@@ -9418,8 +9432,10 @@
     try {
       video.currentTime = target;
       state.autoWatchLastVideo = video;
-      state.autoWatchLastPlaybackTime = target;
-      state.autoWatchLastVideoTime = target;
+      // The browser dispatches seeking after currentTime has changed. Give
+      // that event the actual starting position, even between playback samples.
+      state.autoWatchLastPlaybackTime = currentTime;
+      if (target - currentTime < AUTO_WATCH_LARGE_FORWARD_JUMP_SECONDS) state.autoWatchLastVideoTime = target;
       state.message = `已跳过 ${config.seconds} 秒。`;
       state.error = "";
       render();
@@ -9930,6 +9946,7 @@
     if (!discard && !await queueApplySettingsFromDialog({ closing: true })) return;
     if (state.apiRelayRevocationPending || root !== document.getElementById(SETTINGS_ID)) return;
     state.settingsOpen = false;
+    settingsDialogSnapshots.delete(root);
     removeModal();
     render();
   }
@@ -9987,6 +10004,9 @@
     state.accountVersion = (state.accountVersion || 0) + 1;
     for (const scope of state.collectionWriteScopes.values()) scope.closed = true;
     state.collectionWriteScopes.clear();
+    state.collectionWrites.clear();
+    subjectBundleRequests.clear();
+    state.busy = false;
     state.busyOwner = null;
     state.collectionEditContext = null;
     state.collectionRefreshContext = null;
@@ -10007,7 +10027,10 @@
 
   function syncAccessTokenFromStorage(token) {
     if (!setAccessTokenState(token)) return;
-    refreshSettingsTokenHelp(document.getElementById(SETTINGS_ID));
+    const settings = document.getElementById(SETTINGS_ID);
+    const snapshot = settingsDialogSnapshots.get(settings);
+    if (snapshot) delete snapshot.pendingTokenClear;
+    refreshSettingsTokenHelp(settings);
     render();
     if (shouldRenderFullPanel() && state.subjectId) loadSubjectBundle().catch(showError);
   }
@@ -10076,6 +10099,7 @@
     if (saveRelay || (closing && state.apiRelayRevocationPending)) {
       const input = settings.querySelector("[data-role='settings-api-relay-auto-fallback']");
       const enabled = !state.apiRelayRevocationPending && getApiRelayAutoFallbackSetting(input);
+      if (saveRelay && !enabled) return false; // superseded by a queued revocation
       await persistDialogSettings({ apiRelayAutoFallbackEnabled: enabled });
       state.error = "";
       if (saveRelay) return true;
@@ -10083,6 +10107,10 @@
     }
 
     const snapshot = getSettingsDialogSnapshot(settings);
+    if (closing && snapshot.pendingTokenClear) {
+      await clearSavedAccessToken(settings);
+      if (settings !== document.getElementById(SETTINGS_ID)) return false;
+    }
     const tokenInput = settings.querySelector("[data-role='settings-token']");
     const whitelistInput = settings.querySelector("[data-role='settings-whitelist']");
     const characterStripInput = settings.querySelector("[data-role='settings-character-strip']");
@@ -10178,6 +10206,9 @@
     if (opedSkipSecondsInput && opedSkipSecondsInput.value === secondsDraft) opedSkipSecondsInput.value = String(draft.opedSkipSeconds);
 
     if ("characterStripEnabled" in changes || "subjectInfoPanelEnabled" in changes) {
+      if (changes.subjectInfoPanelEnabled && state.subjectId) {
+        refreshSubjectInfoLinksInBackground(state.subjectId);
+      }
       syncSubjectInfoPanel();
       syncCharacterStrip();
       layoutPanelWithoutOwningBiliDom();
@@ -10206,9 +10237,17 @@
     const scopeKey = getAutoWatchScopeKey();
     const subjectId = state.subjectId;
     const settings = document.getElementById(SETTINGS_ID);
-    beginApiRelayRevocation();
+    if (state.apiRelayAutoFallbackEnabled || state.apiRelayRevocationPending
+      || state.apiRelayAutoFallbackConfirmationPending || state.apiRelayEnablePending) {
+      beginApiRelayRevocation();
+    }
     const reset = settingsPersistQueue.then(() => withBindingsLock(async () => {
-      await persistDialogSettings({ apiRelayAutoFallbackEnabled: false });
+      // A different tab may have enabled fallback before its notification arrived.
+      if (state.apiRelayRevocationPending || state.apiRelayAutoFallbackEnabled
+        || await readValueFresh(STORAGE.apiRelayAutoFallback, "0") === "1") {
+        beginApiRelayRevocation();
+        await persistDialogSettings({ apiRelayAutoFallbackEnabled: false });
+      }
       const changes = {
         characterStripEnabled: DEFAULT_CHARACTER_STRIP_ENABLED,
         subjectInfoPanelEnabled: DEFAULT_SUBJECT_INFO_PANEL_ENABLED,
@@ -10324,28 +10363,58 @@
   }
 
   function queueClearSavedAccessToken() {
-    if (!state.token) return settingsPersistQueue;
-    const tokenSnapshot = state.token;
     const settings = document.getElementById(SETTINGS_ID);
+    if (!state.token || !isSettingsDialogOpen(settings)) return settingsPersistQueue;
+    const intent = { token: state.token, accountVersion: state.accountVersion };
+    const isCurrent = () => settings === document.getElementById(SETTINGS_ID)
+      && state.token === intent.token && state.accountVersion === intent.accountVersion;
     settingsPersistQueue = settingsPersistQueue
-      .then(() => (state.token === tokenSnapshot && settings === document.getElementById(SETTINGS_ID)
-        ? requestInlineConfirm({ context: "settings", danger: true, message: "确定清除已保存的 Access Token 吗？\n清除后需要重新填写 Token 才能访问需要登录的 Bangumi 功能。" }) : false))
-      .then((confirmed) => (confirmed && state.token === tokenSnapshot && settings === document.getElementById(SETTINGS_ID) ? clearSavedAccessToken() : undefined))
+      .then(async () => {
+        if (!isCurrent()) return;
+        const confirmed = await requestInlineConfirm({
+          context: "settings", danger: true,
+          message: "确定清除已保存的 Access Token 吗？\n清除后需要重新填写 Token 才能访问需要登录的 Bangumi 功能。",
+        });
+        if (!confirmed || !isCurrent()) return;
+        // The token field is blank even when a credential is saved. Only this
+        // confirmed dialog can retry a failed clear on Save and close.
+        getSettingsDialogSnapshot(settings).pendingTokenClear = intent;
+        await clearSavedAccessToken(settings);
+      })
       .catch((error) => showSettingsSaveError(error, settings));
     return settingsPersistQueue;
   }
 
-  async function clearSavedAccessToken() {
-    if (!state.token) return;
-    const tokenSnapshot = state.token;
-    await writeValueAsync(STORAGE.token, "");
-    if (state.token && state.token !== tokenSnapshot) return;
+  async function clearSavedAccessToken(settings) {
+    const snapshot = settingsDialogSnapshots.get(settings);
+    const intent = snapshot?.pendingTokenClear;
+    if (!intent) return;
+    const tokenInput = settings.querySelector("[data-role='settings-token']");
+    const isCurrent = () => snapshot.pendingTokenClear === intent
+      && settings === document.getElementById(SETTINGS_ID)
+      && state.token === intent.token && state.accountVersion === intent.accountVersion
+      && !normalizeAccessTokenInput(tokenInput?.value);
+    const cleared = await withBindingsLock(async () => {
+      if (!isCurrent()) return false;
+      // Share the replacement writer's lock. Remote storage notifications can
+      // arrive after this retry, so the in-memory account check alone is stale.
+      const stored = await readValueFresh(STORAGE.token, "");
+      if (!isCurrent()) return false;
+      if (stored !== intent.token) {
+        syncAccessTokenFromStorage(stored);
+        return false;
+      }
+      await writeValueAsync(STORAGE.token, "");
+      return true;
+    });
+    if (snapshot.pendingTokenClear === intent) delete snapshot.pendingTokenClear;
+    if (!cleared || state.token !== intent.token || state.accountVersion !== intent.accountVersion) return;
     setAccessTokenState("");
-
-    const settings = document.getElementById(SETTINGS_ID);
-    const tokenInput = settings && settings.querySelector("[data-role='settings-token']");
-    if (tokenInput) tokenInput.value = "";
-    refreshSettingsTokenHelp(settings);
+    if (settings === document.getElementById(SETTINGS_ID)) {
+      refreshSettingsTokenHelp(settings);
+      const notice = settings.querySelector("[data-role='settings-save-error']");
+      if (notice && !state.apiRelayRevocationPending && !snapshot.pendingTokenClear) notice.hidden = true;
+    }
     state.message = "已清除 Access Token。";
     state.error = "";
     render();
@@ -10491,6 +10560,7 @@
     const isCurrent = () => ownsEdit() && state.collectionRefreshContext === context;
     const canUpdateStatus = () => ownsEdit() && subjectSearchSeq === searchSeq && (!state.busy || state.busyOwner === context);
     if (!isCurrent()) return;
+    const writes = getCollectionWriteState(context.subjectId, context.accountVersion);
     const relayScope = createBgmApiRelayScope();
     const syncing = "记录已保存，正在同步最新数据...";
     if (canUpdateStatus()) {
@@ -10507,11 +10577,11 @@
           const collectionPath = await getCollectionReadPath(context.subjectId, context.token, relayScope);
           if (!isCurrent()) return;
           if (!collectionPath) throw new Error("暂时无法确认收藏读取路径");
-          while (state.collectionWritesIdle) {
-            await state.collectionWritesIdle;
+          while (writes.idle) {
+            await writes.idle;
             if (!isCurrent()) return;
           }
-          const readVersion = state.collectionWriteVersion;
+          const readVersion = writes.version;
           // Only mutable user data needs refreshing after an edit. Bypass reads
           // cached before the write; retries here must never repeat the write.
           const options = { auth: true, authToken: context.token, allow404: true, dedup: false, relayScope };
@@ -10520,7 +10590,7 @@
             bgmRequestPagedData(`/v0/users/-/collections/${context.subjectId}/episodes?episode_type=0`, { ...options, pageSize: 200 }),
           ]);
           if (!isCurrent()) return;
-          if (state.collectionWriteCount || state.collectionWriteVersion !== readVersion) continue;
+          if (writes.count || writes.version !== readVersion) continue;
           state.collection = mergePendingCollection(collection);
           if (episodeCollections && (collection || !state.collection || episodeCollections.data?.length)) {
             state.episodeCollections = episodeCollections.data || [];
@@ -10644,12 +10714,26 @@
         if (settings !== document.getElementById(SETTINGS_ID)) return false;
         const saved = await applySettingsFromDialog(options);
         const notice = settings?.querySelector("[data-role='settings-save-error']");
-        if (saved && notice && !state.apiRelayRevocationPending) notice.hidden = true;
+        if (saved && notice && !state.apiRelayRevocationPending && !settingsDialogSnapshots.get(settings)?.pendingTokenClear) {
+          notice.hidden = true;
+        }
         return saved;
       })
       .catch((error) => {
         showSettingsSaveError(error, settings);
         return false;
+      });
+    return settingsPersistQueue;
+  }
+
+  function queueApiRelayRevocation() {
+    // Persist an explicit revocation even if navigation removes the dialog.
+    // Pause now, then persist after any earlier enable has finished.
+    beginApiRelayRevocation();
+    settingsPersistQueue = settingsPersistQueue
+      .then(() => persistDialogSettings({ apiRelayAutoFallbackEnabled: false }))
+      .catch((error) => {
+        if (isSettingsDialogOpen()) showSettingsSaveError(error);
       });
     return settingsPersistQueue;
   }
@@ -10676,8 +10760,7 @@
     if (relayAutoFallbackInput) {
       relayAutoFallbackInput.addEventListener("change", async () => {
         if (!relayAutoFallbackInput.checked) {
-          // Pause before waiting behind any earlier settings writes.
-          beginApiRelayRevocation();
+          return queueApiRelayRevocation();
         } else if (!state.apiRelayAutoFallbackEnabled) {
           state.apiRelayAutoFallbackConfirmationPending = true;
           let confirmed = false;
@@ -10701,8 +10784,13 @@
           }
           if (wrapper !== document.getElementById(SETTINGS_ID) || !relayAutoFallbackInput.checked) return;
         }
-        if (!await queueApplySettingsFromDialog({ saveRelay: true }) && !state.apiRelayRevocationPending) {
-          relayAutoFallbackInput.checked = state.apiRelayAutoFallbackEnabled;
+        state.apiRelayEnablePending = true;
+        try {
+          if (!await queueApplySettingsFromDialog({ saveRelay: true }) && !state.apiRelayRevocationPending) {
+            relayAutoFallbackInput.checked = state.apiRelayAutoFallbackEnabled;
+          }
+        } finally {
+          state.apiRelayEnablePending = false;
         }
       });
     }
@@ -10711,6 +10799,7 @@
     if (tokenInput) {
       const handleTokenDraft = () => {
         const draft = normalizeAccessTokenInput(tokenInput.value);
+        if (draft) delete getSettingsDialogSnapshot(wrapper).pendingTokenClear;
         if (!draft) {
           refreshSettingsTokenHelp(wrapper);
           return;
@@ -11208,7 +11297,9 @@
     const authToken = options.authToken != null ? String(options.authToken || "") : String(state.token || "");
     const authKey = options.auth ? `auth:${authToken}` : "public";
     const retryContext = captureBgmApiRetryContext();
-    const isWrite = options.auth && /^(POST|PATCH|DELETE)$/i.test(method) && path.startsWith("/v0/users/-/collections/");
+    const writeSubjectId = options.auth && /^(POST|PATCH|DELETE)$/i.test(method)
+      ? Number(/^\/v0\/users\/-\/collections\/(\d+)(?:[/?]|$)/.exec(path)?.[1]) : 0;
+    const isWrite = Boolean(writeSubjectId);
     if (isWrite && authToken !== retryContext.token) return Promise.reject(new Error("账号已切换，写入已取消。"));
     const writeScope = isWrite ? beginCollectionWrite(path, options.body, retryContext) : null;
     const retryScope = writeScope || (options.relayScope && typeof options.relayScope === "object" ? options.relayScope : null);
@@ -11264,7 +11355,7 @@
       promise.then(() => window.setTimeout(forget, REQUEST_DEDUP_TTL), forget);
     }
     const result = applyBgmApiRequestScope(request, retryScope);
-    return writeScope ? trackCollectionWrite(result.finally(writeScope.release)) : result;
+    return writeScope ? trackCollectionWrite(result.finally(writeScope.release), writeSubjectId, retryContext.accountVersion) : result;
   }
 
   function applyBgmApiRequestScope(request, relayScope) {
@@ -11285,19 +11376,35 @@
     return `${baseUrl}${normalizedPath}`;
   }
 
-  function trackCollectionWrite(promise) {
-    state.collectionWriteCount = (state.collectionWriteCount || 0) + 1;
-    state.collectionWriteVersion = (state.collectionWriteVersion || 0) + 1;
-    state.subjectBundleContext = null;
+  function getCollectionWriteState(subjectId, accountVersion = state.accountVersion) {
+    const key = `${accountVersion}:${subjectId}`;
+    let writes = state.collectionWrites.get(key);
+    if (!writes) {
+      writes = { count: 0, version: 0, idle: null };
+      state.collectionWrites.set(key, writes);
+    }
+    return writes;
+  }
+
+  function trackCollectionWrite(promise, subjectId, accountVersion) {
+    const writes = getCollectionWriteState(subjectId, accountVersion);
+    const invalidate = () => {
+      // Keep the version even while idle so reads spanning a completed write
+      // cannot publish stale progress. A late write only invalidates its owner.
+      writes.version += 1;
+      if (state.accountVersion === accountVersion && state.subjectBundleContext?.subjectId === subjectId) {
+        state.subjectBundleContext = null;
+      }
+    };
+    writes.count += 1;
+    invalidate();
     const tracked = Promise.resolve(promise).finally(() => {
-      state.collectionWriteCount -= 1;
-      state.collectionWriteVersion += 1;
-      if (!state.collectionWriteCount) state.collectionWritesIdle = null;
-      // A read that raced this write cannot become a reusable snapshot.
-      state.subjectBundleContext = null;
+      writes.count -= 1;
+      if (!writes.count) writes.idle = null;
+      invalidate();
     });
     // Readers wait for all overlapping transports, including failed writes.
-    state.collectionWritesIdle = Promise.allSettled([state.collectionWritesIdle, tracked]).then(() => {});
+    writes.idle = Promise.allSettled([writes.idle, tracked]).then(() => {});
     return tracked;
   }
 
@@ -11324,19 +11431,33 @@
     const { pageSize = 100, ...requestOptions } = options;
     const limit = Math.max(1, Math.min(1000, Number(pageSize) || 100));
     const progress = path.startsWith("/v0/users/-/collections/");
-    const label = progress ? "观看进度" : "章节列表";
+    return readEpisodePages(
+      (offset) => bgmRequest(appendQuery(path, { limit, offset }), requestOptions),
+      { progress, limit, allow404: requestOptions.allow404 },
+    );
+  }
+
+  // A timed-out write must be checked against a complete, consistent snapshot
+  // before absence or a mismatch can authorize success or another mutation.
+  async function readEpisodePages(read, options) {
+    const { progress, limit, allow404, label = progress ? "观看进度" : "章节列表" } = options;
     let offset = 0;
     let total = null;
     const data = [];
     const episodeIds = new Set();
 
     for (;;) {
-      const response = await bgmRequest(appendQuery(path, { limit, offset }), requestOptions);
-      if (response === null && requestOptions.allow404 && offset === 0) break;
-      if (!isEpisodePage(response, progress) || (response.offset != null && response.offset !== offset)) {
+      const response = await read(offset);
+      if (response === null && allow404 && offset === 0) break;
+      if (!isEpisodePage(response, progress) || (response.offset != null && response.offset !== offset)
+        || (total != null && response.total != null && response.total !== total)) {
         throw new Error(`Bangumi ${label}数据格式异常，请刷新后重试。`);
       }
+      if (response.total != null) total = response.total;
       const pageData = response.data;
+      if (total != null && offset + pageData.length > total) {
+        throw new Error(`Bangumi ${label}数据格式异常，请刷新后重试。`);
+      }
       for (const row of pageData) {
         // Valid offsets alone cannot detect pages that overlap after a list change.
         const id = progress ? (row).episode.id : (row).id;
@@ -11345,7 +11466,6 @@
         data.push(row);
       }
 
-      if (response.total != null) total = response.total;
       if (!pageData.length) {
         if (total != null && data.length < total) throw new Error(`Bangumi ${label}不完整，请刷新后重试。`);
         break;
@@ -11378,7 +11498,8 @@
     if (automaticRelay && !(await hasAutomaticRelayConsent())) {
       throw new Error("自动回退已关闭，重试已取消。");
     }
-    if ((auth && authToken !== String(state.token || ""))
+    if ((options.retryContext && options.retryContext.accountVersion !== state.accountVersion)
+      || (auth && authToken !== String(state.token || ""))
       || (relayConsumers && !relayConsumers.some((item) => isBgmApiRelayScopeActive(item.relayScope)))) {
       throw new Error("这批 Bangumi API 请求已结束。");
     }
@@ -11398,21 +11519,13 @@
     };
     if (Array.isArray(body.episode_id)) {
       const wanted = new Set(body.episode_id.map(Number));
-      let offset = 0;
-      while (wanted.size) {
-        const page = await read(pathname + "?episode_type=0&limit=200&offset=" + offset);
-        if (!isEpisodePage(page, true) || (page.offset != null && page.offset !== offset)
-          || (!page.data.length && page.total != null && offset < page.total)) {
-          throw new Error("写入超时，未能完整读取章节进度。请刷新后核对。");
-        }
-        const entries = page.data;
-        for (const entry of entries) {
-          const id = Number(entry.episode?.id);
-          if (wanted.has(id) && Number(entry.type) !== Number(body.type)) return false;
-          wanted.delete(id);
-        }
-        offset += entries.length;
-        if (!entries.length || (page.total == null ? entries.length < (page.limit || 200) : offset >= page.total)) break;
+      const { data: entries } = await readEpisodePages(
+        (offset) => read(pathname + "?episode_type=0&limit=200&offset=" + offset),
+        { progress: true, limit: 200, label: "写入超时，核对时读取的观看进度" },
+      );
+      for (const { episode, type } of entries) {
+        if (wanted.has(episode.id) && type !== body.type) return false;
+        wanted.delete(episode.id);
       }
       return !wanted.size || Number(body.type) === 0;
     }
@@ -11906,13 +12019,9 @@
     const seasons = [...new Set(patterns.flatMap((pattern, index) => Array.from(text.matchAll(pattern))
       .filter((match) => index !== 3 || !/(?<![a-z0-9])(?:part|cour|season|s|シーズン)\s*[:._-]?\s*$/iu.test(text.slice(0, match.index)))
       .map((match) => number(match[1]))).filter((season) => season > 0 && season < 100))];
-    if (seasons.length) return seasons.length === 1 ? seasons[0] : 0;
-    // Keep legacy part/cour evidence for title-binding isolation, but a real
-    // season marker above always takes precedence over these subdivisions.
-    const subdivision = text.match(new RegExp("(?<![a-z0-9])(?:part|cour)\\s*[:._-]?\\s*(" + en + ")(?=$|[^a-z0-9])", "u"))
-      || text.match(new RegExp("(?<![a-z0-9])(" + en + ")\\s*(?:part|cour)\\b", "u"))
-      || text.match(new RegExp("第\\s*(" + cn + ")\\s*部", "u"));
-    return subdivision ? number(subdivision[1]) : 0;
+    // An alias may include only the subdivision. It must not add a season
+    // to the evidence gathered from all aliases for the same subject.
+    return seasons.length === 1 ? seasons[0] : 0;
   }
 
   function parseChineseTitleNumber(value) {
@@ -12932,8 +13041,10 @@
       .replace(/^[【\[]([^】\]]+)[】\]]\s*/i, (match, content) => (isTitleMetaTag(content) ? " " : match))
       .replace(/【[^】]*(?:4K|1080P|720P|480P|HDR|SDR|BDRIP|WEBRIP|BD|WEB|简中|繁中|简体|繁体|中字|中日|中文字幕|中文|字幕组?|汉化组|漢化組|压制|超清|高清|标清|新番|完结|全集)[^】]*】/gi, " ")
       .replace(/\[[^\]]*(?:4K|1080P|720P|480P|HDR|SDR|BDRIP|WEBRIP|BD|WEB|简中|繁中|简体|繁体|中字|中日|中文字幕|中文|字幕组?|汉化组|漢化組|压制|超清|高清|标清|新番|完结|全集)[^\]]*\]/gi, " ")
-      .replace(/\s+0*([0-9]{1,3})\s*$/i, (match, value, _offset, whole) => (
-        isCommonResolutionNumber(value) || getTitleSeasonNumber(whole) === Number(value) ? match : " "
+      .replace(/\s+0*([0-9]{1,3})\s*$/i, (match, value, offset, whole) => (
+        isCommonResolutionNumber(value)
+          || /(?<![a-z0-9])(?:season|s|シーズン|part|cour)\s*[:._-]?$/iu.test(whole.slice(0, offset).normalize("NFKC"))
+          ? match : " "
       ))
       .replace(/\s+(?:NC\s*[-_ ]?\s*)?(?:OP|ED)\s*\d*(?:\s*[&＆/+]\s*(?:NC\s*[-_ ]?\s*)?(?:OP|ED)\s*\d*)+(?:\s*[【\[].*?[】\]])?\s*$/, "")
       .replace(/[《》『』【】\[\]]/g, " ")
@@ -13091,10 +13202,7 @@
     ];
     const collectionContext = getCurrentCollectionPartContext();
     const partContext = collectionContext || getCurrentVideoPartContext();
-    const partTitle = String(partContext && partContext.title || "").normalize("NFKC").toLowerCase();
-    const explicitPartSeason = patterns.some((pattern, index) => Array.from(partTitle.matchAll(pattern)).some((match) => index !== 3 || !/(?<![a-z0-9])(?:part|cour|season|s|シーズン)\s*[:._-]?\s*$/iu.test(partTitle.slice(0, match.index))))
-      ? getTitleSeasonNumber(partTitle) : 0;
-    const seasonNo = Number(partContext && partContext.seasonNo) || explicitPartSeason;
+    const seasonNo = Number(partContext?.seasonNo) || getTitleSeasonNumber(partContext?.title || "");
     if (!Number.isInteger(seasonNo) || seasonNo <= 0) return "";
     let sourceTitle = String(state.rawTitle || getPageTitle() || "").normalize("NFKC");
     for (const pattern of rangePatterns) sourceTitle = sourceTitle.replace(new RegExp(pattern, "giu"), " ");
@@ -13240,10 +13348,14 @@
       if (state.currentEpisodeNo == null) return;
       const layout = getCurrentCollectionLayoutContext();
       const part = layout?.currentKind === "episode" ? getCurrentCollectionPartContext() : null;
-      // A blank title can be transient while the normal player is loading.
-      // A settled, unnumbered title or a part without a usable mapping cannot
-      // safely inherit the previous episode's progress target.
-      if (rawTitle.trim() || layout?.currentKind === "unmapped" || layout?.currentKind === "long-range"
+      // The official episode list can briefly disappear while the subtitle
+      // stays visible. A season's page key is shared by many different EPs.
+      const officialOrdinal = previousNumberSource === "ordinal" && /^\/bangumi\/play\/ep\d+$/i.test(state.routeSelectionKey);
+      const keepEpisode = officialOrdinal
+        ? state.routeSelectionKey === getCurrentRouteSelectionKey()
+          && (!rawTitle.trim() || (normalizeTitleText(rawTitle) === normalizeTitleText(state.rawTitle) && !isNonMainEpisodeTitle(rawTitle)))
+        : !rawTitle.trim();
+      if (!keepEpisode || layout?.currentKind === "unmapped" || layout?.currentKind === "long-range"
         || (part && !isCurrentOrdinaryEpisodeCollection(part) && !getCollectionMappingRule(part))) {
         state.rawTitle = rawTitle;
         state.currentEpisodeNo = null;

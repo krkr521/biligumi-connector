@@ -325,18 +325,30 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     // Each PATCH commits independently. Keep the first batch even if the
     // second fails, and leave unrelated automatic marks intact.
     let message = "正在标记已看章节...";
-    if (toDone.length) {
-      if (!await patchEpisodes(toDone, 2, message, false, context) || !isCollectionOperationContextCurrent(context)) return;
-      applyLocalEpisodeProgress(toDone, 2);
-    }
-    if (toUndone.length && queue.latest === context) {
-      message = "正在取消多余章节...";
-      if (!await patchEpisodes(toUndone, 0, message, false, context) || !isCollectionOperationContextCurrent(context)) return;
-      applyLocalEpisodeProgress(toUndone, 0);
+    // Own the foreground operation here. A superseded rejection must never
+    // reach the click handler's showError after the next queued save starts.
+    try {
+      if (toDone.length) {
+        setBusy(message, context);
+        if (!await patchEpisodes(toDone, 2, "", false, context) || !isCollectionOperationContextCurrent(context)) return;
+        applyLocalEpisodeProgress(toDone, 2);
+      }
+      if (toUndone.length && queue.latest === context) {
+        message = "正在取消多余章节...";
+        setBusy(message, context);
+        if (!await patchEpisodes(toUndone, 0, "", false, context) || !isCollectionOperationContextCurrent(context)) return;
+        applyLocalEpisodeProgress(toUndone, 0);
+      }
+    } catch (error) {
+      if (queue.latest === context) {
+        handleCollectionOperationFailure(context, message, error);
+        return;
+      }
     }
     if (state.busyOwner === context) {
       state.busy = false;
       state.busyOwner = null;
+      if (queue.latest === context) state.error = "";
       if (state.message === message) {
         state.message = queue.latest !== context ? "" : state.collectionRefreshContext === context
           ? `章节进度已提交为 ${count}/${episodes.length}。` : "章节进度已提交。";

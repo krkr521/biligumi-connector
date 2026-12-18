@@ -56,7 +56,7 @@ for (const name of BUTTON_UI_FUNCTIONS) {
   );
 }
 
-const CONSTANTS = ["DEFAULT_OPED_SKIP_SECONDS"];
+const CONSTANTS = ["DEFAULT_OPED_SKIP_SECONDS", "AUTO_WATCH_LARGE_FORWARD_JUMP_SECONDS"];
 for (const source of [userscriptSource, extensionSource]) {
   assert.equal(extractConstants(source, CONSTANTS).DEFAULT_OPED_SKIP_SECONDS, 85);
 }
@@ -268,6 +268,7 @@ for (const [label, source] of [["userscript", userscriptSource], ["extension", e
       requestInlineConfirm: async () => true,
       settingsPersistQueue: Promise.resolve(), withBindingsLock: callback => callback(), getAutoWatchScopeKey: () => "scope",
       settingsDialogSnapshots: new WeakMap(), getAutoWatchThreshold: () => 80, formatWhitelistForSettings: () => "",
+      readValueFresh: async (key, fallback) => store[key] ?? fallback,
       readJsonValueFresh: async (key, fallback) => snapshot(key === sandbox.STORAGE.opedSkips ? state.opedSkips : fallback),
       writeSettingsValues: async (values, committed) => {
         for (const [key, value] of Object.entries(values)) {

@@ -10,7 +10,7 @@
   function isBgmApiRetryContextCurrent(context, mode = "all") {
     if (context.pageKey !== state.pageKey || context.routeSeq !== routeRefreshSeq
       || context.routeKey !== getCurrentRouteSelectionKey() || context.subjectId !== Number(state.subjectId || 0)
-      || context.token !== String(state.token || "")) return false;
+      || context.accountVersion !== state.accountVersion || context.token !== String(state.token || "")) return false;
     if ((mode === "search" || mode === "all") && context.searchSeq !== subjectSearchSeq) return false;
     if ((mode === "preview" || mode === "all") && context.nonMainSearchSeq !== state.nonMainSearchSeq) return false;
     return true;
@@ -23,6 +23,7 @@
       routeKey: getCurrentRouteSelectionKey(),
       subjectId: Number(state.subjectId || 0),
       token: String(state.token || ""),
+      accountVersion: state.accountVersion,
       searchSeq: subjectSearchSeq,
       nonMainSearchSeq: state.nonMainSearchSeq,
     };

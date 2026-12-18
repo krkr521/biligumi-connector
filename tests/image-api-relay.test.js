@@ -29,7 +29,7 @@ function setup(source) {
     character: { id: 77, name: "Character", images: { large: CHARACTER_IMAGE }, actors: [] },
     state: {
       pageKey: "video:A", subjectId: 253, subject: null, token: "", nonMainSearchSeq: 0, collectionRefreshContext: {},
-      collectionWriteCount: 0, collectionWriteVersion: 0, apiRelayAutoFallbackEnabled: false,
+      collectionWrites: new Map(), accountVersion: 0, apiRelayAutoFallbackEnabled: false,
       subjectImageRelayBase: "", previewImageRelayBase: "",
       characterStripEnabled: true, previewCharacterKey: "", previewCharacterBusy: false,
     },
@@ -70,7 +70,7 @@ function setup(source) {
     "createBgmApiRelayScope", "isBgmApiRelayScopeActive", "finishBgmApiRelayScope",
     "getBgmImageUrl", "getBestCharacterImage", "getBgmCharacterCoverUrl",
     "normalizeBgmImageUrl", "getBestSubjectCover", "renderCharacterCard", "loadSubjectCharacters",
-    "loadSubjectBundleFresh", "loadSubjectBundlePreservingLocal", "ensureOfficialCharacterStripPreview",
+    "getCollectionWriteState", "loadSubjectBundleFresh", "loadSubjectBundlePreservingLocal", "ensureOfficialCharacterStripPreview",
   ];
   runInSandbox(names.map((name) => extractFunction(source, name, {
     async: source.includes(`  async function ${name}(`),

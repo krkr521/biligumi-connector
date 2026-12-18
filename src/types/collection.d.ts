@@ -34,6 +34,12 @@ export interface ManualProgressQueue {
   tail: Promise<void> | null;
 }
 
+export interface CollectionWriteState {
+  count: number;
+  version: number;
+  idle: Promise<void> | null;
+}
+
 export interface CollectionState {
   subjectId: number | null;
   username: string;
@@ -51,9 +57,7 @@ export interface CollectionState {
   collectionRefreshContext: CollectionOperationContext | null;
   collectionEditContext: CollectionOperationContext | null;
   collectionDeleteConfirmContext: CollectionOperationContext | null;
-  collectionWriteCount: number;
-  collectionWriteVersion: number;
-  collectionWritesIdle: Promise<void> | null;
+  collectionWrites: Map<string, CollectionWriteState>;
   manualProgressWrites: Map<string, ManualProgressQueue>;
   collectionWriteScopes: Map<string, CollectionWriteScope>;
   subjectBundleContext: {
@@ -80,6 +84,7 @@ export type RelayMode = "subject" | "search" | "preview";
 
 export interface RetryContext {
   readonly token: string;
+  readonly accountVersion: number;
   readonly pageKey: string;
   readonly routeKey: string;
   readonly subjectId: number;

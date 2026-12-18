@@ -10,6 +10,7 @@ declare const captureRouteContext: typeof import("./binding-store").captureRoute
 declare const isRouteContextCurrent: typeof import("./binding-store").isRouteContextCurrent;
 declare const bgmRequest: typeof import("./relay").bgmRequest;
 declare const bgmRequestPagedData: typeof import("./api").bgmRequestPagedData;
+declare const getCollectionWriteState: typeof import("./api").getCollectionWriteState;
 declare const isBgmApiRelayScopeActive: typeof import("./relay").isBgmApiRelayScopeActive;
 declare const getCollectionReadPath: typeof import("./collection").getCollectionReadPath;
 declare const rememberBindingSubject: typeof import("./video-page").rememberBindingSubject;
@@ -33,12 +34,12 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
     }
     const subjectId = Number(state.subjectId);
     const routeContext = captureRouteContext();
-    const requestKey = `${subjectId}|${state.token || ""}|${routeContext.pageKey}|${routeContext.routeSeq}|${routeContext.href}`;
+    const requestKey = `${state.accountVersion}|${subjectId}|${state.token || ""}|${routeContext.pageKey}|${routeContext.routeSeq}|${routeContext.href}`;
     const existing = subjectBundleRequests.get(requestKey);
-    const collectionWriteCount = state.collectionWriteCount || 0;
-    const collectionWriteVersion = state.collectionWriteVersion || 0;
+    const writes = getCollectionWriteState(subjectId);
+    const collectionWriteVersion = writes.count ? null : writes.version;
     if (existing && existing.collectionRefreshContext === state.collectionRefreshContext
-      && existing.collectionWriteCount === 0 && existing.collectionWriteVersion === collectionWriteVersion
+      && collectionWriteVersion !== null && existing.collectionWriteVersion === collectionWriteVersion
       && isBgmApiRelayScopeActive(existing.relayScope)
       && (!relayScope || existing.relayScope.choice === relayScope.choice)) {
       // A second direct-ID lookup has its own loading status, but subscribes
@@ -58,13 +59,15 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
       });
     subjectBundleRequests.set(requestKey, {
       promise, uiContext, relayScope: scope, collectionRefreshContext: state.collectionRefreshContext,
-      collectionWriteCount, collectionWriteVersion,
+      collectionWriteVersion,
     });
     return promise;
   }
 
   async function loadSubjectBundleFresh(subjectId: number, tokenSnapshot: string, routeContext = captureRouteContext(), uiContext = { searchSeq: subjectSearchSeq }, relayScope = createBgmApiRelayScope(), preserveLocal = false): Promise<void> {
-    const reusableWriteVersion = state.collectionWriteCount ? null : (state.collectionWriteVersion || 0);
+    const accountVersion = state.accountVersion;
+    const writes = getCollectionWriteState(subjectId, accountVersion);
+    const reusableWriteVersion = writes.count ? null : writes.version;
     const loading = "正在读取 Bangumi 数据...";
     if (!preserveLocal) {
       if (state.apiRelayRetryNotice?.mode === "subject") state.apiRelayRetryNotice = null;
@@ -72,7 +75,7 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
     }
     let loadId = 0;
     const collectionRefreshContext = state.collectionRefreshContext;
-    const isCurrentTarget = () => state.collectionRefreshContext === collectionRefreshContext
+    const isCurrentTarget = () => state.accountVersion === accountVersion && state.collectionRefreshContext === collectionRefreshContext
       && isRouteContextCurrent(routeContext) && Number(state.subjectId) === Number(subjectId) && String(state.token || "") === String(tokenSnapshot || "");
     const isCurrent = () => !relayScope.closed && isCurrentTarget();
     try {
@@ -106,14 +109,14 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
       let collection = initialCollection;
       let episodeCollections = initialProgress;
       let readVersion = reusableWriteVersion;
-      const stable = () => !state.collectionWriteCount && readVersion === (state.collectionWriteVersion || 0);
+      const stable = () => !writes.count && readVersion === writes.version;
       if (tokenSnapshot && !stable()) {
-        while (state.collectionWritesIdle) {
-          await state.collectionWritesIdle;
+        while (writes.idle) {
+          await writes.idle;
           if (!isCurrent()) return;
         }
-        if (!state.collectionWriteCount) {
-          readVersion = state.collectionWriteVersion || 0;
+        if (!writes.count) {
+          readVersion = writes.version;
           [collection, episodeCollections] = await Promise.all([readCollection(), readProgress()]);
           if (!isCurrent()) return;
         }
@@ -157,7 +160,7 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
     } finally {
       const interrupted = !preserveLocal && !relayScope.closed && state.collectionRefreshContext !== collectionRefreshContext
         && uiContext.searchSeq === subjectSearchSeq && state.busyOwner === relayScope && isRouteContextCurrent(routeContext)
-        && Number(state.subjectId) === subjectId && String(state.token || "") === tokenSnapshot;
+        && state.accountVersion === accountVersion && Number(state.subjectId) === subjectId && String(state.token || "") === tokenSnapshot;
       finishBgmApiRelayScope(relayScope);
       if (loadId) finishPanelLoad(loadId);
       if (interrupted) {

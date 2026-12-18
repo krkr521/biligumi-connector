@@ -311,13 +311,9 @@ declare const getNonMainPreviewTitleToken: typeof import("./titles").getNonMainP
     const seasons = [...new Set(patterns.flatMap((pattern, index) => Array.from(text.matchAll(pattern))
       .filter((match) => index !== 3 || !/(?<![a-z0-9])(?:part|cour|season|s|シーズン)\s*[:._-]?\s*$/iu.test(text.slice(0, match.index)))
       .map((match) => number(match[1]))).filter((season) => season > 0 && season < 100))];
-    if (seasons.length) return seasons.length === 1 ? seasons[0] : 0;
-    // Keep legacy part/cour evidence for title-binding isolation, but a real
-    // season marker above always takes precedence over these subdivisions.
-    const subdivision = text.match(new RegExp("(?<![a-z0-9])(?:part|cour)\\s*[:._-]?\\s*(" + en + ")(?=$|[^a-z0-9])", "u"))
-      || text.match(new RegExp("(?<![a-z0-9])(" + en + ")\\s*(?:part|cour)\\b", "u"))
-      || text.match(new RegExp("第\\s*(" + cn + ")\\s*部", "u"));
-    return subdivision ? number(subdivision[1]) : 0;
+    // An alias may include only the subdivision. It must not add a season
+    // to the evidence gathered from all aliases for the same subject.
+    return seasons.length === 1 ? seasons[0] : 0;
   }
 
   function parseChineseTitleNumber(value: string): number {
