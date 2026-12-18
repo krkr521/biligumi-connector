@@ -1,0 +1,72 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+
+module.exports = async function ratings({ page, io, isExt, panel, url, video, html, action, requests, wait, log }) {
+  const progress = panel.locator("[data-role=progress]");
+  const displayed = () => panel.locator("[data-action=rate-star].active").count();
+  const rate = value => panel.locator('[data-action="rate-star"][data-rate="' + value + '"]').click();
+  const synced = () => panel.getByText("已同步 Bangumi 数据。").first().waitFor();
+  for (const scenario of ["navigation", "overlap"]) {
+    const href = url + "?case=" + scenario;
+    const body = html(isExt, video).replace('"videos":1', '"videos":2');
+    await page.route(href, route => route.fulfill({ contentType: "text/html; charset=utf-8", body }), { times: 1 });
+    await page.goto(href);
+    await progress.waitFor();
+    await io.evaluate(scenario => {
+      const send = fixture.baseRatingFetch ??= globalThis.fetch;
+      const gate = Promise.withResolvers();
+      Object.assign(fixture, { rate: 4, requests: [], reads: 0, release: gate.resolve });
+      globalThis.fetch = async (url, init = {}) => {
+        if (!new URL(url).pathname.endsWith("/collections/101")) return send(url, init);
+        if (init.method === "PATCH") {
+          if (scenario === "navigation" && JSON.parse(init.body).rate === 7) await gate.promise;
+          return send(url, init);
+        }
+        const response = await send(url, init);
+        const read = ++fixture.reads;
+        if (read === 2 && scenario === "overlap") await gate.promise;
+        if (read === 1 || (read === 2 && scenario === "overlap")) {
+          const stale = Response.json({ ...(await response.json()), rate: 4 });
+          Object.defineProperty(stale, "url", { value: String(url) });
+          return stale;
+        }
+        return response;
+      };
+    }, scenario);
+    await rate(9);
+    await panel.getByText(/评分已更新为 9/).first().waitFor();
+    if (scenario === "navigation") {
+      // The second edit finishes after P2 has discarded P1's form.
+      await rate(7);
+      await page.evaluate(() => {
+        history.pushState({}, "", "?p=2");
+        document.querySelector("h1").textContent = "测试动画 第2集";
+      });
+      await progress.waitFor({ state: "detached" });
+      await io.evaluate(() => fixture.release());
+      await synced();
+    } else {
+      // The scheduled read has observed the old score. Finish a newer refresh first.
+      const deadline = Date.now() + 5000;
+      while (await io.evaluate(() => fixture.reads) < 2 && Date.now() < deadline) await wait(25);
+      assert.equal(await io.evaluate(() => fixture.reads), 2);
+      await action("refresh").click();
+      await synced();
+      await io.evaluate(() => fixture.release());
+      await wait(350);
+    }
+    await page.mouse.move(4, 4);
+    const visible = await displayed();
+    await action("edit-collection").click();
+    await page.locator("[data-role=edit-comment]").fill("只改评论");
+    const save = page.locator("[data-action=collection-save]");
+    await save.click();
+    await save.waitFor({ state: "detached" });
+    const patches = (await requests()).filter(req => req.method === "PATCH").map(req => req.body);
+    const expected = scenario === "navigation" ? 7 : 9;
+    log(scenario === "navigation" ? "切 P 后等第二次评分结算再改评论" : "迟到的旧响应不能让评论覆盖新评分",
+      [expected, expected, "只改评论"], [visible, await io.evaluate(() => fixture.rate), patches.at(-1).comment]);
+    await io.evaluate(() => { globalThis.fetch = fixture.baseRatingFetch; fixture.rate = 4; });
+  }
+};

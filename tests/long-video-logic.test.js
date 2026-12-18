@@ -344,18 +344,25 @@ assert.equal(logic.parseLongVideoPartTitle("Season 3").seasonNo, 3);
 assert.equal(logic.parseLongVideoPartTitle("Ｓ２ ＥＰ１３－ＥＰ１５").episodeStart, 13);
 assert.equal(logic.parseLongVideoPartTitle("第２季 第１集～第１２集").episodeEnd, 12);
 for (const title of ["S1-S2", "番名 Ｓ１－Ｓ２", "Season 1 to Season 2", "S1E1-S2E3", "第一季至第二季", "第1 - 5季",
-  "S1 第2季 7-12集", "S1 1-6集 第二季"]) {
+  "S1 第2季 7-12集", "S1 1-6集 第二季", "【S1】第二季 7-12集", "[S1][S2] 7-12集"]) {
   assert.equal(logic.parseLongVideoPartTitle(title), null, title);
 }
 for (const title of ["S1 第一季 7-12集", "第一季 S1 7-12集", "Season 1 S1 第一季 7-12集", "S1 7-12集 第一季"]) {
   const part = logic.parseLongVideoPartTitle(title);
   assert.deepEqual([part?.seasonNo, part?.episodeStart, part?.episodeEnd], [1, 7, 12], title);
 }
-const bilingual = ["S1 1-6集 第一季", "S1 第一季 7-12集"].map(textContent => ({ textContent }));
-for (const [index, node] of bilingual.entries()) {
-  const part = { ...logic.parseLongVideoPartTitle(node.textContent), partNo: index + 1, bvid: "BV1TEST" };
-  assert.equal(logic.getCurrentLongVideoRangeGroupContext(part, bilingual)?.key, "bili:BV1TEST:range:s1:1-12");
+for (const pair of [
+  ["S1 1-6集 第一季", "S1 第一季 7-12集"],
+  ["【S1】第一季 1-6集", "【S1】第一季 7-12集"],
+  ["[ S1 ] (第一季) 1-6集", "动画【第一季】 S1 7-12集"],
+]) {
+  const bilingual = pair.map(textContent => ({ textContent }));
+  for (const [index, node] of bilingual.entries()) {
+    const part = { ...logic.parseLongVideoPartTitle(node.textContent), partNo: index + 1, bvid: "BV1TEST" };
+    assert.equal(logic.getCurrentLongVideoRangeGroupContext(part, bilingual)?.key, "bili:BV1TEST:range:s1:1-12", node.textContent);
+  }
 }
+assert.equal(logic.parseLongVideoPartTitle("【S1] 第一季 7-12集")?.episodeStart, null);
 const parsedChineseSeasonRange = logic.parseLongVideoPartTitle("第一季1-12");
 assert.equal(parsedChineseSeasonRange.seasonNo, 1);
 assert.equal(parsedChineseSeasonRange.episodeStart, 1);

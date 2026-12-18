@@ -8,6 +8,8 @@ declare const captureCollectionOperationContext: typeof import("./capture-collec
 declare const isCollectionOperationContextCurrent: typeof import("./capture-collection-operation-context").isCollectionOperationContextCurrent;
 declare const getCollectionType: typeof import("./episodes").getCollectionType;
 declare const writeCollectionEdit: typeof import("./collection").writeCollectionEdit;
+declare const collectionMatchesPatch: typeof import("./subject-data").collectionMatchesPatch;
+declare function closeCollectionEditor(): void;
 declare const isRouteContextCurrent: typeof import("./binding-store").isRouteContextCurrent;
 declare const parseTags: typeof import("./input").parseTags;
 
@@ -32,13 +34,24 @@ declare const parseTags: typeof import("./input").parseTags;
     if (comment.length > COLLECTION_COMMENT_MAX_LENGTH) {
       throw new Error(`吐槽最多 ${COLLECTION_COMMENT_MAX_LENGTH} 字，当前 ${comment.length} 字。`);
     }
-    const payload: Required<CollectionPatch> = {
+    const payload: CollectionPatch = {
       type: Number(typeInput && typeInput.value) || getCollectionType(),
       rate: Math.max(0, Math.min(10, Math.round(Number(rateInput && rateInput.value) || 0))),
       tags: parseTags(tagsInput && tagsInput.value),
       comment,
       private: Boolean(privateInput && privateInput.checked),
     };
+    // Background reads can complete while a user is editing the comment.
+    // Do not resend an untouched value that has since changed on the panel.
+    const initial = editorContext.initialCollection;
+    if (initial && initial !== state.collection) {
+      if (!state.collection?.type) throw new Error("收藏记录已变化，请刷新后重新编辑。");
+      for (const key of Object.keys(payload) as (keyof CollectionPatch)[]) {
+        const field = { [key]: payload[key] };
+        if (collectionMatchesPatch(initial, field) && !collectionMatchesPatch(state.collection, field)) delete payload[key];
+      }
+      if (!Object.keys(payload).length) return closeCollectionEditor();
+    }
     const context = captureCollectionOperationContext();
     const searchSeq = subjectSearchSeq;
     setCollectionEditorSaving(editorContext, true);

@@ -49,6 +49,7 @@
             if (!isCurrent()) return;
           }
           const readVersion = writes.version;
+          const readSeq = ++writes.readSeq;
           // Only mutable user data needs refreshing after an edit. Bypass reads
           // cached before the write; retries here must never repeat the write.
           const options = { auth: true, authToken: context.token, allow404: true, dedup: false, relayScope };
@@ -58,9 +59,13 @@
           ]);
           if (!isCurrent()) return;
           if (writes.count || writes.version !== readVersion) continue;
-          state.collection = mergePendingCollection(collection);
-          if (episodeCollections && (collection || !state.collection || episodeCollections.data?.length)) {
-            state.episodeCollections = episodeCollections.data || [];
+          if (readSeq > writes.publishedRead) {
+            state.collection = mergePendingCollection(collection);
+            if (episodeCollections && (!writes.progressReadBarrier || readSeq > writes.progressReadBarrier)
+              && (collection || !state.collection || episodeCollections.data?.length)) {
+              state.episodeCollections = episodeCollections.data || [];
+            }
+            writes.publishedRead = readSeq;
           }
           lastError = null;
           synchronized = !state.pendingCollection;
@@ -171,19 +176,23 @@
     if (!state.settingsOpen && !state.collectionEditorOpen && existing) removeModal();
   }
 
-  function addCurrentPageToWhitelist() {
+  async function addCurrentPageToWhitelist() {
     const candidate = getPreferredWhitelistCandidate();
     if (!candidate) {
       state.error = "没有找到可加入白名单的当前页面标识。";
       render();
       return;
     }
-    if (!state.whitelist.includes(candidate)) {
-      state.whitelist.push(candidate);
-      state.whitelist = parseList(state.whitelist.join("\n"));
-      writeListValue(STORAGE.whitelist, state.whitelist);
-    }
-    updateCurrentWhitelistLabel(candidate);
+    const context = captureRouteContext();
+    const owner = getPageOwnerInfo();
+    const label = cleanOwnerName(owner.name || owner.username || getOfficialBangumiWhitelistLabel());
+    // An older tab can still display a row another tab just removed.
+    await withBindingsLock(async () => {
+      const { items, labels } = await prepareWhitelistUpdate("", candidate);
+      if (label && items.includes(candidate)) labels[candidate] = label;
+      await persistDialogSettings({ whitelist: items, whitelistLabels: labels });
+    });
+    if (!isRouteContextCurrent(context)) return;
     state.message = `已加入白名单：${candidate}`;
     state.error = "";
     render();

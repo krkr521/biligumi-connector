@@ -2,7 +2,7 @@ import type { DeleteBridgeTab } from "../types/deletion";
 import type { BilibiliPageState } from "../types/inference";
 
 export type {
-  preloadChromeStorage, bindStorageMirrorUpdates,
+  preloadChromeStorage, bindStorageMirrorUpdates, preloadBridgedInitialState,
   refreshBridgedInitialStateWithRetry, invalidateBridgedInitialState, getBridgedInitialState,
   GM_getValue, GM_getValueFresh, GM_setValue, GM_setValueAsync, GM_setValuesAsync, GM_deleteValue, GM_deleteValueAsync,
   GM_openInTab, GM_closeTab, GM_addStyle, GM_xmlhttpRequest, isExtensionRuntimeAvailable,
@@ -93,6 +93,19 @@ declare let cancelBridgedInitialState: (() => void) | null;
     } catch (_error) {
       showExtensionReloadRequired();
       done(false);
+    }
+  }
+
+  async function preloadBridgedInitialState(maxWaitMs = 2500): Promise<void> {
+    // Route listeners are installed only after bootstrap. An early replaceState
+    // must start a fresh read without extending the original startup deadline.
+    const deadline = performance.now() + maxWaitMs;
+    let remaining = maxWaitMs;
+    while (remaining > 0) {
+      const href = location.href;
+      await refreshBridgedInitialStateWithRetry(undefined, remaining);
+      if (href === location.href) return;
+      remaining = deadline - performance.now();
     }
   }
 

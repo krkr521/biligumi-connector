@@ -60,6 +60,52 @@ function currentSort(api, title) {
   return api.getCurrentNormalEpisode()?.sort ?? null;
 }
 
+function setupAutoIdentification(source) {
+  const api = setup(source);
+  const video = { duration: 6 * 1440, currentTime: 0 };
+  const saves = [], marked = [];
+  let stored = {};
+  Object.assign(api.state, {
+    token: "test", subject: { id: 111 }, episodes: episodes([1, 2, 3, 4, 5, 6]), episodeCollections: [],
+    longVideoEpisodeGuessEnabled: true, longVideoEpisodeModes: {}, longVideoIdentifyDismissedKey: "",
+    pageKey: "BVTEST", autoWatchFailures: {},
+  });
+  assert.equal(currentSort(api, "测试动画 第1集 开始连播"), 1);
+  Object.assign(api, {
+    routeRefreshSeq: 1, longVideoAutoAcceptInFlight: false, AUTO_WATCH_LARGE_FORWARD_JUMP_SECONDS: 300,
+    STORAGE: { longVideoEpisodeModes: "modes" }, classifyAnimeMovieSubject: async () => false,
+    displaySubjectName: () => "测试动画", isSupportedWatchPage: () => true, hasCollection: () => true,
+    getActiveVideoElement: () => video, getAutoWatchThreshold: () => 80, getAutoWatchScopeKey: () => "test",
+    isCurrentCollectionPartAutoMarkEligible: () => true, recordCurrentCollectionSegmentProgressIfNeeded: async () => true,
+    clearCurrentCollectionSegmentProgress: async () => {}, captureCollectionOperationContext: () => ({}),
+    isCollectionOperationContextCurrent: () => true, patchEpisodes: async ([id]) => { marked.push(id); return true; },
+    withBindingsLock: async (fn) => {
+      const gate = Promise.withResolvers();
+      saves.push(gate);
+      await gate.promise;
+      return fn();
+    },
+    readJsonValueFresh: async () => stored, writeJsonValueAsync: async (_, next) => { stored = next; },
+    showError: (error) => assert.fail(error), longVideoBindWaitSeq: 0, longVideoBindWaitTimer: 0,
+  });
+  const names = [
+    "maybeOfferLongVideoAutoIdentify", "applyLongVideoAutoAccept", "getLongVideoBindReadiness",
+    "getLongVideoDecisionKey", "getLongVideoLegacyDecisionKey", "getLongVideoEpisodeModeDecision",
+    "getLongVideoIdentifyDismissKey", "getLongVideoPartCacheKey", "captureRouteContext", "isRouteContextCurrent",
+    "setLongVideoEpisodeModeDecision", "updateLongVideoMap", "buildLongVideoBindingPromptState",
+    "resolveLongVideoBindingPrompt", "stopLongVideoBindingWaitLoop", "checkAutoWatchProgress",
+    "getAutoWatchProgressSample", "getAutoWatchFailureRecord", "clearAutoWatchFailureRecord",
+    "updateAutoWatchJumpState", "resetAutoWatchObservationState", "getEpisodeCollectionType", "applySingleEpisodeProgress",
+  ];
+  runInSandbox(names.map((name) => extractFunction(source, name, {
+    async: source.includes("  async function " + name + "("),
+  })).join("\n"), api);
+  return {
+    api, saves, marked, flush: () => new Promise(setImmediate),
+    sample: async (time) => { video.currentTime = time; await api.checkAutoWatchProgress(); },
+  };
+}
+
 function setupGrid(source, sorts) {
   const api = setup(source);
   api.state.episodes = episodes(sorts);
@@ -75,6 +121,64 @@ function setupGrid(source, sorts) {
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
   const source = readSource(file);
+  test(label + ": pending long-video mode cannot mark the title episode using the whole-video threshold", async () => {
+    const { api, saves, marked, sample, flush } = setupAutoIdentification(source);
+    await sample(6910.5);
+    await sample(6913.25);
+    assert.equal(saves.length, 1);
+    assert.deepEqual(marked, []);
+    saves[0].resolve();
+    await flush();
+    assert.equal(api.state.currentEpisodeNo, 5);
+    assert.deepEqual(marked, [], "a first sample beyond threshold must still obey the seek guard");
+    await sample(6910);
+    await sample(6913);
+    assert.deepEqual(marked, [1004], "the fifth fixture episode has ID 1004");
+  });
+
+  test(label + ": mode storage failure waits for an explicit retry and preserves foreground work", async () => {
+    const { api, saves, marked, sample, flush } = setupAutoIdentification(source);
+    await sample(6909);
+    const owner = {};
+    Object.assign(api.state, { busy: true, busyOwner: owner, message: "保存中", error: "" });
+    saves[0].reject(new Error("storage failure"));
+    await flush();
+    assert.equal(api.state.busy, true);
+    assert.equal(api.state.busyOwner, owner);
+    assert.equal(api.state.message, "保存中");
+    assert.equal(api.state.error, "");
+    api.state.busy = false;
+    await sample(6910);
+    await sample(6913);
+    assert.equal(saves.length, 1);
+    assert.deepEqual(marked, []);
+    assert.equal(api.state.longVideoBindingPrompt.mode, "identify");
+    const retry = api.resolveLongVideoBindingPrompt(true);
+    saves[1].resolve();
+    await retry;
+    assert.equal(api.state.currentEpisodeNo, 5);
+    assert.equal(api.state.longVideoBindingPrompt, null);
+  });
+
+  test(label + ": a late first-part failure cannot clear the next part's mode guard", async () => {
+    const { api, saves, marked, sample, flush } = setupAutoIdentification(source);
+    api.part = { bvid: "BVTEST", partNo: 1, partCount: 2, seasonNo: 1, title: "S1" };
+    await sample(6909);
+    api.part = { ...api.part, partNo: 2, title: "S2", seasonNo: 2 };
+    api.routeRefreshSeq++;
+    await sample(6910);
+    assert.equal(saves.length, 2);
+    saves[0].reject(new Error("stale"));
+    await flush();
+    await sample(6913);
+    assert.equal(saves.length, 2);
+    assert.ok(!api.state.longVideoBindingPrompt);
+    assert.deepEqual(marked, []);
+    saves[1].resolve();
+    await flush();
+    assert.equal(api.state.currentEpisodeNo, 5);
+  });
+
   test(label + ": only an actual zero sort can identify EP0", () => {
     const api = setup(source);
     const rows = episodes([null, "", " ", "0", 1]);
@@ -201,6 +305,32 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
 
     api.state.episodes = episodes([13, 14, 15]);
     assert.deepEqual(api.state.episodes.map((ep) => api.getEpisodeDisplayNo(ep)), [1, 2, 3]);
+  });
+
+  test(label + ": an unchanged official ordinal can confirm a late subtitle before the list disappears", () => {
+    const api = setup(source);
+    const renders = [];
+    api.render = (keepPanel) => renders.push(keepPanel);
+    api.state.routeSelectionKey = "/bangumi/play/ep123";
+    api.getCurrentRouteSelectionKey = () => api.state.routeSelectionKey;
+    api.getLongVideoEpisodeModeDecision = () => null;
+    api.isOfficialBangumiPage = () => true;
+    api.officialOrdinal = 3;
+    for (const title of ["加载中", "再会", " ", "再会 预告"]) {
+      api.rawTitle = title;
+      api.refreshEpisodeContextIfChanged(1);
+    }
+    assert.equal(api.state.rawTitle, "再会");
+    api.getCurrentRouteSelectionKey = () => "/bangumi/play/ep124";
+    api.rawTitle = "下一话";
+    api.refreshEpisodeContextIfChanged(1);
+    assert.equal(api.state.rawTitle, "再会", "a different EP cannot supply the subtitle");
+    api.getCurrentRouteSelectionKey = () => api.state.routeSelectionKey;
+    api.rawTitle = "再会";
+    api.officialOrdinal = null;
+    api.refreshEpisodeContextIfChanged(1);
+    assert.equal(api.state.currentEpisodeNo, 3);
+    assert.deepEqual(renders, [true], "no extra refresh when only the subtitle changed");
   });
 
   test(label + ": late layout and title evidence can invalidate a stale episode without losing transient blank titles", () => {

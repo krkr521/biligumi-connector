@@ -28,19 +28,32 @@ module.exports = async function recognition({ page, io, isExt, log, panel, reque
   const writes = async () => (await requests()).filter(row => row.method === "PATCH").map(row => row.body.episode_id);
   const readBindings = async () => JSON.parse(await readStorage("biligumi.bindings"));
   const open = async ({ title = "测试动画 第1集", bindings = { [video]: 101 }, names = ["测试动画"],
-    bvid = video, seconds = 360, long = false, official = false } = {}) => {
+    bvid = video, seconds = 360, long = false, official = false, auto = false, parts, corrupt = false } = {}) => {
     await page.goto("about:blank");
     const key = "bvid:" + bvid.toUpperCase();
     const values = {
       "biligumi.bindings": JSON.stringify(bindings),
-      "biligumi.bindingSubjects": JSON.stringify({ 101: { names } }),
+      "biligumi.bindingSubjects": corrupt ? "{" : JSON.stringify({ 101: { names } }),
       "biligumi.opedSkips": JSON.stringify({ 101: { enabled: true, seconds } }),
-      "biligumi.autoWatchThresholds": JSON.stringify({ 123456: 100 }),
-      "biligumi.longVideoEpisodeModes": JSON.stringify({ [key]: long }),
+      "biligumi.autoWatchThresholds": JSON.stringify({ 123456: auto || parts ? 80 : 100 }),
+      "biligumi.longVideoEpisodeGuess": auto ? "1" : "0",
+      "biligumi.longVideoEpisodeModes": JSON.stringify(auto ? {} : { [key]: long }),
       "biligumi.longVideoEpisodeVideoOffsets": JSON.stringify({ [key]: 0 }),
+      "biligumi.collectionSegmentProgress": "{}",
+      "biligumi.collectionMappings": JSON.stringify(parts ? { [bvid.toUpperCase()]: [{
+        id: "paired", seasonKey: "season:1", sourceStart: 1, sourceEnd: 3, targetStart: 1,
+        subjectId: 101, segmentCount: 2, autoProgress: true,
+      }] } : {}),
     };
-    let body = html(isExt, bvid).replaceAll("测试动画 第1集", title).replace("</video>",
+    let body = html(isExt, bvid).replaceAll("测试动画 第1集", title);
+    if (!auto && !parts) body = body.replace("</video>",
       '</video><div class="bpx-player-control-wrap"><span class="bpx-player-ctrl-time">00:00 / 02:24:00</span></div>');
+    if (parts) {
+      const rows = parts.map((text, i) => '<div class="page-item' + (i === parts.length - 1 ? ' active' : '') +
+        '">' + text + '</div>').join("");
+      body = body.replace('"videos":1', '"videos":' + parts.length).replace("<aside",
+        '<div class="multi-p"><div class="page-list">' + rows + '</div></div><aside');
+    }
     if (official) body = body.replace("<aside", '<a class="mediainfo_mediaTitle" href="/bangumi/media/md100">测试动画</a>' +
       '<div id="eplist_module"><div class="eplist_ep_list_progress">正片 (3/6)</div></div><aside');
     if (isExt) {
@@ -51,7 +64,7 @@ module.exports = async function recognition({ page, io, isExt, log, panel, reque
     } else {
       body = body.replace("<script>", "<script>Object.assign(fixture.store," + JSON.stringify(values) + ");(" + mockEpisodes + ")();");
     }
-    const target = official ? new URL("/bangumi/play/ep123", url).href : url.replace(video, bvid);
+    const target = official ? new URL("/bangumi/play/ep123", url).href : url.replace(video, bvid) + (parts ? "?p=" + parts.length : "");
     await page.route(target, route => route.fulfill({ contentType: "text/html; charset=utf-8", body }), { times: 1 });
     await page.goto(target);
     await panel.waitFor();
@@ -136,4 +149,51 @@ module.exports = async function recognition({ page, io, isExt, log, panel, reque
   await page.locator("h1").evaluate(el => { el.textContent = "再会 预告"; });
   await current(1003).waitFor({ state: "detached" });
   log("切换至预告后取消当前集", 0, await panel.locator(".biligumi-episode.current").count());
+
+  await open({ corrupt: true });
+  await progress.waitFor();
+  log("直接绑定可读取进度且不会覆盖损坏的条目缓存", ["{", []],
+    [await readStorage("biligumi.bindingSubjects"), await writes()]);
+
+  await open({ title: "测试动画 第一季合集", bindings: {},
+    parts: ["S1E1 A 相遇", "S1E1 B 相遇", "S1E2 A 归来", "S1E2 B 归来", "S1E3 A 重生"] });
+  await current(1003).waitFor();
+  await load(3, 0.1);
+  await player.evaluate(async el => {
+    const ended = new Promise(resolve => el.addEventListener("ended", resolve, { once: true }));
+    await el.play();
+    await ended;
+  });
+  const fragments = async () => Object.values(JSON.parse(await readStorage("biligumi.collectionSegmentProgress")));
+  const deadline = Date.now() + 2500;
+  while (!(await fragments()).length && Date.now() < deadline) await wait(25);
+  log("第三集只上传 A 段，播完后仅保存分段", [[], [[1]]],
+    [await writes(), (await fragments()).map(item => item.completed)]);
+
+  await open({ title: "测试动画 第1集 开始连播", auto: true });
+  await progress.waitFor();
+  // Block the mode write and cross 80% of the entire video while watching EP5.
+  await page.evaluate(() => new Promise(ready => {
+    navigator.locks.request("biligumi-connector-bindings-v1", () => new Promise(release => {
+      window.releaseDecision = release;
+      ready();
+    }));
+  }));
+  try {
+    const next = await page.evaluateHandle(() => document.createElement("video"));
+    await next.evaluate(loadMedia, { seconds: 8640, start: 6910.5 });
+    await page.waitForFunction(el => el.readyState >= 2 && !el.seeking, next);
+    await next.evaluate(async el => {
+      document.querySelector("video").replaceWith(el);
+      await el.play();
+    });
+    await page.waitForFunction(() => document.querySelector("video").currentTime > 6913.25);
+    await player.evaluate(el => el.pause());
+    log("长视频模式未保存前不按整片比例提交", [], await writes());
+  } finally {
+    await page.evaluate(() => window.releaseDecision());
+  }
+  await current(1005).waitFor();
+  log("释放存储锁后按时间轴定位，不误写标题里的第 1 集", [],
+    (await writes()).flat().filter(id => id !== 1005));
 };

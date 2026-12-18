@@ -73,7 +73,9 @@
         if (settings !== document.getElementById(SETTINGS_ID)) return false;
         const saved = await applySettingsFromDialog(options);
         const notice = settings?.querySelector("[data-role='settings-save-error']");
-        if (saved && notice && !state.apiRelayRevocationPending && !settingsDialogSnapshots.get(settings)?.pendingTokenClear) {
+        const snapshot = settingsDialogSnapshots.get(settings);
+        if (saved && notice && !state.apiRelayRevocationPending && !snapshot?.pendingTokenClear
+          && !snapshot?.pendingReset && !snapshot?.whitelistLabelsPending) {
           notice.hidden = true;
         }
         return saved;
@@ -158,7 +160,6 @@
     if (tokenInput) {
       const handleTokenDraft = () => {
         const draft = normalizeAccessTokenInput(tokenInput.value);
-        if (draft) delete getSettingsDialogSnapshot(wrapper).pendingTokenClear;
         if (!draft) {
           refreshSettingsTokenHelp(wrapper);
           return;
@@ -169,7 +170,12 @@
         }
         refreshSettingsTokenHelp(wrapper, { invalidToken: true, draftToken: draft });
       };
-      tokenInput.addEventListener("input", handleTokenDraft);
+      tokenInput.addEventListener("input", () => {
+        const snapshot = getSettingsDialogSnapshot(wrapper);
+        snapshot.tokenDraftRevision = (snapshot.tokenDraftRevision || 0) + 1;
+        delete snapshot.pendingTokenClear;
+        handleTokenDraft();
+      });
       tokenInput.addEventListener("change", handleTokenDraft);
       tokenInput.addEventListener("blur", handleTokenDraft);
     }

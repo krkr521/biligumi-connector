@@ -4,7 +4,11 @@
     const root = document.getElementById(SETTINGS_ID);
     if (!isSettingsDialogOpen(root)) return;
     settleInlineConfirm(false);
-    if (!discard && !await queueApplySettingsFromDialog({ closing: true })) return;
+    if (!discard) {
+      const saving = queueApplySettingsFromDialog({ closing: true });
+      // A new edit during the write belongs to the still-open form.
+      if (!await saving || saving !== settingsPersistQueue) return;
+    }
     if (state.apiRelayRevocationPending || root !== document.getElementById(SETTINGS_ID)) return;
     state.settingsOpen = false;
     settingsDialogSnapshots.delete(root);
@@ -202,11 +206,15 @@
     const value = String(row.dataset.value || "").trim();
     const label = value || "这条白名单";
     if (!(await requestInlineConfirm({ context: "settings", danger: true, message: `确定删除白名单「${label}」吗？` }))) return;
+    if (settings !== document.getElementById(SETTINGS_ID)) return;
     const sibling = row.nextSibling;
     const parent = row.parentNode;
     row.remove();
     syncSettingsWhitelistInput(settings);
-    if (!await queueApplySettingsFromDialog()) {
+    const saved = await queueApplySettingsFromDialog();
+    // GM may already have committed the removal before a later key failed.
+    // Restoring that row would turn a label retry into an unintended addition.
+    if (!saved && state.whitelist.includes(stripWhitelistComment(value))) {
       if (parent && parent.isConnected) parent.insertBefore(row, sibling && sibling.parentNode === parent ? sibling : null);
       syncSettingsWhitelistInput(settings);
       return;
@@ -215,6 +223,7 @@
     if (list && !list.querySelector("[data-role='settings-whitelist-row']")) {
       list.replaceWith(createWhitelistEmptyNode());
     }
+    if (!saved) return;
     state.message = `已删除白名单。当前共 ${state.whitelist.length} 项。`;
     state.error = "";
     render();

@@ -17,6 +17,15 @@
     return input ? normalizeHotkey(input.dataset.hotkey ?? input.value) : state.opedSkipHotkey;
   }
 
+  function stageDefaultSettingsHotkey(settings) {
+    const input = settings.querySelector("[data-role='settings-oped-skip-hotkey']");
+    if (input) {
+      input.dataset.hotkey = DEFAULT_OPED_SKIP_HOTKEY;
+      input.value = formatHotkey(DEFAULT_OPED_SKIP_HOTKEY);
+    }
+    return DEFAULT_OPED_SKIP_HOTKEY;
+  }
+
   function captureOpedSkipHotkeyInput(event) {
     if (event.isComposing) return;
     event.preventDefault();

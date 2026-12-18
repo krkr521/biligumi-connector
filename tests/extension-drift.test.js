@@ -160,9 +160,10 @@ for (const name of [
   "captureRouteContext", "isRouteContextCurrent", "ensureRouteContext", "resetSubjectSessionState",
   "updateBindings", "mergeBindingKeys", "migrateCurrentBindingKeys", "updateStoredBindingSubjects",
   "updateStoredCollectionMappings", "updateStoredCollectionSegmentProgress", "writeCollectionEdit", "handleCollectionOperationFailure", "applyProgressTarget",
-  "loadSubjectBundle", "loadSubjectBundleFresh", "loadSubjectBundlePreservingLocal",
+  "loadSubjectBundle", "loadSubjectBundleFresh", "loadSubjectBundlePreservingLocal", "isEpisodeWriteUncertain",
   "openCollectionEditor", "saveCollectionEditor", "refreshAfterRouteChange", "clearDeleteBridgeTask",
   "readEpisodePages", "verifyTimedOutCollectionWrite", "queueApiRelayRevocation", "resetSettingsToDefaults",
+  "persistSettingsReset", "applyOpedSkipDefaults", "prepareWhitelistUpdate", "addCurrentPageToWhitelist", "deleteWhitelistSettingItem",
   "queueClearSavedAccessToken", "clearSavedAccessToken", "queueApplySettingsFromDialog",
   "requestBangumiFirstPartyDelete", "applySettingsFromDialog", "closeSettings", "bindModalEvents", "bindSettingsAutoSave",
 ]) {

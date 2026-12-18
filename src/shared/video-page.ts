@@ -362,7 +362,11 @@ declare const getNonMainPreviewTitleToken: typeof import("./titles").getNonMainP
     if (!subjectId || (!extractedNames.length && declaredTotalEpisodes == null)) return;
     await updateStoredBindingSubjects((subjects) => {
       const key = String(subjectId);
-      const previous = subjects[key] && typeof subjects[key] === "object" ? subjects[key] : {};
+      const stored = subjects[key];
+      if (Object.hasOwn(subjects, key) && (!stored || typeof stored !== "object" || Array.isArray(stored))) {
+        throw new Error("本地条目缓存记录格式异常，已保留原有数据。");
+      }
+      const previous = stored ?? {};
       const previousNames = Array.isArray(previous.names) ? previous.names : [];
       const names = uniqueSubjectBindingNames([...extractedNames, ...previousNames]).slice(0, 40);
       const previousTotalEpisodes = normalizeBindingEpisodeTotal(previous.totalEpisodes);

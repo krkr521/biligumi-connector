@@ -6,11 +6,13 @@ import type { BindingSubjects } from "../types/storage";
 export type {
   getCollectionInferenceSeasonInfo,
   getCollectionMappedEpisodeNo,
+  getCollectionPartDirectBindingSubjectId,
   getCollectionMappingResolution,
   getCollectionMappingRule,
   getCollectionMappingRules,
   getCurrentCollectionLayoutContext,
   getCurrentCollectionPartContext,
+  getCurrentDirectBindingSubjectId,
   isCollectionRangeMappingEligible,
   isCurrentOrdinaryEpisodeCollection,
   normalizeCollectionSegmentProgress,
@@ -69,7 +71,7 @@ declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").nor
     );
   }
 
-  function parseCollectionPartTitle(value: unknown): PartLabel | null {
+  function parseCollectionPartTitle(value: unknown, allowEnglishSplit = false): PartLabel | null {
     const raw = String(value || "");
     const normalized = typeof raw.normalize === "function" ? raw.normalize("NFKC") : raw;
     const text = stripTrailingDurationText(normalized.replace(/\s+/g, " ").trim())
@@ -107,9 +109,9 @@ declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").nor
       // A numeric hyphen after an episode denotes a range, not its second fragment.
       if (/^\s*[-~～至到/]\s*(?:(?:EPISODE|EP|E|第)\s*)?[\d零〇一二两兩三四五六七八九十百]/i.test(rest)) return null;
       if (/^\s*[-_.]?\s*(?:上\s*中\s*下|(?:上|前)(?:篇|半段|半|部分)?\s*(?:[/、&+和及-]\s*|\s+)(?:中|下|后|後))/.test(rest)) return null;
-      // A standalone A/B suffix can mark a fragment. In "E1 A New World"
-      // the same letter belongs to the subtitle. Keep explicit "E1-A …".
-      if (/^\s+[AB]\s+\S/i.test(rest)) return { episodeNo, fragmentIndex: null };
+      // "E1 A 相遇" declares a fragment. For "E1 A New World" require
+      // matching A/B rows before treating the English article as a marker.
+      if (!allowEnglishSplit && /^\s+[AB]\s+\p{Script=Latin}/iu.test(rest)) return { episodeNo, fragmentIndex: null };
       const fragment = rest.match(/^\s*(?:[._]\s*0*([1-8])|[-_.]?\s*((?:上|下|前|后|後)(?:半(?:部分|段|部|集)?|篇|部分|部)?|A|B)|[-_.]?\s*(?:(?:第\s*)?([\d零〇一二两兩三四五六七八九十百]+)\s*(?:段|部分)|(?:PART|PT\.?)\s*0*(\d+)))(.*)$/i);
       if (fragment && hasDescriptionBoundary(fragment[5])) {
         const fragmentIndex = fragment[1] ? Number(fragment[1]) : fragment[4] ? Number(fragment[4])
@@ -276,9 +278,23 @@ declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").nor
       && now - cache.updatedAt < COLLECTION_PART_ROWS_CACHE_MS) {
       return cache.rows;
     }
+    const spacedCandidates = new Map<number, PartLabel>();
+    const pairedSeasons = new Set<string>();
     const rows = nodes.map((node, index) => {
       const title = getVideoPartNodeTitle(node);
       const structuredParsed = parseCollectionPartTitle(title);
+      if (/\s[AB]\s+\S/iu.test(title.normalize("NFKC"))) {
+        const candidate = structuredParsed && structuredParsed.fragmentCount > 1
+          ? structuredParsed : parseCollectionPartTitle(title, true);
+        if (candidate && candidate.fragmentCount > 1) {
+          spacedCandidates.set(index, candidate);
+          const previous = spacedCandidates.get(index - 1);
+          if (candidate.fragmentIndex === 2 && previous?.fragmentIndex === 1
+            && previous.seasonKey === candidate.seasonKey && previous.episodeNo === candidate.episodeNo) {
+            pairedSeasons.add(candidate.seasonKey);
+          }
+        }
+      }
       const bareNumericParsed = structuredParsed ? null : parseBareCollectionEpisodeTitle(title);
       return {
         partNo: index + 1,
@@ -288,6 +304,11 @@ declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").nor
         longVideo: parseLongVideoPartTitle(title),
         active: isActiveVideoPartNode(node),
       };
+    });
+    // Apply the same notation to an unfinished A at the end of this season.
+    // Bracketed markers and other seasons do not disambiguate English titles.
+    spacedCandidates.forEach((candidate, index) => {
+      if (pairedSeasons.has(candidate.seasonKey)) rows[index].parsed = candidate;
     });
     getCollectionPartRows.cache = {
       bvid,

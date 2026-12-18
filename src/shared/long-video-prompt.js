@@ -1,17 +1,37 @@
   function maybeOfferLongVideoAutoIdentify(video = getActiveVideoElement()) {
     if (!state.subjectId) return false;
     if (!state.subject || !getNormalEpisodes().length) return false;
+    if (state.longVideoBindingPrompt) return true;
+    const key = getLongVideoIdentifyDismissKey();
+    const pending = longVideoAutoAcceptInFlight;
+    if (pending && pending.key === key && isRouteContextCurrent(pending.route)
+      && getLongVideoEpisodeModeDecision() === null) return true;
     classifyAnimeMovieSubject(state.subjectId).catch(() => {});
-    if (state.longVideoBindingPrompt) return false;
-    if (state.longVideoIdentifyDismissedKey === getLongVideoIdentifyDismissKey()) return false;
     if (isOfficialBangumiPage() || !/\/video\//i.test(location.pathname)) return false;
     const readiness = getLongVideoBindReadiness(video);
+    if (state.longVideoIdentifyDismissedKey === key) return readiness.action !== "bind";
+    if (state.busy && readiness.action !== "bind") return true;
     if (readiness.action === "auto") {
-      if (longVideoAutoAcceptInFlight) return false;
-      longVideoAutoAcceptInFlight = true;
-      applyLongVideoAutoAccept(state.subjectId, captureRouteContext(), "identify")
-        .catch(showError)
-        .finally(() => { longVideoAutoAcceptInFlight = false; });
+      // The key includes the part and subject. A stale route may finish after
+      // the new one starts, but cannot release its guard or refresh its player.
+      const request = { key, route: captureRouteContext() };
+      longVideoAutoAcceptInFlight = request;
+      const isCurrent = () => longVideoAutoAcceptInFlight === request && getLongVideoIdentifyDismissKey() === key
+        && isRouteContextCurrent(request.route);
+      applyLongVideoAutoAccept(state.subjectId, request.route, "identify", isCurrent)
+        .catch((error) => {
+          if (!isCurrent() || state.longVideoBindingPrompt) return;
+          // A failed automatic decision requires an explicit retry. Do not
+          // retry on every timeupdate or clear another operation's busy state.
+          state.longVideoBindingPrompt = buildLongVideoBindingPromptState(state.subjectId, request.route, {
+            phase: "prompt", mode: "identify", durationSeconds: readiness.durationSeconds,
+          });
+          if (!state.busy) state.error = error?.message || String(error);
+          render();
+        })
+        .finally(() => {
+          if (longVideoAutoAcceptInFlight === request) longVideoAutoAcceptInFlight = false;
+        });
       return true;
     }
     if (readiness.action === "prompt") {

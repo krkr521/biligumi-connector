@@ -267,6 +267,63 @@ function createBridge() {
   return { api, timers, callbacks, reply };
 }
 
+test("bootstrap re-reads an EP after URL cleanup or navigation before installing route observers", async () => {
+  for (const current of ["123", "124"]) {
+    const { api, timers, callbacks } = createBridge();
+    const starts = [];
+    let now = 0;
+    Object.assign(api, {
+      performance: { now: () => now },
+      preloadChromeStorage: (_keys, done) => done(true),
+      bindStorageMirrorUpdates() {},
+      runUserscriptConnector() { starts.push(api.getStableBiliSubjectKey()); },
+      document: { querySelector: () => null, querySelectorAll: () => [] },
+      getPathToken: () => "", stripBiliPrefix: value => value,
+    });
+    runInSandbox([
+      "bootstrapConnector", "preloadBridgedInitialState", "getPageInitialState", "getStableBiliSubjectKey",
+      "getOfficialBangumiMediaIdFromDom", "isOfficialBangumiPage",
+    ].map(name => extractFunction(contentSource, name, { async: name === "preloadBridgedInitialState" })).join("\n"), api);
+    const reply = (episodeId, seasonId) => ({
+      ok: true, state: { schemaVersion: 1, href: api.location.href, identity: { episodeId, seasonId } },
+    });
+    api.location.href = "https://www.bilibili.com/bangumi/play/ep123?spm_id_from=333";
+    api.location.pathname = "/bangumi/play/ep123";
+    api.bootstrapConnector();
+    const old = reply("123", "1111");
+    api.location.pathname = "/bangumi/play/ep" + current;
+    api.location.href = "https://www.bilibili.com" + api.location.pathname;
+    now = 200;
+    callbacks[0](old);
+    await new Promise(setImmediate);
+    assert.deepEqual(starts, []);
+    assert.equal(callbacks.length, 2);
+    assert.ok(timers.has(2300), "navigation must not extend the original startup deadline");
+    if (current === "124") {
+      callbacks[1](reply("123", "1111"));
+      timers.get(350)();
+    }
+    callbacks.at(-1)(reply(current, "6789"));
+    await new Promise(setImmediate);
+    assert.deepEqual(starts, ["bili:ss6789"]);
+    assert.equal(timers.size, 0);
+  }
+});
+
+test("continuous bootstrap navigation stops at the shared deadline", async () => {
+  const { api, timers, callbacks } = createBridge();
+  let now = 0;
+  api.performance = { now: () => now };
+  runInSandbox(extractFunction(contentSource, "preloadBridgedInitialState", { async: true }), api);
+  const loaded = api.preloadBridgedInitialState();
+  api.location.href += "?changed";
+  now = 2500;
+  timers.get(2500)();
+  await loaded;
+  assert.equal(callbacks.length, 1);
+  assert.equal(timers.size, 0);
+});
+
 test("route invalidation settles the old bridge, cancels its timers and ignores late replies", async () => {
   const { api, timers, callbacks, reply } = createBridge();
   const first = api.refreshBridgedInitialStateWithRetry();

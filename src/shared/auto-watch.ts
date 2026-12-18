@@ -17,7 +17,7 @@ export type AutoWatchSync = {
 };
 
 declare const window: Window & { __biligumiAutoWatchEventsBound?: boolean };
-declare const state: AutoWatchObservation & AutoWatchSync & Pick<CollectionState, "token" | "busy" | "collectionRefreshContext"> & {
+declare const state: AutoWatchObservation & AutoWatchSync & Pick<CollectionState, "token" | "busy" | "collectionRefreshContext" | "collectionEditContext"> & {
   autoWatchAuthBlocked: boolean;
   autoWatchRateLimitRetryAt: number;
   autoWatchFailures: Record<string, AutoWatchFailure>;
@@ -112,10 +112,12 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
       state.autoWatchLastVideo = video;
       state.autoWatchLastPlaybackTime = video.currentTime;
     }
-    maybeOfferLongVideoAutoIdentify(video);
+    // A pending decision must not let a whole-video percentage mark the
+    // episode named in the title. Confirmation samples the current player again.
+    if (maybeOfferLongVideoAutoIdentify(video)) return;
     let longVideoGuess = video ? refreshLongVideoEpisodeGuess(video) : null;
     const longVideoModeEnabled = getLongVideoEpisodeModeDecision() === true;
-    if (!video || !state.token || !state.subjectId || !hasCollection() || state.autoEpisodeSyncing) return;
+    if (!video || !state.token || !state.subjectId || !hasCollection() || state.collectionEditContext?.deleting || state.autoEpisodeSyncing) return;
     if (video.seeking || state.autoWatchSeekStartTime != null) return;
     const previous = state.autoWatchBoundary;
     const threshold = getAutoWatchThreshold();
@@ -156,7 +158,7 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
       return;
     }
     if (!(await recordCurrentCollectionSegmentProgressIfNeeded())) return;
-    if (!isCollectionOperationContextCurrent(context) || state.autoEpisodeSyncing) return;
+    if (!isCollectionOperationContextCurrent(context) || !hasCollection() || state.collectionEditContext?.deleting || state.autoEpisodeSyncing) return;
     if (state.autoEpisodeSyncLastKey === syncKey) return;
     if (state.autoWatchAuthBlocked) return;
     const failure = getAutoWatchFailureRecord(syncKey);

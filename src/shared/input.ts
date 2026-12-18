@@ -8,6 +8,8 @@ export type {
   type Labels = Record<string, string>;
   declare const state: { whitelist: string[]; whitelistLabels: Labels };
   declare const readValue: Platform["readValue"];
+  declare const readValueFresh: Platform["readValueFresh"];
+  declare const readJsonValueFresh: Platform["readJsonValueFresh"];
   declare const writeValue: Platform["writeValue"];
   declare const writeJsonValue: typeof import("./episodes").writeJsonValue;
   declare const tryParseJson: typeof import("./episodes").tryParseJson;
@@ -22,6 +24,27 @@ export type {
 
   function writeListValue(key: string, value: readonly string[]): void {
     writeValue(key, JSON.stringify(parseList(value.join("\n"))));
+  }
+
+  // Called under the settings lock. Apply only the displayed rows' changes to
+  // a fresh list. A labels-only retry must also preserve newly added rows.
+  async function prepareWhitelistUpdate(displayed: string, draft: string): Promise<{ items: string[]; labels: Labels }> {
+    const raw = await readValueFresh(STORAGE.whitelist, "[]");
+    const parsed = tryParseJson(raw);
+    // Older versions also stored newline-separated IDs without JSON encoding.
+    if (/^\s*[\[{]/.test(raw) && !Array.isArray(parsed)) {
+      throw new Error("白名单数据格式异常，已取消操作以保留原有数据。");
+    }
+    const latest = parseList(Array.isArray(parsed) ? parsed.join("\n") : raw);
+    const labels = await readJsonValueFresh(STORAGE.whitelistLabels, {}) as Labels;
+    const before = new Set(parseWhitelistInput(displayed).items);
+    const next = parseWhitelistInput(draft);
+    const kept = new Set(next.items);
+    const items = latest.filter(item => !before.has(item) || kept.has(item));
+    for (const item of next.items) {
+      if (!before.has(item) && !items.includes(item)) items.push(item);
+    }
+    return { items, labels: pruneWhitelistLabels({ ...next.labels, ...labels }, items) };
   }
 
   function parseList(value: unknown): string[] {

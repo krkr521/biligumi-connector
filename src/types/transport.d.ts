@@ -30,7 +30,11 @@ export interface TransportRequest {
   ontimeout(): void;
 }
 
-export type CollectionEditorContext = PageContext & { subjectId: number | null; saving?: boolean };
+export type CollectionEditorContext = PageContext & {
+  subjectId: number | null;
+  initialCollection: CollectionState["collection"];
+  saving?: boolean;
+};
 export type EditorState = Pick<CollectionState,
   "subjectId" | "collection" | "pendingCollection" | "ratingWrite" | "collectionEditContext" | "collectionRefreshContext" | "busy"
 > & { collectionEditorOpen: boolean; collectionEditorContext: CollectionEditorContext | null };
@@ -50,7 +54,7 @@ export interface SubjectCharacters {
 
 export type SubjectBundleState = Pick<CollectionState,
   "subjectId" | "token" | "collection" | "episodeCollections" | "message" | "error" | "busy"
-  | "collectionRefreshContext" | "accountVersion" | "subjectBundleContext" | "busyOwner"
+  | "collectionRefreshContext" | "accountVersion" | "subjectBundleContext" | "busyOwner" | "ratingWrite"
 > & Pick<EpisodeListState, "episodes"> & {
   pageKey: string;
   subjectSearchOpen: boolean;

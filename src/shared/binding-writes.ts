@@ -6,7 +6,7 @@ export type {
   bindSubjectFromDirectInput, requestBindSubject, applyLongVideoAutoAccept,
 };
 
-declare const state: BindingRequestState;
+declare const state: BindingRequestState & { busy: boolean };
 declare const captureRouteContext: typeof import("./binding-store").captureRouteContext;
 declare const isRouteContextCurrent: typeof import("./binding-store").isRouteContextCurrent;
 declare const ensureRouteContext: typeof import("./binding-store").ensureRouteContext;
@@ -89,8 +89,10 @@ declare const showError: typeof import("./relay").showError;
     if (!isCurrent()) return;
     if (mode === "identify") {
       if (Number(state.subjectId) !== Number(subjectId)) return;
-      state.message = "已自动识别为多集长视频。";
-      state.error = "";
+      if (!state.busy) {
+        state.message = "已自动识别为多集长视频。";
+        state.error = "";
+      }
       render();
       refreshLongVideoEpisodeGuess(getActiveVideoElement());
       checkAutoWatchProgress().catch(showError);

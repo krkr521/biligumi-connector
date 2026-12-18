@@ -10,12 +10,13 @@ declare const GM_setValue: typeof import("./runtime").GM_setValue;
 declare const GM_getValueFresh: typeof import("./runtime").GM_getValueFresh;
 declare const GM_setValueAsync: typeof import("./runtime").GM_setValueAsync;
 
-  function readValue<T extends string | number>(key: string, fallback: T): string | T {
+  function readValue<T extends string | number>(key: string, fallback: T, invalid?: string): string | T {
     try {
       const value = GM_getValue(key, fallback);
       if (typeof value === "string") return value;
-      return typeof fallback === "number" && typeof value === "number" ? String(value) : fallback;
+      return typeof fallback === "number" && typeof value === "number" ? String(value) : invalid ?? fallback;
     } catch (error) {
+      if (invalid !== undefined) return invalid;
       throw new Error(`扩展存储不可用，请刷新页面后重试：${error && typeof error === "object" && "message" in error && error.message ? error.message : error}`);
     }
   }

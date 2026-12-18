@@ -42,6 +42,8 @@ function settingsFixture(source, store = new Map()) {
     "normalizeAccessTokenInput", "isValidAccessToken", "getGlobalOpedSkipSeconds", "normalizeOpedSkipSeconds",
     "readSettingsHotkey", "getAutoWatchThreshold", "normalizeAutoWatchThreshold", "formatWhitelistForSettings",
     "parseWhitelistInput", "sanitizeWhitelistToken", "stripWhitelistComment", "getWhitelistComment",
+    "prepareWhitelistUpdate", "parseList", "getWhitelistLabel", "deleteWhitelistSettingItem", "syncSettingsWhitelistInput",
+    "persistSettingsReset", "stageDefaultSettingsHotkey", "applyOpedSkipDefaults",
     "normalizeWhitelistToken", "isSuspiciousWhitelistToken", "cleanOwnerName", "isSuspiciousOwnerName",
     "pruneWhitelistLabels", "readJsonValueFresh", "tryParseJson", "parseStoredJsonForUpdate",
     "queueClearSavedAccessToken", "clearSavedAccessToken", "setAccessTokenState", "syncAccessTokenFromStorage",
@@ -56,10 +58,13 @@ function settingsFixture(source, store = new Map()) {
       autoWatchThresholds: { scope: 80 }, opedSkips: { default: { enabled: true } } },
     subjectBundleRequests: new Map(), pendingRequests: new Map(), shouldRenderFullPanel: () => false,
     BANGUMI_ACCESS_TOKEN_LENGTH: 40, getLongVideoSettingsContext: () => ({ ownerKey: "" }),
-    parseTimecode: () => 0, normalizeLongVideoOffsetSeconds: () => 0, normalizeHotkey: String,
+    parseTimecode: () => 0, normalizeLongVideoOffsetSeconds: () => 0, normalizeHotkey: String, formatHotkey: String,
     getAutoWatchScopeKey: () => "scope", settingsPersistQueue: Promise.resolve(), withBindingsLock: run => run(),
     settingsDialogSnapshots: new WeakMap(), requestInlineConfirm: async () => true,
-    readValueFresh: async key => { reads.push(key); return store.get(key) ?? "{"; },
+    readValueFresh: async (key, fallback) => {
+      reads.push(key);
+      return store.get(key) ?? ([STORAGE.whitelist, STORAGE.whitelistLabels].includes(key) ? fallback : "{");
+    },
     GM_setValueAsync: async (key, value) => write(key, value),
     GM_setValue: write, GM_setValuesAsync: async values => Object.entries(values).forEach(([key, value]) => write(key, value)),
     DEFAULT_AUTO_WATCH_THRESHOLD: 80, DEFAULT_OPED_SKIP_HOTKEY: "",
@@ -247,6 +252,107 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(api.state.settingsOpen, false);
   });
 
+  test(label + ": retry and close replays a failed reset, preserving later edits and unrelated scopes", async () => {
+    const { api, inputs, store, writes } = settingsFixture(source);
+    const keys = api.STORAGE;
+    store.set(keys.apiRelayAutoFallback, "0");
+    api.syncApiRelayAutoFallbackFromStorage("0");
+    store.set(keys.autoWatchThresholds, "{}");
+    store.set(keys.opedSkips, "{}");
+    inputs["character-strip"].checked = false;
+    assert.equal(await api.queueApplySettingsFromDialog(), true);
+    const click = async action => {
+      const target = { dataset: { action }, closest() { return this; } };
+      api.handlePanelClick({ isTrusted: true, target });
+      await new Promise(setImmediate);
+      await api.settingsPersistQueue;
+    };
+    const write = api.writeSettingsValues;
+    api.writeSettingsValues = async () => { throw new Error("quota"); };
+    await click("settings-reset");
+    assert.equal(inputs["save-error"].hidden, false);
+    assert.equal(api.state.characterStripEnabled, false);
+    assert.equal(store.get(keys.characterStrip), "0");
+    assert.equal(inputs["character-strip"].checked, true, "show the pending reset");
+    await click("settings-cancel");
+    assert.equal(api.state.settingsOpen, true, "a failed retry must keep the dialog and intent");
+    api.writeSettingsValues = write;
+    inputs["oped-skip-seconds"].value = "73";
+    assert.equal(await api.queueApplySettingsFromDialog(), true);
+    assert.equal(inputs["save-error"].hidden, false, "an unrelated save does not cancel the reset");
+    store.set(keys.autoWatchThresholds, '{"elsewhere":60}');
+    store.set(keys.opedSkips, '{"456":{"enabled":false,"seconds":42}}');
+    await click("settings-cancel");
+    assert.equal(api.state.settingsOpen, false);
+    assert.equal(store.get(keys.characterStrip), "1");
+    assert.equal(api.state.characterStripEnabled, true);
+    assert.equal(store.get(keys.opedSkipSeconds), "73");
+    assert.deepEqual(JSON.parse(store.get(keys.autoWatchThresholds)), { elsewhere: 60, scope: 80 });
+    assert.deepEqual(JSON.parse(store.get(keys.opedSkips)), { default: { enabled: true }, 456: { enabled: false, seconds: 42 } });
+    for (const key of [keys.token, keys.whitelist, keys.whitelistLabels, keys.apiRelayAutoFallback]) {
+      assert.ok(!writes.includes(key));
+    }
+  });
+
+  test(label + ": editing a subject switch during reset recovery still resets its duration and global switch", async () => {
+    const { api, inputs, store } = settingsFixture(source);
+    const keys = api.STORAGE;
+    api.state.subjectId = 101;
+    api.state.opedSkips = { default: { enabled: false }, 101: { enabled: true, seconds: 125 }, 202: { enabled: false, seconds: 26 } };
+    inputs["oped-skip-mode"] = { textContent: "沿用已保存的专属时长 125 秒" };
+    const settings = api.document.getElementById("settings");
+    api.settingsDialogSnapshots.delete(settings);
+    api.getSettingsDialogSnapshot(settings);
+    store.set(keys.apiRelayAutoFallback, "0");
+    api.syncApiRelayAutoFallbackFromStorage("0");
+    store.set(keys.autoWatchThresholds, "{}");
+    store.set(keys.opedSkips, JSON.stringify(api.state.opedSkips));
+    const write = api.writeSettingsValues;
+    api.writeSettingsValues = async () => { throw new Error("quota"); };
+    await assert.rejects(api.resetSettingsToDefaults(), /quota/);
+    api.writeSettingsValues = write;
+    inputs["oped-skip-enabled"].checked = false;
+    inputs["oped-skip-enabled"].change();
+    await api.closeSettings();
+    assert.equal(api.state.settingsOpen, false);
+    assert.equal(inputs["oped-skip-mode"].textContent, "跟随全局默认时长");
+    assert.deepEqual(JSON.parse(store.get(keys.opedSkips)), {
+      default: { enabled: true }, 101: { enabled: false }, 202: { enabled: false, seconds: 26 },
+    });
+  });
+
+  test(label + ": resetting defaults keeps the token draft and edits made during the reset", async () => {
+    const { api, inputs, store, writes } = settingsFixture(source);
+    const keys = api.STORAGE;
+    store.set(keys.autoWatchThresholds, "{}");
+    store.set(keys.opedSkips, "{}");
+    inputs["character-strip"].checked = false;
+    inputs["oped-skip-seconds"].value = "45";
+    inputs["oped-skip-hotkey"].dataset.hotkey = "K";
+    inputs.token.value = "incomplete";
+    inputs.token.input();
+    assert.equal(await api.queueApplySettingsFromDialog(), true);
+    const gate = Promise.withResolvers();
+    api.withBindingsLock = callback => gate.promise.then(callback);
+    const reset = api.resetSettingsToDefaults();
+    await new Promise(setImmediate);
+    inputs["oped-skip-seconds"].value = "76";
+    inputs["oped-skip-seconds"].change();
+    gate.resolve();
+    await reset;
+    await api.settingsPersistQueue;
+    assert.equal(inputs.token.value, "incomplete");
+    assert.equal(inputs["character-strip"].checked, true);
+    assert.equal(inputs["oped-skip-hotkey"].dataset.hotkey, label === "userscript" ? "" : "K");
+    assert.equal(store.get(keys.opedSkipSeconds), "76");
+    const count = writes.length;
+    await api.closeSettings();
+    assert.equal(api.state.settingsOpen, false);
+    assert.equal(store.get(keys.characterStrip), "1");
+    assert.equal(writes.length, count, "no stale form value is replayed on close");
+    assert.equal(store.get(keys.token), "A".repeat(40));
+  });
+
   test(label + ": reset protects stored consent, pending confirmation and in-flight enable", async () => {
     for (const mode of ["remote", "confirm", "enable"]) {
       const { api, store, toggleRelay, inputs } = settingsFixture(source);
@@ -383,6 +489,66 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(reads(), 2);
   });
 
+  test(label + ": a confirmed clear discards the original incomplete token, even on retry", async () => {
+    for (const retry of [false, true]) {
+      const { api, inputs, store } = settingsFixture(source);
+      inputs.token.value = "incomplete";
+      inputs.token.input();
+      inputs.token.blur();
+      const write = api.writeValueAsync;
+      if (retry) api.writeValueAsync = async () => { throw new Error("clear failed"); };
+      await api.queueClearSavedAccessToken();
+      if (retry) {
+        assert.equal(inputs["save-error"].hidden, false);
+        assert.equal(store.get(api.STORAGE.token), "A".repeat(40));
+        inputs.token.blur();
+        api.writeValueAsync = write;
+      }
+      await api.closeSettings();
+      assert.equal(api.state.settingsOpen, false);
+      assert.equal(inputs.token.value, "");
+      assert.equal(api.state.token, "");
+      assert.equal(store.get(api.STORAGE.token), "");
+    }
+  });
+
+  test(label + ": a draft edit during the token read supersedes confirmation, even with the same text", async () => {
+    const { api, inputs, store, writes } = settingsFixture(source);
+    inputs.token.value = "incomplete";
+    inputs.token.input();
+    api.readValueFresh = async key => {
+      inputs.token.value = "other";
+      inputs.token.input();
+      inputs.token.value = "incomplete";
+      inputs.token.input();
+      return store.get(key);
+    };
+    await api.queueClearSavedAccessToken();
+    await api.closeSettings();
+    assert.deepEqual(writes, []);
+    assert.equal(store.get(api.STORAGE.token), "A".repeat(40));
+    assert.equal(inputs.token.value, "incomplete");
+  });
+
+  test(label + ": an early token notification cannot leave a stale draft or a stale failure alert", async () => {
+    const { api, inputs, store } = settingsFixture(source);
+    inputs.token.value = "incomplete";
+    inputs.token.input();
+    const write = api.writeValueAsync;
+    api.writeValueAsync = async () => { throw new Error("quota"); };
+    await api.queueClearSavedAccessToken();
+    assert.equal(inputs["save-error"].hidden, false);
+    api.writeValueAsync = async (key, value) => {
+      await write(key, value);
+      api.syncAccessTokenFromStorage(value);
+    };
+    await api.queueClearSavedAccessToken();
+    assert.equal(inputs.token.value, "");
+    assert.equal(inputs["save-error"].hidden, true);
+    assert.equal(store.get(api.STORAGE.token), "");
+    assert.equal(api.state.accountVersion, 2);
+  });
+
   test(label + ": the save-error retry button retries the confirmed token clear, including repeat failure", async () => {
     const { api, inputs, store, writes } = settingsFixture(source);
     const write = api.writeValueAsync;
@@ -513,6 +679,28 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": adding from a stale tab does not restore a deleted entry or overwrite other labels", async () => {
+    const { api, store } = settingsFixture(source);
+    const { whitelist, whitelistLabels } = api.STORAGE;
+    api.state.whitelist = ["12345", "67890"];
+    api.state.whitelistLabels = { 12345: "原来", 67890: "旧名称" };
+    Object.assign(api, {
+      location: { href: "https://www.bilibili.com/video/BV1NEW" }, routeRefreshSeq: 1,
+      getPreferredWhitelistCandidate: () => "99999", getPageOwnerInfo: () => ({ name: "外部新增" }),
+    });
+    runInSandbox(functions(source, ["addCurrentPageToWhitelist", "captureRouteContext", "isRouteContextCurrent"]), api);
+    const gate = Promise.withResolvers();
+    api.withBindingsLock = callback => gate.promise.then(callback);
+    const adding = api.addCurrentPageToWhitelist();
+    store.set(whitelist, '["67890","11111"]');
+    store.set(whitelistLabels, '{"12345":"原来","67890":"新名称","11111":"并发新增"}');
+    gate.resolve();
+    await adding;
+    assert.deepEqual(JSON.parse(store.get(whitelist)), ["67890", "11111", "99999"]);
+    assert.deepEqual(JSON.parse(store.get(whitelistLabels)), { 67890: "新名称", 11111: "并发新增", 99999: "外部新增" });
+    assert.deepEqual([...api.state.whitelist], ["67890", "11111", "99999"]);
+  });
+
   test(label + ": failed consecutive whitelist deletions can roll back after the sibling disappears", async () => {
     const rows = [], pending = [], input = {};
     const parent = {
@@ -524,7 +712,8 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       },
     };
     const settings = { querySelector: () => input, querySelectorAll: () => rows };
-    const api = runInSandbox(functions(source, ["deleteWhitelistSettingItem", "syncSettingsWhitelistInput"]), {
+    const api = runInSandbox(functions(source, ["deleteWhitelistSettingItem", "syncSettingsWhitelistInput", "stripWhitelistComment"]), {
+      state: { whitelist: ["first", "second"] },
       SETTINGS_ID: "settings", document: { getElementById: () => settings }, requestInlineConfirm: async () => true,
       queueApplySettingsFromDialog: () => new Promise(resolve => pending.push(resolve)),
     });
@@ -560,6 +749,76 @@ test("userscript: retrying a partial whitelist save commits labels without rewri
   assert.equal(api.state.settingsOpen, false);
   assert.deepEqual(writes, [whitelist, whitelistLabels]);
   assert.deepEqual(JSON.parse(store.get(whitelistLabels)), { 12345: "新增" });
+});
+
+test("userscript: retrying a label failure keeps the deleted row removed and honors a concurrent addition", async () => {
+  const { api, inputs, store, writes } = settingsFixture(readSource(USERSCRIPT_PATH));
+  const { whitelist, whitelistLabels } = api.STORAGE;
+  const settings = api.document.getElementById("settings");
+  const rows = [];
+  const parent = {
+    isConnected: true,
+    insertBefore(row, sibling) {
+      rows.splice(sibling ? rows.indexOf(sibling) : rows.length, 0, row);
+      row.parentNode = parent;
+    },
+  };
+  for (const value of ["12345 # 原来", "67890 # 保留"]) rows.push({
+    dataset: { value }, parentNode: parent, closest() { return this; },
+    get nextSibling() { return rows[rows.indexOf(this) + 1] || null; },
+    remove() { rows.splice(rows.indexOf(this), 1); this.parentNode = null; },
+  });
+  settings.querySelectorAll = () => rows;
+  api.state.whitelist = ["12345", "67890"];
+  api.state.whitelistLabels = { 12345: "原来", 67890: "保留" };
+  store.set(whitelist, JSON.stringify(api.state.whitelist));
+  store.set(whitelistLabels, JSON.stringify(api.state.whitelistLabels));
+  api.syncSettingsWhitelistInput(settings);
+  api.settingsDialogSnapshots.delete(settings);
+  api.getSettingsDialogSnapshot(settings);
+  const write = api.GM_setValue;
+  api.GM_setValue = (key, value) => {
+    if (key === whitelistLabels) throw new Error("quota");
+    write(key, value);
+  };
+  await api.deleteWhitelistSettingItem(rows[0]);
+  assert.equal(inputs["save-error"].hidden, false);
+  assert.equal(rows.length, 1);
+  assert.equal(inputs.whitelist.value, "67890 # 保留");
+  assert.deepEqual(JSON.parse(store.get(whitelist)), ["67890"]);
+  api.GM_setValue = write;
+  store.set(whitelist, '["67890","99999"]');
+  store.set(whitelistLabels, '{"12345":"原来","67890":"新名称","99999":"外部新增"}');
+  await api.closeSettings();
+  assert.equal(api.state.settingsOpen, false);
+  assert.deepEqual(writes, [whitelist, whitelistLabels]);
+  assert.deepEqual(JSON.parse(store.get(whitelist)), ["67890", "99999"]);
+  assert.deepEqual([...api.state.whitelist], ["67890", "99999"]);
+  assert.deepEqual(JSON.parse(store.get(whitelistLabels)), { 67890: "新名称", 99999: "外部新增" });
+});
+
+test("userscript: a partial reset retries only uncommitted preferences", async () => {
+  const { api, inputs, store, writes } = settingsFixture(readSource(USERSCRIPT_PATH));
+  const keys = api.STORAGE;
+  store.set(keys.autoWatchThresholds, "{}");
+  store.set(keys.opedSkips, "{}");
+  inputs["character-strip"].checked = false;
+  assert.equal(await api.queueApplySettingsFromDialog(), true);
+  const write = api.GM_setValue;
+  api.GM_setValue = (key, value) => {
+    if (key === keys.subjectInfoPanel) throw new Error("quota");
+    write(key, value);
+  };
+  await assert.rejects(api.resetSettingsToDefaults(), /油猴存储不可用/);
+  assert.equal(store.get(keys.characterStrip), "1");
+  api.GM_setValue = write;
+  store.set(keys.characterStrip, "0");
+  const count = writes.length;
+  await api.closeSettings();
+  assert.equal(api.state.settingsOpen, false);
+  assert.ok(!writes.slice(count).includes(keys.characterStrip));
+  assert.equal(store.get(keys.characterStrip), "0");
+  assert.equal(store.get(keys.subjectInfoPanel), "0");
 });
 
 test("userscript: keyboard space is capturable and alias lookup ignores the object prototype", () => {

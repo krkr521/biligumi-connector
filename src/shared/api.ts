@@ -71,7 +71,7 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
     const key = `${accountVersion}:${subjectId}`;
     let writes = state.collectionWrites.get(key);
     if (!writes) {
-      writes = { count: 0, version: 0, idle: null };
+      writes = { count: 0, version: 0, idle: null, readSeq: 0, publishedRead: 0 };
       state.collectionWrites.set(key, writes);
     }
     return writes;
@@ -257,6 +257,8 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
         } catch (error) {
           const kind = (error as BgmApiError | null)?.transportKind;
           if (write && (kind === "timeout" || kind === "ipc")) write.uncertain = true;
+          // An error reading back a timed-out write can mask its original cause.
+          if (write?.uncertain && error instanceof Error) (error as BgmApiError).writeUncertain = true;
           if (!isRetryableApiError(error) || attempt >= maxRetries || !canRetry()) throw error;
           const message = kind === "timeout"
             ? "Bangumi API 请求超时，正在自动重试…"

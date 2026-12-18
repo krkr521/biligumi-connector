@@ -154,7 +154,8 @@
       .map((tag) => tag.name);
   }
 
-  function renderEpisodeGrid() {
+  function renderEpisodeGrid(deleting = false) {
+    const disabled = deleting ? " disabled" : "";
     const episodes = getNormalEpisodes();
     const collectionTypes = getEpisodeCollectionTypes();
     const progress = getProgressInfo(episodes, collectionTypes);
@@ -188,16 +189,16 @@
             const current = ep === currentEpisode;
             const airState = done ? "watched" : getEpisodeAirState(ep);
             const airClass = airState === "unaired" ? "unaired" : airState === "onair" ? "onair" : "";
-            return `<button class="biligumi-episode ${done ? "done" : ""} ${airClass} ${current ? "current" : ""}" data-action="toggle-episode" data-episode-id="${episodeId}" data-done="${done ? "1" : "0"}">${escapeHtml(formatEpisodeSort(displayNo))}</button>`;
+            return `<button class="biligumi-episode ${done ? "done" : ""} ${airClass} ${current ? "current" : ""}" data-action="toggle-episode" data-episode-id="${episodeId}" data-done="${done ? "1" : "0"}"${disabled}>${escapeHtml(formatEpisodeSort(displayNo))}</button>`;
           }).join("")}
         </div>
         <div class="biligumi-progress-edit">
           <div class="biligumi-progress-value">
-            <input class="biligumi-progress-input" data-role="progress" type="number" min="0" max="${progress.total}" value="${progress.watched}">
+            <input class="biligumi-progress-input" data-role="progress" type="number" min="0" max="${progress.total}" value="${progress.watched}"${disabled}>
             <span class="biligumi-progress-slash">/</span>
             <span class="biligumi-progress-total">${escapeHtml(String(progress.total || "??"))}</span>
           </div>
-          <button class="biligumi-button primary" data-action="save-progress">更新</button>
+          <button class="biligumi-button primary" data-action="save-progress"${disabled}>更新</button>
           <span class="biligumi-progress-summary">${escapeHtml(progress.summary)}</span>
         </div>
       </div>

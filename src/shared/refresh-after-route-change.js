@@ -38,10 +38,18 @@
       state.subjectInfoWebRows = [];
       state.characters = [];
       state.characterError = "";
+      // A write still in flight may succeed or roll back to an earlier save.
+      // Keep its confirmation for this account and subject, never its draft.
+      const write = state.ratingWrite;
+      const pending = write ? null : state.pendingCollection;
+      state.ratingWrite = write && !state.collectionEditContext?.deleting
+        && write.context.subjectId === Number(state.subjectId) && write.context.accountVersion === state.accountVersion
+        && write.context.token === String(state.token || "") ? { ...write, carried: true } : null;
+      state.pendingCollection = pending && !state.collectionEditContext?.deleting
+        && pending.subjectId === Number(state.subjectId) && pending.accountVersion === state.accountVersion
+        && Date.now() - pending.createdAt <= 5 * 60 * 1000 ? pending : null;
       state.collectionEditContext = null;
       state.collectionRefreshContext = null;
-      state.pendingCollection = null;
-      state.ratingWrite = null;
       state.collection = null;
       state.episodes = [];
       state.episodeCollections = [];

@@ -72,6 +72,11 @@ for (const [platform, file] of [["userscript", USERSCRIPT_PATH], ["extension", E
     await api.rememberBindingSubject({ id: 101, total_episodes: 0 });
     assert.equal(api.state.bindingSubjects[101].totalEpisodes, 0);
     assert.equal(JSON.parse(api.store[key])[101].totalEpisodes, 0);
+    api.store[key] = JSON.stringify({ 101: "damaged", 202: other });
+    await assert.rejects(api.rememberBindingSubject({ id: 101, name: "New name" }), /缓存记录格式异常/);
+    assert.deepEqual(JSON.parse(api.store[key]), { 101: "damaged", 202: other });
+    await api.rememberBindingSubject({ id: 303, name: "New title" });
+    assert.equal(JSON.parse(api.store[key])[101], "damaged");
   });
 
   test(platform + ": a broken movie cache cannot block initial TV binding or change a known classification", async () => {

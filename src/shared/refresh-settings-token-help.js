@@ -25,20 +25,24 @@
   function queueClearSavedAccessToken() {
     const settings = document.getElementById(SETTINGS_ID);
     if (!state.token || !isSettingsDialogOpen(settings)) return settingsPersistQueue;
-    const intent = { token: state.token, accountVersion: state.accountVersion };
+    const snapshot = getSettingsDialogSnapshot(settings);
+    const input = settings.querySelector("[data-role='settings-token']");
+    const draft = normalizeAccessTokenInput(input?.value);
+    const intent = { token: state.token, accountVersion: state.accountVersion, draft, revision: snapshot.tokenDraftRevision };
     const isCurrent = () => settings === document.getElementById(SETTINGS_ID)
+      && snapshot.tokenDraftRevision === intent.revision && normalizeAccessTokenInput(input?.value) === draft
       && state.token === intent.token && state.accountVersion === intent.accountVersion;
     settingsPersistQueue = settingsPersistQueue
       .then(async () => {
-        if (!isCurrent()) return;
+        if (!isCurrent() || isValidAccessToken(draft)) return;
         const confirmed = await requestInlineConfirm({
           context: "settings", danger: true,
           message: "确定清除已保存的 Access Token 吗？\n清除后需要重新填写 Token 才能访问需要登录的 Bangumi 功能。",
         });
         if (!confirmed || !isCurrent()) return;
-        // The token field is blank even when a credential is saved. Only this
-        // confirmed dialog can retry a failed clear on Save and close.
-        getSettingsDialogSnapshot(settings).pendingTokenClear = intent;
+        // A partial replacement that was present at confirmation is unsaved.
+        // Only a subsequent edit supersedes this dialog's confirmed clear.
+        snapshot.pendingTokenClear = intent;
         await clearSavedAccessToken(settings);
       })
       .catch((error) => showSettingsSaveError(error, settings));
@@ -50,10 +54,12 @@
     const intent = snapshot?.pendingTokenClear;
     if (!intent) return;
     const tokenInput = settings.querySelector("[data-role='settings-token']");
+    const sameDraft = () => snapshot.tokenDraftRevision === intent.revision
+      && normalizeAccessTokenInput(tokenInput?.value) === intent.draft;
     const isCurrent = () => snapshot.pendingTokenClear === intent
       && settings === document.getElementById(SETTINGS_ID)
       && state.token === intent.token && state.accountVersion === intent.accountVersion
-      && !normalizeAccessTokenInput(tokenInput?.value);
+      && sameDraft();
     const cleared = await withBindingsLock(async () => {
       if (!isCurrent()) return false;
       // Share the replacement writer's lock. Remote storage notifications can
@@ -68,13 +74,19 @@
       return true;
     });
     if (snapshot.pendingTokenClear === intent) delete snapshot.pendingTokenClear;
-    if (!cleared || state.token !== intent.token || state.accountVersion !== intent.accountVersion) return;
-    setAccessTokenState("");
+    // The extension's storage change event can arrive before the write callback.
+    if (!cleared) return;
+    const alreadySynced = !state.token && state.accountVersion === intent.accountVersion + 1;
+    if (!alreadySynced && (state.token !== intent.token || state.accountVersion !== intent.accountVersion)) return;
+    if (tokenInput && sameDraft()) tokenInput.value = "";
+    if (!alreadySynced) setAccessTokenState("");
     if (settings === document.getElementById(SETTINGS_ID)) {
-      refreshSettingsTokenHelp(settings);
+      refreshSettingsTokenHelp(settings, { draftToken: tokenInput?.value });
       const notice = settings.querySelector("[data-role='settings-save-error']");
-      if (notice && !state.apiRelayRevocationPending && !snapshot.pendingTokenClear) notice.hidden = true;
+      if (notice && !state.apiRelayRevocationPending && !snapshot.pendingTokenClear
+        && !snapshot.pendingReset && !snapshot.whitelistLabelsPending) notice.hidden = true;
     }
+    if (alreadySynced) return;
     state.message = "已清除 Access Token。";
     state.error = "";
     render();

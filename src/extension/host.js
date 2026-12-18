@@ -26,7 +26,7 @@
         runUserscriptConnector();
         return;
       }
-      refreshBridgedInitialStateWithRetry().finally(runUserscriptConnector);
+      preloadBridgedInitialState().finally(runUserscriptConnector);
     });
   }
 

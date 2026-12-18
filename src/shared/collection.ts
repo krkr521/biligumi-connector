@@ -55,6 +55,7 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
   // Existing records can show optimistic fields. A first POST must succeed
   // before dependent controls, episode sync or another edit can use the record.
   async function writeCollectionEdit(context: CollectionOperationContext, patch: CollectionPatch, message: string): Promise<boolean> {
+    if (state.collectionEditContext?.deleting) return false;
     const prior = state.ratingWrite;
     const previous = prior && prior.context === state.collectionEditContext && isCollectionOperationContextCurrent(prior.context) ? prior : null;
     if (previous && !previous.exists) {
@@ -103,8 +104,14 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
     }, () => rollback);
     state.ratingWrite = { context, exists, confirmed };
     render();
-    void confirmed.then(() => {
-      if (state.ratingWrite?.context === context) state.ratingWrite = null;
+    void confirmed.then((saved) => {
+      if (state.ratingWrite?.context !== context) return;
+      // Navigation retires the old UI immediately. Only the accepted result
+      // (or the previous accepted edit on failure) can follow the same subject.
+      if ((state.ratingWrite.carried || state.pendingCollection === draft)
+        && context.subjectId === Number(state.subjectId) && context.accountVersion === state.accountVersion
+        && context.token === String(state.token || "")) state.pendingCollection = saved.pendingCollection;
+      state.ratingWrite = null;
     });
     try {
       await write;
@@ -207,6 +214,7 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
   }
 
   async function deleteCollection(expectedSubjectId: number): Promise<void> {
+    if (state.collectionEditContext?.deleting) return;
     ensureToken();
     if (!state.subjectId) throw new Error("请先绑定 Bangumi 条目");
     if (Number(state.subjectId) !== Number(expectedSubjectId)) {
@@ -218,24 +226,28 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
       render();
       return;
     }
-    setBusy("正在删除 Bangumi 收藏记录...");
     const context = captureCollectionOperationContext();
-    state.collectionEditContext = context;
-    state.collectionRefreshContext = context;
+    const deleting = { ...context, deleting: true };
+    state.collectionEditContext = deleting;
+    state.collectionRefreshContext = deleting;
+    setBusy("正在删除 Bangumi 收藏记录...", deleting);
     const subjectId = context.subjectId;
-    const tokenUsername = await getCurrentUsername(context.token).catch((error: unknown) => {
-      if (isCollectionOperationContextCurrent(context)) throw error;
-      return "";
-    });
-    if (!isCollectionOperationContextCurrent(context)) return;
-    if (!tokenUsername) throw new Error("无法读取 Access Token 对应的 Bangumi 账号，已停止删除。");
     try {
+      const tokenUsername = await getCurrentUsername(context.token);
+      if (!isCollectionOperationContextCurrent(context)) return;
+      if (!tokenUsername) throw new Error("无法读取 Access Token 对应的 Bangumi 账号，已停止删除。");
       await trackCollectionWrite(requestBangumiFirstPartyDelete(subjectId, tokenUsername, context.token, context), subjectId, context.accountVersion);
     } catch (error) {
       if (isCollectionOperationContextCurrent(context)) throw error;
       return;
+    } finally {
+      // If navigation has started, its reset must see the deletion marker so
+      // a previously saved rating cannot resurrect the collection on a 404.
+      if (state.collectionEditContext === deleting && isCollectionOperationContextCurrent(context)) state.collectionEditContext = null;
     }
     if (!isCollectionOperationContextCurrent(context)) return;
+    // Invalidate any reads started while the bridge was verifying deletion.
+    state.collectionRefreshContext = context;
     state.collection = null;
     state.episodeCollections = [];
     state.pendingCollection = null;

@@ -85,6 +85,20 @@ const sources = [["userscript", readSource(USERSCRIPT_PATH)], ["extension", read
 for (const name of functions) assert.equal(extractFunction(sources[0][1], name), extractFunction(sources[1][1], name), `${name} must stay mirrored`);
 
 for (const [label, source] of sources) {
+  test(label + ": crossing 999 episodes never creates a new section or merges an attached work", () => {
+    const api = setup(source);
+    Object.assign(api, { getCurrentLongVideoPartBindingKey: () => "", getCurrentCollectionLayoutContext: () => null });
+    runInSandbox(extractFunction(source, "getDirectBindingKeysForCurrentPage"), api);
+    for (const [episode, progress] of [[998, "(998/999)"], [999, "（999 / 1200）"], [1024, "(1024/1200)"], [1025, "（1025/1200）"]]) {
+      api.location.pathname = "/bangumi/play/ep" + episode;
+      api.location.href = "https://www.bilibili.com" + api.location.pathname;
+      api.legacySection = "正片" + progress;
+      assert.deepEqual([...api.getDirectBindingKeysForCurrentPage()], api.getOfficialBangumiBaseBindingKeys());
+      api.legacySection = "元祖迷你动画" + progress;
+      assert.equal(api.getDirectBindingKeysForCurrentPage()[0], "bili:md28224078|section:元祖迷你");
+    }
+  });
+
   test(`${label}: ss history resumes the attached work despite a season-only document title`, () => {
     const api = setup(source);
     const main = makePanel("正片", [{ id: 307454 }], "第三季");

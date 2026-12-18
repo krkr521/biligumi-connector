@@ -12,7 +12,7 @@ function harness(file) {
   const writes = [], recorded = [], timers = [];
   const video = { duration: 100, currentTime: 0 };
   const state = {
-    subjectId: 101, pageKey: "BVtest", bindings: { BVtest: 101 }, token: "test", accountVersion: 1,
+    subjectId: 101, pageKey: "BVtest", bindings: { BVtest: 101 }, token: "test", accountVersion: 1, collectionWrites: new Map(),
     autoEpisodeSyncing: false, autoEpisodeSyncLastKey: "", autoWatchFailures: {}, currentEpisodeNo: 1,
   };
   const update = async (mutate) => mutate(state.bindings);
@@ -47,7 +47,7 @@ function harness(file) {
   };
   const names = [
     "checkAutoWatchProgress", "getAutoWatchProgressSample", "getAutoWatchFailureRecord", "clearAutoWatchFailureRecord",
-    "captureCollectionOperationContext", "isCollectionOperationContextCurrent", "patchEpisodes",
+    "captureCollectionOperationContext", "isCollectionOperationContextCurrent", "patchEpisodes", "getCollectionWriteState", "isEpisodeWriteUncertain",
     "hasCollection", "ensureCollectionForEpisodeSync", "getNormalEpisodes", "getEpisodeCollectionType",
     "getCurrentNormalEpisode", "isCurrentEpisodeNumber", "updateAutoWatchJumpState", "applySingleEpisodeProgress",
     "resetSubjectSessionState", "writeCollectionEdit", "handleCollectionOperationFailure", "bindSubject", "unbindSubject", "refreshCurrentEpisodeRecognitionState", "resetAutoWatchObservationState",
@@ -69,6 +69,24 @@ function harness(file) {
 }
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
+  test(label + ": deleting a collection before or during fragment tracking cannot consume a watch", async () => {
+    for (const phase of ["before", "pending", "removed"]) {
+      const { scope, writes, crossThreshold } = harness(file);
+      const gate = Promise.withResolvers();
+      scope.recordCurrentCollectionSegmentProgressIfNeeded = () => gate.promise;
+      if (phase === "before") scope.state.collectionEditContext = { deleting: true };
+      const check = crossThreshold();
+      await flush();
+      if (phase === "pending") scope.state.collectionEditContext = { deleting: true };
+      if (phase === "removed") scope.state.collection = null;
+      gate.resolve(true);
+      await flush();
+      assert.equal(writes.length, 0, phase);
+      await check;
+      assert.equal(scope.state.autoEpisodeSyncLastKey, "", phase);
+    }
+  });
+
   test(label + ": an unknown or out-of-range episode cannot become an automatic watch target", () => {
     const { scope } = harness(file);
     scope.state.currentEpisodeNo = null;

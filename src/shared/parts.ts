@@ -53,6 +53,13 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
       "(": ")", "[": "]", "{": "}", "【": "】", "「": "」", "『": "』", "《": "》", "〈": "〉",
     };
     let rangeStart = marker.index + marker[0].length;
+    // In "【S1】第一季", the first closing bracket belongs to S1. Consume
+    // it only when the matching opener immediately precedes that marker.
+    const firstOpening = text.slice(0, marker.index).trimEnd().at(-1);
+    const firstClosing = text.slice(rangeStart).match(/^\s*(\S)/);
+    if (firstOpening && firstClosing && wrappers[firstOpening] === firstClosing[1]) {
+      rangeStart += firstClosing[0].length;
+    }
     for (const next of others) {
       const opening = text.slice(rangeStart, next.index).replace(/^[\s/|·、,.:_-]+/, "").trimEnd();
       const end = next.index + next[0].length;

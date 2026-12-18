@@ -49,6 +49,7 @@ declare const showError: typeof import("./relay").showError;
     }
     if (getLongVideoEpisodeModeDecision() === true || (state.longVideoEpisodeGuess && state.longVideoEpisodeGuess.active)) return;
     const previousNumberSource = state.currentEpisodeNumberSource;
+    const officialOrdinal = previousNumberSource === "ordinal" && /^\/bangumi\/play\/ep\d+$/i.test(state.routeSelectionKey);
     const nextEpisodeNo = detectCurrentEpisodeNo(rawTitle);
     const safeNextEpisodeNo = Number(nextEpisodeNo);
     if (nextEpisodeNo == null || !Number.isFinite(safeNextEpisodeNo) || safeNextEpisodeNo < 0) {
@@ -57,7 +58,6 @@ declare const showError: typeof import("./relay").showError;
       const part = layout?.currentKind === "episode" ? getCurrentCollectionPartContext() : null;
       // The official episode list can briefly disappear while the subtitle
       // stays visible. A season's page key is shared by many different EPs.
-      const officialOrdinal = previousNumberSource === "ordinal" && /^\/bangumi\/play\/ep\d+$/i.test(state.routeSelectionKey);
       const keepEpisode = officialOrdinal
         ? state.routeSelectionKey === getCurrentRouteSelectionKey()
           && (!rawTitle.trim() || (normalizeTitleText(rawTitle) === normalizeTitleText(state.rawTitle) && !isNonMainEpisodeTitle(rawTitle)))
@@ -71,7 +71,15 @@ declare const showError: typeof import("./relay").showError;
       return;
     }
     if (state.currentEpisodeNo != null && Number(state.currentEpisodeNo) === safeNextEpisodeNo
-      && previousNumberSource === state.currentEpisodeNumberSource) return;
+      && previousNumberSource === state.currentEpisodeNumberSource) {
+      // The subtitle may arrive after the ordinal. Remember it while both
+      // pieces of evidence still refer to the same official EP.
+      if (officialOrdinal && state.routeSelectionKey === getCurrentRouteSelectionKey()
+        && rawTitle.trim() && !isNonMainEpisodeTitle(rawTitle)) {
+        state.rawTitle = rawTitle;
+      }
+      return;
+    }
     state.rawTitle = rawTitle;
     state.currentEpisodeNo = safeNextEpisodeNo;
     render(true);

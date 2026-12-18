@@ -423,12 +423,14 @@ declare const writeValueAsync: Platform["writeValueAsync"];
 
   // @platform storage.ts
 
-  function readJsonValue(key: string, fallback: object | null): unknown {
-    const value = readValue(key, "");
-    if (!value) return fallback;
+  function readJsonValue(key: string, fallback: object | null, invalid = fallback): unknown {
+    // Callers that distinguish missing from corrupt must also reject native
+    // non-string values and read errors in both storage adapters.
+    const value = invalid === fallback ? readValue(key, "") : readValue(key, JSON.stringify(fallback), "");
+    if (!value) return invalid;
     const parsed = tryParseJson(value);
     return parsed && typeof parsed === "object" && Array.isArray(parsed) === Array.isArray(fallback)
-      ? parsed : fallback;
+      ? parsed : invalid;
   }
 
   async function readJsonValueFresh(key: string, fallback: object | null): Promise<unknown> {

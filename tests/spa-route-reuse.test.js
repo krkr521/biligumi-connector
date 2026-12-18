@@ -170,6 +170,131 @@ function bundleHarness(source, extension) {
 for (const [label, file, extension] of [["userscript", USERSCRIPT_PATH, false], ["extension", EXTENSION_PATH, true]]) {
   const source = readSource(file);
 
+  test(`${label}: a part change preserves only accepted edits for the same subject and account`, async () => {
+    for (const mode of ["saved", "missing", "draft", "draft after save", "expired", "account", "subject"]) {
+      const scope = bundleHarness(source, extension);
+      runInSandbox(functions(source, [
+        "rateSubject", "ensureToken", "hasCollection", "getRateLevel", "writeCollectionEdit",
+        "handleCollectionOperationFailure", "mergePendingCollection", "setAccessTokenState",
+      ]), scope);
+      const draft = deferred();
+      scope.state.collection = { type: 3, rate: 4, comment: "kept" };
+      scope.bgmRequest = async (path, { method, body }) => {
+        if (method === "PATCH") return body.rate === 7 ? scope.trackCollectionWrite(draft.promise, 101, 0) : undefined;
+        if (path.startsWith("/v0/subjects/")) return { id: scope.state.subjectId };
+        return mode === "missing" ? null : { type: 3, rate: 4, comment: "remote" };
+      };
+      if (mode !== "draft") {
+        await scope.rateSubject(9);
+        assert.equal(scope.state.collection.rate, 9);
+      }
+      const optimistic = mode.startsWith("draft") ? scope.rateSubject(7) : null;
+      if (optimistic) assert.equal(scope.state.collection.rate, 7);
+      if (mode === "expired") scope.state.pendingCollection.createdAt -= 301000;
+      if (mode === "account") scope.setAccessTokenState("token-b");
+      scope.location.href = "https://www.bilibili.com/video/BV1A?p=2";
+      scope.next = { pageKey: "video:A", routeSelectionKey: "video:A:p2", rawTitle: "Series episode 2",
+        subjectId: mode === "subject" ? 202 : 101, episodeNo: 2 };
+      completeRoute(scope, beginRoute(scope));
+      assertReloaded(scope, mode);
+      const loading = scope.loadSubjectBundle();
+      if (optimistic) draft.reject(new Error("unconfirmed draft"));
+      await Promise.all([loading, optimistic]);
+      const retained = ["saved", "missing", "draft after save"].includes(mode);
+      assert.equal(scope.state.collection.rate, retained ? 9 : 4, mode);
+      assert.equal(scope.state.collection.comment, mode === "missing" ? "kept" : "remote", mode);
+      assert.equal(scope.state.pendingCollection?.rate ?? null, retained ? 9 : null, mode);
+      assert.equal(scope.state.ratingWrite, null, mode);
+      assert.equal(scope.state.error, "", mode);
+    }
+  });
+
+  test(`${label}: a rating accepted across a part change wins over the previous save and stale GETs`, async () => {
+    for (const mode of ["first", "second", "stale GET", "before route settles", "before load", "token", "subject"]) {
+      const scope = bundleHarness(source, extension);
+      const gate = deferred();
+      const reads = [];
+      const patches = [];
+      const inputs = { type: { value: "3" }, rate: {}, tags: { value: "" }, comment: { value: "edited" }, private: {} };
+      Object.assign(scope, {
+        SUBJECT_TYPES: { 3: "在看" }, COLLECTION_COMMENT_MAX_LENGTH: 380, SETTINGS_ID: "settings",
+        getCommonTags: () => [], escapeHtml: String, formatRatePreview: String, refreshCollectionAfterSave: async () => {},
+        mountModal: (_action, html) => { inputs.rate.value = /data-role="edit-rate" value="(\d+)"/.exec(html)[1]; },
+      });
+      scope.document.querySelector = (query) => inputs[/edit-(type|rate|tags|comment|private)/.exec(query)?.[1]] || null;
+      runInSandbox(functions(source, [
+        "rateSubject", "ensureToken", "hasCollection", "getRate", "getRateLevel", "writeCollectionEdit",
+        "handleCollectionOperationFailure", "mergePendingCollection", "setAccessTokenState", "getCollectionType",
+        "openCollectionEditor", "renderCollectionEditorDialog", "saveCollectionEditor", "setCollectionEditorSaving", "parseTags",
+      ]), scope);
+      const switched = mode === "token" || mode === "subject";
+      let accepted = false;
+      scope.state.collection = { type: 3, rate: 4 };
+      scope.bgmRequest = async (path, { method, body }) => {
+        if (method === "PATCH") {
+          patches.push({ ...body });
+          if (body.rate === 7 && !body.comment) await scope.trackCollectionWrite(gate.promise, 101, 0);
+          return;
+        }
+        if (path.startsWith("/v0/subjects/")) return { id: scope.state.subjectId };
+        reads.push(accepted);
+        return { type: 3, rate: accepted && !switched && mode !== "stale GET" ? 7 : 4 };
+      };
+      if (mode !== "first") await scope.rateSubject(9);
+      reads.length = 0;
+      const rating = scope.rateSubject(7);
+      const finish = async () => { accepted = true; gate.resolve(); await rating; };
+      scope.location.href = "https://www.bilibili.com/video/BV1A?p=2";
+      scope.next = { pageKey: "video:A", routeSelectionKey: "video:A:p2", rawTitle: "Series episode 2",
+        subjectId: mode === "subject" ? 202 : 101, episodeNo: 2 };
+      const seq = beginRoute(scope);
+      if (mode === "before route settles") await finish();
+      completeRoute(scope, seq);
+      if (mode === "before load") await finish();
+      if (mode === "token") scope.setAccessTokenState("token-b");
+      const load = scope.loadSubjectBundle();
+      await new Promise(setImmediate);
+      if (!accepted) {
+        if (switched) assert.equal(scope.state.collection.rate, 4, "new target does not wait for the previous write");
+        else assert.deepEqual(reads, [], "no user data read until the write settles");
+        await finish();
+      }
+      await load;
+      assert.equal(scope.state.ratingWrite, null, mode);
+      assert.equal(scope.state.collection.rate, switched ? 4 : 7, mode);
+      assert.equal(scope.state.pendingCollection?.rate ?? null, mode === "stale GET" ? 7 : null, mode);
+      scope.openCollectionEditor();
+      await scope.saveCollectionEditor();
+      assert.equal(patches.at(-1).comment, "edited", mode);
+      assert.equal(patches.at(-1).rate, switched ? 4 : 7, mode);
+    }
+  });
+
+  test(`${label}: deleting during a part change retires the previous rating even before the new route settles`, async () => {
+    const scope = bundleHarness(source, extension);
+    runInSandbox(functions(source, ["ensureToken", "hasCollection", "deleteCollection", "mergePendingCollection"]), scope);
+    const entered = deferred();
+    const removed = deferred();
+    scope.getCurrentUsername = async () => "account-a";
+    scope.requestBangumiFirstPartyDelete = async () => { entered.resolve(); await removed.promise; };
+    scope.bgmRequest = async (path) => path.startsWith("/v0/subjects/") ? { id: 101 } : null;
+    scope.state.pendingCollection = {
+      subjectId: 101, accountVersion: 0, rate: 8, snapshot: scope.state.collection, createdAt: Date.now(),
+    };
+    const removal = scope.deleteCollection(101);
+    await entered.promise;
+    scope.location.href = "https://www.bilibili.com/video/BV1A?p=2";
+    scope.next = { pageKey: "video:A", routeSelectionKey: "video:A:p2", rawTitle: "Series episode 2", subjectId: 101, episodeNo: 2 };
+    const seq = beginRoute(scope);
+    removed.resolve();
+    await removal;
+    completeRoute(scope, seq);
+    await scope.loadSubjectBundle();
+    assert.equal(scope.state.collectionEditContext, null);
+    assert.equal(scope.state.pendingCollection, null);
+    assert.equal(scope.state.collection, null);
+  });
+
   test(`${label}: route selection distinguishes P and ignores tracking parameters`, () => {
     const scope = { URL, location: { href: "https://www.bilibili.com/video/BV1SXTd6fEnC?p=1&spm_id_from=old" } };
     runInSandbox(functions(source, ["getCurrentRouteSelectionKey", "getCurrentRouteKey", "getCurrentPartNoFromUrl"]), scope);

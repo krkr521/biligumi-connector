@@ -159,7 +159,16 @@
     if (latestBindings && typeof latestBindings === "object" && !Array.isArray(latestBindings)) {
       state.bindings = latestBindings;
     }
-    state.bindingSubjects = normalizeBindingSubjects(readJsonValue(STORAGE.bindingSubjects, {}));
+    // Missing metadata is normal on first use. A damaged cache must not let a
+    // title match silently create a new direct binding without its evidence.
+    const subjectCache = readJsonValue(STORAGE.bindingSubjects, {}, null);
+    state.bindingSubjects = normalizeBindingSubjects(subjectCache);
+    const hasUsableCache = (id) => {
+      if (subjectCache === null) return false;
+      if (!subjectCache || !Object.hasOwn(subjectCache, id)) return true;
+      const entry = subjectCache[id];
+      return entry !== null && typeof entry === "object" && !Array.isArray(entry);
+    };
     state.collectionMappings = normalizeCollectionMappings(readJsonValue(STORAGE.collectionMappings, {}));
     const collectionContext = getCurrentCollectionPartContext();
     if (collectionContext) {
@@ -181,7 +190,7 @@
       const raw = state.bindings[key];
       const directSubjectId = typeof raw === "string" ? Number(raw) : raw;
       if (!Number.isSafeInteger(directSubjectId) || directSubjectId <= 0 || !canReuseOfficialDirectBinding(directSubjectId, key)) continue;
-      if (!/^bili:BV[\w]+:range:s\d+:\d+-\d+$/i.test(key)) migrateCurrentBindingKeys(directSubjectId, key);
+      if (hasUsableCache(directSubjectId) && !/^bili:BV[\w]+:range:s\d+:\d+-\d+$/i.test(key)) migrateCurrentBindingKeys(directSubjectId, key);
       return directSubjectId;
     }
     if (collectionLayout) return null;
@@ -190,20 +199,26 @@
     // those exact keys is bound, do not reuse a title binding from another
     // season and then migrate it onto the current season.
     if (isOfficialBangumiPage() && getOfficialBangumiBaseBindingKeys().length) return null;
+    const canInfer = (id) => {
+      if (hasUsableCache(id)) return canReuseTitleBinding(id);
+      state.bindingGuardMessage = "本地条目缓存异常，已暂停按标题自动绑定。";
+      state.message = state.bindingGuardMessage;
+      return false;
+    };
     const titleKey = getTitleBindingKey();
     const sameOwner = titleKey && state.bindings[titleKey];
     const sameOwnerSubjectId = typeof sameOwner === "string" ? Number(sameOwner) : sameOwner;
-    if (Number.isSafeInteger(sameOwnerSubjectId) && sameOwnerSubjectId > 0 && canReuseTitleBinding(sameOwnerSubjectId)) {
+    if (Number.isSafeInteger(sameOwnerSubjectId) && sameOwnerSubjectId > 0 && canInfer(sameOwnerSubjectId)) {
       migrateCurrentBindingKeys(sameOwnerSubjectId, titleKey);
       return sameOwnerSubjectId;
     }
     const crossOwnerSubjectId = getCrossOwnerTitleBinding();
-    if (crossOwnerSubjectId && canReuseTitleBinding(crossOwnerSubjectId)) {
+    if (crossOwnerSubjectId && canInfer(crossOwnerSubjectId)) {
       migrateCurrentBindingKeys(crossOwnerSubjectId, "", getTitleBindingTitleToken());
       return crossOwnerSubjectId;
     }
     const nonMainSubjectId = getNonMainTitleBinding();
-    if (nonMainSubjectId && canReuseTitleBinding(nonMainSubjectId)) {
+    if (nonMainSubjectId && canInfer(nonMainSubjectId)) {
       migrateCurrentBindingKeys(nonMainSubjectId, "", getNonMainPreviewTitleToken());
       return nonMainSubjectId;
     }

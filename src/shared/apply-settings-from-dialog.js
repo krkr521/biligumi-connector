@@ -80,19 +80,23 @@
     };
     const changes = Object.fromEntries(Object.entries(draft).filter(([field, value]) => value !== snapshot[field]));
     if (tokenChanged) changes.token = replacementToken;
-    if ("whitelist" in changes || snapshot.whitelistLabelsPending) {
-      const parsed = parseWhitelistInput(draft.whitelist);
-      if ("whitelist" in changes) changes.whitelist = parsed.items;
-      changes.whitelistLabels = pruneWhitelistLabels({ ...state.whitelistLabels, ...parsed.labels }, parsed.items);
-    }
-    if (Object.keys(changes).length) {
+    if (Object.keys(changes).length || snapshot.whitelistLabelsPending) {
       const saved = await withBindingsLock(async () => {
+        let whitelist;
+        if ("whitelist" in changes || snapshot.whitelistLabelsPending) {
+          whitelist = await prepareWhitelistUpdate(snapshot.whitelist, draft.whitelist);
+          if ("whitelist" in changes) changes.whitelist = whitelist.items;
+          changes.whitelistLabels = whitelist.labels;
+        }
         if ("autoWatchThresholds" in changes) {
           changes.autoWatchThresholds = await readJsonValueFresh(STORAGE.autoWatchThresholds, {});
           setAutoWatchThreshold(draft.autoWatchThresholds, changes, snapshot.scopeKey);
         }
         if ("opedSkips" in changes) {
           changes.opedSkips = await readJsonValueFresh(STORAGE.opedSkips, {});
+          // One map holds the global switch, this subject's switch and its
+          // duration override. A later toggle supersedes just one of them.
+          if (snapshot.pendingReset?.defaults.opedSkips) applyOpedSkipDefaults(changes, snapshot.pendingReset.subjectId);
           setOpedSkipEnabled(draft.opedSkips, snapshot.subjectId, changes);
         }
         if ("longVideoEpisodeOffsets" in changes) {
@@ -104,14 +108,23 @@
         // treat a newer edit made during the write as already persisted.
         await persistDialogSettings(changes, (field) => {
           if (Object.hasOwn(draft, field)) snapshot[field] = draft[field];
+          if (snapshot.pendingReset) delete snapshot.pendingReset.defaults[field];
           // The userscript can commit the list and fail on its labels.
           if (field === "whitelist") snapshot.whitelistLabelsPending = true;
-          if (field === "whitelistLabels") snapshot.whitelistLabelsPending = false;
+          if (field === "whitelistLabels") {
+            state.whitelist = whitelist.items;
+            snapshot.whitelistLabelsPending = false;
+          }
         });
         return true;
       });
       if (!saved) return false;
-    } else if (closing) return true;
+    }
+    if (closing && snapshot.pendingReset) {
+      await persistSettingsReset(settings, snapshot);
+      if (settings !== document.getElementById(SETTINGS_ID)) return false;
+    }
+    if (closing && !Object.keys(changes).length) return true;
 
     if ("longVideoEpisodeGuessEnabled" in changes || "longVideoEpisodeOffsets" in changes) {
       state.longVideoDetectionCache = null;

@@ -69,7 +69,7 @@ function createHarness(sourcePath, behavior = {}) {
     },
   };
   const names = [
-    "getCollectionWriteState", "trackCollectionWrite", "writeCollectionEdit", "handleCollectionOperationFailure", "setBusy", "saveCollectionEditor", "setCollectionEditorSaving", "refreshCollectionAfterSave", "collectionMatchesPatch", "mergePendingCollection",
+    "getCollectionWriteState", "trackCollectionWrite", "writeCollectionEdit", "handleCollectionOperationFailure", "setBusy", "openCollectionEditor", "closeCollectionEditor", "saveCollectionEditor", "setCollectionEditorSaving", "refreshCollectionAfterSave", "collectionMatchesPatch", "mergePendingCollection",
     "captureCollectionOperationContext", "isCollectionOperationContextCurrent", "getCollectionReadPath", "getCurrentUsername",
     "ensureToken", "hasCollection", "getCollectionType", "isRetryableApiError",
     "createBgmApiRelayScope", "replaceBgmApiRelayScope", "isBgmApiRelayScopeActive", "finishBgmApiRelayScope",
@@ -129,6 +129,30 @@ function replaceContext(harness, kind) {
 }
 
 for (const [label, sourcePath] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
+  test(`${label}: a comment edit never sends stale untouched fields from an open dialog`, async () => {
+    for (const mode of ["stable", "refreshed", "explicit rating"]) {
+      const before = { ...plain(oldFields), rate: 9 };
+      const after = mode === "stable" ? before : { ...plain(savedFields), rate: 4 };
+      const { scope, state, controls, calls } = createHarness(sourcePath, {
+        collection: () => ({ ...after, rate: mode === "explicit rating" ? 7 : after.rate, comment: "edited" }),
+      });
+      scope.mountModal = () => {};
+      scope.renderCollectionEditorDialog = () => "";
+      state.collection = before;
+      scope.api.openCollectionEditor();
+      controls.type.value = String(before.type);
+      controls.tags.value = before.tags.join(" ");
+      controls.private.checked = before.private;
+      controls.rate.value = mode === "explicit rating" ? "7" : String(before.rate);
+      controls.comment.value = "edited";
+      state.collection = after;
+      await scope.api.saveCollectionEditor();
+      const expected = mode === "stable" ? { ...before } : mode === "explicit rating" ? { rate: 7 } : {};
+      assert.deepEqual(plain(calls[0].options.body), { ...expected, comment: "edited" }, mode);
+      assert.equal(state.collection.rate, mode === "explicit rating" ? 7 : after.rate, mode);
+    }
+  });
+
   test(`${label}: invalid subjects are rejected before looking up the authenticated account`, async () => {
     const { scope, state, calls } = createHarness(sourcePath);
     state.username = "";

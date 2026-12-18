@@ -14,6 +14,9 @@ declare const getCollectionWriteState: typeof import("./api").getCollectionWrite
 declare const isBgmApiRelayScopeActive: typeof import("./relay").isBgmApiRelayScopeActive;
 declare const getCollectionReadPath: typeof import("./collection").getCollectionReadPath;
 declare const rememberBindingSubject: typeof import("./video-page").rememberBindingSubject;
+declare const getCurrentDirectBindingSubjectId: typeof import("./collection-layout").getCurrentDirectBindingSubjectId;
+declare const getCollectionPartDirectBindingSubjectId: typeof import("./collection-layout").getCollectionPartDirectBindingSubjectId;
+declare const getCollectionMappingRule: typeof import("./collection-layout").getCollectionMappingRule;
 declare const refreshStandaloneEpisodeInference: typeof import("./inference").refreshStandaloneEpisodeInference;
 declare const showError: typeof import("./relay").showError;
 declare const createBgmApiRelayScope: typeof import("./relay").createBgmApiRelayScope;
@@ -68,6 +71,7 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
     const accountVersion = state.accountVersion;
     const writes = getCollectionWriteState(subjectId, accountVersion);
     const reusableWriteVersion = writes.count ? null : writes.version;
+    let readVersion = reusableWriteVersion;
     const loading = "正在读取 Bangumi 数据...";
     if (!preserveLocal) {
       if (state.apiRelayRetryNotice?.mode === "subject") state.apiRelayRetryNotice = null;
@@ -81,6 +85,11 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
     try {
       const collectionPath = tokenSnapshot ? await getCollectionReadPath(subjectId, tokenSnapshot, relayScope) : "";
       if (!isCurrent()) return;
+      if (state.ratingWrite?.carried) {
+        await state.ratingWrite.confirmed;
+        if (!isCurrent()) return;
+        readVersion = writes.count ? null : writes.version;
+      }
       const total = tokenSnapshot ? (5 + (collectionPath ? 1 : 0)) : 3;
       if (!preserveLocal && uiContext.searchSeq === subjectSearchSeq) loadId = beginPanelLoad(total, loading);
       if (tokenSnapshot && loadId) advancePanelLoad("已确认账号与收藏路径", loadId);
@@ -94,6 +103,7 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
       const readProgress = () => tokenSnapshot
         ? bgmRequestPagedData(`/v0/users/-/collections/${subjectId}/episodes?episode_type=0`, { auth: true, authToken: tokenSnapshot, allow404: true, dedup: false, pageSize: 200, relayScope })
         : Promise.resolve(null);
+      let readSeq = ++writes.readSeq;
       const [subject, episodes, charactersResult, initialCollection, initialProgress] = await Promise.all([
         trackProgress(bgmRequest(`/v0/subjects/${subjectId}`, { relayScope }) as Promise<InferenceSubject>, "已读取条目信息"),
         trackProgress(bgmRequestPagedData(`/v0/episodes?subject_id=${subjectId}&type=0`, { pageSize: 200, relayScope }), "已读取章节列表"),
@@ -102,13 +112,23 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
         tokenSnapshot ? trackProgress(readProgress(), "已读取观看进度") : null,
       ]);
       if (!isCurrent()) return;
-      await rememberBindingSubject(subject);
+      let cacheUnavailable = false;
+      try {
+        await rememberBindingSubject(subject);
+      } catch (error) {
+        if (!isCurrent() || uiContext.searchSeq !== subjectSearchSeq) return;
+        // The cache supplies evidence for inferred bindings, but is optional
+        // for an already saved exact binding. Never overwrite damaged data.
+        if (Number(subject.id) !== subjectId || (getCurrentDirectBindingSubjectId() !== subjectId
+          && getCollectionPartDirectBindingSubjectId() !== subjectId
+          && getCollectionMappingRule()?.subjectId !== subjectId)) throw error;
+        cacheUnavailable = true;
+      }
       if (!isCurrent()) return;
       // A disjoint episode PATCH can finish without changing the most recent
       // refresh context. Never publish a read that overlapped that write.
       let collection = initialCollection;
       let episodeCollections = initialProgress;
-      let readVersion = reusableWriteVersion;
       const stable = () => !writes.count && readVersion === writes.version;
       if (tokenSnapshot && !stable()) {
         while (writes.idle) {
@@ -117,6 +137,7 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
         }
         if (!writes.count) {
           readVersion = writes.version;
+          readSeq = ++writes.readSeq;
           [collection, episodeCollections] = await Promise.all([readCollection(), readProgress()]);
           if (!isCurrent()) return;
         }
@@ -131,21 +152,31 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
       state.characters = charactersResult.characters;
       state.characterError = charactersResult.error;
       const stableRead = stable();
-      if (stableRead) {
+      // A foreground refresh can acknowledge a saved edit before an older
+      // background read returns. Only a published response supersedes a read.
+      const superseded = readSeq < writes.publishedRead;
+      if (!superseded && stableRead) {
         state.collection = mergePendingCollection(collection);
         // The paged adapter represents a first-page 404 as an empty list.
         // Keep existing progress while the saved collection itself is missing.
-        if (collection || !state.collection || episodeCollections?.data.length) {
+        // A dedicated verification can finish while this bundle is still
+        // loading. Its progress wins, but the collection read is still useful.
+        if ((!writes.progressReadBarrier || readSeq > writes.progressReadBarrier)
+          && (collection || !state.collection || episodeCollections?.data.length)) {
           state.episodeCollections = episodeCollections?.data ?? [];
         }
+        writes.publishedRead = readSeq;
       }
-      state.subjectBundleContext = stableRead && reusableWriteVersion === readVersion
-        ? { subjectId, token: String(tokenSnapshot || ""), collectionRefreshContext } : null;
+      if (!superseded) {
+        state.subjectBundleContext = stableRead && reusableWriteVersion === readVersion
+          ? { subjectId, token: String(tokenSnapshot || ""), collectionRefreshContext } : null;
+      }
       // A newer search owns the panel status, even while this subject's shared
       // data request is still valid and should finish populating its details.
       if (!preserveLocal && uiContext.searchSeq === subjectSearchSeq && (!state.busy || state.busyOwner === relayScope)) {
         if (state.message === loading) state.message = !state.token ? "未设置 Access Token，只能查看公开条目信息。"
           : stableRead ? "已同步 Bangumi 数据。" : "收藏或进度仍在更新，请稍后刷新。";
+        if (cacheUnavailable && state.busyOwner === relayScope) state.message += " 本地条目缓存未能更新。";
         state.busy = false;
         state.busyOwner = null;
       }

@@ -198,6 +198,8 @@
         </div>
       `;
     }
+    const deleting = Boolean(state.collectionEditContext?.deleting);
+    const disabled = deleting ? " disabled" : "";
     if (!hasCollection()) {
       const creating = state.ratingWrite && !state.ratingWrite.exists;
       return `
@@ -205,7 +207,7 @@
           <div class="biligumi-label">收藏盒</div>
           <div class="biligumi-collection-box">
             ${Object.entries(SUBJECT_TYPES).map(([value, label]) => `
-              <button data-action="set-collection-type" data-type="${value}" title="收藏为${escapeHtml(label)}" ${creating ? "disabled" : ""}>${escapeHtml(label)}</button>
+              <button data-action="set-collection-type" data-type="${value}" title="收藏为${escapeHtml(label)}" ${creating || deleting ? "disabled" : ""}>${escapeHtml(label)}</button>
             `).join("")}
           </div>
         </div>
@@ -217,8 +219,8 @@
         <div class="biligumi-current">
           ${escapeHtml(getCollectionSentence())}
           ${isDeleteConfirming ? "" : `
-            <button data-action="edit-collection" title="修改 Bangumi 记录">修改</button>
-            <button data-action="delete-collection" title="删除 Bangumi 收藏记录">删除</button>
+            <button data-action="edit-collection" title="修改 Bangumi 记录"${disabled}>修改</button>
+            <button data-action="delete-collection" title="删除 Bangumi 收藏记录"${disabled}>删除</button>
           `}
         </div>
         <div class="biligumi-current-meta">${escapeHtml(getCollectionUpdatedText())}</div>
@@ -239,15 +241,15 @@
         <div class="biligumi-label">我的评价 <span class="biligumi-rate-text" data-role="rate-preview">${escapeHtml(formatRatePreview(getRate()))}</span></div>
         <div class="biligumi-rate-line">
           <div class="biligumi-stars" data-role="rate-stars">
-            <button class="biligumi-rate-clear" data-action="rate-clear" title="清除评分">−</button>
+            <button class="biligumi-rate-clear" data-action="rate-clear" title="清除评分"${disabled}>−</button>
             ${Array.from({ length: 10 }, (_, i) => {
               const value = i + 1;
-              return `<button class="biligumi-star ${value <= getRate() ? "active" : ""}" data-action="rate-star" data-rate="${value}" title="${value} 分">★</button>`;
+              return `<button class="biligumi-star ${value <= getRate() ? "active" : ""}" data-action="rate-star" data-rate="${value}" title="${value} 分"${disabled}>★</button>`;
             }).join("")}
           </div>
         </div>
       </div>
-      ${renderEpisodeGrid()}
+      ${renderEpisodeGrid(deleting)}
     `;
   }
 

@@ -455,7 +455,7 @@
 
   function stripOfficialBangumiProgressSuffix(value) {
     return String(value || "")
-      .replace(/[（(]\s*0*[0-9]{1,3}(?:\.[0-9]+)?\s*\/\s*0*[0-9]{1,3}(?:\.[0-9]+)?\s*[）)]/g, "")
+      .replace(/[（(]\s*\d+(?:\.\d+)?\s*\/\s*\d+(?:\.\d+)?\s*[）)]/g, "")
       .replace(/\s+/g, " ")
       .trim();
   }

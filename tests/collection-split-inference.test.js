@@ -211,10 +211,15 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), true);
   });
 
-  test(label + ": bracketed A/B pairs complete independently and a lone A stays pending", async () => {
+  for (const [format, titles, last] of [
+    ["bracketed", ["S1E1【A】相遇", "S1E1【B】重逢", "S1E2[A]启程", "S1E2(B)途中", "S1E3【A】归来"], "S1E3【B】归来"],
+    ["spaced", ["S1E1 A 相遇", "S1E1 B 相遇", "S1E2 A 归来", "S1E2 B 归来", "S1E3 A 重生"], "S1E3 B 重生"],
+    ["mixed", ["S1E1 A 相遇", "S1E1 B 相遇", "S1E2 A 归来", "S1E2 B 归来", "S1E3 A Reunion"], "S1E3 B 重生"],
+    ["translated", ["S1E1 A Start", "S1E1 B 相遇", "S1E2 A 归来", "S1E2 B Return", "S1E3 A 重生"], "S1E3 B Reunion"],
+    ["paired English", ["S1E1 A Start", "S1E1 B Journey", "S1E2 A Return", "S1E2 B Return", "S1E3 A Reunion"], "S1E3 B Reunion"],
+  ]) test(label + ": " + format + " A/B pairs complete independently and a lone A stays pending", async () => {
     const { api, progress } = setup(source);
-    const nodes = ["S1E1【A】相遇", "S1E1【B】重逢", "S1E2[A]启程", "S1E2(B)途中", "S1E3【A】归来"]
-      .map((title) => ({ title }));
+    const nodes = titles.map((title) => ({ title }));
     let partNo = 1;
     api.getVideoPartListNodes = () => nodes;
     api.isActiveVideoPartNode = (node) => node === nodes[partNo - 1];
@@ -234,7 +239,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.deepEqual([...progress[key].completed], [1]);
     assert.equal(api.getCollectionSegmentCount({ ...third, segmentCount: 1 }, rule), 2,
       "a partial live count cannot erase the declared split");
-    nodes.push({ title: "S1E3【B】归来" }, { title: "S1E4 A New World" });
+    nodes.push({ title: last }, { title: format === "bracketed" ? "S1E4 A New World" : "S1E4 New World" });
     partNo = 6;
     assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), true);
     await api.clearCurrentCollectionSegmentProgress();
@@ -244,7 +249,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
   });
 
   test(label + ": a seasonless first half stays incomplete until the second half is watched", async () => {
-    for (const [first, second] of [["第3集上", "第3集下"], ["第3集上半", "第3集下半"], ["EP03-A", "EP03-B"], ["EP3【A】归来", "EP3【B】归来"]]) {
+    for (const [first, second] of [["第3集上", "第3集下"], ["第3集上半", "第3集下半"], ["EP03-A", "EP03-B"], ["EP3【A】归来", "EP3【B】归来"], ["EP3 A 归来", "EP3 B 归来"]]) {
       const { api } = setup(source);
       const nodes = ["第1集上", "第1集下", "第2集上", "第2集下", first].map((title) => ({ title }));
       let partNo = 5;

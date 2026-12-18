@@ -23,6 +23,7 @@ export interface PendingCollection extends CollectionPatch {
 export type PageContext = { pageKey: string; routeSeq: number; href: string };
 
 export interface CollectionOperationContext {
+  readonly deleting?: boolean;
   readonly subjectId: number;
   readonly token: string;
   readonly accountVersion: number;
@@ -35,9 +36,13 @@ export interface ManualProgressQueue {
 }
 
 export interface CollectionWriteState {
+  readSeq: number;
+  publishedRead: number;
   count: number;
   version: number;
   idle: Promise<void> | null;
+  unverifiedEpisodes?: Map<number, 0 | 2>;
+  progressReadBarrier?: number;
 }
 
 export interface CollectionState {
@@ -51,6 +56,7 @@ export interface CollectionState {
   ratingWrite: {
     exists: boolean;
     context: CollectionOperationContext;
+    carried?: boolean;
     confirmed: Promise<Pick<CollectionState, "collection" | "pendingCollection">>;
   } | null;
   episodeCollections: EpisodeCollection[];
@@ -159,6 +165,7 @@ export interface BgmTransportOptions extends BgmRequestOptions {
 
 export interface BgmApiError extends Error {
   status?: number;
+  writeUncertain?: boolean;
   transportKind?: "connection" | "timeout" | "ipc";
   retryAfterSeconds?: number;
   isTransportFailure?: boolean;

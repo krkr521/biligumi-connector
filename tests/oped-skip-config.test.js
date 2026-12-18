@@ -262,7 +262,7 @@ for (const [label, source] of [["userscript", userscriptSource], ["extension", e
       normalizeAccessTokenInput: () => "", isValidAccessToken: () => false,
       getApiRelayAutoFallbackSetting: () => false, getLongVideoSettingsContext: () => ({ ownerKey: "" }),
       parseTimecode: () => 0, normalizeLongVideoOffsetSeconds: () => 0,
-      normalizeAutoWatchThreshold: () => 80, normalizeHotkey: () => "",
+      normalizeAutoWatchThreshold: () => 80, normalizeHotkey: () => "", formatHotkey: String,
       parseWhitelistInput: () => ({ items: [], labels: {} }), pruneWhitelistLabels: () => ({}),
       setAccessTokenState: (token) => { state.token = token; },
       requestInlineConfirm: async () => true,
@@ -288,7 +288,10 @@ for (const [label, source] of [["userscript", userscriptSource], ["extension", e
       + extractFunction(source, "syncApiRelayAutoFallbackFromStorage")
       + extractFunction(source, "persistDialogSettings", { async: true })
       + extractFunction(source, "readSettingsHotkey")
-      + extractFunction(source, "resetSettingsToDefaults", { async: true }), sandbox,
+      + extractFunction(source, "stageDefaultSettingsHotkey")
+      + extractFunction(source, "applyOpedSkipDefaults")
+      + extractFunction(source, "resetSettingsToDefaults", { async: true })
+      + extractFunction(source, "persistSettingsReset", { async: true }), sandbox,
     );
     assert.equal(await sandbox.applySettingsFromDialog(), true);
     assert.deepEqual(store[sandbox.STORAGE.opedSkips], {

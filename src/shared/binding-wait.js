@@ -61,6 +61,10 @@
         }
         if (readiness.action === "auto") {
           clearLongVideoBindingPrompt();
+          if (promptMode === "identify") {
+            if (Number(state.subjectId) === safeSubjectId) maybeOfferLongVideoAutoIdentify();
+            return;
+          }
           applyLongVideoAutoAccept(safeSubjectId, routeContext, promptMode, isCurrentRequest).catch((error) => {
             if (isCurrent()) showError(error);
           });

@@ -1,5 +1,5 @@
 import type { Platform } from "../types/platform";
-import type { CollectionOperationContext, CollectionState, ManualProgressQueue } from "../types/collection";
+import type { BgmApiError, CollectionOperationContext, CollectionState, ManualProgressQueue } from "../types/collection";
 import type {
   ClaimableDeleteTask, DeleteBridgeError, DeleteBridgeNonce,
   DeleteBridgePatch, DeleteBridgeTab, DeleteBridgeTask,
@@ -21,7 +21,7 @@ type SyncHistory = Record<string, {
 type WatchedStatus = 0 | 2;
 
 declare const state: Pick<CollectionState,
-  "token" | "subjectId" | "busy" | "busyOwner" | "message" | "error" | "episodeCollections" | "collectionRefreshContext" | "manualProgressWrites"
+  "token" | "subjectId" | "busy" | "busyOwner" | "message" | "error" | "episodeCollections" | "collectionEditContext" | "collectionRefreshContext" | "manualProgressWrites"
 > & { subject: SubjectName | null; syncHistory: SyncHistory };
 declare const GM_closeTab: (() => void) | undefined;
 declare function GM_openInTab(
@@ -37,6 +37,8 @@ declare const createBgmApiRelayScope: typeof import("./relay").createBgmApiRelay
 declare const isBgmApiRelayScopeActive: typeof import("./relay").isBgmApiRelayScopeActive;
 declare const finishBgmApiRelayScope: typeof import("./relay").finishBgmApiRelayScope;
 declare const bgmRequest: typeof import("./relay").bgmRequest;
+declare const bgmRequestPagedData: typeof import("./api").bgmRequestPagedData;
+declare const getCollectionWriteState: typeof import("./api").getCollectionWriteState;
 
 declare const sleep: typeof import("./episodes").sleep;
 declare const parseBangumiWebUsername: typeof import("./api").parseBangumiWebUsername;
@@ -299,9 +301,52 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     }
   }
 
+  function isEpisodeWriteUncertain(error: unknown): boolean {
+    const failure = error as BgmApiError | null;
+    return Boolean(failure?.writeUncertain || failure?.transportKind || Number(failure?.status) >= 500);
+  }
+
   async function applyProgressTarget(count: number, context: CollectionOperationContext, queue: ManualProgressQueue): Promise<void> {
-    if (queue.latest !== context || !isCollectionOperationContextCurrent(context)) return;
+    if (queue.latest !== context || !isCollectionOperationContextCurrent(context) || state.collectionEditContext?.deleting) return;
     ensureCollectionForEpisodeSync();
+    const writes = getCollectionWriteState(context.subjectId, context.accountVersion);
+    // A lost reply can leave either batch committed. Never use the old snapshot
+    // for a queued target, even if the previous queue has already drained.
+    const readBack = async () => {
+      const version = writes.version;
+      const publishedRead = writes.publishedRead;
+      const scope = createBgmApiRelayScope("official");
+      try {
+        const page = await bgmRequestPagedData(`/v0/users/-/collections/${context.subjectId}/episodes?episode_type=0`, {
+          auth: true, authToken: context.token, dedup: false, pageSize: 200, relayScope: scope, maxRetries: 0,
+        });
+        if (!isCollectionOperationContextCurrent(context) || queue.latest !== context) return false;
+        if (writes.count || version !== writes.version || publishedRead !== writes.publishedRead
+          || state.collectionRefreshContext !== context || state.collectionEditContext?.deleting) return false;
+        state.episodeCollections = page.data;
+        writes.progressReadBarrier = writes.readSeq;
+        // Keep an unacknowledged batch if the read could still predate it.
+        // Only a new, explicit target may supersede those outstanding IDs.
+        writes.unverifiedEpisodes?.forEach((type, id, pending) => {
+          if (getEpisodeCollectionType(id) === type) pending.delete(id);
+        });
+        return true;
+      } catch (_) {
+        return false;
+      } finally {
+        finishBgmApiRelayScope(scope);
+      }
+    };
+    if (writes.unverifiedEpisodes?.size) {
+      state.collectionRefreshContext = context;
+      if (!await readBack()) {
+        if (queue.latest === context && isCollectionOperationContextCurrent(context) && state.collectionRefreshContext === context) {
+          handleCollectionOperationFailure(context, "", new Error("上次章节进度提交结果无法确认，请刷新后重试。"));
+        }
+        return;
+      }
+      ensureCollectionForEpisodeSync();
+    }
     const episodes = getNormalEpisodes();
     if (count > episodes.length) throw new Error("章节列表已变化，请重新输入观看进度。");
     const wantedDone = new Set(episodes.slice(0, count).map((ep) => Number(ep.id)));
@@ -311,8 +356,9 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     for (const ep of episodes) {
       const episodeId = Number(ep.id);
       const isDone = getEpisodeCollectionType(episodeId) === 2;
-      if (wantedDone.has(episodeId) && !isDone) toDone.push(episodeId);
-      if (!wantedDone.has(episodeId) && isDone) toUndone.push(episodeId);
+      const uncertain = writes.unverifiedEpisodes?.has(episodeId);
+      if (wantedDone.has(episodeId) && (!isDone || uncertain)) toDone.push(episodeId);
+      if (!wantedDone.has(episodeId) && (isDone || uncertain)) toUndone.push(episodeId);
     }
 
     if (!toDone.length && !toUndone.length) {
@@ -340,7 +386,12 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         applyLocalEpisodeProgress(toUndone, 0);
       }
     } catch (error) {
-      if (queue.latest === context) {
+      // A final lost response is also recoverable if a complete read confirms
+      // the requested target. Never replay an ambiguous PATCH on its own.
+      const verified = isEpisodeWriteUncertain(error) && queue.latest === context && await readBack();
+      if (!isCollectionOperationContextCurrent(context)) return;
+      if (queue.latest === context && (!verified || episodes.some(ep =>
+        wantedDone.has(ep.id) !== (getEpisodeCollectionType(ep.id) === 2)))) {
         handleCollectionOperationFailure(context, message, error);
         return;
       }
@@ -369,7 +420,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
   }
 
   async function patchEpisodes(episodeIds: number[], type: WatchedStatus, message: string, reload = true, context = captureCollectionOperationContext()): Promise<boolean> {
-    if (!isCollectionOperationContextCurrent(context)) return false;
+    if (!isCollectionOperationContextCurrent(context) || state.collectionEditContext?.deleting) return false;
     if (!state.subjectId) throw new Error("请先绑定 Bangumi 条目");
     ensureCollectionForEpisodeSync();
     if (!episodeIds.length) {
@@ -387,11 +438,18 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         expectNoContent: true,
       });
     } catch (error) {
+      if (isEpisodeWriteUncertain(error)) {
+        const writes = getCollectionWriteState(context.subjectId, context.accountVersion);
+        const pending = writes.unverifiedEpisodes ??= new Map();
+        for (const id of episodeIds) pending.set(id, type);
+      }
       if (!isCollectionOperationContextCurrent(context)) return false;
       if (message) return handleCollectionOperationFailure(context, message, error);
       throw error;
     }
     if (!isCollectionOperationContextCurrent(context)) return false;
+    const pending = getCollectionWriteState(context.subjectId, context.accountVersion).unverifiedEpisodes;
+    if (pending) for (const id of episodeIds) pending.delete(id);
     if (type === 2) recordEpisodeSync(episodeIds);
     if (reload) {
       for (const id of episodeIds) applySingleEpisodeProgress(id, type);
@@ -429,7 +487,12 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     }
     if (changed) {
       pruneSyncHistory();
-      writeJsonValue(STORAGE.syncHistory, state.syncHistory);
+      try {
+        writeJsonValue(STORAGE.syncHistory, state.syncHistory);
+      } catch (_) {
+        // History is local bookkeeping. The successful PATCH still owns the
+        // progress update and must not be retried or lost from the next diff.
+      }
     }
   }
 

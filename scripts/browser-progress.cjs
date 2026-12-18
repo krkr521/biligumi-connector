@@ -2,7 +2,7 @@
 
 const assert = require("node:assert/strict");
 
-module.exports = async function progress({ page, io, panel, action, log, url }) {
+module.exports = async function progress({ page, io, isExt, panel, action, log, url }) {
   await page.goto(url);
   const input = panel.locator('[data-role="progress"]');
   await input.waitFor();
@@ -74,4 +74,60 @@ module.exports = async function progress({ page, io, panel, action, log, url }) 
   await toggleInfo(true);
   await info.getByText("测试导演").waitFor();
   log("重新开启条目信息时直接使用隐藏期间加载的补充信息", 1, await io.evaluate(() => fixture.infoReads));
+
+  // Both writes reach the server. Drop their worker replies in MV3, or
+  // throw after the first 204 when GM tries to persist optional sync history.
+  await io.evaluate(async ({ isExt, href }) => {
+    const send = globalThis.fetch;
+    const pending = Promise.withResolvers();
+    const remote = new Set();
+    fixture.commit = pending.resolve;
+    fixture.commits = [];
+    fixture.remote = remote;
+    globalThis.fetch = async (url, init = {}) => {
+      if (new URL(url).pathname !== "/v0/users/-/collections/101/episodes") return send(url, init);
+      let response;
+      if (init.method === "PATCH") {
+        const body = JSON.parse(init.body);
+        fixture.commits.push(body);
+        if (fixture.commits.length === 1) await pending.promise;
+        for (const id of body.episode_id) body.type === 2 ? remote.add(id) : remote.delete(id);
+        response = new Response(null, { status: 204 });
+      } else {
+        const data = Array.from(remote, id => ({ episode: { id }, type: 2 }));
+        response = Response.json({ data, total: data.length, offset: 0, limit: 200 });
+      }
+      Object.defineProperty(response, "url", { value: String(url) });
+      return response;
+    };
+    if (isExt) {
+      const tab = (await chrome.tabs.query({})).find(t => t.url === href);
+      await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        func: () => {
+          const send = chrome.runtime.sendMessage.bind(chrome.runtime);
+          chrome.runtime.sendMessage = (req, callback) =>
+            send(req, result => callback(req.request?.method === "PATCH" ? undefined : result));
+        },
+      });
+    } else {
+      const write = GM_setValue;
+      window.GM_setValue = (key, value) => {
+        if (key === "biligumi.syncHistory") throw new Error("storage full");
+        write(key, value);
+      };
+    }
+  }, { isExt, href: page.url() });
+  await action("refresh").click();
+  await footer.filter({ hasText: "0/2 已看" }).waitFor();
+  for (const count of ["1", "0"]) {
+    await input.fill(count);
+    await action("save-progress").click();
+  }
+  await io.evaluate(() => fixture.commit());
+  await panel.getByText(/章节进度已提交为 0\/2/).first().waitFor();
+  log("已生效的进度写入即使回包或历史保存失败，也能撤销",
+    [[{ episode_id: [1001], type: 2 }, { episode_id: [1001], type: 0 }], [], 0, 0],
+    [await io.evaluate(() => fixture.commits), await io.evaluate(() => [...fixture.remote]),
+      await panel.locator(".biligumi-episode.done").count(), await errors.count()]);
 };

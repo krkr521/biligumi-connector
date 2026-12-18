@@ -61,6 +61,27 @@ function setup(source) {
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
   const source = readSource(file);
+  test(label + ": damaged metadata leaves exact bindings readable without authorizing title migration", () => {
+    for (const raw of ["{", "[]", "null", "", null, 42, {}, [], '{"111":"bad"}', '{"111":null}', new Error("unavailable")]) {
+      const api = setup(source);
+      api.rawTitle = "葬送的芙莉莲 第1集";
+      const records = { bindingSubjects: raw, bindings: JSON.stringify({ "title:42|葬送的芙莉莲": 111 }) };
+      api.GM_getValue = (key, fallback) => {
+        if (records[key] instanceof Error) throw records[key];
+        return Object.hasOwn(records, key) ? records[key] : fallback;
+      };
+      loadParsingFixture(source, ["readValue", "readJsonValue", "tryParseJson"], api, []);
+      assert.equal(api.getCurrentBinding(), null);
+      assert.match(api.state.bindingGuardMessage, /缓存异常/);
+      records.bindings = JSON.stringify({ "/video/BVNEW": 111 });
+      assert.equal(api.getCurrentBinding(), 111);
+      assert.deepEqual(api.migrations, []);
+      delete records.bindingSubjects;
+      records.bindings = JSON.stringify({ "title:42|葬送的芙莉莲": 111 });
+      assert.equal(api.getCurrentBinding(), 111, "an absent cache still permits a confident match");
+    }
+  });
+
   test(label + ": cross-owner and preview title bindings resolve only positive numeric IDs", () => {
     const api = loadParsingFixture(source, [
       "getTitleBindingSubjectIdsByToken", "getUniqueTitleBindingByToken",

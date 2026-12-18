@@ -67,7 +67,7 @@
     if (action === "delete-whitelist-item") deleteWhitelistSettingItem(target).catch(showError);
     if (action === "edit-rate") setEditorRate(Number(target.dataset.rate));
     if (action === "add-edit-tag") addEditorTag(target.dataset.tag || "");
-    if (action === "add-whitelist") addCurrentPageToWhitelist();
+    if (action === "add-whitelist") addCurrentPageToWhitelist().catch(showError);
     if (action === "refresh") {
       refreshBangumiStatus();
       const pending = pruneBgmApiRelayPrompt();
