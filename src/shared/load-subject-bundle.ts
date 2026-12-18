@@ -41,6 +41,11 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
       && existing.collectionWriteCount === 0 && existing.collectionWriteVersion === collectionWriteVersion
       && isBgmApiRelayScopeActive(existing.relayScope)
       && (!relayScope || existing.relayScope.choice === relayScope.choice)) {
+      // A second direct-ID lookup has its own loading status, but subscribes
+      // to the same request. Let that request finish the new lookup's status.
+      if (existing.uiContext.searchSeq !== subjectSearchSeq && state.busy && !state.busyOwner) {
+        setBusy("正在读取 Bangumi 数据...", existing.relayScope);
+      }
       existing.uiContext.searchSeq = subjectSearchSeq;
       return existing.promise;
     }
@@ -63,7 +68,7 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
     const loading = "正在读取 Bangumi 数据...";
     if (!preserveLocal) {
       if (state.apiRelayRetryNotice?.mode === "subject") state.apiRelayRetryNotice = null;
-      setBusy(loading);
+      setBusy(loading, relayScope);
     }
     let loadId = 0;
     const collectionRefreshContext = state.collectionRefreshContext;
@@ -80,16 +85,39 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
         if (loadId && isCurrent() && uiContext.searchSeq === subjectSearchSeq) advancePanelLoad(label, loadId);
         return value;
       });
-      const [subject, episodes, charactersResult, collection, episodeCollections] = await Promise.all([
+      const readCollection = () => collectionPath
+        ? bgmRequest(collectionPath, { auth: true, authToken: tokenSnapshot, allow404: true, dedup: false, relayScope }) as Promise<CollectionPatch | null>
+        : Promise.resolve(null);
+      const readProgress = () => tokenSnapshot
+        ? bgmRequestPagedData(`/v0/users/-/collections/${subjectId}/episodes?episode_type=0`, { auth: true, authToken: tokenSnapshot, allow404: true, dedup: false, pageSize: 200, relayScope })
+        : Promise.resolve(null);
+      const [subject, episodes, charactersResult, initialCollection, initialProgress] = await Promise.all([
         trackProgress(bgmRequest(`/v0/subjects/${subjectId}`, { relayScope }) as Promise<InferenceSubject>, "已读取条目信息"),
         trackProgress(bgmRequestPagedData(`/v0/episodes?subject_id=${subjectId}&type=0`, { pageSize: 200, relayScope }), "已读取章节列表"),
         trackProgress(loadSubjectCharacters(subjectId, relayScope), "已读取角色信息"),
-        collectionPath ? trackProgress(bgmRequest(collectionPath, { auth: true, authToken: tokenSnapshot, allow404: true, dedup: false, relayScope }) as Promise<CollectionPatch | null>, "已读取收藏状态") : Promise.resolve(null),
-        tokenSnapshot ? trackProgress(bgmRequestPagedData(`/v0/users/-/collections/${subjectId}/episodes?episode_type=0`, { auth: true, authToken: tokenSnapshot, allow404: true, dedup: false, pageSize: 200, relayScope }), "已读取观看进度") : Promise.resolve(null),
+        collectionPath ? trackProgress(readCollection(), "已读取收藏状态") : null,
+        tokenSnapshot ? trackProgress(readProgress(), "已读取观看进度") : null,
       ]);
       if (!isCurrent()) return;
       await rememberBindingSubject(subject);
       if (!isCurrent()) return;
+      // A disjoint episode PATCH can finish without changing the most recent
+      // refresh context. Never publish a read that overlapped that write.
+      let collection = initialCollection;
+      let episodeCollections = initialProgress;
+      let readVersion = reusableWriteVersion;
+      const stable = () => !state.collectionWriteCount && readVersion === (state.collectionWriteVersion || 0);
+      if (tokenSnapshot && !stable()) {
+        while (state.collectionWritesIdle) {
+          await state.collectionWritesIdle;
+          if (!isCurrent()) return;
+        }
+        if (!state.collectionWriteCount) {
+          readVersion = state.collectionWriteVersion || 0;
+          [collection, episodeCollections] = await Promise.all([readCollection(), readProgress()]);
+          if (!isCurrent()) return;
+        }
+      }
       state.subject = subject;
       state.subjectImageRelayBase = relayScope.imageRelayBase || "";
       state.subjectInfoLinks = {};
@@ -99,16 +127,24 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
       state.longVideoDetectionKeyMemo = null;
       state.characters = charactersResult.characters;
       state.characterError = charactersResult.error;
-      state.collection = mergePendingCollection(collection);
-      state.episodeCollections = episodeCollections && episodeCollections.data ? episodeCollections.data : [];
-      state.subjectBundleContext = reusableWriteVersion !== null && reusableWriteVersion === (state.collectionWriteVersion || 0)
+      const stableRead = stable();
+      if (stableRead) {
+        state.collection = mergePendingCollection(collection);
+        // The paged adapter represents a first-page 404 as an empty list.
+        // Keep existing progress while the saved collection itself is missing.
+        if (collection || !state.collection || episodeCollections?.data.length) {
+          state.episodeCollections = episodeCollections?.data ?? [];
+        }
+      }
+      state.subjectBundleContext = stableRead && reusableWriteVersion === readVersion
         ? { subjectId, token: String(tokenSnapshot || ""), collectionRefreshContext } : null;
       // A newer search owns the panel status, even while this subject's shared
       // data request is still valid and should finish populating its details.
-      if (!preserveLocal && uiContext.searchSeq === subjectSearchSeq) {
-        state.message = state.token ? "已同步 Bangumi 数据。" : "未设置 Access Token，只能查看公开条目信息。";
-        state.error = "";
+      if (!preserveLocal && uiContext.searchSeq === subjectSearchSeq && (!state.busy || state.busyOwner === relayScope)) {
+        if (state.message === loading) state.message = !state.token ? "未设置 Access Token，只能查看公开条目信息。"
+          : stableRead ? "已同步 Bangumi 数据。" : "收藏或进度仍在更新，请稍后刷新。";
         state.busy = false;
+        state.busyOwner = null;
       }
       render();
       refreshSubjectInfoLinksInBackground(subjectId);
@@ -120,13 +156,14 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
       if (isCurrent() && uiContext.searchSeq === subjectSearchSeq) throw error;
     } finally {
       const interrupted = !preserveLocal && !relayScope.closed && state.collectionRefreshContext !== collectionRefreshContext
-        && uiContext.searchSeq === subjectSearchSeq && state.message === loading && isRouteContextCurrent(routeContext)
+        && uiContext.searchSeq === subjectSearchSeq && state.busyOwner === relayScope && isRouteContextCurrent(routeContext)
         && Number(state.subjectId) === subjectId && String(state.token || "") === tokenSnapshot;
       finishBgmApiRelayScope(relayScope);
       if (loadId) finishPanelLoad(loadId);
       if (interrupted) {
         state.busy = false;
-        state.message = "";
+        state.busyOwner = null;
+        if (state.message === loading) state.message = "";
         render();
       }
     }

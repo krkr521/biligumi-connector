@@ -23,6 +23,7 @@
     if (collectionProposal && !(await requestInlineConfirm({ message: formatCollectionRangeBindingPrompt(collectionProposal, subjectId), collectionProposal, isCurrent, confirmLabel: "保存绑定" }))) {
       if (!isCurrent()) return;
       state.busy = false;
+      state.busyOwner = null;
       state.message = "已取消绑定；没有修改合集映射。";
       state.error = "";
       render();
@@ -118,7 +119,8 @@
       return;
     }
     const collectionContext = getCurrentCollectionPartContext();
-    const collectionRule = collectionContext && getCollectionMappingRule(collectionContext);
+    const currentRule = collectionContext && getCollectionMappingRule(collectionContext);
+    const collectionRule = currentRule && { ...currentRule };
     const isolatedCollectionPartKey = collectionRule ? "" : getCollectionPartBindingKey(collectionContext);
     const hasIsolatedCollectionBinding = Boolean(
       isolatedCollectionPartKey
@@ -142,13 +144,12 @@
     let applied = false;
     if (collectionRule) {
       const progressBvid = collectionContext.bvid;
-      const progressRuleId = collectionRule.id;
       await updateStoredCollectionMappings((mappings) => {
         if (!isRouteContextCurrent(routeContext)) return false;
-        applied = removeCollectionMappingRule(mappings, progressBvid, progressRuleId);
+        applied = removeCollectionMappingRule(mappings, progressBvid, collectionRule);
         return applied;
       });
-      if (applied) await clearCollectionSegmentProgressForRule(progressBvid, progressRuleId);
+      if (applied) await clearCollectionSegmentProgressForRule(progressBvid, collectionRule.id, collectionRule.subjectId);
     } else {
       const bindingKeys = longVideoBindingSource
         ? [longVideoBindingSource.key]

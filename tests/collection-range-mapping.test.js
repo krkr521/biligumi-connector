@@ -71,6 +71,7 @@ const bindingReuseSandbox = {
     return fallback;
   },
   normalizeCollectionMappings: (value) => value,
+  normalizeBindingSubjects: (value) => value,
   getCurrentCollectionPartContext: () => bindingReuseContext,
   getCollectionMappingRule: () => null,
   getCollectionPartDirectBindingSubjectId: () => null,
@@ -192,6 +193,7 @@ const delayedLayoutSandbox = {
     return fallback;
   },
   normalizeCollectionMappings: (value) => value,
+  normalizeBindingSubjects: (value) => value,
   getCurrentCollectionPartContext: () => null,
   getCollectionMappingRule: () => null,
   getCurrentCollectionLayoutContext: () => delayedLayoutReady ? ({ currentKind: "long-range" }) : null,
@@ -323,6 +325,7 @@ runInSandbox([
   functionSource("isCollectionRangeMappingEligible"),
   functionSource("isOrdinaryEpisodeCollectionForTotal"),
   functionSource("putCollectionMappingRule"),
+  functionSource("sameCollectionMappingRule"),
   functionSource("removeCollectionMappingRule"),
   functionSource("formatCollectionTargetEpisodeLabel"),
   functionSource("formatCollectionTargetRange"),
@@ -333,6 +336,7 @@ runInSandbox([
   functionSource("reviseCollectionRangeBindingProposal"),
   functionSource("buildCollectionRangeBindingProposal", true),
   functionSource("getCollectionSegmentProgressKey"),
+  functionSource("getCollectionSegmentCount"),
   functionSource("recordCurrentCollectionSegmentProgressIfNeeded", true),
   functionSource("clearCollectionSegmentProgressForRule", true),
 ].join("\n") + `
@@ -1270,6 +1274,7 @@ globalThis.readHybridContext = getCurrentCollectionPartContext;`, hybridSandbox)
   let storedProgress = {
     [`${bvid}|default:1-11|1001|1`]: { completed: [1], updatedAt: Date.now() },
     [`${bvid}|default:1-11|1001|2`]: { completed: [1, 2], updatedAt: Date.now() },
+    [`${bvid}|default:1-11|1002|2`]: { completed: [2], updatedAt: Date.now() },
     [`${bvid}|default:12-23|1002|1`]: { completed: [1], updatedAt: Date.now() },
     ["BVOTHER|default:1-11|1001|1"]: { completed: [1], updatedAt: Date.now() },
   };
@@ -1277,9 +1282,10 @@ globalThis.readHybridContext = getCurrentCollectionPartContext;`, hybridSandbox)
     const changed = mutator(storedProgress) !== false;
     return changed;
   };
-  await sandbox.api.clearCollectionSegmentProgressForRule(bvid, "default:1-11");
+  await sandbox.api.clearCollectionSegmentProgressForRule(bvid, "default:1-11", 1001);
   assert.equal(storedProgress[`${bvid}|default:1-11|1001|1`], undefined);
   assert.equal(storedProgress[`${bvid}|default:1-11|1001|2`], undefined);
+  assert.ok(storedProgress[`${bvid}|default:1-11|1002|2`], "same range belonging to a rebound subject stays");
   assert.ok(storedProgress[`${bvid}|default:12-23|1002|1`], "other rules on the same BV stay");
   assert.ok(storedProgress["BVOTHER|default:1-11|1001|1"], "same rule id on another BV stays");
 
@@ -1320,6 +1326,7 @@ globalThis.readHybridContext = getCurrentCollectionPartContext;`, hybridSandbox)
   };
   runInSandbox(
     [
+      functionSource("normalizeBindingEpisodeTotal"),
       functionSource("getDeclaredTotalEpisodeCount"),
       functionSource("getSubjectDeclaredTotalEpisodeCountForMapping", true),
       "globalThis.readDeclaredTotal = getSubjectDeclaredTotalEpisodeCountForMapping;",
@@ -1337,6 +1344,11 @@ globalThis.readHybridContext = getCurrentCollectionPartContext;`, hybridSandbox)
   assert.equal(declaredTotalSandbox.remembered.length, 3);
   assert.equal(declaredTotalSandbox.remembered[2].total_episodes, 0,
     "an authoritative missing total is persisted as unfinished evidence for reloads");
+  for (const total_episodes of [null, "", -1, false, "bad"]) {
+    declaredTotalSandbox.nextSubject = { id: 622633, total_episodes };
+    await assert.rejects(declaredTotalSandbox.readDeclaredTotal(622633), /总集数格式异常/);
+  }
+  assert.equal(declaredTotalSandbox.remembered.length, 3, "malformed responses cannot become cached zeroes");
 
   let apiCalls = 0;
   const countEpisodes = [

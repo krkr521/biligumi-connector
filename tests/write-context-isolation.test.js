@@ -19,7 +19,7 @@ function sandbox(source, extension, names, extra = {}) {
     subjectId: 101, pageKey: "page-A", token: "TOKEN_A", username: "account_A",
     subject: { id: 101, name: "A" }, collection: { type: 3, rate: 4, comment: "A" },
     collectionWriteScopes: new Map(), pendingCollection: null, episodes: [{ id: 1001, type: 0, sort: 1 }, { id: 1002, type: 0, sort: 2 }],
-    episodeCollections: [], syncHistory: {},
+    episodeCollections: [], syncHistory: {}, manualProgressWrites: new Map(),
   };
   const scope = {
     state, timers, routeRefreshSeq: 1, subjectSearchSeq: 0, location: { href: "https://www.bilibili.com/video/A", hostname: "www.bilibili.com" },
@@ -35,7 +35,7 @@ function sandbox(source, extension, names, extra = {}) {
   };
   const functions = [...new Set([
     "captureCollectionOperationContext", "isCollectionOperationContextCurrent", "setAccessTokenState", "trackCollectionWrite",
-    "writeCollectionEdit", "ensureToken", "hasCollection", "getCollectionType", "ensureCollectionForEpisodeSync",
+    "writeCollectionEdit", "handleCollectionOperationFailure", "applyProgressTarget", "ensureToken", "hasCollection", "getCollectionType", "ensureCollectionForEpisodeSync",
     "getNormalEpisodes", "getEpisodeCollectionType", "collectionMatchesPatch", "setBusy", "applySingleEpisodeProgress",
     "captureRouteContext", "isRouteContextCurrent", "ensureRouteContext",
     ...names,
@@ -87,10 +87,10 @@ async function testProgress(source, extension) {
   }
 }
 
-function progressSandbox(source, extension, extra) {
+function progressSandbox(source, extension, extra, names = []) {
   return sandbox(source, extension, [
     "checkAutoWatchProgress", "getAutoWatchProgressSample", "patchEpisodes", "recordEpisodeSync", "pruneSyncHistory",
-    "toggleEpisode", "saveProgressFromInput", "applyLocalEpisodeProgress",
+    "toggleEpisode", "saveProgressFromInput", "applyLocalEpisodeProgress", ...names,
   ], {
     isSupportedWatchPage: () => true, isCurrentVideoAutoProgressDisabled: () => false,
     getActiveVideoElement: () => ({ duration: 100, currentTime: 90 }), maybeOfferLongVideoAutoIdentify: noop,
@@ -125,11 +125,11 @@ async function testAutomaticProgress(source, extension) {
   }
 }
 
-function bundleSandbox(source, extension, extra) {
+function bundleSandbox(source, extension, extra, names = []) {
   return sandbox(source, extension, [
     "loadSubjectBundle", "loadSubjectBundleFresh", "loadSubjectBundlePreservingLocal", "mergePendingCollection",
     "createBgmApiRelayScope", "finishBgmApiRelayScope", "isBgmApiRelayScopeActive", "replaceBgmApiRelayScope",
-    "beginPanelLoad", "advancePanelLoad", "finishPanelLoad", "showError",
+    "beginPanelLoad", "advancePanelLoad", "finishPanelLoad", "showError", ...names,
   ], {
     subjectBundleRequests: new Map(), bgmApiRetryRequests: new Map(),
     panelLoadProgress: { loadId: 0, total: 0, done: 0, label: "" }, updatePanelProgressBar: noop,
@@ -178,6 +178,7 @@ async function testBundle(source, extension) {
       if (kind === "success" || kind.startsWith("write")) {
         if (name === "loadSubjectBundleFresh") {
           assert.equal(scope.state.busy, false, "both completion and interruption must release the foreground spinner");
+          assert.equal(scope.state.busyOwner, null);
           assert.doesNotMatch(scope.state.message, /正在读取/);
         } else {
           assert.equal(scope.state.busy, true, "a background refresh must leave foreground activity alone");
@@ -305,6 +306,7 @@ async function testEditor(source, extension) {
 function settingsSandbox(source, extension, store, tokenInput) {
   const scope = sandbox(source, extension, [
     "closeSettings", "queueApplySettingsFromDialog", "applySettingsFromDialog", "persistDialogSettings", "writeSettingsValues",
+    "getSettingsDialogSnapshot", "formatWhitelistForSettings",
     "readSettingsHotkey", "setOpedSkipEnabled", "clearSavedAccessToken", "getApiRelayAutoFallbackSetting",
     "normalizeAccessTokenInput", "isValidAccessToken", "syncAccessTokenFromStorage", "syncApiRelayAutoFallbackFromStorage",
     "bindAccessTokenChanges", "queueClearSavedAccessToken", "showSettingsSaveError",
@@ -316,7 +318,8 @@ function settingsSandbox(source, extension, store, tokenInput) {
     normalizeOpedSkipSeconds: () => 90, normalizeHotkey: () => "", parseWhitelistInput: () => ({ items: [], labels: {} }),
     pruneWhitelistLabels: () => ({}), setAutoWatchThreshold: noop, updateAutoWatchThresholdPreview: noop,
     syncSubjectInfoPanel: noop, syncCharacterStrip: noop, layoutPanelWithoutOwningBiliDom: noop, refreshOpedSkipButton: noop,
-    getAutoWatchScopeKey: () => "scope", withBindingsLock: callback => callback(),
+    getAutoWatchScopeKey: () => "scope", withBindingsLock: callback => callback(), settingsDialogSnapshots: new WeakMap(),
+    getAutoWatchThreshold: () => 80, getOpedSkipConfig: () => ({ enabled: true }),
     readJsonValueFresh: async (key, fallback) => JSON.parse(store[key] ?? JSON.stringify(fallback)),
     GM_setValuesAsync: async (values) => { Object.assign(store, values); },
     GM_setValue: (key, value) => { store[key] = value; },
@@ -450,6 +453,152 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
   const source = readSource(path);
   const extension = label === "extension";
 
+  test(label + ": ending a foreground operation releases its owner on every path", () => {
+    assert.doesNotMatch(source, /state\.busy = false;(?!\s*state\.busyOwner = null;)/);
+    const scope = bundleSandbox(source, extension);
+    scope.api.setBusy("loading", {});
+    scope.api.showError(new Error("load failed"));
+    assert.equal(scope.state.error, "load failed");
+    assert.equal(scope.state.busy, false);
+    assert.equal(scope.state.busyOwner, null);
+  });
+
+  test(label + ": a bundle finishing after another foreground operation starts cannot release it", async () => {
+    const entered = deferred();
+    const release = deferred();
+    const scope = bundleSandbox(source, extension, {
+      rememberBindingSubject: async () => { entered.resolve(); await release.promise; },
+    });
+    const refresh = scope.api.loadSubjectBundle();
+    await entered.promise;
+    const owner = {};
+    scope.api.setBusy("new foreground", owner);
+    scope.state.error = "new failure";
+    release.resolve();
+    await refresh;
+    assert.equal(scope.state.busy, true);
+    assert.equal(scope.state.busyOwner, owner);
+    assert.equal(scope.state.message, "new foreground");
+    assert.equal(scope.state.error, "new failure");
+    assert.equal(scope.state.collection.rate, 9, "the same subject can still receive its data");
+  });
+
+  test(label + ": a failed episode PATCH is reported while a second episode is saving or after it finishes", async () => {
+    for (const pending of [true, false]) {
+      const gates = [deferred(), deferred()];
+      const errors = [];
+      const scope = bundleSandbox(source, extension, {
+        render: () => errors.push(scope.state.error),
+        bgmRequest: async (path, { method, body }) => {
+          if (method === "PATCH") return gates[body.episode_id[0] - 1001].promise;
+          return path.startsWith("/v0/subjects/") ? { id: 101 } : { type: 3 };
+        },
+        bgmRequestPagedData: async (path) => ({
+          data: path.startsWith("/v0/episodes?") ? scope.state.episodes : [{ episode: scope.state.episodes[1], type: 2 }],
+        }),
+      }, ["toggleEpisode", "patchEpisodes", "recordEpisodeSync", "pruneSyncHistory"]);
+      const first = scope.api.toggleEpisode(1001, false);
+      const second = scope.api.toggleEpisode(1002, false);
+      const { busyOwner, message } = scope.state;
+      assert.equal(busyOwner, scope.state.collectionRefreshContext);
+      if (pending) {
+        gates[0].reject(new Error("episode 1 failed (500)"));
+        await first;
+        assert.equal(scope.state.error, "episode 1 failed (500)");
+        assert.equal(errors.at(-1), scope.state.error);
+        assert.equal(scope.state.busy, true);
+        assert.equal(scope.state.busyOwner, busyOwner);
+        assert.equal(scope.state.message, message);
+      }
+      gates[1].resolve();
+      await second;
+      assert.equal(scope.state.busy, false);
+      assert.equal(scope.state.busyOwner, null);
+      if (!pending) {
+        gates[0].reject(new Error("episode 1 failed (429)"));
+        await assert.rejects(first, /episode 1 failed \(429\)/);
+      }
+      assert.equal(scope.api.getEpisodeCollectionType(1001), 0);
+      assert.equal(scope.api.getEpisodeCollectionType(1002), 2);
+    }
+  });
+
+  test(label + ": a completed manual refresh cannot swallow a rating failure, read failure or delayed refresh", async () => {
+    for (const outcome of ["write failed", "read failed", "success"]) {
+      const write = deferred();
+      const timers = [];
+      let reads = 0;
+      const scope = bundleSandbox(source, extension, {
+        getRateLevel: () => "",
+        window: { setTimeout: (callback, ms) => timers.push({ callback, ms }) },
+        bgmRequest: async (path, options) => {
+          if (options.method === "PATCH") return write.promise;
+          if (path.startsWith("/v0/subjects/")) return { id: 101 };
+          if (++reads === 2 && outcome === "read failed") throw new Error(outcome);
+          return { type: 3, rate: reads === 1 ? 4 : 9 };
+        },
+      }, ["rateSubject"]);
+      const rating = scope.api.rateSubject(9);
+      await scope.api.loadSubjectBundle();
+      assert.equal(scope.state.busy, false);
+      assert.equal(scope.state.busyOwner, null);
+      assert.equal(scope.state.message, "已同步 Bangumi 数据。");
+      if (outcome === "write failed") write.reject(new Error(outcome));
+      else write.resolve();
+      if (outcome === "success") {
+        await rating;
+        assert.match(scope.state.message, /评分已更新为 9/);
+        assert.equal(reads, 2);
+        assert.deepEqual(timers.map(({ ms }) => ms), [1200]);
+        timers[0].callback();
+        await new Promise(setImmediate);
+        assert.equal(reads, 3);
+      } else {
+        await assert.rejects(rating, new RegExp(outcome));
+        assert.equal(timers.length, 0);
+      }
+      assert.equal(scope.state.collection.rate, outcome === "write failed" ? 4 : 9);
+      assert.equal(scope.state.busy, false);
+      assert.equal(scope.state.busyOwner, null);
+    }
+  });
+
+  test(label + ": rating write and read errors render without ending an active manual refresh", async () => {
+    for (const outcome of ["write failed", "read failed"]) {
+      const write = deferred();
+      const entered = deferred();
+      const release = deferred();
+      const errors = [];
+      const scope = bundleSandbox(source, extension, {
+        getRateLevel: () => "", render: () => errors.push(scope.state.error),
+        rememberBindingSubject: async () => { entered.resolve(); await release.promise; },
+        bgmRequest: async (path, options) => {
+          if (options.method === "PATCH") return write.promise;
+          if (path.startsWith("/v0/subjects/")) return { id: 101 };
+          if (errors.length > 0 && options.relayScope !== scope.state.busyOwner) throw new Error("read failed");
+          return { type: 3, rate: 4 };
+        },
+      }, ["rateSubject"]);
+      const rating = scope.api.rateSubject(9);
+      const refresh = scope.api.loadSubjectBundle();
+      await entered.promise;
+      const { busyOwner, message } = scope.state;
+      if (outcome === "write failed") write.reject(new Error(outcome));
+      else write.resolve();
+      await rating;
+      assert.equal(errors.at(-1), outcome);
+      assert.equal(scope.state.busy, true);
+      assert.equal(scope.state.busyOwner, busyOwner);
+      assert.equal(scope.state.message, message);
+      assert.equal(scope.state.collection.rate, outcome === "write failed" ? 4 : 9);
+      release.resolve();
+      await refresh;
+      assert.equal(scope.state.error, outcome);
+      assert.equal(scope.state.busy, false);
+      assert.equal(scope.state.busyOwner, null);
+    }
+  });
+
   for (const action of ["toggleEpisode", "saveProgressFromInput"]) {
     test(label + ": silent auto-watch overlapping " + action + " preserves both commits and releases the spinner", async () => {
       const foreground = deferred();
@@ -489,6 +638,177 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     await assert.rejects(scope.api.saveProgressFromInput(), /undo rejected/);
     assert.equal(scope.api.getEpisodeCollectionType(1001), 2);
     assert.equal(scope.api.getEpisodeCollectionType(1002), 2);
+  });
+
+  test(label + ": a newer progress target cancels an unsent undo and skips superseded queued targets", async () => {
+    for (const outcome of ["success", "first failed", "multiple queued"]) {
+      const gate = deferred();
+      const input = { value: "1" };
+      const writes = [];
+      const scope = progressSandbox(source, extension, {
+        document: { querySelector: () => input },
+        bgmRequest: async (_path, { body }) => {
+          writes.push([Array.from(body.episode_id), body.type]);
+          if (writes.length === 1) await gate.promise;
+          if (body.episode_id.includes(1002)) throw new Error("episode 2 should stay watched");
+          if (outcome === "first failed" && writes.length === 1) throw new Error("batch rejected");
+        },
+      });
+      scope.state.episodeCollections = [{ episode: scope.state.episodes[1], type: 2 }];
+      const first = scope.api.saveProgressFromInput();
+      input.value = "0";
+      const intermediate = outcome === "multiple queued" ? scope.api.saveProgressFromInput() : null;
+      input.value = "2";
+      const latest = scope.api.saveProgressFromInput();
+      input.value = "0";
+      assert.deepEqual(writes, [[[1001], 2]], "the second target cannot compute a stale diff");
+      gate.resolve();
+      if (outcome === "first failed") await assert.rejects(first, /batch rejected/);
+      else await first;
+      await Promise.all([intermediate, latest]);
+      assert.deepEqual(writes, outcome === "first failed" ? [[[1001], 2], [[1001], 2]] : [[[1001], 2]]);
+      assert.equal(scope.api.getEpisodeCollectionType(1001), 2);
+      assert.equal(scope.api.getEpisodeCollectionType(1002), 2);
+      assert.equal(scope.state.busy, false);
+      assert.equal(scope.state.busyOwner, null);
+      assert.equal(scope.timers.length, outcome === "first failed" ? 1 : 0);
+      assert.equal(scope.state.manualProgressWrites.size, 0);
+    }
+  });
+
+  test(label + ": an undo already sent must settle before the next progress target computes its diff", async () => {
+    for (const failed of [false, true]) {
+      const undoStarted = deferred();
+      const undo = deferred();
+      const input = { value: "1" };
+      const writes = [];
+      const scope = progressSandbox(source, extension, {
+        document: { querySelector: () => input },
+        bgmRequest: async (_path, { body }) => {
+          writes.push([Array.from(body.episode_id), body.type]);
+          if (body.type === 0) {
+            undoStarted.resolve();
+            await undo.promise;
+          }
+        },
+      });
+      scope.state.episodeCollections = [{ episode: scope.state.episodes[1], type: 2 }];
+      const first = scope.api.saveProgressFromInput();
+      await undoStarted.promise;
+      assert.equal(scope.api.getEpisodeCollectionType(1001), 2);
+      input.value = "2";
+      const latest = scope.api.saveProgressFromInput();
+      assert.deepEqual(writes, [[[1001], 2], [[1002], 0]]);
+      if (failed) {
+        undo.reject(new Error("undo failed"));
+        await assert.rejects(first, /undo failed/);
+      } else {
+        undo.resolve();
+        await first;
+      }
+      await latest;
+      assert.deepEqual(writes, failed ? [[[1001], 2], [[1002], 0]] : [[[1001], 2], [[1002], 0], [[1002], 2]]);
+      assert.equal(scope.api.getEpisodeCollectionType(1001), 2);
+      assert.equal(scope.api.getEpisodeCollectionType(1002), 2);
+      assert.equal(scope.state.busy, false);
+      assert.equal(scope.state.busyOwner, null);
+      assert.equal(scope.state.manualProgressWrites.size, 0);
+    }
+  });
+
+  test(label + ": switching account or subject cancels queued progress without blocking the new target", async () => {
+    for (const kind of ["token", "route"]) {
+      const gate = deferred();
+      const writes = [];
+      const scope = progressSandbox(source, extension, {
+        bgmRequest: async (path, { authToken }) => {
+          writes.push([path, authToken]);
+          if (writes.length === 1) await gate.promise;
+        },
+      });
+      const first = scope.api.saveProgressFromInput();
+      const queued = scope.api.saveProgressFromInput();
+      changeContext(scope, kind);
+      await scope.api.saveProgressFromInput();
+      assert.equal(writes.length, 2);
+      assert.match(writes[1][0], kind === "route" ? /202\/episodes/ : /101\/episodes/);
+      assert.equal(writes[1][1], kind === "token" ? "TOKEN_B" : "TOKEN_A");
+      gate.resolve();
+      await Promise.all([first, queued]);
+      assert.equal(writes.length, 2);
+      assert.equal(scope.state.manualProgressWrites.size, 0);
+    }
+  });
+
+  test(label + ": a progress notice never owns the busy flag", async () => {
+    for (const outcome of ["success", "failure"]) {
+      const gate = deferred();
+      const scope = progressSandbox(source, extension, { bgmRequest: () => gate.promise });
+      const task = scope.api.saveProgressFromInput();
+      assert.equal(scope.state.busy, true);
+      scope.state.message = "已跳过 85 秒。";
+      if (outcome === "success") {
+        gate.resolve();
+        await task;
+      } else {
+        gate.reject(new Error("save failed"));
+        await assert.rejects(task, /save failed/);
+      }
+      assert.equal(scope.state.busy, false);
+      assert.equal(scope.state.message, "已跳过 85 秒。");
+    }
+  });
+
+  test(label + ": a stale progress GET cannot erase either concurrent episode PATCH", async () => {
+    for (const order of ["read first", "write first"]) {
+      const gates = [deferred(), deferred()];
+      const entered = deferred();
+      const stale = deferred();
+      const episodes = [{ id: 1001, type: 0, sort: 1 }, { id: 1002, type: 0, sort: 2 }];
+      const progress = (items) => ({ data: items.map((episode) => ({ episode, type: 2 })) });
+      let reads = 0;
+      const scope = bundleSandbox(source, extension, {
+        bgmRequest: (path, options) => {
+          if (options.method === "PATCH") return scope.api.trackCollectionWrite(gates[options.body.episode_id[0] - 1001].promise);
+          return Promise.resolve(path.startsWith("/v0/subjects/") ? { id: 101 } : { type: 3, comment: reads ? "fresh" : "stale" });
+        },
+        bgmRequestPagedData: async (path, options) => {
+          if (path.startsWith("/v0/episodes?")) return { data: episodes };
+          assert.equal(options.dedup, false);
+          if (++reads === 1) {
+            entered.resolve();
+            return stale.promise;
+          }
+          assert.equal(scope.state.collectionWriteCount, 0);
+          assert.equal(scope.state.collection.comment, "A", "the first read was never published");
+          assert.doesNotMatch(scope.state.message, /已同步/);
+          return progress(episodes);
+        },
+      }, ["toggleEpisode", "patchEpisodes", "recordEpisodeSync", "pruneSyncHistory"]);
+      const first = scope.api.toggleEpisode(1001, false);
+      const second = scope.api.toggleEpisode(1002, false);
+      gates[1].resolve();
+      await entered.promise;
+      if (order === "read first") {
+        stale.resolve(progress(episodes.slice(1)));
+        await new Promise((resolve) => setImmediate(resolve));
+        assert.equal(reads, 1);
+        assert.equal(scope.state.busy, true);
+        assert.doesNotMatch(scope.state.message, /已同步/);
+      }
+      gates[0].resolve();
+      await first;
+      assert.equal(scope.api.getEpisodeCollectionType(1001), 2);
+      assert.equal(scope.api.getEpisodeCollectionType(1002), 2);
+      if (order === "write first") stale.resolve(progress(episodes.slice(1)));
+      await second;
+      assert.equal(reads, 2);
+      assert.equal(scope.state.collection.comment, "fresh");
+      assert.equal(scope.api.getEpisodeCollectionType(1001), 2);
+      assert.equal(scope.api.getEpisodeCollectionType(1002), 2);
+      assert.equal(scope.state.busy, false);
+      assert.match(scope.state.message, /已同步/);
+    }
   });
 
   test(label + ": a background bundle cannot replace or finish the active manual progress bar", async () => {
@@ -652,6 +972,77 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       assert.equal(merged.comment, kind === "same" ? "previous" : "current");
       assert.equal(merged.tags[0], kind === "same" ? "old" : "new");
       assert.equal(merged.private, kind === "same");
+    }
+  });
+
+  test(label + ": a rating followed by a temporary 404 retains the full confirmed collection only for its account", async () => {
+    const previous = { type: 2, rate: 4, tags: ["kept"], comment: "old comment", private: true };
+    const scope = bundleSandbox(source, extension, {
+      getRateLevel: () => "",
+      bgmRequest: async (path, options) => {
+        if (options.method === "PATCH") {
+          assert.deepEqual({ ...options.body }, { rate: 8 });
+          return;
+        }
+        return path.startsWith("/v0/subjects/") ? { id: 101 } : null;
+      },
+      bgmRequestPagedData: async (path) => ({ data: path.startsWith("/v0/episodes?") ? scope.state.episodes : [] }),
+    }, ["rateSubject"]);
+    scope.state.accountVersion = 1;
+    scope.state.collection = previous;
+    scope.state.episodeCollections = [{ episode: scope.state.episodes[0], type: 2 }];
+    await scope.api.rateSubject(8);
+    assert.equal(scope.api.hasCollection(), true);
+    assert.deepEqual({ ...scope.state.collection }, { ...previous, rate: 8 });
+    assert.equal(scope.api.getEpisodeCollectionType(1001), 2, "a missing progress response also preserves the local record");
+    assert.equal(scope.state.pendingCollection.type, undefined, "untouched status is not a field to verify");
+    const pending = scope.state.pendingCollection;
+    scope.state.accountVersion++;
+    assert.equal(scope.api.mergePendingCollection(null), null);
+    scope.state.accountVersion--;
+    scope.state.subjectId = 202;
+    assert.equal(scope.api.mergePendingCollection(null), null);
+    scope.state.subjectId = 101;
+    const current = { type: 4, rate: 8, comment: "newer remote comment" };
+    assert.equal(scope.api.mergePendingCollection(current), current);
+    assert.equal(scope.state.pendingCollection, null);
+    scope.state.pendingCollection = { ...pending, createdAt: Date.now() - 301000 };
+    assert.equal(scope.api.mergePendingCollection(null), null);
+    assert.equal(scope.state.pendingCollection, null);
+  });
+
+  test(label + ": OP/ED skip during a rating preserves the notice and releases only the rating's own busy state", async () => {
+    for (const outcome of ["success", "write failed", "read failed", "new foreground"]) {
+      const gate = deferred();
+      let refreshes = 0;
+      const video = { currentTime: 120, duration: 1440 };
+      const scope = sandbox(source, extension, ["rateSubject", "skipOpedForActiveVideo", "showCollectionDeleteConfirmation"], {
+        getRateLevel: () => "", getOpedSkipConfig: () => ({ enabled: true, seconds: 85 }),
+        getActiveVideoElement: () => video, document: { querySelector: () => null },
+        bgmRequest: () => gate.promise,
+        loadSubjectBundlePreservingLocal: async () => {
+          refreshes++;
+          if (outcome === "read failed") throw new Error(outcome);
+        },
+      });
+      const rating = scope.api.rateSubject(8);
+      scope.api.skipOpedForActiveVideo();
+      assert.equal(video.currentTime, 205);
+      assert.equal(scope.state.busy, true);
+      if (outcome === "new foreground") scope.api.setBusy("another refresh");
+      if (outcome === "write failed") gate.reject(new Error(outcome));
+      else gate.resolve();
+      if (outcome.endsWith("failed")) await assert.rejects(rating, new RegExp(outcome));
+      else await rating;
+      assert.equal(scope.state.busy, outcome === "new foreground");
+      assert.equal(scope.state.message, outcome === "new foreground" ? "another refresh" : "已跳过 85 秒。");
+      if (outcome === "success") {
+        assert.equal(scope.timers.length, 1);
+        scope.timers[0]();
+        assert.equal(refreshes, 2);
+        scope.api.showCollectionDeleteConfirmation();
+        assert.equal(scope.state.collectionDeleteConfirmContext.subjectId, 101);
+      }
     }
   });
 
@@ -835,30 +1226,51 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(scope.api.getEpisodeCollectionType(1001), 2);
   });
 
-  test(label + ": a second rating waits for creation and uses POST again if the first create failed", async () => {
+  test(label + ": a first collection stays unavailable to rating and episode sync until its POST succeeds", async () => {
     for (const fail of [false, true]) {
       const gate = deferred();
       const requests = [];
-      const scope = sandbox(source, extension, ["rateSubject"], {
-        getRateLevel: () => "",
+      const scope = progressSandbox(source, extension, {
+        getCurrentNormalEpisode: () => scope.state.episodes[0],
+        getRateLevel: () => "", SUBJECT_TYPES: { 2: "看过" }, escapeHtml: String,
+        getCollectionSentence: () => "看过", getCollectionUpdatedText: () => "", formatRatePreview: String,
+        renderEpisodeGrid: () => "<div>episode-grid</div>",
         bgmRequest: (_path, { method, body }) => {
           requests.push({ method, body: { ...body } });
           return requests.length === 1 ? gate.promise : Promise.resolve();
         },
-      });
+      }, ["updateCollection", "rateSubject", "showError", "renderCollectionSection", "getRate"]);
       scope.state.collection = null;
-      const first = scope.api.rateSubject(7);
+      const first = scope.api.updateCollection({ type: 2 }).catch(scope.api.showError);
       const second = scope.api.rateSubject(9);
-      assert.equal(scope.state.collection.rate, 9);
-      assert.deepEqual(requests, [{ method: "POST", body: { type: 3, rate: 7 } }]);
-      if (fail) gate.reject(new Error("creation denied"));
+      assert.equal(scope.api.hasCollection(), false);
+      assert.equal(scope.state.pendingCollection, null);
+      assert.match(scope.api.renderCollectionSection(), /set-collection-type[^>]*disabled/);
+      assert.doesNotMatch(scope.api.renderCollectionSection(), /rate-star|episode-grid/);
+      await scope.api.checkAutoWatchProgress();
+      await assert.rejects(scope.api.toggleEpisode(1001, false), /请先/);
+      assert.deepEqual(requests, [{ method: "POST", body: { type: 2 } }]);
+      if (fail) gate.reject(Object.assign(new Error("creation denied 429"), { status: 429 }));
       else gate.resolve();
       await Promise.all([first, second]);
-      assert.deepEqual(requests[1], fail ? { method: "POST", body: { type: 3, rate: 9 } }
-        : { method: "PATCH", body: { rate: 9 } });
-      assert.equal(scope.state.pendingCollection.type, 3);
-      assert.equal(scope.state.collection.rate, 9);
       assert.equal(scope.state.busy, false);
+      if (fail) {
+        assert.match(scope.state.error, /creation denied 429/);
+        assert.doesNotMatch(scope.state.message, /评分已更新/);
+        assert.equal(scope.state.collection, null);
+        assert.doesNotMatch(scope.api.renderCollectionSection(), /disabled/);
+        await scope.api.rateSubject(9);
+        assert.equal(requests.length, 1, "a stale star cannot create a default collection");
+      } else {
+        assert.deepEqual(requests[1], { method: "PATCH", body: { rate: 9 } });
+        assert.equal(scope.state.collection.type, 2);
+        assert.equal(scope.state.collection.rate, 9);
+        assert.match(scope.api.renderCollectionSection(), /rate-star/);
+        assert.match(scope.api.renderCollectionSection(), /episode-grid/);
+        await scope.api.checkAutoWatchProgress();
+        assert.deepEqual(Array.from(requests[2].body.episode_id), [1001]);
+        assert.equal(scope.api.getEpisodeCollectionType(1001), 2);
+      }
     }
   });
 

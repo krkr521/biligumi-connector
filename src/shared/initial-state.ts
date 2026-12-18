@@ -1,7 +1,9 @@
 import type { Platform } from "../types/platform";
-import type { CollectionWriteScope } from "../types/collection";
+import type { CollectionWriteScope, ManualProgressQueue } from "../types/collection";
 import type { ConnectorState } from "../types/initial-state";
 import type { BindingEvidence } from "../types/storage";
+
+export type { normalizeBindingEpisodeTotal, normalizeBindingSubjects };
 
 declare const readValue: Platform["readValue"];
 
@@ -17,7 +19,10 @@ declare const normalizeAnimeMovieClassifications: typeof import("./long-video").
   }
 
   function readInitialMap<T>(key: string, parse: (item: unknown) => T | undefined): Record<string, T> {
-    const stored = readJsonValue(key, {});
+    return normalizeStoredMap(readJsonValue(key, {}), parse);
+  }
+
+  function normalizeStoredMap<T>(stored: unknown, parse: (item: unknown) => T | undefined): Record<string, T> {
     if (!isInitialRecord(stored)) return {};
     const entries: [string, T][] = [];
     for (const [id, raw] of Object.entries(stored)) {
@@ -32,15 +37,23 @@ declare const normalizeAnimeMovieClassifications: typeof import("./long-video").
     return typeof value === "number" && Number.isFinite(value) ? value : undefined;
   }
 
-  function initialBindingEvidence(value: unknown): BindingEvidence | undefined {
-    if (!isInitialRecord(value)) return;
-    const evidence: BindingEvidence = {};
-    if (Array.isArray(value.names)) evidence.names = value.names.filter((name): name is string => typeof name === "string");
-    const count = initialNumber(value.totalEpisodes);
-    if (count !== undefined && count >= 0) evidence.totalEpisodes = count;
-    const updated = initialNumber(value.updatedAt);
-    if (updated !== undefined) evidence.updatedAt = updated;
-    return evidence;
+  function normalizeBindingEpisodeTotal(value: unknown): number | null {
+    // Only an explicit zero is evidence of an unfinished series.
+    const total = typeof value === "string" && /^\d+$/.test(value.trim()) ? Number(value) : value;
+    return typeof total === "number" && Number.isSafeInteger(total) && total >= 0 ? total : null;
+  }
+
+  function normalizeBindingSubjects(stored: unknown): Record<string, BindingEvidence> {
+    return normalizeStoredMap(stored, (value) => {
+      if (!isInitialRecord(value)) return;
+      const evidence: BindingEvidence = {};
+      if (Array.isArray(value.names)) evidence.names = value.names.filter((name): name is string => typeof name === "string");
+      const count = normalizeBindingEpisodeTotal(value.totalEpisodes);
+      if (count != null) evidence.totalEpisodes = count;
+      const updated = initialNumber(value.updatedAt);
+      if (updated !== undefined) evidence.updatedAt = updated;
+      return evidence;
+    });
   }
 
   function initialSyncEntry(value: unknown): ConnectorState["syncHistory"][string] | undefined {
@@ -70,7 +83,7 @@ declare const normalizeAnimeMovieClassifications: typeof import("./long-video").
       const id = initialNumber(value);
       return id !== undefined && id > 0 && Number.isSafeInteger(id) ? id : undefined;
     }),
-    bindingSubjects: readInitialMap(STORAGE.bindingSubjects, initialBindingEvidence),
+    bindingSubjects: normalizeBindingSubjects(readJsonValue(STORAGE.bindingSubjects, {})),
     collectionMappings: normalizeCollectionMappings(readJsonValue(STORAGE.collectionMappings, {})),
     collectionSegmentProgress: normalizeCollectionSegmentProgress(readJsonValue(STORAGE.collectionSegmentProgress, {})),
     whitelist: readListValue(STORAGE.whitelist, []),
@@ -81,6 +94,8 @@ declare const normalizeAnimeMovieClassifications: typeof import("./long-video").
     subjectBundleContext: null,
     collectionWriteCount: 0,
     collectionWriteVersion: 0,
+    collectionWritesIdle: null,
+    manualProgressWrites: new Map<string, ManualProgressQueue>(),
     routeRefreshPending: false,
     routeSubjectReuse: null,
     subjectInfoLinks: {},
@@ -103,11 +118,13 @@ declare const normalizeAnimeMovieClassifications: typeof import("./long-video").
     currentEpisodeNumberSource: "",
     bindingGuardMessage: "",
     busy: false,
+    busyOwner: null,
     scoreDetailMode: normalizeScoreDetailMode(readValue(STORAGE.scoreDetailMode, "simple")),
     panelCollapsed: readValue(STORAGE.panelCollapsed, "0") === "1",
     settingsOpen: false,
     apiRelayAutoFallbackEnabled: readValue(STORAGE.apiRelayAutoFallback, "0") === "1",
     apiRelayAutoFallbackConfirmationPending: false,
+    apiRelayRevocationPending: false,
     collectionEditorOpen: false,
     collectionEditorContext: null,
     collectionRefreshContext: null,
@@ -161,6 +178,7 @@ declare const normalizeAnimeMovieClassifications: typeof import("./long-video").
     autoEpisodeSyncLastKey: "",
     autoWatchBoundary: null,
     autoWatchLastVideo: null,
+    autoWatchLastPlaybackTime: 0,
     autoWatchLastVideoKey: "",
     autoWatchLastVideoTime: 0,
     autoWatchLastObservedAt: 0,

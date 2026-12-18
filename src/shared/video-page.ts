@@ -42,6 +42,7 @@ declare const normalizeTitleText: typeof import("./titles").normalizeTitleText;
 declare const extractAnimeWorkTitle: typeof import("./titles").extractAnimeWorkTitle;
 declare const extractQuotedWorkTitle: typeof import("./titles").extractQuotedWorkTitle;
 declare const updateStoredBindingSubjects: Platform["updateStoredBindingSubjects"];
+declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").normalizeBindingEpisodeTotal;
 declare const isNonMainPreviewPage: typeof import("./titles").isNonMainPreviewPage;
 declare const getNonMainPreviewTitleToken: typeof import("./titles").getNonMainPreviewTitleToken;
 
@@ -368,9 +369,7 @@ declare const getNonMainPreviewTitleToken: typeof import("./titles").getNonMainP
       const previous = subjects[key] && typeof subjects[key] === "object" ? subjects[key] : {};
       const previousNames = Array.isArray(previous.names) ? previous.names : [];
       const names = uniqueSubjectBindingNames([...extractedNames, ...previousNames]).slice(0, 40);
-      const previousTotalEpisodes = Object.prototype.hasOwnProperty.call(previous, "totalEpisodes")
-        ? Number(previous.totalEpisodes)
-        : null;
+      const previousTotalEpisodes = normalizeBindingEpisodeTotal(previous.totalEpisodes);
       const nextTotalEpisodes = declaredTotalEpisodes == null ? previousTotalEpisodes : declaredTotalEpisodes;
       if (
         JSON.stringify(names) === JSON.stringify(previousNames)

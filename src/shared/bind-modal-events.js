@@ -73,7 +73,7 @@
         if (settings !== document.getElementById(SETTINGS_ID)) return false;
         const saved = await applySettingsFromDialog(options);
         const notice = settings?.querySelector("[data-role='settings-save-error']");
-        if (saved && notice) notice.hidden = true;
+        if (saved && notice && !state.apiRelayRevocationPending) notice.hidden = true;
         return saved;
       })
       .catch((error) => {
@@ -85,6 +85,7 @@
 
   function bindSettingsAutoSave(wrapper) {
     if (!isSettingsDialogOpen(wrapper)) return;
+    getSettingsDialogSnapshot(wrapper);
 
     const autoSave = () => {
       queueApplySettingsFromDialog();
@@ -103,7 +104,10 @@
     const relayAutoFallbackInput = wrapper.querySelector("[data-role='settings-api-relay-auto-fallback']");
     if (relayAutoFallbackInput) {
       relayAutoFallbackInput.addEventListener("change", async () => {
-        if (relayAutoFallbackInput.checked && !state.apiRelayAutoFallbackEnabled) {
+        if (!relayAutoFallbackInput.checked) {
+          // Pause before waiting behind any earlier settings writes.
+          beginApiRelayRevocation();
+        } else if (!state.apiRelayAutoFallbackEnabled) {
           state.apiRelayAutoFallbackConfirmationPending = true;
           let confirmed = false;
           try {
@@ -122,11 +126,11 @@
           }
           if (!confirmed) {
             relayAutoFallbackInput.checked = false;
-            await queueApplySettingsFromDialog();
             return;
           }
+          if (wrapper !== document.getElementById(SETTINGS_ID) || !relayAutoFallbackInput.checked) return;
         }
-        if (!await queueApplySettingsFromDialog({ saveRelay: true })) {
+        if (!await queueApplySettingsFromDialog({ saveRelay: true }) && !state.apiRelayRevocationPending) {
           relayAutoFallbackInput.checked = state.apiRelayAutoFallbackEnabled;
         }
       });

@@ -43,6 +43,8 @@ declare const getVideoPartListNodes: typeof import("./parts").getVideoPartListNo
 declare const parseLongVideoPartTitle: typeof import("./parts").parseLongVideoPartTitle;
 declare const getCurrentVideoPartContext: typeof import("./parts").getCurrentVideoPartContext;
 declare const normalizeCollectionMappingRule: typeof import("./episode-recognition").normalizeCollectionMappingRule;
+declare const sameCollectionMappingRule: typeof import("./episode-recognition").sameCollectionMappingRule;
+declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").normalizeBindingEpisodeTotal;
 
   function normalizeCollectionSegmentProgress(value: unknown): Record<string, SegmentProgress> {
     const source = value && typeof value === "object" && !Array.isArray(value) ? value : {};
@@ -72,6 +74,9 @@ declare const normalizeCollectionMappingRule: typeof import("./episode-recogniti
     const normalized = typeof raw.normalize === "function" ? raw.normalize("NFKC") : raw;
     const text = stripTrailingDurationText(normalized.replace(/\s+/g, " ").trim())
       .replace(/[‐‑‒–—−]/g, "-")
+      // Retain the explicit separator in "E1【A】相遇" before removing
+      // brackets. A plain "E1 A New World" still starts a subtitle.
+      .replace(/[-_.]?\s*[【\[(「『《〈]\s*([AB])\s*[】\])」』》〉]/gi, "-$1 ")
       .replace(/[【】\[\]()「」『』《》〈〉]/g, " ")
       .replace(/\s+/g, " ")
       .trim();
@@ -525,8 +530,8 @@ declare const normalizeCollectionMappingRule: typeof import("./episode-recogniti
     if (context.hasSplitEpisodes || Number(context.segmentCount) > 1) return false;
     const logicalCount = getCollectionLogicalEpisodeCount(context);
     if (!logicalCount) return false;
-    const total = Number(declaredTotalEpisodes);
-    return Number.isInteger(total) && (total <= 0 || logicalCount <= total);
+    return Number.isSafeInteger(declaredTotalEpisodes)
+      && (declaredTotalEpisodes === 0 || logicalCount <= declaredTotalEpisodes);
   }
 
   function getStoredSubjectDeclaredTotalEpisodeCount(subjectId: number | null): number | null {
@@ -538,8 +543,7 @@ declare const normalizeCollectionMappingRule: typeof import("./episode-recogniti
     }
     const evidence = state.bindingSubjects && state.bindingSubjects[String(safeSubjectId)];
     if (!evidence || !Object.prototype.hasOwnProperty.call(evidence, "totalEpisodes")) return null;
-    const total = Number(evidence.totalEpisodes);
-    return Number.isFinite(total) && total > 0 ? Math.round(total) : 0;
+    return normalizeBindingEpisodeTotal(evidence.totalEpisodes);
   }
 
   function getCollectionPartBindingKey(context = getCurrentCollectionPartContext()) {
@@ -616,11 +620,14 @@ declare const normalizeCollectionMappingRule: typeof import("./episode-recogniti
     return normalized;
   }
 
-  function removeCollectionMappingRule(mappings: MappingTable, bvid: string, ruleId: string): boolean {
+  function removeCollectionMappingRule(mappings: MappingTable, bvid: string, expected: MappingRule): boolean {
     const key = String(bvid || "").toUpperCase();
     const rules = Array.isArray(mappings[key]) ? mappings[key] : [];
-    const next = rules.filter((rule) => rule.id !== ruleId);
-    if (next.length === rules.length) return false;
+    const matches = rules.filter((rule) => rule.id === expected.id);
+    if (matches.length !== 1 || !sameCollectionMappingRule(matches[0], expected)) {
+      throw new Error("该合集映射已被修改或删除，请刷新页面后重新确认解绑。");
+    }
+    const next = rules.filter((rule) => rule !== matches[0]);
     if (next.length) mappings[key] = next;
     else delete mappings[key];
     return true;

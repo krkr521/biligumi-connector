@@ -310,6 +310,7 @@
       state.message = state.searchResults.length ? "请选择正确的 Bangumi 条目绑定。" : "没有搜到结果，可以换个关键词。";
       state.error = "";
       state.busy = false;
+      state.busyOwner = null;
       render();
       checkAutoWatchProgress().catch((error) => {
         if (isCurrent()) showError(error);
@@ -327,6 +328,7 @@
     state.message = "";
     state.error = "";
     state.busy = false;
+    state.busyOwner = null;
     render();
   }
 

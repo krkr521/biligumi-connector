@@ -361,12 +361,18 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
   function classifyAnimeMovieSubject(subjectId: number): Promise<boolean> {
     const safeSubjectId = Number(subjectId);
     if (!Number.isFinite(safeSubjectId) || safeSubjectId <= 0) return Promise.resolve(false);
+    const remember = async (isMovie: boolean) => {
+      // Cache updates still reject corrupt storage without modifying it.
+      // A known classification remains usable even if it cannot be cached.
+      await cacheAnimeMovieClassification(safeSubjectId, isMovie).catch(() => {});
+      return isMovie;
+    };
     const subject = resolveLongVideoBindingSubject(safeSubjectId);
     const platformDecision = getAnimeMoviePlatformDecision(subject);
     const cached = getCachedAnimeMovieClassification(safeSubjectId);
     if (platformDecision !== null) {
       if (cached === platformDecision) return Promise.resolve(platformDecision);
-      return cacheAnimeMovieClassification(safeSubjectId, platformDecision).then(() => platformDecision);
+      return remember(platformDecision);
     }
     const requestKey = String(safeSubjectId);
     const existing = animeMovieClassificationRequests.get(requestKey);
@@ -389,13 +395,9 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
           || !Array.isArray(data) || data.length !== Math.min(2, total)
           || data.some((item) => !item || typeof item !== "object")) return false;
         episodes = total === 1 ? data : [];
-        const isMovie = total === 1 && isSingleEpisodeAnimeMovie(episodes);
-        await cacheAnimeMovieClassification(safeSubjectId, isMovie);
-        return isMovie;
+        return remember(total === 1 && isSingleEpisodeAnimeMovie(episodes));
       }
-      const isMovie = isSingleEpisodeAnimeMovie(episodes);
-      await cacheAnimeMovieClassification(safeSubjectId, isMovie);
-      return isMovie;
+      return remember(isSingleEpisodeAnimeMovie(episodes));
     })().finally(() => animeMovieClassificationRequests.delete(requestKey));
     animeMovieClassificationRequests.set(requestKey, request);
     return request;

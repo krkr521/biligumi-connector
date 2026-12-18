@@ -7,8 +7,7 @@
 
   function getDeclaredTotalEpisodeCount(subject) {
     if (!subject || !Object.prototype.hasOwnProperty.call(subject, "total_episodes")) return null;
-    const total = Number(subject.total_episodes);
-    return Number.isFinite(total) && total > 0 ? Math.round(total) : 0;
+    return normalizeBindingEpisodeTotal(subject.total_episodes);
   }
 
   function buildLongVideoBindingPromptState(subjectId, routeContext, extras = {}) {
@@ -47,6 +46,7 @@
     state.message = "";
     state.error = "";
     state.busy = false;
+    state.busyOwner = null;
     render();
   }
 

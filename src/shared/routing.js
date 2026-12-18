@@ -91,6 +91,7 @@
     if (typeof removeBgmApiRelayPrompt === "function") removeBgmApiRelayPrompt();
     settleInlineConfirm(false);
     state.busy = true;
+    state.busyOwner = null;
     state.message = "正在等待 B站页面更新...";
     state.error = "";
     state.searchResults = [];
@@ -158,10 +159,7 @@
     if (latestBindings && typeof latestBindings === "object" && !Array.isArray(latestBindings)) {
       state.bindings = latestBindings;
     }
-    const latestBindingSubjects = readJsonValue(STORAGE.bindingSubjects, {});
-    if (latestBindingSubjects && typeof latestBindingSubjects === "object" && !Array.isArray(latestBindingSubjects)) {
-      state.bindingSubjects = latestBindingSubjects;
-    }
+    state.bindingSubjects = normalizeBindingSubjects(readJsonValue(STORAGE.bindingSubjects, {}));
     state.collectionMappings = normalizeCollectionMappings(readJsonValue(STORAGE.collectionMappings, {}));
     const collectionContext = getCurrentCollectionPartContext();
     if (collectionContext) {

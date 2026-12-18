@@ -288,6 +288,26 @@ for (const implementation of implementations) {
     assert.notEqual(detection.autoMarkSafe, true, "S2 4K must not create a safe EP4 auto-mark path");
   });
 
+  test(`${label}: bilingual season markers preserve the long-video episode range`, () => {
+    for (const title of [
+      "S1 / 第一季 7-12集", "S1【第一季】7-12集", "S1 (第一季) 7-12集", "S1 - 第一季 7-12集",
+      "第一季 [ S1 ] 第7集-第12集", "Ｓ１ ／ （第一季） 7-12集", "Season 1 | S1【第一季】7-12集",
+    ]) {
+      const part = api.parseLongVideoPartTitle(title);
+      assert.deepEqual([part?.seasonNo, part?.episodeStart, part?.episodeEnd], [1, 7, 12], title);
+    }
+    for (const title of ["S1 1-6集 第一季", "S1 1-6集 / 第一季", "S1 1-6集 (第一季)"]) {
+      const part = api.parseLongVideoPartTitle(title);
+      assert.deepEqual([part?.episodeStart, part?.episodeEnd], [1, 6], title);
+    }
+    for (const title of ["S1 第2季 7-12集", "S1【第二季】7-12集", "第1-2季", "S1-S2", "S1 第1-2季 7-12集"]) {
+      assert.equal(api.parseLongVideoPartTitle(title), null, title);
+    }
+    for (const title of ["S1 (第一季】7-12集", "S1 4K 第一季 7-12集"]) {
+      assert.equal(api.parseLongVideoPartTitle(title)?.episodeStart, null, title);
+    }
+  });
+
   test(`${label}: Chinese long-video ranges accept repeated episode units`, () => {
     const hyphenRange = api.parseLongVideoPartTitle("第二季 第1集-第12集");
     assert.equal(hyphenRange.seasonNo, 2);

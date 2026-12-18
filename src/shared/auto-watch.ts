@@ -61,14 +61,13 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     });
     document.addEventListener("seeking", (event) => {
       const video = event.target && (event.target as Element).tagName === "VIDEO" ? event.target as HTMLVideoElement : null;
-      if (!video || video !== getActiveVideoElement()) return;
+      const active = getActiveVideoElement();
+      if (!video || video.isConnected === false || video !== (active || state.autoWatchLastVideo)) return;
       // currentTime may already be the destination. Keep the first observed
       // position over a burst of seeking events from the same scrub gesture.
       if (state.autoWatchSeekVideo !== video || state.autoWatchSeekStartTime == null) {
         state.autoWatchSeekVideo = video;
-        state.autoWatchSeekStartTime = state.autoWatchBoundary?.video === video
-          ? state.autoWatchBoundary.guess.currentTime
-          : state.autoWatchLastVideo === video ? state.autoWatchLastVideoTime : null;
+        state.autoWatchSeekStartTime = state.autoWatchLastVideo === video ? state.autoWatchLastPlaybackTime : null;
       }
       state.autoWatchBoundary = null;
     }, true);
@@ -76,7 +75,7 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
       const video = state.autoWatchSeekVideo;
       if (!video || event.target !== video) return;
       const active = getActiveVideoElement();
-      handleAutoWatchSeekEnd(video, !!active && video !== active);
+      handleAutoWatchSeekEnd(video, video.isConnected === false || !!active && video !== active);
       checkAutoWatchProgress().catch(showError);
     }, true);
     for (const eventName of ["emptied", "abort"]) {
@@ -100,11 +99,18 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     if (!isSupportedWatchPage()) return;
     if (isCurrentVideoAutoProgressDisabled()) return;
     const video = getActiveVideoElement();
-    // A detached player can drop seeked. Settle a completed seek on this
-    // player, but never attribute a previous player's jump to its replacement.
+    // A connected player can temporarily lose its layout in a hidden tab.
+    // Only replacement or detachment invalidates the original seek position.
     const seekingVideo = state.autoWatchSeekVideo;
-    if (seekingVideo && (seekingVideo !== video || !seekingVideo.seeking)) {
-      handleAutoWatchSeekEnd(seekingVideo, seekingVideo !== video);
+    if (seekingVideo) {
+      const replaced = seekingVideo.isConnected === false || !!video && video !== seekingVideo;
+      if (replaced || !seekingVideo.seeking) handleAutoWatchSeekEnd(seekingVideo, replaced);
+    }
+    // Seek detection follows the player even while a watched episode or an
+    // outstanding write suppresses per-episode threshold observations.
+    if (video && !video.seeking && Number.isFinite(video.currentTime)) {
+      state.autoWatchLastVideo = video;
+      state.autoWatchLastPlaybackTime = video.currentTime;
     }
     maybeOfferLongVideoAutoIdentify(video);
     let longVideoGuess = video ? refreshLongVideoEpisodeGuess(video) : null;

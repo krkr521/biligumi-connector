@@ -54,6 +54,8 @@ declare const isCurrentEpisodeNumber: typeof import("./episodes").isCurrentEpiso
       : currentTime + config.seconds;
     try {
       video.currentTime = target;
+      state.autoWatchLastVideo = video;
+      state.autoWatchLastPlaybackTime = target;
       state.autoWatchLastVideoTime = target;
       state.message = `已跳过 ${config.seconds} 秒。`;
       state.error = "";
@@ -174,7 +176,6 @@ declare const isCurrentEpisodeNumber: typeof import("./episodes").isCurrentEpiso
     ) {
       state.autoWatchBlockedKey = "";
     }
-    state.autoWatchLastVideo = video;
     state.autoWatchLastVideoKey = syncKey;
     state.autoWatchLastVideoTime = currentTime;
     state.autoWatchLastObservedAt = now;
@@ -184,6 +185,7 @@ declare const isCurrentEpisodeNumber: typeof import("./episodes").isCurrentEpiso
   function resetAutoWatchObservationState(): void {
     state.autoWatchBoundary = null;
     state.autoWatchLastVideo = null;
+    state.autoWatchLastPlaybackTime = 0;
     state.autoWatchLastVideoKey = "";
     state.autoWatchLastVideoTime = 0;
     state.autoWatchLastObservedAt = 0;

@@ -57,6 +57,7 @@
     state.apiRelayRetryNotice = null;
     if (typeof removeBgmApiRelayPrompt === "function") removeBgmApiRelayPrompt();
     state.busy = false;
+    state.busyOwner = null;
     state.message = state.bindingGuardMessage || "";
     state.standaloneSearchExpanded = false;
     state.autoEpisodeSyncing = false;

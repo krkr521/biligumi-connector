@@ -35,6 +35,7 @@ const GATING_CONSTANTS = extractConstants(userscriptSource, [
 
 const GATING_FUNCTIONS = [
   ["bindAutoWatchProgressEvents"],
+  ["getActiveVideoElement"],
   ["inferLongVideoEpisode"],
   ["checkAutoWatchProgress", { async: true }],
   ["getAutoWatchProgressSample"],
@@ -206,6 +207,7 @@ function createLongPlayback(threshold) {
   sandbox.autoWatchThreshold = threshold;
   sandbox.video.duration = 6 * 1440;
   sandbox.video.tagName = "VIDEO";
+  sandbox.video.isConnected = true;
   const timeline = {
     startTime: 0, endTime: sandbox.video.duration,
     items: Array.from({ length: 6 }, (_, index) => ({
@@ -282,7 +284,7 @@ function rejectWith(status, extra = {}) {
     listeners.seeked({ target: sandbox.video });
     assert.equal(sandbox.state.autoWatchBlockedKey, "7:11:scope");
   }
-  for (const reason of ["hidden", "replaced", "replaced-seeked", "missing-seeked", "emptied", "abort", "reset"]) {
+  for (const reason of ["hidden", "detached", "replaced", "replaced-seeked", "missing-seeked", "emptied", "abort", "reset"]) {
     const { sandbox, writes, listeners } = createLongPlayback(90);
     const video = sandbox.video;
     await playTo(sandbox, [1100, 1150]);
@@ -297,6 +299,12 @@ function rejectWith(status, extra = {}) {
       sandbox.video = null;
       listeners.seeked({ target: video });
       sandbox.video = video;
+    } else if (reason === "detached") {
+      video.seeking = true;
+      video.isConnected = false;
+      sandbox.video = null;
+      await sandbox.api.checkAutoWatchProgress();
+      sandbox.video = { ...video, isConnected: true, seeking: false };
     } else if (reason.startsWith("replaced")) {
       sandbox.video = { ...video };
       video.currentTime = 2000;
@@ -313,6 +321,48 @@ function rejectWith(status, extra = {}) {
     assert.equal(sandbox.state.autoWatchSeekVideo, null, reason);
     await playTo(sandbox, [1210, 1300]);
     assert.deepEqual(writes, [11], "resume observation after " + reason);
+  }
+  for (const startHidden of [false, true]) {
+    const { sandbox, writes, listeners } = createLongPlayback(90);
+    const video = sandbox.video;
+    let size = 640;
+    video.readyState = 4;
+    video.getBoundingClientRect = () => ({ width: size, height: size });
+    sandbox.document.querySelectorAll = () => [video];
+    runInSandbox(extractFunction(userscriptSource, "getActiveVideoElement"), sandbox);
+    await playTo(sandbox, [10, 20]);
+    sandbox.document.visibilityState = "hidden";
+    listeners.visibilitychange();
+    video.seeking = true;
+    video.currentTime = 1350;
+    if (startHidden) size = 0;
+    listeners.seeking({ target: video });
+    size = 0;
+    await sandbox.api.checkAutoWatchProgress();
+    assert.equal(sandbox.state.autoWatchSeekVideo, video);
+    assert.equal(sandbox.state.autoWatchSeekStartTime, 20, "a connected 0×0 player retains the original position");
+    size = 640;
+    video.seeking = false;
+    sandbox.document.visibilityState = "visible";
+    listeners.seeked({ target: video });
+    await playTo(sandbox, [1351]);
+    assert.equal(sandbox.state.autoWatchBlockedKey, "7:11:scope");
+    assert.deepEqual(writes, [], "a hidden interval cannot turn an explicit seek into natural playback");
+  }
+  for (const jump of [5, 320]) {
+    const { sandbox, writes, listeners } = createLongPlayback(50);
+    const video = sandbox.video;
+    sandbox.getEpisodeCollectionType = (id) => writes.includes(id) ? 2 : 0;
+    await playTo(sandbox, [715, 720, 960, 1200, 1438]);
+    assert.deepEqual(writes, [11]);
+    video.seeking = true;
+    video.currentTime = 1438 + jump;
+    listeners.seeking({ target: video });
+    assert.equal(sandbox.state.autoWatchSeekStartTime, 1438, "seek sampling continues after episode 1 is marked");
+    video.seeking = false;
+    listeners.seeked({ target: video });
+    await playTo(sandbox, [1600, 1800, 2000, 2160].filter((time) => time > video.currentTime));
+    assert.deepEqual(writes, jump === 5 ? [11, 12] : [11], "only a genuine large jump blocks the next episode");
   }
   {
     const { sandbox, writes, listeners } = createLongPlayback(90);

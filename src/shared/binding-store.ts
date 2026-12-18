@@ -14,6 +14,7 @@ declare const readJsonValueFresh: Platform["readJsonValueFresh"];
 declare const writeJsonValueAsync: Platform["writeJsonValueAsync"];
 declare const normalizeCollectionMappings: typeof import("./episode-recognition").normalizeCollectionMappings;
 declare const normalizeCollectionSegmentProgress: typeof import("./collection-layout").normalizeCollectionSegmentProgress;
+declare const normalizeBindingSubjects: typeof import("./initial-state").normalizeBindingSubjects;
 
   function captureRouteContext(): RouteContext {
     return {
@@ -69,7 +70,9 @@ declare const normalizeCollectionSegmentProgress: typeof import("./collection-la
       const next = JSON.parse(JSON.stringify(latest)) as BindingSubjects;
       const changed = update(next) !== false;
       if (changed) await writeJsonValueAsync(STORAGE.bindingSubjects, next);
-      state.bindingSubjects = changed ? next : latest;
+      // Keep unrelated raw entries intact on disk, but only expose validated
+      // evidence to routing after a write or a cancelled edit.
+      state.bindingSubjects = normalizeBindingSubjects(changed ? next : latest);
       return state.bindingSubjects;
     });
   }

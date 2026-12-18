@@ -6,6 +6,7 @@ export type {
   isVideoCollectionSelectionAheadOfRoute,
   normalizeCollectionMappingRule,
   normalizeCollectionMappings,
+  sameCollectionMappingRule,
   refreshEpisodeContextIfChanged,
 };
 
@@ -121,6 +122,7 @@ declare const showError: typeof import("./relay").showError;
     state.episodeCollections = [];
     state.searchResults = [];
     state.busy = false;
+    state.busyOwner = null;
     state.error = "";
     state.message = state.bindingGuardMessage || "";
     state.autoEpisodeSyncing = false;
@@ -151,6 +153,16 @@ declare const showError: typeof import("./relay").showError;
     return true;
   }
 
+  function sameCollectionMappingRule(left: MappingRule, right: MappingRule): boolean {
+    const fields: (keyof MappingRule)[] = ["id", "seasonKey", "sourceStart", "sourceEnd", "targetStart", "subjectId", "targetEpisodeZero", "segmentCount", "autoProgress"];
+    return fields.every((key) => {
+      if (key === "id" || key === "seasonKey") return String(left[key] || "") === String(right[key] || "");
+      if (key === "targetEpisodeZero") return (left[key] === true) === (right[key] === true);
+      if (key === "autoProgress") return (left[key] !== false) === (right[key] !== false);
+      return left[key] == null || right[key] == null ? left[key] == null && right[key] == null : Number(left[key]) === Number(right[key]);
+    });
+  }
+
   function validateCollectionRangeBindingWrite(mappings: MappingTable, proposal: MappingProposal, bindings: Record<string, number> = {}) {
     const rule = proposal && proposal.rule;
     const context: Partial<MappingProposal["context"]> = proposal && proposal.context || {};
@@ -163,14 +175,7 @@ declare const showError: typeof import("./relay").showError;
     }
     const existing = mappings && Array.isArray(mappings[bvid]) ? mappings[bvid] : [];
     const replaced = proposal.replacesRule || null;
-    const replacementFields: (keyof MappingRule)[] = ["id", "seasonKey", "sourceStart", "sourceEnd", "targetStart", "subjectId", "targetEpisodeZero", "segmentCount", "autoProgress"];
-    const sameRule = (left: MappingRule, right: MappingRule) => replacementFields.every((key) => {
-      if (key === "id" || key === "seasonKey") return String(left[key] || "") === String(right[key] || "");
-      if (key === "targetEpisodeZero") return (left[key] === true) === (right[key] === true);
-      if (key === "autoProgress") return (left[key] !== false) === (right[key] !== false);
-      return left[key] == null || right[key] == null ? left[key] == null && right[key] == null : Number(left[key]) === Number(right[key]);
-    });
-    if (replaced && !existing.some((item) => sameRule(item, replaced))) {
+    if (replaced && !existing.some((item) => sameCollectionMappingRule(item, replaced))) {
       throw new Error("已有合集映射已被修改或删除，请重新确认范围");
     }
     for (const item of existing) {
@@ -178,7 +183,7 @@ declare const showError: typeof import("./relay").showError;
         && Number(item.sourceStart) <= Number(rule.sourceEnd)
         && Number(item.sourceEnd) >= Number(rule.sourceStart);
       if (!overlaps && String(item.id || "") !== String(rule.id || "")) continue;
-      if (replaced && sameRule(item, replaced)) continue;
+      if (replaced && sameCollectionMappingRule(item, replaced)) continue;
       throw new Error("该范围已有其他合集映射，请重新选择首集或先解除冲突绑定");
     }
     const rows = Array.isArray(context.sourceEpisodes) ? context.sourceEpisodes : [];

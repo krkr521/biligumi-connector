@@ -16,7 +16,8 @@ const names = [
   "getCollectionInferenceAirDay", "getCollectionInferenceEpisodeEvidence",
   "inferCollectionRangeBindingStartFromEvidence", "loadCollectionInferenceChain", "inferCollectionRangeBindingStart",
   "getCollectionBindingStartOptions", "reviseCollectionRangeBindingProposal", "buildCollectionRangeBindingProposal",
-  "getCollectionSegmentProgressKey", "clearCurrentCollectionSegmentProgress", "recordCurrentCollectionSegmentProgressIfNeeded", "isCurrentCollectionPartAutoMarkEligible",
+  "getCollectionSegmentCount", "getCollectionSegmentProgressKey", "clearCurrentCollectionSegmentProgress",
+  "recordCurrentCollectionSegmentProgressIfNeeded", "isCurrentCollectionPartAutoMarkEligible",
 ];
 
 function setup(source, format = (episode, fragment) => `4.${episode}.${fragment}`, fragmentCount = 2) {
@@ -210,8 +211,40 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), true);
   });
 
+  test(label + ": bracketed A/B pairs complete independently and a lone A stays pending", async () => {
+    const { api, progress } = setup(source);
+    const nodes = ["S1E1【A】相遇", "S1E1【B】重逢", "S1E2[A]启程", "S1E2(B)途中", "S1E3【A】归来"]
+      .map((title) => ({ title }));
+    let partNo = 1;
+    api.getVideoPartListNodes = () => nodes;
+    api.isActiveVideoPartNode = (node) => node === nodes[partNo - 1];
+    api.getCurrentVideoPartContext = () => ({ bvid: "BVTEST", partCount: nodes.length, partNo, title: nodes[partNo - 1].title });
+    const rule = api.putCollectionMappingRule(api.state.collectionMappings, {
+      seasonKey: "season:1", sourceStart: 1, sourceEnd: 4, targetStart: 1, subjectId: 200, segmentCount: 2,
+    });
+    for (; partNo <= 5; partNo += 1) {
+      const context = api.getCurrentCollectionPartContext();
+      assert.equal(context.fragmentSequenceValid, true, context.title);
+      assert.equal(context.segmentCount, 2, context.title);
+      assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), partNo % 2 === 0, context.title);
+    }
+    partNo = 5;
+    const third = api.getCurrentCollectionPartContext();
+    const key = api.getCollectionSegmentProgressKey(third, rule);
+    assert.deepEqual([...progress[key].completed], [1]);
+    assert.equal(api.getCollectionSegmentCount({ ...third, segmentCount: 1 }, rule), 2,
+      "a partial live count cannot erase the declared split");
+    nodes.push({ title: "S1E3【B】归来" }, { title: "S1E4 A New World" });
+    partNo = 6;
+    assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), true);
+    await api.clearCurrentCollectionSegmentProgress();
+    assert.equal(progress[key], undefined);
+    partNo = 7;
+    assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), true, "a whole episode remains whole");
+  });
+
   test(label + ": a seasonless first half stays incomplete until the second half is watched", async () => {
-    for (const [first, second] of [["第3集上", "第3集下"], ["第3集上半", "第3集下半"], ["EP03-A", "EP03-B"]]) {
+    for (const [first, second] of [["第3集上", "第3集下"], ["第3集上半", "第3集下半"], ["EP03-A", "EP03-B"], ["EP3【A】归来", "EP3【B】归来"]]) {
       const { api } = setup(source);
       const nodes = ["第1集上", "第1集下", "第2集上", "第2集下", first].map((title) => ({ title }));
       let partNo = 5;

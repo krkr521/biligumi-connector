@@ -4,9 +4,10 @@
     const scopeKey = getAutoWatchScopeKey();
     const subjectId = state.subjectId;
     const settings = document.getElementById(SETTINGS_ID);
+    beginApiRelayRevocation();
     const reset = settingsPersistQueue.then(() => withBindingsLock(async () => {
+      await persistDialogSettings({ apiRelayAutoFallbackEnabled: false });
       const changes = {
-        apiRelayAutoFallbackEnabled: false,
         characterStripEnabled: DEFAULT_CHARACTER_STRIP_ENABLED,
         subjectInfoPanelEnabled: DEFAULT_SUBJECT_INFO_PANEL_ENABLED,
         longVideoEpisodeGuessEnabled: false,

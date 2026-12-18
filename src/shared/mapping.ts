@@ -209,6 +209,9 @@ declare const updateStoredCollectionSegmentProgress: Platform["updateStoredColle
       subject = await bgmRequest(`/v0/subjects/${safeSubjectId}`) as InferenceSubject;
     }
     const total = getDeclaredTotalEpisodeCount(subject);
+    if (total == null && Object.prototype.hasOwnProperty.call(subject, "total_episodes")) {
+      throw new Error("Bangumi 条目总集数格式异常，请稍后重新绑定。");
+    }
     // A full subject response without this field is authoritative unfinished
     // evidence. Persist zero so an ordinary ongoing collection can reload its
     // normal whole-BV binding without ever becoming range-eligible.
@@ -307,15 +310,15 @@ declare const updateStoredCollectionSegmentProgress: Platform["updateStoredColle
     return true;
   }
 
-  async function clearCollectionSegmentProgressForRule(bvid: string, ruleId: string): Promise<void> {
+  async function clearCollectionSegmentProgressForRule(bvid: string, ruleId: string, subjectId: number): Promise<void> {
     const safeBvid = String(bvid || "").toUpperCase();
     const safeRuleId = String(ruleId || "");
-    if (!safeBvid || !safeRuleId) return;
+    if (!safeBvid || !safeRuleId || !Number.isSafeInteger(subjectId) || subjectId <= 0) return;
     await updateStoredCollectionSegmentProgress((progress) => {
       let changed = false;
       for (const key of Object.keys(progress)) {
         const parts = String(key).split("|");
-        if (parts[0] === safeBvid && parts[1] === safeRuleId) {
+        if (parts[0] === safeBvid && parts[1] === safeRuleId && parts[2] === String(subjectId)) {
           delete progress[key];
           changed = true;
         }
@@ -338,6 +341,15 @@ declare const updateStoredCollectionSegmentProgress: Platform["updateStoredColle
     ].join("|");
   }
 
+  function getCollectionSegmentCount(context: CollectionPart, rule: MappingRule): number {
+    // Live lists may contain shorter episodes than the one used for binding.
+    // A plain episode or an isolated seasonless ".1" can genuinely be whole.
+    if (context.segmentCount > 1) return context.segmentCount;
+    if (context.segmentCount === 1 && (context.fragmentCount === 1
+      || (context.seasonKey === "default" && !context.explicitFragment))) return 1;
+    return Math.max(1, Number(context.fragmentCount) || 1, Number(rule.segmentCount) || 1);
+  }
+
   async function recordCurrentCollectionSegmentProgressIfNeeded(): Promise<boolean> {
     const context = getCurrentCollectionPartContext();
     if (!context) {
@@ -352,7 +364,7 @@ declare const updateStoredCollectionSegmentProgress: Platform["updateStoredColle
     const rule = getCollectionMappingRule(context);
     if (!rule) return false;
     if (!rule.autoProgress) return false;
-    const segmentCount = Math.max(1, Number(context.segmentCount) || Number(rule.segmentCount) || 1);
+    const segmentCount = getCollectionSegmentCount(context, rule);
     if (segmentCount <= 1) return context.fragmentSequenceValid !== false;
     const fragmentIndex = Math.max(1, Number(context.fragmentIndex) || 1);
     const key = getCollectionSegmentProgressKey(context, rule);
@@ -378,7 +390,7 @@ declare const updateStoredCollectionSegmentProgress: Platform["updateStoredColle
     const context = getCurrentCollectionPartContext();
     const rule = context && getCollectionMappingRule(context);
     const key = getCollectionSegmentProgressKey(context, rule);
-    if (!key || Math.max(1, Number(context && context.segmentCount) || Number(rule && rule.segmentCount) || 1) <= 1) return;
+    if (!key || !context || !rule || getCollectionSegmentCount(context, rule) <= 1) return;
     await updateStoredCollectionSegmentProgress((progress) => {
       if (!Object.prototype.hasOwnProperty.call(progress, key)) return false;
       delete progress[key];

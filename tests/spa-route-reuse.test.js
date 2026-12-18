@@ -148,7 +148,7 @@ function bundleHarness(source, extension) {
     "loadSubjectBundle", "loadSubjectBundleFresh", "loadSubjectBundlePreservingLocal",
     "createBgmApiRelayScope", "replaceBgmApiRelayScope", "isBgmApiRelayScopeActive", "finishBgmApiRelayScope",
   ]);
-  scope.setBusy = (message) => { scope.state.busy = true; scope.state.message = message; };
+  scope.setBusy = (message, owner = null) => { scope.state.busy = true; scope.state.busyOwner = owner; scope.state.message = message; };
   scope.bgmApiRetryRequests = new Map();
   scope.pendingRequests = new Map();
   scope.getCollectionReadPath = async () => "/v0/users/account-a/collections/101";

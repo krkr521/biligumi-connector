@@ -20,7 +20,7 @@ function load(file) {
     getSearchKeywordFromInput: () => sandbox.keyword,
     parseBangumiSubjectId: (value) => value === "123" ? 123 : null,
     bindSubjectFromDirectInput: async (id) => { sandbox.bound = id; },
-    setBusy: (message) => { sandbox.state.busy = true; sandbox.state.message = message; },
+    setBusy: (message, owner = null) => { sandbox.state.busy = true; sandbox.state.busyOwner = owner; sandbox.state.message = message; },
     bgmRequest: () => { const d = deferred(); requests.push(d); return d.promise; },
     render: () => { sandbox.renders += 1; },
     checkAutoWatchProgress: async () => {},
@@ -534,10 +534,12 @@ test("search request isolation through lookup, prompts and real binding storage"
         await Promise.all([old, latest]);
         assert.equal(direct.subjectBundleRequests.size, 0);
         assert.equal(direct.state.busy, false, "a completed shared load cannot leave the latest same-ID binding busy forever");
+        assert.equal(direct.state.busyOwner, null);
         assert.equal(direct.state.subjectId, 123);
         assert.equal(direct.state.subject.id, 123);
         if (latestKind === "same-id") {
           assert.equal(direct.state.error, rejectBundle ? "shared bundle failed" : "");
+          if (!rejectBundle) assert.equal(direct.state.message, "已同步 Bangumi 数据。");
         } else {
           assert.equal(direct.state.searchResults[0].id, 202);
           assert.equal(direct.state.message, message);

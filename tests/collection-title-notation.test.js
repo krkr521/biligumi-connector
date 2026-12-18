@@ -49,6 +49,20 @@ const rejected = [
 ];
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
+  test(label + ": brackets make A and B explicit even when a subtitle follows", () => {
+    const api = setup(file);
+    for (const [open, close] of ["【】", "[]", "()", "（）", "［］", "「」", "『』", "《》", "〈〉"]) {
+      for (const [letter, index] of [["A", 1], ["B", 2], ["ｂ", 2]]) {
+        for (const prefix of ["S1E1", "1x1 ", "第一季第1集", "EP01-"]) {
+          const title = prefix + open + letter + close + "相遇";
+          const part = api.parseCollectionPartTitle(title);
+          assert.equal(part?.fragmentCount, 2, title);
+          assert.equal(part.fragmentIndex, index, title);
+        }
+      }
+    }
+  });
+
   test(label + ": an English subtitle starting with A or B is a whole episode", () => {
     const api = setup(file);
     for (const title of ["S1E1 A New World", "S1E1 a promise", "S1E1 B Side", "第二季 第2集 A New Start"]) {

@@ -43,6 +43,7 @@ function setup(source) {
     getPageOwnerInfo: () => ({ mid: "42" }),
     readJsonValue: (key, fallback) => sandbox.state[key] || fallback,
     normalizeCollectionMappings: (value) => value,
+    normalizeBindingSubjects: (value) => value,
     getCurrentCollectionPartContext: () => null,
     getCurrentCollectionLayoutContext: () => null,
     getDirectBindingKeysForCurrentPage: () => ["/video/BVNEW"],

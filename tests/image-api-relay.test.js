@@ -54,7 +54,7 @@ function setup(source) {
     bgmRequestPagedData(path, options) { return api.bgmRequest(path, options); },
     sortCharactersLikeBangumi(characters) { return characters; },
     getCollectionReadPath: async () => "",
-    setBusy() { api.state.busy = true; },
+    setBusy(_message, owner = null) { api.state.busy = true; api.state.busyOwner = owner; },
     beginPanelLoad: () => 1, advancePanelLoad() {}, finishPanelLoad() {},
     rememberBindingSubject: async () => {}, mergePendingCollection: (value) => value,
     render() {}, showError(error) { throw error; },

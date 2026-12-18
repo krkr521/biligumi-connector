@@ -15,6 +15,8 @@ export interface CollectionPatch {
 
 export interface PendingCollection extends CollectionPatch {
   subjectId: number;
+  accountVersion: number;
+  snapshot: CollectionPatch | null;
   createdAt: number;
 }
 
@@ -25,6 +27,11 @@ export interface CollectionOperationContext {
   readonly token: string;
   readonly accountVersion: number;
   readonly pageContext: PageContext;
+}
+
+export interface ManualProgressQueue {
+  latest: CollectionOperationContext;
+  tail: Promise<void> | null;
 }
 
 export interface CollectionState {
@@ -46,6 +53,8 @@ export interface CollectionState {
   collectionDeleteConfirmContext: CollectionOperationContext | null;
   collectionWriteCount: number;
   collectionWriteVersion: number;
+  collectionWritesIdle: Promise<void> | null;
+  manualProgressWrites: Map<string, ManualProgressQueue>;
   collectionWriteScopes: Map<string, CollectionWriteScope>;
   subjectBundleContext: {
     subjectId: number;
@@ -53,6 +62,7 @@ export interface CollectionState {
     collectionRefreshContext: CollectionOperationContext | null;
   } | null;
   busy: boolean;
+  busyOwner: object | null;
   error: string;
   message: string;
 }

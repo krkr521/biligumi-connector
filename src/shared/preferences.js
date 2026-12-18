@@ -5,7 +5,7 @@
     if (!isSettingsDialogOpen(root)) return;
     settleInlineConfirm(false);
     if (!discard && !await queueApplySettingsFromDialog({ closing: true })) return;
-    if (root !== document.getElementById(SETTINGS_ID)) return;
+    if (state.apiRelayRevocationPending || root !== document.getElementById(SETTINGS_ID)) return;
     state.settingsOpen = false;
     removeModal();
     render();
@@ -17,12 +17,13 @@
     const message = settings.querySelector("[data-role='settings-save-message']");
     if (notice && message) {
       message.textContent = `设置保存失败：${error?.message || String(error)}`;
+      if (state.apiRelayRevocationPending) message.textContent += " 本页已暂停自动回退，请重试保存关闭设置。";
       notice.hidden = false;
     }
     showError(error);
   }
 
-  async function persistDialogSettings(changes) {
+  async function persistDialogSettings(changes, onCommitted = null) {
     const storageNames = {
       apiRelayAutoFallbackEnabled: "apiRelayAutoFallback",
       characterStripEnabled: "characterStrip",
@@ -43,9 +44,13 @@
       if (field === "token") {
         const nextToken = changes.token;
         if (state.token === tokenSnapshot) setAccessTokenState(nextToken);
+      } else if (field === "apiRelayAutoFallbackEnabled") {
+        if (!changes[field]) state.apiRelayRevocationPending = false;
+        syncApiRelayAutoFallbackFromStorage(values[key]);
       } else {
         state[field] = changes[field];
       }
+      if (onCommitted) onCommitted(field);
     });
   }
 
@@ -59,6 +64,7 @@
     state.accountVersion = (state.accountVersion || 0) + 1;
     for (const scope of state.collectionWriteScopes.values()) scope.closed = true;
     state.collectionWriteScopes.clear();
+    state.busyOwner = null;
     state.collectionEditContext = null;
     state.collectionRefreshContext = null;
     state.collectionDeleteConfirmContext = null;
@@ -83,10 +89,22 @@
     if (shouldRenderFullPanel() && state.subjectId) loadSubjectBundle().catch(showError);
   }
 
+  function beginApiRelayRevocation() {
+    state.apiRelayRevocationPending = true;
+    syncApiRelayAutoFallbackFromStorage("0");
+  }
+
   function syncApiRelayAutoFallbackFromStorage(value) {
-    state.apiRelayAutoFallbackEnabled = value === "1";
-    const input = document.getElementById(SETTINGS_ID)?.querySelector("[data-role='settings-api-relay-auto-fallback']");
-    if (input) input.checked = state.apiRelayAutoFallbackEnabled;
+    // A delayed enable notification must not undo a failed or in-flight revocation.
+    state.apiRelayAutoFallbackEnabled = !state.apiRelayRevocationPending && value === "1";
+    const settings = document.getElementById(SETTINGS_ID);
+    const input = settings?.querySelector("[data-role='settings-api-relay-auto-fallback']");
+    if (input) {
+      input.checked = state.apiRelayAutoFallbackEnabled;
+      input.disabled = state.apiRelayRevocationPending;
+    }
+    const discard = settings?.querySelector("[data-action='settings-discard']");
+    if (discard) discard.disabled = state.apiRelayRevocationPending;
   }
 
   // @platform bind-access-token-changes.js

@@ -1,5 +1,5 @@
 import type { Platform } from "../types/platform";
-import type { CollectionState } from "../types/collection";
+import type { CollectionOperationContext, CollectionState, ManualProgressQueue } from "../types/collection";
 import type {
   ClaimableDeleteTask, DeleteBridgeError, DeleteBridgeNonce,
   DeleteBridgePatch, DeleteBridgeTab, DeleteBridgeTask,
@@ -21,7 +21,7 @@ type SyncHistory = Record<string, {
 type WatchedStatus = 0 | 2;
 
 declare const state: Pick<CollectionState,
-  "token" | "subjectId" | "busy" | "message" | "error" | "episodeCollections" | "collectionRefreshContext"
+  "token" | "subjectId" | "busy" | "busyOwner" | "message" | "error" | "episodeCollections" | "collectionRefreshContext" | "manualProgressWrites"
 > & { subject: SubjectName | null; syncHistory: SyncHistory };
 declare const GM_closeTab: (() => void) | undefined;
 declare function GM_openInTab(
@@ -44,6 +44,7 @@ declare const parseSubjectRemoveHash: typeof import("./api").parseSubjectRemoveH
 declare const ensureCollectionForEpisodeSync: typeof import("./episodes").ensureCollectionForEpisodeSync;
 declare const captureCollectionOperationContext: Platform["captureCollectionOperationContext"];
 declare const isCollectionOperationContextCurrent: Platform["isCollectionOperationContextCurrent"];
+declare const handleCollectionOperationFailure: typeof import("./collection").handleCollectionOperationFailure;
 declare const getNormalEpisodes: typeof import("./episodes").getNormalEpisodes;
 declare const getEpisodeCollectionType: typeof import("./episodes").getEpisodeCollectionType;
 declare const applySingleEpisodeProgress: typeof import("./skip-controls").applySingleEpisodeProgress;
@@ -281,6 +282,28 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       render();
       return;
     }
+    // Capture the input now. Only the latest target needs a diff once the
+    // previous PATCH has settled and its result is reflected locally.
+    const key = `${context.accountVersion}:${context.subjectId}`;
+    const queues = state.manualProgressWrites;
+    const queue = queues.get(key) ?? { latest: context, tail: null };
+    queue.latest = context;
+    queues.set(key, queue);
+    const run = () => applyProgressTarget(count, context, queue);
+    const current = queue.tail ? queue.tail.then(run, run) : run();
+    queue.tail = current;
+    try {
+      await current;
+    } finally {
+      if (queue.tail === current) queues.delete(key);
+    }
+  }
+
+  async function applyProgressTarget(count: number, context: CollectionOperationContext, queue: ManualProgressQueue): Promise<void> {
+    if (queue.latest !== context || !isCollectionOperationContextCurrent(context)) return;
+    ensureCollectionForEpisodeSync();
+    const episodes = getNormalEpisodes();
+    if (count > episodes.length) throw new Error("章节列表已变化，请重新输入观看进度。");
     const wantedDone = new Set(episodes.slice(0, count).map((ep) => Number(ep.id)));
     const toDone: number[] = [];
     const toUndone: number[] = [];
@@ -306,16 +329,20 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       if (!await patchEpisodes(toDone, 2, message, false, context) || !isCollectionOperationContextCurrent(context)) return;
       applyLocalEpisodeProgress(toDone, 2);
     }
-    if (toUndone.length) {
+    if (toUndone.length && queue.latest === context) {
       message = "正在取消多余章节...";
       if (!await patchEpisodes(toUndone, 0, message, false, context) || !isCollectionOperationContextCurrent(context)) return;
       applyLocalEpisodeProgress(toUndone, 0);
     }
-    if (state.message === message) {
+    if (state.busyOwner === context) {
       state.busy = false;
-      state.message = state.collectionRefreshContext === context
-        ? `章节进度已提交为 ${count}/${episodes.length}。` : "章节进度已提交。";
+      state.busyOwner = null;
+      if (state.message === message) {
+        state.message = queue.latest !== context ? "" : state.collectionRefreshContext === context
+          ? `章节进度已提交为 ${count}/${episodes.length}。` : "章节进度已提交。";
+      }
     }
+    if (queue.latest !== context) return;
     render();
     if (state.collectionRefreshContext !== context) return;
     window.setTimeout(() => {
@@ -338,7 +365,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       return isCollectionOperationContextCurrent(context);
     }
     state.collectionRefreshContext = context;
-    if (message) setBusy(message);
+    if (message) setBusy(message, context);
     try {
       await bgmRequest(`/v0/users/-/collections/${context.subjectId}/episodes`, {
         method: "PATCH",
@@ -349,22 +376,20 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       });
     } catch (error) {
       if (!isCollectionOperationContextCurrent(context)) return false;
-      if (message && state.message === message) {
-        state.busy = false;
-        state.message = "";
-      }
+      if (message) return handleCollectionOperationFailure(context, message, error);
       throw error;
     }
     if (!isCollectionOperationContextCurrent(context)) return false;
     if (type === 2) recordEpisodeSync(episodeIds);
     if (reload) {
+      for (const id of episodeIds) applySingleEpisodeProgress(id, type);
       if (state.collectionRefreshContext === context) {
         await loadSubjectBundle();
       } else {
-        for (const id of episodeIds) applySingleEpisodeProgress(id, type);
-        if (message && state.message === message) {
+        if (message && state.busyOwner === context) {
           state.busy = false;
-          state.message = type === 2 ? "章节已标记为看过。" : "已取消章节标记。";
+          state.busyOwner = null;
+          if (state.message === message) state.message = type === 2 ? "章节已标记为看过。" : "已取消章节标记。";
         }
         render();
       }

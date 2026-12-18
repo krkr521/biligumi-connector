@@ -40,7 +40,7 @@ interface SubjectSupplement {
   actorRelations: ActorRelations;
 }
 
-declare const state: Pick<CollectionState, "pendingCollection" | "subjectId"> & {
+declare const state: Pick<CollectionState, "pendingCollection" | "subjectId" | "accountVersion"> & {
   subjectInfoPanelEnabled: boolean;
   subjectInfoLinks: SubjectLinks;
   subjectInfoWebRows: SubjectWebRow[];
@@ -259,7 +259,7 @@ declare const bgmWebRequest: typeof import("./api").bgmWebRequest;
 
   function mergePendingCollection(collection: CollectionPatch | null): CollectionPatch | null {
     const pending = state.pendingCollection;
-    if (!pending || Number(pending.subjectId) !== Number(state.subjectId)) return collection;
+    if (!pending || Number(pending.subjectId) !== Number(state.subjectId) || pending.accountVersion !== state.accountVersion) return collection;
     if (Date.now() - Number(pending.createdAt || 0) > 5 * 60 * 1000) {
       state.pendingCollection = null;
       return collection;
@@ -269,5 +269,8 @@ declare const bgmWebRequest: typeof import("./api").bgmWebRequest;
       state.pendingCollection = null;
       return collection;
     }
-    return { ...(collection || {}), ...pending };
+    // A temporary 404 has no base fields of its own. The confirmed snapshot
+    // supplies those fields without adding them to the patch being verified.
+    const { subjectId, createdAt, accountVersion, snapshot, ...fields } = pending;
+    return { ...(collection ?? snapshot), ...fields };
   }

@@ -16,6 +16,7 @@
     state.message = "";
     state.error = "";
     state.busy = false;
+    state.busyOwner = null;
     render();
 
     let pollInFlight = false;

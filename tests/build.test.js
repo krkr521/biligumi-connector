@@ -109,8 +109,9 @@ test("type erasure keeps code after line comments, overloads and nested non-null
   const { eraseTypes } = await import("../scripts/erase-types.mjs");
   for (const newline of ["\n", "\r\n"]) {
     const code = eraseTypes("fixture.ts", [
-      'import { type Thing } from "./types";',
-      "export { type Thing };",
+      'import type { Thing } from "./types";',
+      "export type { Thing };",
+      'export type { Other } from "./types";',
       "namespace Types { export namespace Inner { export type Data = Thing; } }",
       "// keep the next statement executable",
       "type Alias = string; const one: string = 1!!.toString();",
@@ -127,10 +128,13 @@ test("type erasure keeps code after line comments, overloads and nested non-null
   }
 });
 
-test("type erasure rejects runtime namespaces, mixed imports and exports, and angle-bracket assertions", async () => {
+test("type erasure rejects runtime namespaces, inline type specifiers and angle-bracket assertions", async () => {
   const { eraseTypes } = await import("../scripts/erase-types.mjs");
   for (const input of [
     "namespace N { export const n = 1; }",
+    'import { type T } from "./registry";',
+    'export { type T } from "./registry";',
+    "export { type T };",
     'import { type T, value } from "./module";',
     "export { type T, value };",
   ]) assert.throws(() => eraseTypes("fixture.ts", input), /type-only.*fixture\.ts/);
@@ -139,7 +143,7 @@ test("type erasure rejects runtime namespaces, mixed imports and exports, and an
 
 test("every emitted module has the same JS syntax tree as TypeScript's own output", async () => {
   const { eraseTypes } = await import("../scripts/erase-types.mjs");
-  const compilerOptions = { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.Preserve };
+  const compilerOptions = { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.Preserve, verbatimModuleSyntax: true };
   function shape(code) {
     const file = ts.createSourceFile("output.js", code, ts.ScriptTarget.ESNext, false, ts.ScriptKind.JS);
     const nodes = [];
@@ -216,6 +220,33 @@ test("a second implementation in the same scope fails before any package is writ
   const result = build();
   assert.equal(result.status, 1);
   assert.match(result.stderr, /Duplicate function getRate in extension\/content\.js at lines \d+ and \d+/);
+  for (const file of outputs) assert.equal(fs.existsSync(path.join(root, file)), false);
+});
+
+test("connector declarations cannot shadow names in an enclosing script scope", t => {
+  const { root, build } = fixture(t);
+  const startup = "src/extension/startup.js";
+  const host = "src/extension/host.js";
+  const body = read(root, startup);
+  const wrapper = read(root, host);
+  for (const [addition, expected] of [
+    ["const GM_setValuesAsync = async (values) => {};", "variable GM_setValuesAsync"],
+    ["let other, storageCache;", "variable storageCache"],
+    ["const { slot: [, ...GM_setValuesAsync] } = { slot: [] };", "variable GM_setValuesAsync"],
+    ["class GM_setValuesAsync {}", "class GM_setValuesAsync"],
+    ["function storageCache() {}", "function storageCache"],
+  ]) {
+    fs.writeFileSync(path.join(root, startup), "  " + addition + "\n" + body);
+    const result = build();
+    assert.equal(result.status, 1, addition);
+    assert.ok(result.stderr.includes("Duplicate " + expected + " in extension/content.js at lines "), result.stderr);
+  }
+  fs.writeFileSync(path.join(root, startup), body);
+  fs.writeFileSync(path.join(root, host), wrapper.replace("function runUserscriptConnector()",
+    "function runUserscriptConnector({ inner: GM_setValuesAsync })"));
+  const audit = build("--check");
+  assert.equal(audit.status, 1);
+  assert.match(audit.stderr, /Duplicate parameter GM_setValuesAsync in extension\/content\.js at lines \d+ and \d+/);
   for (const file of outputs) assert.equal(fs.existsSync(path.join(root, file)), false);
 });
 

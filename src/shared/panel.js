@@ -198,12 +198,13 @@
       `;
     }
     if (!hasCollection()) {
+      const creating = state.ratingWrite && !state.ratingWrite.exists;
       return `
         <div class="biligumi-row">
           <div class="biligumi-label">收藏盒</div>
           <div class="biligumi-collection-box">
             ${Object.entries(SUBJECT_TYPES).map(([value, label]) => `
-              <button data-action="set-collection-type" data-type="${value}" title="收藏为${escapeHtml(label)}">${escapeHtml(label)}</button>
+              <button data-action="set-collection-type" data-type="${value}" title="收藏为${escapeHtml(label)}" ${creating ? "disabled" : ""}>${escapeHtml(label)}</button>
             `).join("")}
           </div>
         </div>

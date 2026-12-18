@@ -36,19 +36,35 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
   function parseLongVideoPartTitle(value: string): ParsedPart | null {
     const text = String(value || "").normalize("NFKC").replace(/[‐‑‒–—−]/g, "-").replace(/\s+/g, " ").trim();
     if (!text) return null;
-    // "第1-5季" and "S1-S2" describe the whole upload. Neither end of
-    // the range can serve as the season key for this part.
-    if (/[一二两兩三四五六七八九十百\d]\s*[-~至到]\s*(?:第\s*)?[一二两兩三四五六七八九十百\d]{1,4}\s*季/i.test(text)) return null;
-    const markers = text.matchAll(/(?<![A-Z0-9])(?:SEASON|S)\s*0*(\d{1,2})(?!\d)|(?<![一二两兩三四五六七八九十百\d])(?:第\s*)?([一二两兩三四五六七八九十百\d]{1,4})\s*季/gi);
+    // Match a compact season range as one token. This rejects "第1-5季"
+    // while letting the hyphen in "S1 - 第一季" separate two full markers.
+    const markers = text.matchAll(/(?<![A-Z0-9])(?:SEASON|S)\s*0*(\d{1,2})(?!\d)|(?<![一二两兩三四五六七八九十百\d])(?:第\s*)?([一二两兩三四五六七八九十百\d]{1,4})\s*(?:([-~至到])\s*(?:第\s*)?[一二两兩三四五六七八九十百\d]{1,4}\s*)?季/gi);
     const [marker, ...others] = markers;
-    if (!marker) return null;
+    if (!marker || marker[3]) return null;
     const seasonNo = parseChineseNumber(marker[1] || marker[2]);
     if (!Number.isFinite(seasonNo) || seasonNo <= 0) return null;
-    if (others.some((next) => parseChineseNumber(next[1] || next[2]) !== seasonNo)) return null;
+    if (others.some((next) => next[3] || parseChineseNumber(next[1] || next[2]) !== seasonNo)) return null;
 
     const chineseStyle = Boolean(marker[2]);
     const rangeLabelPrefix = chineseStyle ? `第${seasonNo}季` : `S${seasonNo}`;
-    const remainder = text.slice(marker.index + marker[0].length).trim();
+    // Only punctuation and a paired wrapper may separate adjacent translations.
+    // Stop at an episode range so a trailing translation cannot consume it.
+    const wrappers: Record<string, string> = {
+      "(": ")", "[": "]", "{": "}", "【": "】", "「": "」", "『": "』", "《": "》", "〈": "〉",
+    };
+    let rangeStart = marker.index + marker[0].length;
+    for (const next of others) {
+      const opening = text.slice(rangeStart, next.index).replace(/^[\s/|·、,.:_-]+/, "").trimEnd();
+      const end = next.index + next[0].length;
+      if (!opening) {
+        rangeStart = end;
+        continue;
+      }
+      const closing = text.slice(end).match(/^\s*(\S)/);
+      if (!closing || wrappers[opening] !== closing[1]) break;
+      rangeStart = end + closing[0].length;
+    }
+    const remainder = text.slice(rangeStart).trim();
     const episodeToken = "([零〇一二两兩三四五六七八九十百\\d]{1,4})";
     const quantifiedRange = remainder.match(new RegExp(
       `^(?:第\\s*)?${episodeToken}\\s*(?:话|話|集)\\s*[-~～–—至到]\\s*(?:第\\s*)?${episodeToken}\\s*(?:话|話|集)`,

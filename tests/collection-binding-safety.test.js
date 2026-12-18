@@ -141,7 +141,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       "getCollectionBindingSourceSignature", "ensureCollectionBindingSourceCurrent",
       "getCollectionBindingStartOptions", "reviseCollectionRangeBindingProposal", "buildCollectionRangeBindingProposal",
       "normalizeCollectionMappingRule", "normalizeCollectionMappings", "putCollectionMappingRule",
-      "validateCollectionRangeBindingWrite", "updateStoredCollectionMappings",
+      "sameCollectionMappingRule", "validateCollectionRangeBindingWrite", "updateStoredCollectionMappings",
       "requestInlineConfirm", "settleInlineConfirm", "handleCollectionBindingStartChange",
       "requestBindSubject", "resetSubjectSessionState", "bindSubject",
     ], api);
@@ -155,6 +155,52 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       },
     };
   }
+
+  test(label + ": unbinding compares the entire confirmed range under the lock before touching progress", async () => {
+    const bvid = "BVSAFETYSOURCE";
+    const rule = {
+      id: "season:4:12-19", seasonKey: "season:4", sourceStart: 12, sourceEnd: 19, targetStart: 1,
+      subjectId: 101, segmentCount: 2, autoProgress: true, targetEpisodeZero: false,
+    };
+    for (const change of [{ subjectId: 202 }, { targetStart: 2 }, { targetEpisodeZero: true },
+      { autoProgress: false }, { segmentCount: 3 }, { sourceEnd: 20 }, "removed", "duplicate", "unchanged"]) {
+      const { api, storage, writes, shown, storageEntered, storageGate } = sourceBindingHarness({ pauseStorage: true });
+      const oldKey = [bvid, rule.id, 101, 3, 88].join("|");
+      const newKey = [bvid, rule.id, 202, 3, 88].join("|");
+      const saved = { completed: [1], updatedAt: Date.now() };
+      storage.progress = { [oldKey]: saved, [newKey]: saved };
+      storage.mappings[bvid] = [{ ...rule }];
+      api.STORAGE.collectionSegmentProgress = "progress";
+      api.state.subjectId = 101;
+      api.getCollectionMappingRule = () => rule;
+      api.clearLongVideoEpisodeModeDecision = async () => {};
+      Object.assign(api, extractConstants(source, ["COLLECTION_SEGMENT_PROGRESS_MAX_AGE_MS", "COLLECTION_SEGMENT_PROGRESS_MAX_ENTRIES"]));
+      install(source, ["unbindSubject", "removeCollectionMappingRule", "formatCollectionSourceRange",
+        "clearCollectionSegmentProgressForRule", "updateStoredCollectionSegmentProgress", "normalizeCollectionSegmentProgress"], api);
+      const pending = api.unbindSubject();
+      await shown.promise;
+      if (change.subjectId) storage.mappings[bvid] = [{ ...rule, ...change }];
+      api.settleInlineConfirm(true);
+      await storageEntered.promise;
+      if (change === "removed") delete storage.mappings[bvid];
+      else if (change === "duplicate") storage.mappings[bvid].push({ ...rule, subjectId: 202 });
+      else if (typeof change === "object") storage.mappings[bvid] = [{ ...rule, ...change }];
+      const before = structuredClone(storage);
+      storageGate.resolve();
+      if (change === "unchanged") {
+        await pending;
+        assert.deepEqual(writes, ["mappings", "progress"]);
+        assert.deepEqual(storage.mappings, {});
+        assert.deepEqual(storage.progress, { [newKey]: saved });
+        assert.equal(api.state.subjectId, null);
+      } else {
+        await assert.rejects(pending, /重新确认解绑/);
+        assert.deepEqual(writes, []);
+        assert.deepEqual(storage, before);
+        assert.equal(api.state.subjectId, 101);
+      }
+    }
+  });
 
   test(`${label}: source changes during metadata lookup reject the old proposal before showing confirmation`, async () => {
     const harness = sourceBindingHarness({ changeDuringLookup: true });

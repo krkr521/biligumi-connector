@@ -50,7 +50,7 @@ function harness(file) {
     "captureCollectionOperationContext", "isCollectionOperationContextCurrent", "patchEpisodes",
     "hasCollection", "ensureCollectionForEpisodeSync", "getNormalEpisodes", "getEpisodeCollectionType",
     "getCurrentNormalEpisode", "isCurrentEpisodeNumber", "updateAutoWatchJumpState", "applySingleEpisodeProgress",
-    "resetSubjectSessionState", "writeCollectionEdit", "bindSubject", "unbindSubject", "refreshCurrentEpisodeRecognitionState", "resetAutoWatchObservationState",
+    "resetSubjectSessionState", "writeCollectionEdit", "handleCollectionOperationFailure", "bindSubject", "unbindSubject", "refreshCurrentEpisodeRecognitionState", "resetAutoWatchObservationState",
     "rateSubject", "ensureToken", "getCollectionType", "getRateLevel", "mergePendingCollection", "collectionMatchesPatch",
     "clearLongVideoBindingPrompt", "stopLongVideoBindingWaitLoop",
     "captureRouteContext", "isRouteContextCurrent", "ensureRouteContext",

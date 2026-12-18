@@ -43,7 +43,6 @@ function createHarness(sourcePath, behavior = {}) {
     parseTags: (value) => value.split(" "),
     removeModal: () => { counts.modalRemovals += 1; },
     render: () => { counts.renders += 1; },
-    setBusy: (message) => { state.busy = true; state.message = message; state.error = ""; },
     sleep: async (ms) => { delays.push(ms); if (behavior.sleep) await behavior.sleep(ms, scope); },
     document: {
       querySelector: (query) => query.includes(".biligumi-collection-dialog")
@@ -70,7 +69,7 @@ function createHarness(sourcePath, behavior = {}) {
     },
   };
   const names = [
-    "writeCollectionEdit", "saveCollectionEditor", "setCollectionEditorSaving", "refreshCollectionAfterSave", "collectionMatchesPatch", "mergePendingCollection",
+    "writeCollectionEdit", "handleCollectionOperationFailure", "setBusy", "saveCollectionEditor", "setCollectionEditorSaving", "refreshCollectionAfterSave", "collectionMatchesPatch", "mergePendingCollection",
     "captureCollectionOperationContext", "isCollectionOperationContextCurrent", "getCollectionReadPath", "getCurrentUsername",
     "ensureToken", "hasCollection", "getCollectionType", "isRetryableApiError",
     "createBgmApiRelayScope", "replaceBgmApiRelayScope", "isBgmApiRelayScopeActive", "finishBgmApiRelayScope",
@@ -89,6 +88,7 @@ function assertSaved(harness) {
   }
   assert.equal(harness.state.error, "", "a read failure must not become a save error");
   assert.equal(harness.state.busy, false);
+  assert.equal(harness.state.busyOwner, null);
   assert.equal(harness.state.collectionEditorOpen, false);
   assert.equal(harness.state.collectionEditorContext, null);
   assert.equal(harness.counts.modalRemovals, 1);
@@ -118,6 +118,7 @@ function replaceContext(harness, kind) {
   if (kind === "token") state.token = "TOKEN_B";
   if (kind === "newer edit" || kind === "completed newer edit") {
     state.collectionRefreshContext = scope.api.captureCollectionOperationContext();
+    state.busyOwner = state.collectionRefreshContext;
   }
   state.pendingCollection = kind === "newer edit" ? { subjectId: 101, comment: "新一轮修改", createdAt: Date.now() } : null;
   state.collection = { type: 3, comment: "新页面或新一轮修改" };
@@ -136,6 +137,46 @@ for (const [label, sourcePath] of [["userscript", USERSCRIPT_PATH], ["extension"
     }
     assert.equal(calls.length, 0);
     assert.equal(scope.api.collectionMatchesPatch(null, { rate: 5 }), false);
+  });
+
+  test(`${label}: editor readback can finish after a manual refresh without taking over an active one`, async () => {
+    for (const phase of ["during save", "during read", "still active"]) {
+      const entered = deferred();
+      const release = deferred();
+      const wait = () => { entered.resolve(); return release.promise; };
+      const { scope, state, counts } = createHarness(sourcePath, {
+        write: () => phase === "during save" ? wait() : undefined,
+        collection: async () => {
+          if (phase !== "during save") await wait();
+          if (phase === "still active") throw apiError(403);
+          return plain(savedFields);
+        },
+      });
+      const save = scope.api.saveCollectionEditor();
+      await entered.promise;
+      const owner = {};
+      scope.api.setBusy("manual refresh", owner);
+      if (phase !== "still active") {
+        state.busy = false;
+        state.busyOwner = null;
+        state.message = "已同步 Bangumi 数据。";
+      }
+      release.resolve();
+      await save;
+      assert.equal(counts.write, 1);
+      assert.equal(counts.collection, 1);
+      assert.equal(state.collection.comment, savedFields.comment);
+      if (phase === "still active") {
+        assert.equal(state.busy, true);
+        assert.equal(state.busyOwner, owner);
+        assert.equal(state.message, "manual refresh");
+        assert.match(state.error, /记录已保存.*403/);
+      } else {
+        assert.equal(state.busy, false);
+        assert.equal(state.busyOwner, null);
+        assert.equal(state.message, "记录已保存。");
+      }
+    }
   });
 
   test(`${label}: a delayed rating refresh cannot release a concurrent manual refresh on failure`, async () => {
@@ -404,6 +445,30 @@ for (const [label, sourcePath] of [["userscript", USERSCRIPT_PATH], ["extension"
     assert.equal(harness.state.busy, false);
     assert.equal(harness.state.message, "记录已保存。");
     assert.equal(harness.state.collection.comment, savedFields.comment);
+  });
+
+  test(label + ": an editor read racing an episode write retries without erasing a newer notice", async () => {
+    const entered = deferred();
+    const gate = deferred();
+    const harness = createHarness(sourcePath, {
+      collection: async (attempt) => {
+        if (attempt === 1) { entered.resolve(); await gate.promise; }
+        return plain(savedFields);
+      },
+      episodes: (attempt) => ({ data: [{ episode: { id: 1001 }, type: attempt === 1 ? 0 : 2 }] }),
+      sleep: (_ms, scope) => assert.equal(scope.state.episodeCollections[0].type, 2),
+    });
+    const save = harness.scope.api.saveCollectionEditor();
+    await entered.promise;
+    harness.state.episodeCollections[0].type = 2;
+    harness.state.collectionWriteVersion = 2;
+    harness.state.message = "已跳过 85 秒。";
+    gate.resolve();
+    await save;
+    assert.equal(harness.counts.collection, 2);
+    assert.equal(harness.state.busy, false);
+    assert.equal(harness.state.message, "已跳过 85 秒。");
+    assert.equal(harness.state.episodeCollections[0].type, 2);
   });
 
   test(`${label}: a newer search keeps its status while a saved collection finishes refreshing`, async () => {

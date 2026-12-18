@@ -10,10 +10,10 @@
     return `
       <div class="biligumi-settings-dialog biligumi-settings-main" data-action="noop">
         <div class="biligumi-settings-title">设置</div>
-        <div class="biligumi-settings-save-error" data-role="settings-save-error" hidden>
-          <span data-role="settings-save-message" role="alert"></span>
+        <div class="biligumi-settings-save-error" data-role="settings-save-error" ${state.apiRelayRevocationPending ? "" : "hidden"}>
+          <span data-role="settings-save-message" role="alert">${state.apiRelayRevocationPending ? "本页已暂停自动回退，请重试保存关闭设置。" : ""}</span>
           <button type="button" class="biligumi-button" data-action="settings-cancel">重试保存并关闭</button>
-          <button type="button" class="biligumi-button" data-action="settings-discard">放弃修改并关闭</button>
+          <button type="button" class="biligumi-button" ${state.apiRelayRevocationPending ? "disabled" : ""} data-action="settings-discard">放弃修改并关闭</button>
         </div>
         <div class="biligumi-settings-body">
           <div class="biligumi-settings-section">
@@ -26,7 +26,7 @@
             </div>
             <div class="biligumi-settings-field">
               <label class="biligumi-settings-check">
-                <input type="checkbox" data-role="settings-api-relay-auto-fallback" ${state.apiRelayAutoFallbackEnabled ? "checked" : ""}>
+                <input type="checkbox" data-role="settings-api-relay-auto-fallback" ${state.apiRelayAutoFallbackEnabled ? "checked" : ""} ${state.apiRelayRevocationPending ? "disabled" : ""}>
                 <span>官方 API 连接失败后自动使用 api.bgmapi.com，不再逐次弹窗。</span>
               </label>
               <div class="biligumi-settings-help">始终先快速尝试官方 api.bgm.tv；启用后官方探测约 2 秒且不额外重试，仅在连接失败或超时后自动回退。该选择保存在当前浏览器中，可随时关闭。</div>

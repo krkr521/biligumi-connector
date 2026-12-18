@@ -123,7 +123,7 @@ declare global {
   function retryNonMainPreviewSearch(relayScope: RelayScope, keyword?: string): void;
   function reviseCollectionRangeBindingProposal(proposal: RangeProposal, sourceStart: number): RangeProposal;
   function searchSubjects(options: { relayScope: RelayScope; keyword?: string }): Promise<void>;
-  function setBusy(message: string): void;
+  function setBusy(message: string, owner?: object): void;
   function setCollectionEditorSaving(context: CollectionEditorContext, saving: boolean): void;
   function settleInlineConfirm(confirmed: boolean): void;
   function shouldAutoShowOfficialBangumiPanel(): boolean;

@@ -70,6 +70,7 @@ function storage() {
     "biligumi.characterStrip": "0",
     "biligumi.subjectInfoPanel": "0",
     "biligumi.panelCollapsed": "0",
+    "biligumi.autoWatchThresholds": "{}",
     "biligumi.opedSkips": JSON.stringify({ 101: { enabled: false }, 202: { enabled: true, seconds: 60 } }),
     "biligumi.token": "fake-account-a",
     "biligumi.apiRelayAutoFallback": "1",
@@ -118,6 +119,7 @@ function mock({ isExt, store, scenario }) {
   if (!isExt && location.search.includes("case=")) {
     store["biligumi.apiRelayAutoFallback"] = "0";
     if (location.search.includes("search")) scenario = "denied";
+    if (location.search.includes("case=creation")) scenario = "creation";
   }
   const listeners = {};
   const log = (globalThis.fixture = { store, scenario, requests: [], rate: 4, rejectedOnce: false });
@@ -184,6 +186,23 @@ function mock({ isExt, store, scenario }) {
           list([1, 1.5, 2, 3].map((sort, i) => ({ id: 2001 + i, type: 0, sort, name: "第" + sort + "集" }))),
         );
       if (p === "/v0/episodes") return answer(list(episodes));
+      if (log.scenario === "creation" && p.endsWith("/collections/101")) {
+        if (method === "POST" && log.firstCreate) {
+          await log.firstCreate;
+          log.firstCreate = null;
+          return answer({ description: "首次收藏失败（429）" }, 429);
+        }
+        if (method === "POST") {
+          log.collection = { ...body, comment: "保留原评论" };
+          return answer(null, 204);
+        }
+        if (method === "PATCH") {
+          // Simulate the collection endpoint returning a temporary 404 after saving a rating.
+          log.collection = null;
+          return answer(null, 204);
+        }
+        return log.collection ? answer(log.collection) : answer({}, 404);
+      }
       if (log.scenario === "failure-after-save" && method === "GET" && p.endsWith("/collections/101"))
         return answer({ description: "read failed" }, 403);
       if (p.endsWith("/collections/202") && method === "GET")
@@ -245,6 +264,10 @@ function mock({ isExt, store, scenario }) {
   }
   window.GM_getValue = (k, f) => (Object.hasOwn(store, k) ? store[k] : f);
   window.GM_setValue = (k, v) => {
+    if (k === "biligumi.apiRelayAutoFallback" && log.failNextRevocation && v === "0") {
+      log.failNextRevocation = false;
+      throw new Error("simulated storage failure");
+    }
     store[k] = v;
   };
   window.GM_deleteValue = (k) => {
@@ -441,16 +464,32 @@ async function run(isExt) {
     await action("settings").first().click();
     await seconds.press("Escape");
     await dialog.waitFor({ state: "detached" });
-    await action("settings").first().click();
-    await seconds.fill("59");
-    await seconds.press("Escape");
+    log("阈值存储损坏时可单独修改跳过秒数", "59",
+      await saveWithEscape("settings-oped-skip-seconds", "59", "biligumi.opedSkipSeconds"));
     const notice = dialog.locator("[data-role=settings-save-error]");
+    const consent = dialog.locator("[data-role=settings-api-relay-auto-fallback]");
+    const consentKey = "biligumi.apiRelayAutoFallback";
+    await action("settings").first().click();
+    assert.equal(await consent.isChecked(), true);
+    if (!isExt) await io.evaluate(() => { fixture.failNextRevocation = true; });
+    await consent.uncheck();
+    if (!isExt) {
+      await notice.waitFor();
+      log("撤销失败保留未勾选状态", [false, "1"], [await consent.isChecked(), await readStorage(consentKey)]);
+      await notice.locator("[data-action=settings-cancel]").click();
+    } else await seconds.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+    log("阈值存储损坏时可独立撤销自动中继", ["0", "{"],
+      [await readStorage(consentKey), await readStorage(thresholdKey)]);
+    await action("settings").first().click();
+    const threshold = dialog.locator("[data-role=settings-auto-watch-threshold]");
+    await threshold.press("End");
     await notice.waitFor();
     assert.match(await notice.innerText(), /存储数据格式异常/);
-    log("设置保存失败时保留草稿", "59", await seconds.inputValue());
+    log("设置保存失败时保留草稿", "100", await threshold.inputValue());
     await notice.locator("[data-action=settings-discard]").click();
     await dialog.waitFor({ state: "detached" });
-    log("损坏存储下可直接关闭或放弃草稿，原值不变", ["{", "47"],
+    log("损坏存储下可直接关闭或放弃草稿，原值不变", ["{", "59"],
       [await readStorage(thresholdKey), await readStorage("biligumi.opedSkipSeconds")]);
     await setStorage(thresholdKey, thresholds);
     await page.locator(".bili-danmaku-x-dm").hover();
@@ -497,8 +536,7 @@ async function run(isExt) {
     await io.evaluate(() => {
       fixture.scenario = "switch";
     });
-    await setStorage("biligumi.apiRelayAutoFallback", "0");
-    await wait(150);
+    assert.equal(await readStorage(consentKey), "0");
     await setStorage("biligumi.token", "fake-account-b");
     const prompt = action("retry-official-api");
     await prompt.waitFor({ timeout: 8500 });
@@ -567,6 +605,29 @@ async function run(isExt) {
     await retry.click();
     await save.waitFor({ state: "detached" });
     log("点击重试仅提交一次", 1, (await requests()).filter((item) => item.method === "PATCH").length - countBefore);
+
+    if (isExt) await io.evaluate(() => { fixture.scenario = "creation"; });
+    await page.goto(url + "?case=creation");
+    const watched = panel.locator('[data-action="set-collection-type"][data-type="2"]');
+    await watched.waitFor();
+    await io.evaluate(() => {
+      fixture.firstCreate = new Promise((resolve) => { fixture.finishCreate = resolve; });
+    });
+    const start = (await requests()).length;
+    await watched.click();
+    log("首次收藏未确认时隐藏评分和进度", [true, 0, 0],
+      [await watched.isDisabled(), await action("rate-star").count(), await input.count()]);
+    await io.evaluate(() => fixture.finishCreate());
+    await panel.getByText(/首次收藏失败（429）/).first().waitFor();
+    assert.equal(await watched.isEnabled(), true);
+    await watched.click();
+    await star(8).click();
+    await panel.getByText(/评分已更新为 8/).first().waitFor();
+    log("失败后重试保留看过，评分后短暂 404 仍显示进度", [true, 10, 1],
+      [(await panel.locator(".biligumi-current").first().innerText()).includes("看过"),
+        await action("rate-star").count(), await input.count()]);
+    log("首次收藏仅按明确操作重试", [["POST", { type: 2 }], ["POST", { type: 2 }], ["PATCH", { rate: 8 }]],
+      (await requests()).slice(start).filter((request) => request.method !== "GET").map(({ method, body }) => [method, body]));
     if (isExt)
       await io.evaluate(() => {
         fixture.scenario = "denied";
@@ -687,6 +748,23 @@ async function tabs({ ctx, io, page, isExt, log }) {
     ["弹幕0", "弹幕1"],
     (await stored("biligumi.danmakuFavorites")).map((row) => row.text).sort(),
   );
+  const settings = "#biligumi-connector-settings";
+  for (const tab of [page, second]) {
+    await tab.bringToFront();
+    await tab.locator('[data-action="settings"]').first().click();
+    await tab.locator(settings).waitFor();
+  }
+  const seconds = second.locator("[data-role=settings-oped-skip-seconds]");
+  await seconds.fill("73");
+  await seconds.press("Escape");
+  await second.locator(settings).waitFor({ state: "detached" });
+  await page.bringToFront();
+  const threshold = page.locator("[data-role=settings-auto-watch-threshold]");
+  await threshold.press("End");
+  await threshold.press("Escape");
+  await page.locator(settings).waitFor({ state: "detached" });
+  log("旧标签修改阈值保留另一页的跳过秒数", [100, 73],
+    [Object.values(await stored("biligumi.autoWatchThresholds"))[0], await stored("biligumi.opedSkipSeconds")]);
   for (const tab of [second, page]) {
     await tab.bringToFront();
     await tab.reload();

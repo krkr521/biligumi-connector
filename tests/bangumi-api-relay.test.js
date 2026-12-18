@@ -73,7 +73,7 @@ assert.ok(userscriptSource.includes("readValue(STORAGE.apiRelayAutoFallback, \"0
 for (const source of [userscriptSource, extensionSource]) {
   const apply = extractFunction(source, "applySettingsFromDialog", { async: true });
   const save = extractFunction(source, "persistDialogSettings", { async: true });
-  assert.ok(apply.includes("if (saveRelay) changes.apiRelayAutoFallbackEnabled = nextApiRelayAutoFallbackEnabled;"));
+  assert.ok(apply.includes("await persistDialogSettings({ apiRelayAutoFallbackEnabled: enabled });"));
   assert.ok(save.includes('apiRelayAutoFallbackEnabled: "apiRelayAutoFallback"'));
 }
 assert.ok(userscriptSource.includes("Bangumi Access Token"));
@@ -147,7 +147,7 @@ for (const [label, relayAutoSave] of [["userscript", userscriptRelayAutoSave], [
   assert.ok(relayAutoSave.includes("state.apiRelayAutoFallbackConfirmationPending = false"), label + " must leave the protected relay-confirmation state after consent settles");
   assert.ok(relayAutoSave.includes("relayAutoFallbackInput.checked = false"), label + " must restore the checkbox after cancellation");
 }
-assert.ok(extensionRelayAutoSave.includes("await queueApplySettingsFromDialog()"), "extension must serialize the post-confirmation setting write");
+assert.ok(extensionRelayAutoSave.includes("await queueApplySettingsFromDialog({ saveRelay: true })"), "extension must serialize the post-confirmation setting write");
 
 const relaySettingSandbox = {
   state: {

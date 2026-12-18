@@ -44,7 +44,7 @@ function load(source, names, extra = {}) {
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
   const source = readSource(file);
-  const editingNames = ["getCollectionBindingStartOptions", "reviseCollectionRangeBindingProposal"];
+  const editingNames = ["getCollectionBindingStartOptions", "reviseCollectionRangeBindingProposal", "sameCollectionMappingRule"];
 
   test(label + ": a first mapping checks one episode and inspects the full list only for an EP0 source", async () => {
     const requests = [];

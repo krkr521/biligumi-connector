@@ -669,6 +669,40 @@ for (const [label, source] of sources) {
     }
   });
 
+  for (const duplicateProgress of [false, true]) {
+    test(label + ": overlapping " + (duplicateProgress ? "progress" : "episode") + " pages preserve the previous bundle", async () => {
+      const api = paginatedRelayPanel(source);
+      const oldEpisodes = api.state.episodes = [{ id: 7, type: 0, sort: 1 }];
+      const oldProgress = api.state.episodeCollections = [{ episode: { id: 7 }, type: 2 }];
+      const oldCollection = api.state.collection = { type: 2 };
+      let overlap = true;
+      api.respond = async ({ url }) => {
+        const { pathname, searchParams } = new URL(url);
+        if (!pathname.endsWith("/episodes")) return { id: 100, type: 3 };
+        const progress = pathname.startsWith("/v0/users/");
+        const offset = Number(searchParams.get("offset"));
+        const ids = offset === 0 ? [1001, 1002] : [overlap && progress === duplicateProgress ? 1002 : 1003];
+        const data = ids.map((id, i) => progress
+          ? { episode: { id }, type: 2 }
+          : { id, type: 0, sort: offset + i + 1 });
+        return { total: 3, offset, limit: 2, data };
+      };
+      await api.loadSubjectBundle().catch(api.showError);
+      assert.match(api.state.error, duplicateProgress ? /观看进度.*章节 ID 重复/ : /章节列表.*章节 ID 重复/);
+      assert.equal(api.state.busy, false);
+      assert.equal(api.state.episodes, oldEpisodes);
+      assert.equal(api.state.episodeCollections, oldProgress);
+      assert.equal(api.state.collection, oldCollection);
+
+      overlap = false;
+      api.expireRequests();
+      await api.loadSubjectBundle();
+      assert.equal(api.state.error, "");
+      assert.deepEqual(Array.from(api.state.episodes, row => row.id), [1001, 1002, 1003]);
+      assert.deepEqual(Array.from(api.state.episodeCollections, row => row.episode.id), [1001, 1002, 1003]);
+    });
+  }
+
   test(label + ": short pages use the actual row count and invalid later pages never return a partial list", async () => {
     for (const last of [{ id: 2, type: 0, sort: "1.5" }, null, "empty"]) {
       const api = paginatedRelayPanel(source);

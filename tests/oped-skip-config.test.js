@@ -267,6 +267,7 @@ for (const [label, source] of [["userscript", userscriptSource], ["extension", e
       setAccessTokenState: (token) => { state.token = token; },
       requestInlineConfirm: async () => true,
       settingsPersistQueue: Promise.resolve(), withBindingsLock: callback => callback(), getAutoWatchScopeKey: () => "scope",
+      settingsDialogSnapshots: new WeakMap(), getAutoWatchThreshold: () => 80, formatWhitelistForSettings: () => "",
       readJsonValueFresh: async (key, fallback) => snapshot(key === sandbox.STORAGE.opedSkips ? state.opedSkips : fallback),
       writeSettingsValues: async (values, committed) => {
         for (const [key, value] of Object.entries(values)) {
@@ -281,6 +282,9 @@ for (const [label, source] of [["userscript", userscriptSource], ["extension", e
     for (const name of ["setAutoWatchThreshold", "refreshSettingsTokenHelp", "updateAutoWatchThresholdPreview", "syncSubjectInfoPanel", "syncCharacterStrip", "layoutPanelWithoutOwningBiliDom", "refreshOpedSkipButton", "resetAutoWatchObservationState", "remountSettingsDialog", "render"]) sandbox[name] = noop;
     runInSandbox(
       extractFunction(source, "applySettingsFromDialog", { async: true })
+      + extractFunction(source, "getSettingsDialogSnapshot")
+      + extractFunction(source, "beginApiRelayRevocation")
+      + extractFunction(source, "syncApiRelayAutoFallbackFromStorage")
       + extractFunction(source, "persistDialogSettings", { async: true })
       + extractFunction(source, "readSettingsHotkey")
       + extractFunction(source, "resetSettingsToDefaults", { async: true }), sandbox,

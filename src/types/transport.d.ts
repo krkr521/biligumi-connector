@@ -51,7 +51,7 @@ export interface SubjectCharacters {
 
 export type SubjectBundleState = Pick<CollectionState,
   "subjectId" | "token" | "collection" | "episodeCollections" | "message" | "error" | "busy"
-  | "collectionRefreshContext" | "collectionWriteCount" | "collectionWriteVersion" | "subjectBundleContext"
+  | "collectionRefreshContext" | "collectionWriteCount" | "collectionWriteVersion" | "collectionWritesIdle" | "subjectBundleContext" | "busyOwner"
 > & Pick<EpisodeListState, "episodes"> & {
   pageKey: string;
   subjectSearchOpen: boolean;

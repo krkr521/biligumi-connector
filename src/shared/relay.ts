@@ -39,7 +39,7 @@ interface RelayRetryNotice {
 type RelayPromptOptions = { preserveNotice?: boolean; readsOnly?: boolean };
 type ActiveRelayScope = RelayScope & { choice?: "" | "official" | RelayHost };
 
-declare const state: Pick<CollectionState, "subjectId" | "token" | "collectionWriteScopes" | "error" | "busy" | "message"> & {
+declare const state: Pick<CollectionState, "subjectId" | "token" | "collectionWriteScopes" | "error" | "busy" | "busyOwner" | "message"> & {
   apiRelayPrompt: RelayPrompt | null;
   apiRelayRetryNotice: RelayRetryNotice | null;
   apiRelayAutoFallbackEnabled: boolean;
@@ -60,6 +60,7 @@ declare const trackCollectionWrite: typeof import("./api").trackCollectionWrite;
   function showError(error: unknown): void {
     if (state.busy) state.message = "";
     state.busy = false;
+    state.busyOwner = null;
     state.error = error && (error as Error).message ? (error as Error).message : String(error);
     render();
   }

@@ -13,16 +13,9 @@ function isTypeDeclaration(node) {
       ? node.body.statements.every(isTypeDeclaration)
       : isTypeDeclaration(node.body);
   }
-  if (ts.isImportDeclaration(node)) {
-    if (node.importClause?.isTypeOnly) return true;
-    if (node.importClause?.name) return false;
-    const entries = node.importClause?.namedBindings?.elements;
-    return !!entries?.length && entries.every(entry => entry.isTypeOnly);
-  }
-  if (ts.isExportDeclaration(node)) {
-    const entries = node.exportClause?.elements;
-    return node.isTypeOnly || (!!entries?.length && entries.every(entry => entry.isTypeOnly));
-  }
+  // With verbatimModuleSyntax, inline type specifiers preserve module side effects.
+  if (ts.isImportDeclaration(node)) return node.importClause?.isTypeOnly === true;
+  if (ts.isExportDeclaration(node)) return node.isTypeOnly;
   return false;
 }
 
@@ -50,7 +43,7 @@ export function eraseTypes(path, text) {
       return;
     }
     if (ts.isModuleDeclaration(node) || ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
-      throw new Error("Only type-only namespaces, imports and exports are supported in " + path);
+      throw new Error("Only type-only namespaces, 'import type' and 'export type' are supported in " + path);
     }
     if (ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isNonNullExpression(node)) {
       let operand = node.expression;

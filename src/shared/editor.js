@@ -25,13 +25,12 @@
     // The edit and refresh tokens identify the operation throughout both phases.
     const ownsEdit = () => isCollectionOperationContextCurrent(context) && state.collectionEditContext === context;
     const isCurrent = () => ownsEdit() && state.collectionRefreshContext === context;
-    const ownsStatus = () => isCurrent() && subjectSearchSeq === searchSeq;
+    const canUpdateStatus = () => ownsEdit() && subjectSearchSeq === searchSeq && (!state.busy || state.busyOwner === context);
     if (!isCurrent()) return;
     const relayScope = createBgmApiRelayScope();
     const syncing = "记录已保存，正在同步最新数据...";
-    if (ownsStatus()) {
+    if (canUpdateStatus()) {
       state.message = syncing;
-      state.error = "";
       render();
     }
     let lastError = null;
@@ -44,6 +43,11 @@
           const collectionPath = await getCollectionReadPath(context.subjectId, context.token, relayScope);
           if (!isCurrent()) return;
           if (!collectionPath) throw new Error("暂时无法确认收藏读取路径");
+          while (state.collectionWritesIdle) {
+            await state.collectionWritesIdle;
+            if (!isCurrent()) return;
+          }
+          const readVersion = state.collectionWriteVersion;
           // Only mutable user data needs refreshing after an edit. Bypass reads
           // cached before the write; retries here must never repeat the write.
           const options = { auth: true, authToken: context.token, allow404: true, dedup: false, relayScope };
@@ -52,8 +56,11 @@
             bgmRequestPagedData(`/v0/users/-/collections/${context.subjectId}/episodes?episode_type=0`, { ...options, pageSize: 200 }),
           ]);
           if (!isCurrent()) return;
+          if (state.collectionWriteCount || state.collectionWriteVersion !== readVersion) continue;
           state.collection = mergePendingCollection(collection);
-          if (episodeCollections) state.episodeCollections = episodeCollections.data || [];
+          if (episodeCollections && (collection || !state.collection || episodeCollections.data?.length)) {
+            state.episodeCollections = episodeCollections.data || [];
+          }
           lastError = null;
           synchronized = !state.pendingCollection;
           if (synchronized) break;
@@ -65,19 +72,25 @@
       }
     } finally {
       finishBgmApiRelayScope(relayScope);
-      if (ownsEdit() && state.collectionRefreshContext !== context && subjectSearchSeq === searchSeq && state.message === syncing) {
+      if (canUpdateStatus() && state.busyOwner === context && state.collectionRefreshContext !== context) {
         state.busy = false;
-        state.message = "记录已保存。";
+        state.busyOwner = null;
+        if (state.message === syncing) state.message = "记录已保存。";
         render();
       }
     }
     if (!isCurrent()) return;
-    if (ownsStatus()) {
+    if (canUpdateStatus()) {
+      const showNotice = !state.busy || state.message === syncing;
       state.busy = false;
-      state.error = "";
-      state.message = lastError
-        ? `记录已保存，暂时无法刷新最新数据：${lastError.message || String(lastError)}`
-        : synchronized ? "记录已保存。" : "记录已保存，Bangumi 数据仍在同步，当前显示本次修改。";
+      state.busyOwner = null;
+      if (showNotice) {
+        state.message = lastError
+          ? `记录已保存，暂时无法刷新最新数据：${lastError.message || String(lastError)}`
+          : synchronized ? "记录已保存。" : "记录已保存，Bangumi 数据仍在同步，当前显示本次修改。";
+      }
+    } else if (lastError && subjectSearchSeq === searchSeq) {
+      state.error = `记录已保存，暂时无法刷新最新数据：${lastError.message || String(lastError)}`;
     }
     render();
   }
@@ -274,8 +287,9 @@
     return measured;
   }
 
-  function setBusy(message) {
+  function setBusy(message, owner = null) {
     state.busy = true;
+    state.busyOwner = owner;
     state.message = message;
     state.error = "";
     render();

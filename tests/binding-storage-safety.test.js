@@ -6,7 +6,7 @@ const {
   USERSCRIPT_PATH, EXTENSION_PATH, readSource, extractFunction, extractConstants, extractObjectConstant, runInSandbox,
 } = require("./_source");
 
-function fixture(file) {
+function fixture(file, additionalNames = []) {
   const source = readSource(file);
   const store = {};
   const api = {
@@ -40,6 +40,8 @@ function fixture(file) {
   const names = [
     "readValue", "readValueFresh", "readJsonValueFresh", "parseStoredJsonForUpdate", "tryParseJson",
     "withBindingsLock", "normalizeCollectionMappingRule", "normalizeCollectionMappings",
+    "isInitialRecord", "initialNumber", "normalizeStoredMap", "normalizeBindingSubjects", "normalizeBindingEpisodeTotal",
+    ...additionalNames,
     "normalizeCollectionSegmentProgress", "updateStoredBindingSubjects", "updateStoredCollectionMappings",
     "updateStoredCollectionSegmentProgress", "migrateCurrentBindingKeys",
     "updateBindings", "mergeBindingKeys", "writeJsonValueAsync", "writeValueAsync", "captureRouteContext", "isRouteContextCurrent",
@@ -55,6 +57,66 @@ function fixture(file) {
 
 for (const [platform, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
   const updateBindings = "updateBindings";
+  test(platform + ": updating names never turns malformed stored episode totals into zero", async () => {
+    const api = fixture(file, ["getDeclaredTotalEpisodeCount", "rememberBindingSubject",
+      "extractSubjectBindingNames", "uniqueSubjectBindingNames", "normalizeTitleMatchToken"]);
+    const key = api.STORAGE.bindingSubjects;
+    const other = { totalEpisodes: "bad", names: ["untouched", 5], extra: true };
+    api.store[key] = JSON.stringify({ 101: { totalEpisodes: null }, 202: other });
+    await api.rememberBindingSubject({ id: 101, name: "New name" });
+    assert.equal(api.state.bindingSubjects[101].totalEpisodes, undefined);
+    assert.deepEqual(structuredClone(api.state.bindingSubjects[202]), { names: ["untouched"] });
+    const saved = JSON.parse(api.store[key]);
+    assert.notEqual(saved[101].totalEpisodes, 0);
+    assert.deepEqual(saved[202], other);
+    await api.rememberBindingSubject({ id: 101, total_episodes: 0 });
+    assert.equal(api.state.bindingSubjects[101].totalEpisodes, 0);
+    assert.equal(JSON.parse(api.store[key])[101].totalEpisodes, 0);
+  });
+
+  test(platform + ": a broken movie cache cannot block initial TV binding or change a known classification", async () => {
+    const api = fixture(file, ["getLongVideoBindReadinessForSubject", "getLongVideoBindReadiness",
+      "getLongVideoDurationSeconds", "classifyAnimeMovieSubjectWithTimeout", "classifyAnimeMovieSubject",
+      "getCachedAnimeMovieClassification", "getLoadedAnimeMovieClassification", "getAnimeMoviePlatformDecision",
+      "isSingleEpisodeAnimeMovie", "getEpisodeDisplayDurationSeconds", "cacheAnimeMovieClassification",
+      "normalizeAnimeMovieClassifications", "resolveLongVideoBindingSubject", "setLongVideoEpisodeModeDecision",
+      "updateLongVideoMap", "requestBindSubject"]);
+    const key = api.STORAGE.animeMovieClassifications;
+    const damaged = api.store[key] = '{"101":';
+    const calls = [];
+    const movie = { duration_seconds: 5400 };
+    Object.assign(api, extractConstants(readSource(file), [
+      "LONG_VIDEO_MIN_DURATION_SECONDS", "LONG_VIDEO_BIND_WAIT_TIMEOUT_MS", "ANIME_MOVIE_MIN_EPISODE_DURATION_SECONDS",
+      "ANIME_MOVIE_CLASSIFICATION_CACHE_MAX_AGE_MS", "ANIME_MOVIE_CLASSIFICATION_CACHE_MAX_ENTRIES",
+    ]), {
+      subjectSearchSeq: 0, subjectBindRequestSeq: 0, window: { setTimeout, clearTimeout },
+      animeMovieClassificationRequests: new Map(), getLongVideoEpisodeModeDecision: () => null,
+      getNormalEpisodes: () => [movie], isOfficialBangumiPage: () => false, getActiveVideoElement: () => ({ duration: 8200 }),
+      getLongVideoDecisionKey: () => "bvid:BVTEST", resetAutoWatchObservationState() {},
+      bgmRequest: async () => ({ total: 1, data: [movie] }),
+      showLongVideoBindingPrompt: id => calls.push(["prompt", id]),
+      bindSubject: async id => calls.push(["bind", id]),
+    });
+    api.location.pathname = "/video/BVTEST";
+    Object.assign(api.state, { searchResults: [{ id: 101, type: 2, platform: "TV" }], animeMovieClassifications: {} });
+    await api.requestBindSubject(101);
+    api.state.longVideoEpisodeGuessEnabled = true;
+    await api.requestBindSubject(101);
+    assert.deepEqual(calls, [["prompt", 101], ["bind", 101]]);
+    assert.deepEqual(api.writes, [api.STORAGE.longVideoEpisodeModes]);
+    assert.equal(await api.classifyAnimeMovieSubject(202), true, "remote episode classification survives a cache read failure");
+    api.state.subjectId = 303;
+    assert.equal(await api.classifyAnimeMovieSubject(303), true, "loaded episode classification survives a cache read failure");
+    assert.equal(api.store[key], damaged);
+    assert.deepEqual(structuredClone(api.state.animeMovieClassifications), {});
+
+    api.store[key] = "{}";
+    api.failWrite = true;
+    assert.equal(await api.classifyAnimeMovieSubject(101), false, "a failed write must also be non-fatal");
+    assert.equal(api.store[key], "{}");
+    assert.deepEqual(structuredClone(api.state.animeMovieClassifications), {});
+  });
+
   const rows = [
     ["bindings", updateBindings, 123],
     ["bindingSubjects", "updateStoredBindingSubjects", { names: ["已保存"] }],

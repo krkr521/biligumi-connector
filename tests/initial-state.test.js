@@ -6,6 +6,10 @@ const {
   USERSCRIPT_PATH, EXTENSION_PATH, readSource, extractFunction, extractConstants, extractObjectConstant, runInSandbox,
 } = require("./_source");
 
+const bindingHelpers = [
+  "isInitialRecord", "initialNumber", "normalizeStoredMap", "normalizeBindingSubjects", "normalizeBindingEpisodeTotal",
+];
+
 // Run the actual startup initializer. Only storage reads are available here.
 function readSnapshot(source, records) {
   const sandbox = extractConstants(source, [
@@ -20,8 +24,8 @@ function readSnapshot(source, records) {
   sandbox.GM_getValue = (key, fallback) => stored.get(key) ?? fallback;
   runInSandbox([
     "readValue", "readJsonValue", "tryParseJson", "readListValue", "parseList", "stripWhitelistComment",
-    "sanitizeWhitelistToken", "isSuspiciousWhitelistToken", "isInitialRecord", "readInitialMap", "initialNumber",
-    "initialBindingEvidence", "initialSyncEntry", "normalizeCollectionMappings", "normalizeCollectionMappingRule",
+    "sanitizeWhitelistToken", "isSuspiciousWhitelistToken", "readInitialMap", ...bindingHelpers,
+    "initialSyncEntry", "normalizeCollectionMappings", "normalizeCollectionMappingRule",
     "normalizeCollectionSegmentProgress",
     "normalizeAnimeMovieClassifications", "normalizeScoreDetailMode", "normalizeOpedSkipSeconds",
     "normalizeDanmakuFavorites", "normalizeStoredDanmakuFavoriteText", "normalizeDanmakuText",
@@ -31,6 +35,35 @@ function readSnapshot(source, records) {
 
 for (const [platform, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
   const source = readSource(path);
+  test(platform + " startup and route reload agree on the evidence required for a whole-BV binding", () => {
+    const invalid = [null, "", "  ", false, true, -1, 0.25, "bad", "0x0", [], [0], {}, 2 ** 53];
+    const entries = [...invalid.map((raw) => [raw, null]), [0, 0], ["0", 0], ["12", 12], [3, 3]];
+    const context = { bvid: "BVTEST", seasonKey: "default", groupStart: 1, groupLogicalEpisodeCount: 4, segmentCount: 1 };
+    const records = { bindings: { direct: 101 }, bindingSubjects: {}, collectionMappings: {} };
+    const api = runInSandbox([
+      ...bindingHelpers, "getDeclaredTotalEpisodeCount", "getStoredSubjectDeclaredTotalEpisodeCount",
+      "getCollectionLogicalEpisodeCount", "isOrdinaryEpisodeCollectionForTotal", "getCurrentBinding",
+      "normalizeCollectionMappings", "getCurrentDirectBindingSubjectId",
+    ].map(name => extractFunction(source, name)).join("\n"), {
+      state: readSnapshot(source, records), STORAGE: Object.fromEntries(Object.keys(records).map(key => [key, key])),
+      readJsonValue: key => records[key],
+      getCurrentCollectionPartContext: () => context, getCollectionMappingRule: () => null,
+      getCollectionPartDirectBindingSubjectId: () => null, getDirectBindingKeysForCurrentPage: () => ["direct"],
+    });
+    for (const [raw, expected] of entries) {
+      const description = JSON.stringify(raw);
+      records.bindingSubjects = { 101: { names: ["Title", 42], totalEpisodes: raw } };
+      const initial = readSnapshot(source, records).bindingSubjects;
+      assert.deepEqual(initial[101], { names: ["Title"], ...(expected == null ? {} : { totalEpisodes: expected }) }, description);
+      api.state.bindingSubjects = records.bindingSubjects;
+      assert.equal(api.getStoredSubjectDeclaredTotalEpisodeCount(101), expected, description);
+      assert.equal(api.getDeclaredTotalEpisodeCount({ total_episodes: raw }), expected, description);
+      assert.equal(api.getCurrentBinding(), expected === 0 || expected >= 4 ? 101 : null, description);
+      assert.deepEqual(structuredClone(api.state.bindingSubjects), initial, description);
+      assert.deepEqual(records.bindingSubjects[101].totalEpisodes, raw, "validation cannot rewrite storage");
+    }
+  });
+
   test(platform + " startup validates individual mapping rules and keeps legitimate episode zero", () => {
     const rule = { seasonKey: " S1 ", subjectId: "42", sourceStart: "0", sourceEnd: "12", targetStart: "1", createdAt: 20 };
     const state = readSnapshot(source, {

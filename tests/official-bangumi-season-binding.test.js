@@ -197,6 +197,7 @@ function createBindingSandbox({ official, directSubjectId = null, directEvidence
       return fallback;
     },
     normalizeCollectionMappings: (value) => value,
+    normalizeBindingSubjects: (value) => value,
     getCurrentCollectionPartContext: () => null,
     getCurrentCollectionLayoutContext: () => null,
     getCollectionMappingRule: () => null,

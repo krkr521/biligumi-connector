@@ -167,7 +167,7 @@ const functions = [
   "parseBareCollectionEpisodeTitle", "parseChineseNumber", "parseCollectionFragment", "parseLongVideoPartTitle",
   "normalizeTitleText", "isNonMainEpisodeTitle", "stripTrailingDurationText", "getCollectionLogicalEpisodeCount",
   "isCollectionRangeMappingEligible", "isOrdinaryEpisodeCollectionForTotal", "isCurrentOrdinaryEpisodeCollection",
-  "getDeclaredTotalEpisodeCount", "getStoredSubjectDeclaredTotalEpisodeCount", "getCollectionMappingRules",
+  "normalizeBindingEpisodeTotal", "getDeclaredTotalEpisodeCount", "getStoredSubjectDeclaredTotalEpisodeCount", "getCollectionMappingRules",
   "getCollectionMappingResolution", "getCollectionMappingRule", "getCollectionMappedEpisodeNo",
   "detectCurrentEpisodeNo", "detectEpisodeNo", "isTotalEpisodeCountMatch", "isEpisodeRangeMatch",
   "hasEpisodeRangeMarker", "isCommonResolutionNumber", "getCurrentVideoPartEpisodeNo",

@@ -35,6 +35,7 @@ function createSandbox(source, extension) {
     getCurrentCollectionPartContext: () => null,
     getCurrentCollectionLayoutContext: () => null,
     normalizeCollectionMappings: (value) => value,
+    normalizeBindingSubjects: (value) => value,
     buildCollectionRangeBindingProposal: async () => null,
     buildLongVideoRangeGroupBindingProposal: async () => null,
     getStoredSubjectDeclaredTotalEpisodeCount: () => null,

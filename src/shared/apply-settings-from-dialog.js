@@ -1,10 +1,43 @@
+  function getSettingsDialogSnapshot(settings) {
+    // Compare against what this dialog displayed, even if another tab changes
+    // storage or a listener updates local state while the dialog stays open.
+    if (!settingsDialogSnapshots.has(settings)) {
+      const { ownerKey, offsetSeconds } = getLongVideoSettingsContext();
+      settingsDialogSnapshots.set(settings, {
+        ownerKey, scopeKey: getAutoWatchScopeKey(), subjectId: state.subjectId,
+        whitelist: formatWhitelistForSettings(),
+        characterStripEnabled: state.characterStripEnabled,
+        subjectInfoPanelEnabled: state.subjectInfoPanelEnabled,
+        longVideoEpisodeGuessEnabled: state.longVideoEpisodeGuessEnabled,
+        opedSkipSeconds: state.opedSkipSeconds,
+        opedSkipHotkey: readSettingsHotkey(settings),
+        // Only the displayed entry of each scoped map belongs to this draft.
+        longVideoEpisodeOffsets: offsetSeconds,
+        autoWatchThresholds: getAutoWatchThreshold(),
+        opedSkips: getOpedSkipConfig().enabled,
+      });
+    }
+    return settingsDialogSnapshots.get(settings);
+  }
+
   async function applySettingsFromDialog({ saveRelay = false, closing = false } = {}) {
     const settings = document.getElementById(SETTINGS_ID);
     if (!isSettingsDialogOpen(settings)) return false;
 
+    // Relay consent is a single independent write. A failed revocation stays
+    // pending through unrelated saves and must succeed before close can proceed.
+    if (saveRelay || (closing && state.apiRelayRevocationPending)) {
+      const input = settings.querySelector("[data-role='settings-api-relay-auto-fallback']");
+      const enabled = !state.apiRelayRevocationPending && getApiRelayAutoFallbackSetting(input);
+      await persistDialogSettings({ apiRelayAutoFallbackEnabled: enabled });
+      state.error = "";
+      if (saveRelay) return true;
+      if (settings !== document.getElementById(SETTINGS_ID)) return false;
+    }
+
+    const snapshot = getSettingsDialogSnapshot(settings);
     const tokenInput = settings.querySelector("[data-role='settings-token']");
     const whitelistInput = settings.querySelector("[data-role='settings-whitelist']");
-    const apiRelayAutoFallbackInput = settings.querySelector("[data-role='settings-api-relay-auto-fallback']");
     const characterStripInput = settings.querySelector("[data-role='settings-character-strip']");
     const subjectInfoPanelInput = settings.querySelector("[data-role='settings-subject-info-panel']");
     const longVideoEpisodeGuessInput = settings.querySelector("[data-role='settings-long-video-episode-guess']");
@@ -15,14 +48,9 @@
     const replacementToken = normalizeAccessTokenInput(tokenInput && tokenInput.value);
     const hasValidReplacementToken = isValidAccessToken(replacementToken);
     const hasInvalidReplacementToken = Boolean(replacementToken) && !hasValidReplacementToken;
-    const nextToken = hasValidReplacementToken ? replacementToken : state.token;
-    const nextApiRelayAutoFallbackEnabled = getApiRelayAutoFallbackSetting(apiRelayAutoFallbackInput);
-    const nextCharacterStripEnabled = Boolean(characterStripInput && characterStripInput.checked);
-    const nextSubjectInfoPanelEnabled = Boolean(subjectInfoPanelInput && subjectInfoPanelInput.checked);
-    const nextLongVideoEpisodeGuessEnabled = Boolean(longVideoEpisodeGuessInput && longVideoEpisodeGuessInput.checked);
-    const longVideoContext = getLongVideoSettingsContext();
+    const tokenChanged = hasValidReplacementToken && replacementToken !== state.token;
     const parsedOffsetSeconds = parseTimecode(longVideoOffsetInput && longVideoOffsetInput.value);
-    const offsetIsInvalid = Boolean(longVideoContext.ownerKey) && parsedOffsetSeconds === null;
+    const offsetIsInvalid = Boolean(snapshot.ownerKey) && parsedOffsetSeconds === null;
     // Keep custom validity in sync with parse result — do not clear it first.
     // The offset blur handler reports validity; clearing here would flash/wipe
     // the message immediately after reportValidity().
@@ -31,61 +59,56 @@
         offsetIsInvalid ? "首集开始时间格式无效，请填写 02:00:00、120:00 或 120 分钟。" : "",
       );
     }
-    // An invalid/mid-edit offset must not abort the rest of the dialog save.
-    // Fall back to the previously stored offset so we neither clobber it with the
-    // default nor drop unrelated settings (checkboxes, token, threshold, ...).
-    const nextLongVideoOffsetSeconds = offsetIsInvalid
-      ? normalizeLongVideoOffsetSeconds(state.longVideoEpisodeOffsets[longVideoContext.ownerKey])
-      : normalizeLongVideoOffsetSeconds(parsedOffsetSeconds);
-    const nextAutoWatchThreshold = normalizeAutoWatchThreshold(autoWatchThresholdInput && autoWatchThresholdInput.value);
-    const nextOpedSkipEnabled = Boolean(opedSkipEnabledInput && opedSkipEnabledInput.checked);
-    const nextOpedSkipSeconds = normalizeOpedSkipSeconds(opedSkipSecondsInput && opedSkipSecondsInput.value);
-    const hotkey = readSettingsHotkey(settings);
-    const tokenChanged = nextToken !== state.token;
     const secondsDraft = opedSkipSecondsInput?.value;
     const thresholdDraft = autoWatchThresholdInput?.value;
-    const characterStripChanged = nextCharacterStripEnabled !== state.characterStripEnabled;
-    const subjectInfoPanelChanged = nextSubjectInfoPanelEnabled !== state.subjectInfoPanelEnabled;
-    const offsetChanged = longVideoContext.ownerKey && !offsetIsInvalid
-      && nextLongVideoOffsetSeconds !== normalizeLongVideoOffsetSeconds(state.longVideoEpisodeOffsets[longVideoContext.ownerKey]);
-    const longVideoSettingsChanged = nextLongVideoEpisodeGuessEnabled !== state.longVideoEpisodeGuessEnabled || offsetChanged;
-    // Closing an unchanged dialog must work even when storage cannot be read.
-    // Relay consent is handled separately by its explicit change event.
-    if (closing && !tokenChanged && !characterStripChanged && !subjectInfoPanelChanged && !longVideoSettingsChanged
-      && (hotkey === null || hotkey === state.opedSkipHotkey) && nextOpedSkipSeconds === state.opedSkipSeconds
-      && nextOpedSkipEnabled === getOpedSkipConfig().enabled && nextAutoWatchThreshold === getAutoWatchThreshold()
-      && whitelistInput?.value === formatWhitelistForSettings()) return true;
-    const parsedWhitelist = parseWhitelistInput(String(whitelistInput && whitelistInput.value || ""));
-    const changes = {
-      whitelist: parsedWhitelist.items,
-      whitelistLabels: pruneWhitelistLabels({ ...state.whitelistLabels, ...parsedWhitelist.labels }, parsedWhitelist.items),
-      characterStripEnabled: nextCharacterStripEnabled,
-      subjectInfoPanelEnabled: nextSubjectInfoPanelEnabled,
-      longVideoEpisodeGuessEnabled: nextLongVideoEpisodeGuessEnabled,
-      opedSkipSeconds: nextOpedSkipSeconds,
+    const draft = {
+      whitelist: whitelistInput?.value ?? snapshot.whitelist,
+      characterStripEnabled: characterStripInput?.checked ?? snapshot.characterStripEnabled,
+      subjectInfoPanelEnabled: subjectInfoPanelInput?.checked ?? snapshot.subjectInfoPanelEnabled,
+      longVideoEpisodeGuessEnabled: longVideoEpisodeGuessInput?.checked ?? snapshot.longVideoEpisodeGuessEnabled,
+      opedSkipSeconds: opedSkipSecondsInput ? normalizeOpedSkipSeconds(secondsDraft) : snapshot.opedSkipSeconds,
+      opedSkipHotkey: readSettingsHotkey(settings),
+      longVideoEpisodeOffsets: snapshot.ownerKey && !offsetIsInvalid
+        ? normalizeLongVideoOffsetSeconds(parsedOffsetSeconds) : snapshot.longVideoEpisodeOffsets,
+      autoWatchThresholds: autoWatchThresholdInput ? normalizeAutoWatchThreshold(thresholdDraft) : snapshot.autoWatchThresholds,
+      opedSkips: opedSkipEnabledInput?.checked ?? snapshot.opedSkips,
     };
-    if (hotkey !== null) changes.opedSkipHotkey = hotkey;
-    if (hasValidReplacementToken) changes.token = nextToken;
-    if (saveRelay) changes.apiRelayAutoFallbackEnabled = nextApiRelayAutoFallbackEnabled;
+    const changes = Object.fromEntries(Object.entries(draft).filter(([field, value]) => value !== snapshot[field]));
+    if (tokenChanged) changes.token = replacementToken;
+    if ("whitelist" in changes || snapshot.whitelistLabelsPending) {
+      const parsed = parseWhitelistInput(draft.whitelist);
+      if ("whitelist" in changes) changes.whitelist = parsed.items;
+      changes.whitelistLabels = pruneWhitelistLabels({ ...state.whitelistLabels, ...parsed.labels }, parsed.items);
+    }
+    if (Object.keys(changes).length) {
+      const saved = await withBindingsLock(async () => {
+        if ("autoWatchThresholds" in changes) {
+          changes.autoWatchThresholds = await readJsonValueFresh(STORAGE.autoWatchThresholds, {});
+          setAutoWatchThreshold(draft.autoWatchThresholds, changes, snapshot.scopeKey);
+        }
+        if ("opedSkips" in changes) {
+          changes.opedSkips = await readJsonValueFresh(STORAGE.opedSkips, {});
+          setOpedSkipEnabled(draft.opedSkips, snapshot.subjectId, changes);
+        }
+        if ("longVideoEpisodeOffsets" in changes) {
+          changes.longVideoEpisodeOffsets = await readJsonValueFresh(STORAGE.longVideoEpisodeOffsets, {});
+          changes.longVideoEpisodeOffsets[snapshot.ownerKey] = draft.longVideoEpisodeOffsets;
+        }
+        if (settings !== document.getElementById(SETTINGS_ID)) return false;
+        // GM commits one key at a time. Keep failed fields dirty and never
+        // treat a newer edit made during the write as already persisted.
+        await persistDialogSettings(changes, (field) => {
+          if (Object.hasOwn(draft, field)) snapshot[field] = draft[field];
+          // The userscript can commit the list and fail on its labels.
+          if (field === "whitelist") snapshot.whitelistLabelsPending = true;
+          if (field === "whitelistLabels") snapshot.whitelistLabelsPending = false;
+        });
+        return true;
+      });
+      if (!saved) return false;
+    } else if (closing) return true;
 
-    const subjectId = state.subjectId;
-    const scopeKey = getAutoWatchScopeKey();
-    const saved = await withBindingsLock(async () => {
-      changes.autoWatchThresholds = await readJsonValueFresh(STORAGE.autoWatchThresholds, {});
-      changes.opedSkips = await readJsonValueFresh(STORAGE.opedSkips, {});
-      if (offsetChanged) {
-        changes.longVideoEpisodeOffsets = await readJsonValueFresh(STORAGE.longVideoEpisodeOffsets, {});
-        changes.longVideoEpisodeOffsets[longVideoContext.ownerKey] = nextLongVideoOffsetSeconds;
-      }
-      if (settings !== document.getElementById(SETTINGS_ID)) return false;
-      setAutoWatchThreshold(nextAutoWatchThreshold, changes, scopeKey);
-      setOpedSkipEnabled(nextOpedSkipEnabled, subjectId, changes);
-      await persistDialogSettings(changes);
-      return true;
-    });
-    if (!saved) return false;
-
-    if (longVideoSettingsChanged) {
+    if ("longVideoEpisodeGuessEnabled" in changes || "longVideoEpisodeOffsets" in changes) {
       state.longVideoDetectionCache = null;
       state.longVideoDetectionKeyMemo = null;
       resetAutoWatchObservationState();
@@ -102,12 +125,12 @@
       draftToken: hasInvalidReplacementToken ? replacementToken : "",
     });
     if (autoWatchThresholdInput && autoWatchThresholdInput.value === thresholdDraft) {
-      autoWatchThresholdInput.value = String(nextAutoWatchThreshold);
+      autoWatchThresholdInput.value = String(draft.autoWatchThresholds);
       updateAutoWatchThresholdPreview(settings);
     }
-    if (opedSkipSecondsInput && opedSkipSecondsInput.value === secondsDraft) opedSkipSecondsInput.value = String(nextOpedSkipSeconds);
+    if (opedSkipSecondsInput && opedSkipSecondsInput.value === secondsDraft) opedSkipSecondsInput.value = String(draft.opedSkipSeconds);
 
-    if (characterStripChanged || subjectInfoPanelChanged) {
+    if ("characterStripEnabled" in changes || "subjectInfoPanelEnabled" in changes) {
       syncSubjectInfoPanel();
       syncCharacterStrip();
       layoutPanelWithoutOwningBiliDom();

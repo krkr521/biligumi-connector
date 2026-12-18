@@ -126,11 +126,19 @@ function checkDeclarations(path, code) {
   const file = ts.createSourceFile(path, code, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
   const scriptNames = new Map();
   const lineAt = node => file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1;
-  function addParameter(names, binding) {
-    if (ts.isIdentifier(binding)) names.set(binding.text, lineAt(binding));
-    else for (const item of binding.elements) {
-      if (ts.isBindingElement(item)) addParameter(names, item.name);
+  function addBinding(names, binding, kind) {
+    if (!ts.isIdentifier(binding)) {
+      for (const item of binding.elements) {
+        if (ts.isBindingElement(item)) addBinding(names, item.name, kind);
+      }
+      return;
     }
+    const name = binding.text;
+    const line = lineAt(binding);
+    if (names.has(name)) {
+      throw new Error("Duplicate " + kind + " " + name + " in " + path + " at lines " + names.get(name) + " and " + line);
+    }
+    names.set(name, line);
   }
   function visit(node) {
     if (ts.isVariableDeclarationList(node) && !(node.flags & ts.NodeFlags.BlockScoped)) {
@@ -139,7 +147,7 @@ function checkDeclarations(path, code) {
     if (ts.isSourceFile(node) || ts.isBlock(node)) {
       const scriptScope = isScriptScope(node);
       const names = scriptScope ? scriptNames : new Map();
-      for (const parameter of node.parent?.parameters || []) addParameter(names, parameter.name);
+      for (const parameter of node.parent?.parameters || []) addBinding(names, parameter.name, "parameter");
       let startup = "";
       for (const statement of node.statements) {
         if (scriptScope && ts.isExpressionStatement(statement) && ts.isCallExpression(statement.expression)
@@ -150,13 +158,13 @@ function checkDeclarations(path, code) {
         if (startup && (lexical || ts.isClassDeclaration(statement))) {
           throw new Error("Initialize script variables before " + startup + "() in " + path + " at line " + lineAt(statement));
         }
-        if (!ts.isFunctionDeclaration(statement) || !statement.name) continue;
-        const name = statement.name.text;
-        const line = lineAt(statement.name);
-        if (names.has(name)) {
-          throw new Error('Duplicate function ' + name + ' in ' + path + ' at lines ' + names.get(name) + ' and ' + line);
+        if (lexical) {
+          for (const declaration of statement.declarationList.declarations) addBinding(names, declaration.name, "variable");
+        } else if (ts.isFunctionDeclaration(statement) && statement.name) {
+          addBinding(names, statement.name, "function");
+        } else if (ts.isClassDeclaration(statement) && statement.name) {
+          addBinding(names, statement.name, "class");
         }
-        names.set(name, line);
       }
     }
     ts.forEachChild(node, visit);

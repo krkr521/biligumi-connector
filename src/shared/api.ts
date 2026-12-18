@@ -38,7 +38,7 @@ interface WebRequest {
 }
 
 declare const state: Pick<CollectionState,
-  "token" | "username" | "collectionWriteCount" | "collectionWriteVersion" | "subjectBundleContext"
+  "token" | "username" | "collectionWriteCount" | "collectionWriteVersion" | "collectionWritesIdle" | "subjectBundleContext"
 >;
 declare const bgmRequest: typeof import("./relay").bgmRequest;
 declare const bgmRequestOnce: Platform["bgmRequestOnce"];
@@ -67,12 +67,16 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
     state.collectionWriteCount = (state.collectionWriteCount || 0) + 1;
     state.collectionWriteVersion = (state.collectionWriteVersion || 0) + 1;
     state.subjectBundleContext = null;
-    return Promise.resolve(promise).finally(() => {
+    const tracked = Promise.resolve(promise).finally(() => {
       state.collectionWriteCount -= 1;
       state.collectionWriteVersion += 1;
+      if (!state.collectionWriteCount) state.collectionWritesIdle = null;
       // A read that raced this write cannot become a reusable snapshot.
       state.subjectBundleContext = null;
     });
+    // Readers wait for all overlapping transports, including failed writes.
+    state.collectionWritesIdle = Promise.allSettled([state.collectionWritesIdle, tracked]).then(() => {});
+    return tracked;
   }
 
   // Dropping malformed rows can shift episode numbers or silently clear progress.
@@ -108,6 +112,7 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
     let offset = 0;
     let total: number | null = null;
     const data: EpisodeItem[] = [];
+    const episodeIds = new Set<number>();
 
     for (;;) {
       const response = await bgmRequest(appendQuery(path, { limit, offset }), requestOptions);
@@ -116,7 +121,13 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
         throw new Error(`Bangumi ${label}数据格式异常，请刷新后重试。`);
       }
       const pageData = response.data;
-      data.push(...pageData);
+      for (const row of pageData) {
+        // Valid offsets alone cannot detect pages that overlap after a list change.
+        const id = progress ? (row as EpisodeCollection).episode.id : (row as Episode).id;
+        if (episodeIds.has(id)) throw new Error(`Bangumi ${label}数据格式异常（章节 ID 重复），请刷新后重试。`);
+        episodeIds.add(id);
+        data.push(row);
+      }
 
       if (response.total != null) total = response.total;
       if (!pageData.length) {
