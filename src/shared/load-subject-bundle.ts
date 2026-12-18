@@ -35,7 +35,10 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
     const routeContext = captureRouteContext();
     const requestKey = `${subjectId}|${state.token || ""}|${routeContext.pageKey}|${routeContext.routeSeq}|${routeContext.href}`;
     const existing = subjectBundleRequests.get(requestKey);
+    const collectionWriteCount = state.collectionWriteCount || 0;
+    const collectionWriteVersion = state.collectionWriteVersion || 0;
     if (existing && existing.collectionRefreshContext === state.collectionRefreshContext
+      && existing.collectionWriteCount === 0 && existing.collectionWriteVersion === collectionWriteVersion
       && isBgmApiRelayScopeActive(existing.relayScope)
       && (!relayScope || existing.relayScope.choice === relayScope.choice)) {
       existing.uiContext.searchSeq = subjectSearchSeq;
@@ -48,7 +51,10 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
       .finally(() => {
         if (subjectBundleRequests.get(requestKey)?.promise === promise) subjectBundleRequests.delete(requestKey);
       });
-    subjectBundleRequests.set(requestKey, { promise, uiContext, relayScope: scope, collectionRefreshContext: state.collectionRefreshContext });
+    subjectBundleRequests.set(requestKey, {
+      promise, uiContext, relayScope: scope, collectionRefreshContext: state.collectionRefreshContext,
+      collectionWriteCount, collectionWriteVersion,
+    });
     return promise;
   }
 
@@ -61,13 +67,14 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
     }
     let loadId = 0;
     const collectionRefreshContext = state.collectionRefreshContext;
-    const isCurrent = () => !relayScope.closed && state.collectionRefreshContext === collectionRefreshContext
+    const isCurrentTarget = () => state.collectionRefreshContext === collectionRefreshContext
       && isRouteContextCurrent(routeContext) && Number(state.subjectId) === Number(subjectId) && String(state.token || "") === String(tokenSnapshot || "");
+    const isCurrent = () => !relayScope.closed && isCurrentTarget();
     try {
       const collectionPath = tokenSnapshot ? await getCollectionReadPath(subjectId, tokenSnapshot, relayScope) : "";
       if (!isCurrent()) return;
       const total = tokenSnapshot ? (5 + (collectionPath ? 1 : 0)) : 3;
-      if (uiContext.searchSeq === subjectSearchSeq) loadId = beginPanelLoad(total, loading);
+      if (!preserveLocal && uiContext.searchSeq === subjectSearchSeq) loadId = beginPanelLoad(total, loading);
       if (tokenSnapshot && loadId) advancePanelLoad("已确认账号与收藏路径", loadId);
       const trackProgress = <T> (promise: Promise<T>, label: string) => Promise.resolve(promise).then((value) => {
         if (loadId && isCurrent() && uiContext.searchSeq === subjectSearchSeq) advancePanelLoad(label, loadId);
@@ -98,15 +105,17 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
         ? { subjectId, token: String(tokenSnapshot || ""), collectionRefreshContext } : null;
       // A newer search owns the panel status, even while this subject's shared
       // data request is still valid and should finish populating its details.
-      if (uiContext.searchSeq === subjectSearchSeq) {
-        if (!preserveLocal) state.message = state.token ? "已同步 Bangumi 数据。" : "未设置 Access Token，只能查看公开条目信息。";
+      if (!preserveLocal && uiContext.searchSeq === subjectSearchSeq) {
+        state.message = state.token ? "已同步 Bangumi 数据。" : "未设置 Access Token，只能查看公开条目信息。";
         state.error = "";
         state.busy = false;
       }
       render();
       refreshSubjectInfoLinksInBackground(subjectId);
       refreshStandaloneEpisodeInference().catch(() => {});
-      if (preserveLocal) checkAutoWatchProgress().catch(showError);
+      if (preserveLocal) checkAutoWatchProgress().catch((error) => {
+        if (!state.busy && isCurrentTarget() && uiContext.searchSeq === subjectSearchSeq) showError(error);
+      });
     } catch (error) {
       if (isCurrent() && uiContext.searchSeq === subjectSearchSeq) throw error;
     } finally {

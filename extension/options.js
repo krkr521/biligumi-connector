@@ -5,8 +5,10 @@
   const updateStatusNode = document.getElementById("update-status");
   const checkUpdateButton = document.getElementById("check-update");
   const openUpdateButton = document.getElementById("open-update");
-  let updateSourceId = "github";
+  let updateSourceId = "";
   let updateCheckSeq = 0;
+  let isCheckingUpdate = false;
+  let isOpeningUpdatePage = false;
 
   document.addEventListener("DOMContentLoaded", () => {
     loadShortcut();
@@ -29,47 +31,61 @@
     });
   }
 
+  function syncUpdateButtons() {
+    checkUpdateButton.disabled = isCheckingUpdate;
+    openUpdateButton.disabled = isCheckingUpdate || isOpeningUpdatePage;
+  }
+
+  function sendUpdateMessage(message, callback) {
+    try {
+      chrome.runtime.sendMessage(message, callback);
+    } catch (_error) {
+      callback();
+    }
+  }
+
   function checkExtensionUpdate(force) {
     const checkSeq = ++updateCheckSeq;
     updateStatusNode.classList.remove("available", "error");
     updateStatusNode.textContent = "正在检查插件更新...";
-    checkUpdateButton.disabled = true;
-    openUpdateButton.disabled = true;
-    chrome.runtime.sendMessage({ type: "biligumi-check-extension-update", force: Boolean(force) }, (result) => {
-      const lastError = chrome.runtime.lastError;
+    isCheckingUpdate = true;
+    syncUpdateButtons();
+    sendUpdateMessage({ type: "biligumi-check-extension-update", force }, (result) => {
+      const lastError = chrome.runtime?.lastError;
       if (checkSeq !== updateCheckSeq) return;
-      checkUpdateButton.disabled = false;
-      if (lastError || !result || !result.ok || !result.update) {
+      isCheckingUpdate = false;
+      syncUpdateButtons();
+      const update = result?.ok && !lastError ? result.update : null;
+      if (!update || (update.status !== "available" && update.status !== "current")) {
         updateStatusNode.classList.add("error");
         updateStatusNode.textContent = "暂时无法检查插件更新。";
-        openUpdateButton.disabled = false;
+        openUpdateButton.textContent = "打开项目页";
+        updateSourceId = "";
         return;
       }
-      const update = result.update;
       const sourceSuffix = update.source && update.source.id === "gitcode" ? "（来自 GitCode）" : "";
       updateSourceId = update.source && update.source.id || "github";
-      openUpdateButton.disabled = false;
       if (update.status === "available") {
         updateStatusNode.classList.add("available");
         updateStatusNode.textContent = `发现新版本 v${update.remoteVersion}，当前为 v${update.currentVersion}${sourceSuffix}。`;
         openUpdateButton.textContent = "下载新版";
         return;
       }
-      if (update.status === "current") {
-        updateStatusNode.textContent = `当前 v${update.currentVersion}，已是最新版本${sourceSuffix}。`;
-        openUpdateButton.textContent = "打开项目页";
-        return;
-      }
-      updateStatusNode.classList.add("error");
-      updateStatusNode.textContent = "暂时无法检查插件更新。";
+      updateStatusNode.textContent = `当前 v${update.currentVersion}，已是最新版本${sourceSuffix}。`;
+      openUpdateButton.textContent = "打开项目页";
     });
   }
 
   function openExtensionUpdatePage() {
-    openUpdateButton.disabled = true;
-    chrome.runtime.sendMessage({ type: "biligumi-open-extension-update", sourceId: updateSourceId }, (result) => {
-      openUpdateButton.disabled = false;
-      if (!chrome.runtime.lastError && result && result.ok) return;
+    if (isCheckingUpdate || isOpeningUpdatePage) return;
+    const checkSeq = updateCheckSeq;
+    isOpeningUpdatePage = true;
+    syncUpdateButtons();
+    sendUpdateMessage({ type: "biligumi-open-extension-update", sourceId: updateSourceId }, (result) => {
+      const lastError = chrome.runtime?.lastError;
+      isOpeningUpdatePage = false;
+      syncUpdateButtons();
+      if (checkSeq !== updateCheckSeq || (!lastError && result?.ok)) return;
       updateStatusNode.classList.add("error");
       updateStatusNode.textContent = "无法打开项目页，请稍后重试。";
     });

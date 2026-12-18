@@ -40,6 +40,8 @@ export interface SubjectBundleRequest {
   uiContext: { searchSeq: number };
   relayScope: RelayScope;
   collectionRefreshContext: CollectionOperationContext | null;
+  collectionWriteCount: number;
+  collectionWriteVersion: number;
 }
 
 export interface SubjectCharacters {

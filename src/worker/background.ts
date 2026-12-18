@@ -717,10 +717,6 @@
     }
   }
 
-  function isAllowedHttpUrl(url: string) {
-    return Boolean(classifyHttpTarget(url));
-  }
-
   function filterRequestHeaders(headers: RequestHeaders | undefined, target: HttpTarget = "api") {
     const allowed = target === "api"
       ? new Set(["accept", "content-type", "authorization"])
@@ -932,7 +928,7 @@
 
   async function getCandidateTabs() {
     await runtimeStateUpdateQueue.catch(() => {});
-    const state = await getRuntimeState();
+    const state = await getRuntimeState().catch(() => ({} as RuntimeState));
     const candidateIds: (number | undefined | null)[] = [];
 
     const activeTabs = await tabsQuery({ active: true, lastFocusedWindow: true });

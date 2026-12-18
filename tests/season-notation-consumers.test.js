@@ -58,8 +58,9 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       assert.equal(api.getTitleSeasonNumber(title), 4, title);
       assert.equal(api.getCollectionInferenceSeasonInfo(title)?.seasonNo, 4, title);
     }
-    for (const title of ["Example Anime Part 2", "Example Anime 2nd cour", "Example Anime 第2部"]) {
-      assert.equal(api.getTitleSeasonNumber(title), 2, "legacy subdivision binding isolation remains available");
+    for (const notation of ["Part 2", "2nd cour", "第2部", "Part-2", "Part.2", "Part:2", "Cour-2", "COUR_2"]) {
+      const title = "Example Anime " + notation;
+      assert.equal(api.getTitleSeasonNumber(title), 2, title);
       assert.equal(api.getCollectionInferenceSeasonInfo(title), null, "a subdivision is insufficient for same-season offsets");
     }
     assert.equal(api.getCollectionInferenceSeasonInfo("Example Anime Season 4 Part 1-2")?.seasonNo, 4);

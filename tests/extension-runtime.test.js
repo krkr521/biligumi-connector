@@ -130,6 +130,35 @@ test("extension: old completions cannot revert later writes or storage.onChanged
   assert.equal(read(), "missing");
 });
 
+test("extension: dismiss renders the banner only after the new version reaches the storage cache", async () => {
+  const { api, complete, requests } = storageFixture();
+  const errors = [], rendered = [];
+  Object.assign(api, {
+    STORAGE: { extensionUpdateDismissedVersion: "dismissed" },
+    SCRIPT_VERSION: "1.0", extensionUpdateState: { status: "available", remoteVersion: "2.0" },
+    escapeHtml: String, render: () => rendered.push(api.renderExtensionUpdateBanner()),
+    showError: error => errors.push(error.message),
+  });
+  runInSandbox(["readValue", "writeValueAsync", "handlePlatformAction", "dismissExtensionUpdateNotice",
+    "isExtensionUpdateNoticeVisible", "renderExtensionUpdateBanner"]
+    .map(name => extractFunction(content, name, { async: ["writeValueAsync", "dismissExtensionUpdateNotice"].includes(name) }))
+    .join("\n"), api);
+  assert.match(api.renderExtensionUpdateBanner(), /v2\.0/);
+  api.handlePlatformAction("dismiss-extension-update");
+  assert.equal(requests[0].dismissed, "2.0");
+  assert.deepEqual(rendered, []);
+  await complete(0, "quota");
+  await new Promise(setImmediate);
+  assert.deepEqual(errors, ["quota"]);
+  assert.equal(api.isExtensionUpdateNoticeVisible(), true);
+  api.handlePlatformAction("dismiss-extension-update");
+  await complete(1);
+  await new Promise(setImmediate);
+  assert.deepEqual(rendered, [""]);
+  api.extensionUpdateState.remoteVersion = "3.0";
+  assert.equal(api.isExtensionUpdateNoticeVisible(), true);
+});
+
 function tabFixture() {
   const listeners = new Set(), messages = [];
   const runtime = {
@@ -137,10 +166,10 @@ function tabFixture() {
     onMessage: { addListener(fn) { listeners.add(fn); }, removeListener(fn) { listeners.delete(fn); } },
     sendMessage(message, callback) { messages.push({ message, callback }); },
   };
-  const api = runInSandbox(["GM_openInTab", "isExtensionRuntimeAvailable"]
+  const api = runInSandbox(["GM_openInTab", "GM_closeTab", "isExtensionRuntimeAvailable"]
     .map(name => extractFunction(content, name)).join("\n"), { chrome: { runtime } });
   return {
-    tab: api.GM_openInTab(bridgeUrl), listeners, messages,
+    tab: api.GM_openInTab(bridgeUrl), listeners, messages, api, runtime,
     notify(tabId) { for (const listener of listeners) listener({ type: "biligumi-delete-bridge-closed", tabId }); },
     reply(index, result, error) { return deliver(runtime, messages[index].callback, result, error); },
   };
@@ -155,10 +184,40 @@ test("extension: a close event arriving before ready belongs only to the matchin
   assert.equal(tab.closed, false);
   await reply(0, { ok: true, tabId: 13 });
   await tab.ready;
+  assert.equal(tab.closed, true);
+  assert.equal(closed, 1);
+  assert.equal(listeners.size, 0);
   notify(13);
   assert.equal(tab.closed, true);
   assert.equal(closed, 1);
   assert.equal(listeners.size, 0);
+});
+
+test("extension: invalidation during bridge cleanup, focus and close does not strand ready or throw", async () => {
+  const invalid = () => { throw new Error("Extension context invalidated"); };
+  const failed = tabFixture();
+  failed.runtime.onMessage.removeListener = invalid;
+  const rejection = assert.rejects(failed.tab.ready, /open delete bridge/);
+  await failed.reply(0, { ok: false });
+  await rejection;
+
+  const lost = tabFixture();
+  const lostReady = assert.rejects(lost.tab.ready, /open delete bridge/);
+  delete lost.api.chrome.runtime;
+  await lost.reply(0, { ok: true, tabId: 13 });
+  await lostReady;
+
+  const { api, tab, runtime, reply } = tabFixture();
+  await reply(0, { ok: true, tabId: 13 });
+  await tab.ready;
+  runtime.onMessage.removeListener = invalid;
+  runtime.sendMessage = invalid;
+  assert.doesNotThrow(() => tab.focus());
+  assert.doesNotThrow(() => tab.close());
+  let closed = 0;
+  api.window = { close() { closed++; } };
+  api.GM_closeTab();
+  assert.equal(closed, 1);
 });
 
 test("extension: close before ready sends exactly one close and failed opens drop their listener", async () => {

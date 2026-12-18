@@ -4,6 +4,7 @@ import { dirname, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { Script } from "node:vm";
 import { eraseTypes } from "./erase-types.mjs";
+import { isScriptScope } from "./script-scope.cjs";
 import ts from "typescript";
 
 const { values } = parseArgs({ options: { root: { type: "string" }, check: { type: "boolean" } } });
@@ -52,6 +53,7 @@ function checkConnectorGlobals(path, extension) {
   const program = ts.createProgram([path], {
     target: ts.ScriptTarget.ES2022, allowJs: true, checkJs: true, noEmit: true,
     types: extension ? ["chrome"] : [], skipLibCheck: true,
+    typeRoots: extension ? [fileURLToPath(new URL("../node_modules/@types", import.meta.url))] : undefined,
   });
   const file = program.getSourceFile(path);
   const header = extension ? "" : file.text.split("// ==/UserScript==")[0];
@@ -135,9 +137,7 @@ function checkDeclarations(path, code) {
       throw new Error("Use let or const instead of var in " + path + " at line " + lineAt(node));
     }
     if (ts.isSourceFile(node) || ts.isBlock(node)) {
-      let parent = node.parent;
-      while (parent?.parent && ts.isParenthesizedExpression(parent.parent)) parent = parent.parent;
-      const scriptScope = ts.isSourceFile(node) || parent.parent && ts.isCallExpression(parent.parent) && parent.parent.expression === parent;
+      const scriptScope = isScriptScope(node);
       const names = scriptScope ? scriptNames : new Map();
       for (const parameter of node.parent?.parameters || []) addParameter(names, parameter.name);
       let startup = "";
@@ -186,4 +186,5 @@ for (const [path, code] of Object.entries(outputs)) {
 if (check && !process.exitCode) {
   checkConnectorGlobals(resolve(root, "userscript/biligumi-connector.user.js"), false);
   checkConnectorGlobals(resolve(root, "extension/content.js"), true);
+  checkConnectorGlobals(resolve(root, "extension/options.js"), true);
 }

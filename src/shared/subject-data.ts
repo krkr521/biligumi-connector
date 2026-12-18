@@ -160,7 +160,7 @@ declare const bgmWebRequest: typeof import("./api").bgmWebRequest;
     const expectedSubjectId = Number(subjectId);
     loadSubjectInfoSupplement(subjectId)
       .then((supplement) => {
-        if (Number(state.subjectId) !== expectedSubjectId) return;
+        if (!state.subjectInfoPanelEnabled || Number(state.subjectId) !== expectedSubjectId) return;
         state.subjectInfoLinks = supplement && supplement.links ? supplement.links : {};
         state.subjectInfoWebRows = supplement && Array.isArray(supplement.rows) ? supplement.rows : [];
         const actorRelations = supplement && supplement.actorRelations ? supplement.actorRelations : {};
@@ -243,9 +243,9 @@ declare const bgmWebRequest: typeof import("./api").bgmWebRequest;
     return 2;
   }
 
-  function collectionMatchesPatch(collection: CollectionPatch | null, pending: CollectionPatch): boolean | null {
+  function collectionMatchesPatch(collection: CollectionPatch | null, pending: CollectionPatch): boolean {
     // A matching score alone does not confirm changes to tags, status or comment.
-    return collection && (["type", "rate", "tags", "comment", "private"] as const).every((key) => {
+    return Boolean(collection && (["type", "rate", "tags", "comment", "private"] as const).every((key) => {
       if (!Object.prototype.hasOwnProperty.call(pending, key)) return true;
       if (key === "tags") {
         const normalize = (tags: string[] | undefined) => JSON.stringify(Array.from(new Set(Array.isArray(tags) ? tags : [])).sort());
@@ -254,7 +254,7 @@ declare const bgmWebRequest: typeof import("./api").bgmWebRequest;
       if (key === "private") return Boolean(collection[key]) === Boolean(pending[key]);
       if (key === "comment") return String(collection[key] || "") === String(pending[key] || "");
       return Number(collection[key] || 0) === Number(pending[key] || 0);
-    });
+    }));
   }
 
   function mergePendingCollection(collection: CollectionPatch | null): CollectionPatch | null {

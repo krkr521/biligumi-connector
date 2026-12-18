@@ -59,8 +59,9 @@
     }
     if (action === "settings") openSettings();
     if (action === "settings-cancel") closeSettings();
+    if (action === "settings-discard" && inSettings) closeSettings({ discard: true });
     handlePlatformAction(action);
-    if (action === "settings-reset") resetSettingsToDefaults().catch(showError);
+    if (action === "settings-reset") resetSettingsToDefaults().catch((error) => showSettingsSaveError(error, settings));
     if (action === "clear-settings-token") queueClearSavedAccessToken();
     if (action === "open-whitelist-space") openWhitelistSpace(target);
     if (action === "delete-whitelist-item") deleteWhitelistSettingItem(target).catch(showError);

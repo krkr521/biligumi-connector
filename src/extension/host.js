@@ -7,7 +7,6 @@
   const PAGE_STATE_MESSAGE = "biligumi-read-page-state-v1";
   const DELETE_BRIDGE_STORAGE_KEY = "biligumi.deleteBridge";
   const storageCache = Object.create(null);
-  let storageReady = false;
   let tokenStorageChangeHandler = null;
   let relayStorageChangeHandler = null;
   let bridgedInitialState = {};
@@ -22,7 +21,6 @@
     const storageKeys = location.hostname === "bgm.tv" ? [DELETE_BRIDGE_STORAGE_KEY] : null;
     preloadChromeStorage(storageKeys, (ready) => {
       if (!ready) return;
-      storageReady = true;
       bindStorageMirrorUpdates();
       if (location.hostname !== "www.bilibili.com") {
         runUserscriptConnector();

@@ -270,7 +270,7 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
     // videos use season-local labels (1..12). EP0 and fractional labels keep
     // their explicit sort instead of shifting following episodes by position.
     const targetSort = !absoluteSort && firstSort > 1 && label > 0 && label <= episodes.length
-      ? firstSort + label - 1
+      ? Number((firstSort + label - 1).toFixed(6))
       : label;
     let localNo: number | null = null;
     for (let index = 0; index < episodes.length; index += 1) {

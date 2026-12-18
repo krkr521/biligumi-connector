@@ -69,6 +69,17 @@ function harness(file) {
 }
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
+  test(label + ": an unknown or out-of-range episode cannot become an automatic watch target", () => {
+    const { scope } = harness(file);
+    scope.state.currentEpisodeNo = null;
+    scope.isCurrentEpisodeNumber = () => { throw new Error("missing numbers must not reach ordinal matching"); };
+    assert.equal(scope.getCurrentNormalEpisode(), null);
+    scope.state.currentEpisodeNo = 2;
+    scope.state.currentEpisodeNumberSource = "label";
+    scope.getEpisodeLabelLocalNo = () => 2;
+    assert.equal(scope.getCurrentNormalEpisode(), null);
+  });
+
   test(label + ": unbinding during an automatic PATCH allows the new subject to sync on the same page", async () => {
     const { scope, writes, recorded, crossThreshold } = harness(file);
     const first = crossThreshold();

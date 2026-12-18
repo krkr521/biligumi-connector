@@ -25,6 +25,23 @@ function createSupplementLoader(sourcePath, parse = (html) => ({
 }
 
 for (const [label, sourcePath] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
+  test(`${label}: disabling the info panel while the supplement loads leaves the page untouched`, async () => {
+    const gate = Promise.withResolvers();
+    const scope = {
+      state: { subjectInfoPanelEnabled: true, subjectId: 1, subjectInfoLinks: {}, subjectInfoWebRows: [] },
+      loadSubjectInfoSupplement: () => gate.promise, renders: 0,
+      syncSubjectInfoPanel: () => { scope.renders++; },
+    };
+    vm.runInNewContext(extractFunction(readSource(sourcePath), "refreshSubjectInfoLinksInBackground"), scope);
+    scope.refreshSubjectInfoLinksInBackground(1);
+    scope.state.subjectInfoPanelEnabled = false;
+    gate.resolve({ links: { official: "https://example.org" }, rows: [{ key: "example", value: "value" }] });
+    await gate.promise;
+    assert.deepEqual(scope.state.subjectInfoLinks, {});
+    assert.deepEqual(scope.state.subjectInfoWebRows, []);
+    assert.equal(scope.renders, 0);
+  });
+
   test(`${label}: failed concurrent loads can retry and successful data remains cached`, async () => {
     const loader = createSupplementLoader(sourcePath);
     const failedLoads = [loader.load(1), loader.load(1)];

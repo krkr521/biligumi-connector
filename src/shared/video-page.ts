@@ -313,7 +313,7 @@ declare const getNonMainPreviewTitleToken: typeof import("./titles").getNonMainP
     if (seasons.length) return seasons.length === 1 ? seasons[0] : 0;
     // Keep legacy part/cour evidence for title-binding isolation, but a real
     // season marker above always takes precedence over these subdivisions.
-    const subdivision = text.match(new RegExp("(?<![a-z0-9])(?:part|cour)\\s*(" + en + ")(?=$|[^a-z0-9])", "u"))
+    const subdivision = text.match(new RegExp("(?<![a-z0-9])(?:part|cour)\\s*[:._-]?\\s*(" + en + ")(?=$|[^a-z0-9])", "u"))
       || text.match(new RegExp("(?<![a-z0-9])(" + en + ")\\s*(?:part|cour)\\b", "u"))
       || text.match(new RegExp("第\\s*(" + cn + ")\\s*部", "u"));
     return subdivision ? number(subdivision[1]) : 0;

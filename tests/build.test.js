@@ -24,12 +24,13 @@ function fixture(t) {
   for (const file of ["src", "extension/manifest.json"]) {
     fs.cpSync(path.join(repoRoot, file), path.join(root, file), { recursive: true });
   }
-  const build = (...args) => spawnSync(process.execPath, ["scripts/build.mjs", "--root", root, ...args],
-    { cwd: repoRoot, encoding: "utf8" });
+  // The fixture's cwd deliberately has no node_modules or ambient Chrome types.
+  const build = (...args) => spawnSync(process.execPath, [path.join(repoRoot, "scripts/build.mjs"), "--root", root, ...args],
+    { cwd: root, encoding: "utf8" });
   return { root, build };
 }
 
-test("a clean build needs no previous output and detects stale scripts without rewriting them", (t) => {
+test("build and --check work outside the repo and detect stale scripts without rewriting them", (t) => {
   const { root, build } = fixture(t);
   fs.mkdirSync(path.join(root, "src", "empty-directory.ts"));
   const first = build();
@@ -53,7 +54,7 @@ test("shared TS runs on both platforms and a single-platform edit stays local", 
   fs.appendFileSync(path.join(root, "src/shared/input.ts"),
     '\n  function fixtureLabel(value: string): string { return "$&  $1" + value; }\n' +
     '  function fixtureHas(key: string | null, record: object): boolean { return key!in(record); }\n' +
-    '  function fixtureLocal() { function getRate() { return 1; } return getRate(); }\n');
+    '  function fixtureLocal() { return (() => { function getRate() { return 1; } return getRate(); })(); }\n');
   fs.appendFileSync(path.join(root, "src/extension/storage.ts"), "\n  function fixtureChromeOnly() {}\n");
   fs.appendFileSync(path.join(root, "src/worker/background.ts"), '\nfunction fixtureWorker(s: "剧场版") { return s; }\n');
   const result = build();
@@ -104,6 +105,38 @@ test("type erasure preserves Unicode, literal spacing, indentation and token bou
   assert.equal(vm.runInNewContext(code + "\nresult && value + check + spaces"), "剧场版2a  \u2002\tb");
 });
 
+test("type erasure keeps code after line comments, overloads and nested non-null assertions", async () => {
+  const { eraseTypes } = await import("../scripts/erase-types.mjs");
+  for (const newline of ["\n", "\r\n"]) {
+    const code = eraseTypes("fixture.ts", [
+      'import { type Thing } from "./types";',
+      "export { type Thing };",
+      "namespace Types { export namespace Inner { export type Data = Thing; } }",
+      "// keep the next statement executable",
+      "type Alias = string; const one: string = 1!!.toString();",
+      "abstract class Sample {",
+      "  [key: string]: unknown; // preserve this comment too",
+      "  abstract get label(): string; abstract set label(value: string);",
+      "  constructor(value: string); constructor(value: unknown) { this.value = value; }",
+      "}",
+    ].join(newline));
+    assert.ok(code.startsWith("// keep the next statement executable" + newline + "const one = 1 .toString();"), code);
+    assert.match(code, /\/\/ preserve this comment too/);
+    assert.doesNotMatch(code, /abstract|namespace|import|export|key:|label/);
+    assert.equal(vm.runInNewContext(code + "\nnew Sample(one).value"), "1");
+  }
+});
+
+test("type erasure rejects runtime namespaces, mixed imports and exports, and angle-bracket assertions", async () => {
+  const { eraseTypes } = await import("../scripts/erase-types.mjs");
+  for (const input of [
+    "namespace N { export const n = 1; }",
+    'import { type T, value } from "./module";',
+    "export { type T, value };",
+  ]) assert.throws(() => eraseTypes("fixture.ts", input), /type-only.*fixture\.ts/);
+  assert.throws(() => eraseTypes("fixture.ts", "const n = a + <number>+b;"), /Angle-bracket.*fixture\.ts/);
+});
+
 test("every emitted module has the same JS syntax tree as TypeScript's own output", async () => {
   const { eraseTypes } = await import("../scripts/erase-types.mjs");
   const compilerOptions = { target: ts.ScriptTarget.ESNext, module: ts.ModuleKind.Preserve };
@@ -148,6 +181,19 @@ test("AST extraction stops at the closing brace and handles a final declaration"
   assert.throws(() => extractFunction(code, "inner"), /Missing function/);
   assert.equal(extractConstants(code, ["base", "value"]).value, 5);
   assert.equal(extractObjectConstant(code, "object").nested.value, 8);
+  for (const file of outputs.slice(0, 2)) {
+    assert.throws(() => extractConstants(read(repoRoot, file), ["isMovie"]), /Missing or ambiguous constant isMovie/);
+  }
+});
+
+test("check rejects a content script global in the separately loaded options page", t => {
+  const { root, build } = fixture(t);
+  fs.appendFileSync(path.join(root, "src/worker/options.ts"), "\nvoid STORAGE;\n");
+  const first = build();
+  assert.equal(first.status, 0, first.stderr);
+  const result = build("--check");
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /options\.js.*Cannot find name 'STORAGE'/);
 });
 
 test("check resolves JS names against the assembled platform and granted APIs", t => {

@@ -177,6 +177,7 @@ declare const writeValueAsync: Platform["writeValueAsync"];
   }
 
   function getRateLevel(score: number, showCaution = true): string {
+    if (!Number.isFinite(score) || score <= 0) return "未评价";
     const labels: Record<number, string> = {
       1: "不忍直视",
       2: "很差",
@@ -248,7 +249,7 @@ declare const writeValueAsync: Platform["writeValueAsync"];
     // Invert the season offset used by getEpisodeLabelLocalNo. A fractional
     // chapter changes array positions without changing subsequent labels.
     const firstSort = Number(episodes[0]?.sort);
-    return firstSort > 1 && bangumiSort >= firstSort ? bangumiSort - firstSort + 1 : bangumiSort;
+    return firstSort > 1 && bangumiSort >= firstSort ? Number((bangumiSort - firstSort + 1).toFixed(6)) : bangumiSort;
   }
 
   function isCurrentEpisodeNumber(episode: Episode, localNo: number, total: number): boolean {
@@ -379,9 +380,8 @@ declare const writeValueAsync: Platform["writeValueAsync"];
   }
 
   function formatEpisodeSort(sort: number): string {
-    if (!Number.isFinite(sort)) return "?";
-    if (sort === 0) return "0";
-    return sort < 10 ? `0${sort}` : String(sort);
+    if (!Number.isFinite(sort) || sort < 0) return "?";
+    return sort >= 1 && sort < 10 ? `0${sort}` : String(sort);
   }
 
   function formatScore(score: number): string {

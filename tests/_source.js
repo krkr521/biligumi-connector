@@ -9,6 +9,7 @@ const fs = require("fs");
 const path = require("path");
 const vm = require("vm");
 const ts = require("typescript");
+const { isScriptScope } = require("../scripts/script-scope.cjs");
 
 const repoRoot = path.resolve(__dirname, "..");
 const USERSCRIPT_PATH = path.join(repoRoot, "userscript", "biligumi-connector.user.js");
@@ -21,15 +22,6 @@ function readSource(filePath) {
 // Parse each installed script once per test process. Only index declarations
 // at script scope or in the connector and runtime IIFEs, excluding local helpers.
 const scriptIndexes = new Map();
-
-function isScriptScope(node) {
-  if (ts.isSourceFile(node)) return true;
-  if (!ts.isBlock(node)) return false;
-  let scope = node.parent;
-  if (!ts.isFunctionExpression(scope) && !ts.isArrowFunction(scope)) return false;
-  while (ts.isParenthesizedExpression(scope.parent)) scope = scope.parent;
-  return ts.isCallExpression(scope.parent) && scope.parent.expression === scope;
-}
 
 function indexScript(source) {
   if (scriptIndexes.has(source)) return scriptIndexes.get(source);

@@ -128,6 +128,41 @@ function replaceContext(harness, kind) {
 }
 
 for (const [label, sourcePath] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
+  test(`${label}: invalid subjects are rejected before looking up the authenticated account`, async () => {
+    const { scope, state, calls } = createHarness(sourcePath);
+    state.username = "";
+    for (const id of [null, 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, Infinity, NaN]) {
+      assert.equal(await scope.api.getCollectionReadPath(id), "");
+    }
+    assert.equal(calls.length, 0);
+    assert.equal(scope.api.collectionMatchesPatch(null, { rate: 5 }), false);
+  });
+
+  test(`${label}: a delayed rating refresh cannot release a concurrent manual refresh on failure`, async () => {
+    const { scope, state } = createHarness(sourcePath);
+    const timers = [];
+    const failure = deferred();
+    let reads = 0;
+    scope.getRateLevel = () => "";
+    scope.window = { setTimeout: (callback) => timers.push(callback) };
+    scope.loadSubjectBundlePreservingLocal = async () => {
+      if (++reads === 2) await failure.promise;
+    };
+    const source = readSource(sourcePath);
+    vm.runInContext(extractFunction(source, "rateSubject", { async: true }) + "\n" + extractFunction(source, "showError"), scope);
+    await scope.rateSubject(7);
+    assert.equal(state.busy, false);
+    assert.equal(timers.length, 1);
+    timers[0]();
+    assert.equal(reads, 2);
+    scope.setBusy("正在读取 Bangumi 数据...");
+    failure.reject(new Error("background read failed"));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(state.busy, true);
+    assert.equal(state.message, "正在读取 Bangumi 数据...");
+    assert.equal(state.error, "");
+  });
+
   test(`${label}: collection mutations replace in-flight bundle reads without losing the new shared request`, async () => {
     const harness = createHarness(sourcePath);
     const freshCalls = [];

@@ -10,8 +10,8 @@ npm run build
 npm run check
 ```
 
-- `npm run typecheck` 分别使用[共享与油猴](../tsconfig.json)、[扩展内容脚本与选项页](../tsconfig.extension.json)、[后台服务](../tsconfig.worker.json)配置。[环境测试](types/)确保共享代码不能直接调用 Chrome 扩展 API，后台也不能直接访问 `window` 和 `document`。
-- `npm run check:build` 比较四份产物，不回写脚本。它还会检查两端拼接后缺失的变量、函数和部分调用错误。油猴接口按元数据中的 `@grant` 识别。这些检查不能替代对剩余 JavaScript 的完整类型检查。
+- `npm run typecheck` 分别使用[共享与油猴](../tsconfig.json)、[扩展内容脚本](../tsconfig.extension.json)、[选项页](../tsconfig.options.json)和[后台服务](../tsconfig.worker.json)配置。[环境测试](types/)确保共享代码不能直接调用 Chrome 扩展 API，选项页无法使用内容脚本的私有变量，后台无法直接访问 `window` 和 `document`。
+- `npm run check:build` 比较四份产物，不回写脚本。它还会检查油猴、扩展内容脚本和选项页中缺失的变量、函数和部分调用错误。油猴接口按元数据中的 `@grant` 识别。这些检查不能替代对剩余 JavaScript 的完整类型检查。
 - [构建回归](build.test.js)在系统临时目录重建产物，校验类型擦除、平台插槽、版本、函数重名和初始化顺序。[源码提取工具](_source.js)按语法树定位函数和常量，测试直接使用生成脚本中的实现。
 
 ## 隔离浏览器

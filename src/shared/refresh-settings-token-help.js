@@ -25,10 +25,12 @@
   function queueClearSavedAccessToken() {
     if (!state.token) return settingsPersistQueue;
     const tokenSnapshot = state.token;
+    const settings = document.getElementById(SETTINGS_ID);
     settingsPersistQueue = settingsPersistQueue
-      .then(() => (state.token ? requestInlineConfirm({ context: "settings", danger: true, message: "确定清除已保存的 Access Token 吗？\n清除后需要重新填写 Token 才能访问需要登录的 Bangumi 功能。" }) : false))
-      .then((confirmed) => (confirmed && state.token === tokenSnapshot ? clearSavedAccessToken() : undefined))
-      .catch(showError);
+      .then(() => (state.token === tokenSnapshot && settings === document.getElementById(SETTINGS_ID)
+        ? requestInlineConfirm({ context: "settings", danger: true, message: "确定清除已保存的 Access Token 吗？\n清除后需要重新填写 Token 才能访问需要登录的 Bangumi 功能。" }) : false))
+      .then((confirmed) => (confirmed && state.token === tokenSnapshot && settings === document.getElementById(SETTINGS_ID) ? clearSavedAccessToken() : undefined))
+      .catch((error) => showSettingsSaveError(error, settings));
     return settingsPersistQueue;
   }
 

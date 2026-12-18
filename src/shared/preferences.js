@@ -1,13 +1,25 @@
   // @platform updates.js
 
-  async function closeSettings() {
+  async function closeSettings({ discard = false } = {}) {
     const root = document.getElementById(SETTINGS_ID);
+    if (!isSettingsDialogOpen(root)) return;
     settleInlineConfirm(false);
-    // Retain the draft if the write failed, or a newer dialog took its place.
-    if (!await queueApplySettingsFromDialog() || root !== document.getElementById(SETTINGS_ID)) return;
+    if (!discard && !await queueApplySettingsFromDialog({ closing: true })) return;
+    if (root !== document.getElementById(SETTINGS_ID)) return;
     state.settingsOpen = false;
     removeModal();
     render();
+  }
+
+  function showSettingsSaveError(error, settings = document.getElementById(SETTINGS_ID)) {
+    if (!settings || settings !== document.getElementById(SETTINGS_ID)) return;
+    const notice = settings.querySelector("[data-role='settings-save-error']");
+    const message = settings.querySelector("[data-role='settings-save-message']");
+    if (notice && message) {
+      message.textContent = `设置保存失败：${error?.message || String(error)}`;
+      notice.hidden = false;
+    }
+    showError(error);
   }
 
   async function persistDialogSettings(changes) {
@@ -170,7 +182,7 @@
     row.remove();
     syncSettingsWhitelistInput(settings);
     if (!await queueApplySettingsFromDialog()) {
-      if (parent) parent.insertBefore(row, sibling);
+      if (parent && parent.isConnected) parent.insertBefore(row, sibling && sibling.parentNode === parent ? sibling : null);
       syncSettingsWhitelistInput(settings);
       return;
     }

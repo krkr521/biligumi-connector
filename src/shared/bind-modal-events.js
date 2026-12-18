@@ -69,9 +69,15 @@
   function queueApplySettingsFromDialog(options) {
     const settings = document.getElementById(SETTINGS_ID);
     settingsPersistQueue = settingsPersistQueue
-      .then(() => settings === document.getElementById(SETTINGS_ID) && applySettingsFromDialog(options))
+      .then(async () => {
+        if (settings !== document.getElementById(SETTINGS_ID)) return false;
+        const saved = await applySettingsFromDialog(options);
+        const notice = settings?.querySelector("[data-role='settings-save-error']");
+        if (saved && notice) notice.hidden = true;
+        return saved;
+      })
       .catch((error) => {
-        showError(error);
+        showSettingsSaveError(error, settings);
         return false;
       });
     return settingsPersistQueue;

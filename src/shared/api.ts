@@ -157,7 +157,8 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
     }
   }
 
-  async function verifyTimedOutCollectionWrite(url: string, data: string, options: BgmTransportOptions): Promise<boolean | null> {
+  async function verifyTimedOutCollectionWrite(url: string, data: string | undefined, options: BgmTransportOptions): Promise<boolean> {
+    if (!data) throw new Error("写入超时，缺少请求内容，无法核对写入结果。请刷新后检查收藏。");
     // A timeout may mean a lost response. Read from the approved origin without
     // using the GET cache or recursively prompting for another fallback.
     const { origin, pathname } = new URL(url);
@@ -209,7 +210,7 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
           // A transient failure during verification retries the read, never
           // the mutation. Only a confirmed mismatch permits another write.
           if (write?.uncertain) {
-            if (await verifyTimedOutCollectionWrite(url, data!, options)) return null;
+            if (await verifyTimedOutCollectionWrite(url, data, options)) return null;
             write.uncertain = false;
           }
           if (waiting || attempt || options.replay) await assertBgmReplayAllowed(options);
@@ -301,7 +302,7 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
           resolve(response.responseText || "");
         },
         onerror: () => reject(makeNetworkError("Bangumi 网页请求失败，可能是网络或 userscript 跨域权限问题")),
-        ontimeout: () => reject(makeNetworkError("Bangumi 网页请求超时")),
+        ontimeout: () => reject(makeNetworkError("Bangumi 网页请求超时", "timeout")),
       });
     });
   }
@@ -366,16 +367,17 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
     if (callMatch) return decodeJsString(callMatch[1]);
     const hrefPattern = new RegExp(`/subject/${escapedId}/remove\\?gh=([^"'&\\s<>]+)`);
     const hrefMatch = text.match(hrefPattern);
-    return hrefMatch ? decodeURIComponent(hrefMatch[1]) : "";
+    if (!hrefMatch) return "";
+    try {
+      return decodeURIComponent(hrefMatch[1]);
+    } catch (_) {
+      return "";
+    }
   }
 
   function decodeJsString(value: string): string {
-    return String(value || "")
-      .replace(/\\u([0-9a-fA-F]{4})/g, (_: string, hex: string) => String.fromCharCode(parseInt(hex, 16)))
-      .replace(/\\x([0-9a-fA-F]{2})/g, (_: string, hex: string) => String.fromCharCode(parseInt(hex, 16)))
-      .replace(/\\'/g, "'")
-      .replace(/\\"/g, '"')
-      .replace(/\\\\/g, "\\");
+    return String(value || "").replace(/\\(?:u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(['"\\]))/g,
+      (_match, unicode, hex, literal) => literal || String.fromCharCode(parseInt(unicode || hex, 16)));
   }
 
   function isRetryableApiError(error: unknown): boolean {

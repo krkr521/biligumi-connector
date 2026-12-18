@@ -83,6 +83,7 @@
   }
 
   function normalizeHotkeyKey(value) {
+    if (value === " ") return "Space";
     const key = String(value || "").trim();
     if (!key) return "";
     const lower = key.toLowerCase();
@@ -109,10 +110,9 @@
       down: "ArrowDown",
       "↓": "ArrowDown",
       spacebar: "Space",
-      " ": "Space",
       esc: "Escape",
     };
-    if (aliases[lower]) return aliases[lower];
+    if (Object.prototype.hasOwnProperty.call(aliases, lower)) return aliases[lower];
     if (/^f(?:[1-9]|1\d|2[0-4])$/i.test(key)) return key.toUpperCase();
     if (key.length === 1) return key.toUpperCase();
     return key;

@@ -46,6 +46,7 @@ declare const captureCollectionOperationContext: Platform["captureCollectionOper
 declare const isCollectionOperationContextCurrent: Platform["isCollectionOperationContextCurrent"];
 declare const getNormalEpisodes: typeof import("./episodes").getNormalEpisodes;
 declare const getEpisodeCollectionType: typeof import("./episodes").getEpisodeCollectionType;
+declare const applySingleEpisodeProgress: typeof import("./skip-controls").applySingleEpisodeProgress;
 declare const loadSubjectBundle: Platform["loadSubjectBundle"];
 declare const showError: typeof import("./relay").showError;
 declare const displaySubjectName: typeof import("./episodes").displaySubjectName;
@@ -298,15 +299,25 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       return;
     }
 
-    setBusy("正在同步章节进度...");
-    if (toDone.length && !(await patchEpisodes(toDone, 2, "正在标记已看章节...", false, context))) return;
-    if (toUndone.length && !(await patchEpisodes(toUndone, 0, "正在取消多余章节...", false, context))) return;
-    if (!isCollectionOperationContextCurrent(context) || state.collectionRefreshContext !== context) return;
-    applyLocalEpisodeProgress(wantedDone);
-    state.busy = false;
-    state.message = `章节进度已提交为 ${count}/${episodes.length}。`;
-    state.error = "";
+    // Each PATCH commits independently. Keep the first batch even if the
+    // second fails, and leave unrelated automatic marks intact.
+    let message = "正在标记已看章节...";
+    if (toDone.length) {
+      if (!await patchEpisodes(toDone, 2, message, false, context) || !isCollectionOperationContextCurrent(context)) return;
+      applyLocalEpisodeProgress(toDone, 2);
+    }
+    if (toUndone.length) {
+      message = "正在取消多余章节...";
+      if (!await patchEpisodes(toUndone, 0, message, false, context) || !isCollectionOperationContextCurrent(context)) return;
+      applyLocalEpisodeProgress(toUndone, 0);
+    }
+    if (state.message === message) {
+      state.busy = false;
+      state.message = state.collectionRefreshContext === context
+        ? `章节进度已提交为 ${count}/${episodes.length}。` : "章节进度已提交。";
+    }
     render();
+    if (state.collectionRefreshContext !== context) return;
     window.setTimeout(() => {
       if (isCollectionOperationContextCurrent(context) && state.collectionRefreshContext === context) loadSubjectBundle().catch(showError);
     }, 900);
@@ -338,11 +349,26 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       });
     } catch (error) {
       if (!isCollectionOperationContextCurrent(context)) return false;
+      if (message && state.message === message) {
+        state.busy = false;
+        state.message = "";
+      }
       throw error;
     }
     if (!isCollectionOperationContextCurrent(context)) return false;
     if (type === 2) recordEpisodeSync(episodeIds);
-    if (reload && state.collectionRefreshContext === context) await loadSubjectBundle();
+    if (reload) {
+      if (state.collectionRefreshContext === context) {
+        await loadSubjectBundle();
+      } else {
+        for (const id of episodeIds) applySingleEpisodeProgress(id, type);
+        if (message && state.message === message) {
+          state.busy = false;
+          state.message = type === 2 ? "章节已标记为看过。" : "已取消章节标记。";
+        }
+        render();
+      }
+    }
     return isCollectionOperationContextCurrent(context);
   }
 
@@ -376,17 +402,17 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     state.syncHistory = Object.fromEntries(entries.slice(0, 300));
   }
 
-  function applyLocalEpisodeProgress(wantedDone: ReadonlySet<number>): void {
+  function applyLocalEpisodeProgress(episodeIds: readonly number[], type: WatchedStatus): void {
+    const changed = new Set(episodeIds);
     const byId = new Map(state.episodeCollections.map((entry) => [Number(entry.episode && entry.episode.id), entry]));
     for (const ep of getNormalEpisodes()) {
       const episodeId = Number(ep.id);
-      const nextType = wantedDone.has(episodeId) ? 2 : 0;
+      if (!changed.has(episodeId)) continue;
       const existing = byId.get(episodeId);
       if (existing) {
-        existing.type = nextType;
+        existing.type = type;
       } else {
-        state.episodeCollections.push({ episode: ep, type: nextType, updated_at: 0 });
+        state.episodeCollections.push({ episode: ep, type, updated_at: 0 });
       }
     }
-    render();
   }

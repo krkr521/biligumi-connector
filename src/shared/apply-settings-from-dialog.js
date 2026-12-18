@@ -1,4 +1,4 @@
-  async function applySettingsFromDialog({ saveRelay = false } = {}) {
+  async function applySettingsFromDialog({ saveRelay = false, closing = false } = {}) {
     const settings = document.getElementById(SETTINGS_ID);
     if (!isSettingsDialogOpen(settings)) return false;
 
@@ -49,6 +49,12 @@
     const offsetChanged = longVideoContext.ownerKey && !offsetIsInvalid
       && nextLongVideoOffsetSeconds !== normalizeLongVideoOffsetSeconds(state.longVideoEpisodeOffsets[longVideoContext.ownerKey]);
     const longVideoSettingsChanged = nextLongVideoEpisodeGuessEnabled !== state.longVideoEpisodeGuessEnabled || offsetChanged;
+    // Closing an unchanged dialog must work even when storage cannot be read.
+    // Relay consent is handled separately by its explicit change event.
+    if (closing && !tokenChanged && !characterStripChanged && !subjectInfoPanelChanged && !longVideoSettingsChanged
+      && (hotkey === null || hotkey === state.opedSkipHotkey) && nextOpedSkipSeconds === state.opedSkipSeconds
+      && nextOpedSkipEnabled === getOpedSkipConfig().enabled && nextAutoWatchThreshold === getAutoWatchThreshold()
+      && whitelistInput?.value === formatWhitelistForSettings()) return true;
     const parsedWhitelist = parseWhitelistInput(String(whitelistInput && whitelistInput.value || ""));
     const changes = {
       whitelist: parsedWhitelist.items,
@@ -64,17 +70,20 @@
 
     const subjectId = state.subjectId;
     const scopeKey = getAutoWatchScopeKey();
-    await withBindingsLock(async () => {
+    const saved = await withBindingsLock(async () => {
       changes.autoWatchThresholds = await readJsonValueFresh(STORAGE.autoWatchThresholds, {});
       changes.opedSkips = await readJsonValueFresh(STORAGE.opedSkips, {});
       if (offsetChanged) {
         changes.longVideoEpisodeOffsets = await readJsonValueFresh(STORAGE.longVideoEpisodeOffsets, {});
         changes.longVideoEpisodeOffsets[longVideoContext.ownerKey] = nextLongVideoOffsetSeconds;
       }
+      if (settings !== document.getElementById(SETTINGS_ID)) return false;
       setAutoWatchThreshold(nextAutoWatchThreshold, changes, scopeKey);
       setOpedSkipEnabled(nextOpedSkipEnabled, subjectId, changes);
       await persistDialogSettings(changes);
+      return true;
     });
+    if (!saved) return false;
 
     if (longVideoSettingsChanged) {
       state.longVideoDetectionCache = null;

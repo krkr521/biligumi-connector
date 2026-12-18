@@ -1,6 +1,7 @@
 import type {
   CollectionPart, MappingRule, MappingTable, ParsedRow, PartLabel, PartRow, SegmentProgress, MappingDraft,
 } from "../types/mapping";
+import type { BindingSubjects } from "../types/storage";
 
 export type {
   getCollectionInferenceSeasonInfo,
@@ -30,7 +31,7 @@ declare namespace getCollectionPartRows {
 declare const state: {
   subjectId: number | null;
   subject: { id: number; eps?: number; total_episodes?: number } | null;
-  bindingSubjects: Record<string, { totalEpisodes?: number }>;
+  bindingSubjects: BindingSubjects;
   bindings: Record<string, number>;
   collectionMappings: MappingTable;
 };
@@ -519,6 +520,7 @@ declare const normalizeCollectionMappingRule: typeof import("./episode-recogniti
   }
 
   function isOrdinaryEpisodeCollectionForTotal(context: CollectionPart | null, declaredTotalEpisodes: number | null): boolean {
+    if (declaredTotalEpisodes == null) return false;
     if (!context || context.seasonKey !== "default" || Number(context.groupStart) !== 1) return false;
     if (context.hasSplitEpisodes || Number(context.segmentCount) > 1) return false;
     const logicalCount = getCollectionLogicalEpisodeCount(context);

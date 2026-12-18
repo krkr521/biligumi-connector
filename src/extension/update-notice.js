@@ -18,8 +18,8 @@
     `;
   }
 
-  function dismissExtensionUpdateNotice() {
+  async function dismissExtensionUpdateNotice() {
     if (!extensionUpdateState.remoteVersion) return;
-    writeValue(STORAGE.extensionUpdateDismissedVersion, extensionUpdateState.remoteVersion);
+    await writeValueAsync(STORAGE.extensionUpdateDismissedVersion, extensionUpdateState.remoteVersion);
     render();
   }

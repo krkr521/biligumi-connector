@@ -1,3 +1,19 @@
+    #${SETTINGS_ID} .biligumi-settings-save-error:not([hidden]) {
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 12px;
+      color: #bd2441;
+      background: #fff2f4;
+    }
+    #${SETTINGS_ID} [data-role="settings-save-message"] {
+      flex: 1 1 240px;
+      overflow-wrap: anywhere;
+    }
     #${SETTINGS_ID} .biligumi-oped-hotkey-line {
       display: grid;
       grid-template-columns: minmax(0, 1fr) auto auto;
@@ -247,6 +263,7 @@
       #${PANEL_ID} .biligumi-update-banner-actions .biligumi-button {
         width: 100%;
       }
+      #${PANEL_ID} .biligumi-update-banner-actions:not(:has(> .biligumi-button:not(.primary, .dismiss))) > .biligumi-button.primary,
       #${PANEL_ID} .biligumi-update-banner-actions .biligumi-button.dismiss {
         grid-column: 1 / -1;
       }

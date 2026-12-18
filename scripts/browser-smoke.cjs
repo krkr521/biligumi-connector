@@ -17,6 +17,7 @@ const video = "BV1D4bV6AE8p",
   url = "https://www.bilibili.com/video/" + video + "/";
 const other = "BV1GfeJ6PEWC";
 const version = script.match(/@version\s+(\S+)/)[1];
+const updateVersion = "99.0.0";
 function benchmark() {
   const read = getNormalEpisodes;
   let count = 0;
@@ -50,6 +51,8 @@ function benchmark() {
   return results;
 }
 function storage() {
+  const { SCRIPT_UPDATE_SOURCES } = require("../tests/_source").extractConstants(script, ["SCRIPT_UPDATE_SOURCES"]);
+  const gitcode = SCRIPT_UPDATE_SOURCES.find(source => source.id === "gitcode");
   return {
     "biligumi.whitelist": JSON.stringify([video, other]),
     "biligumi.bindings": JSON.stringify({
@@ -72,15 +75,14 @@ function storage() {
     "biligumi.apiRelayAutoFallback": "1",
     "biligumi.scriptUpdateCache": JSON.stringify({
       checkedAt: Date.now(),
-      currentVersion: version,
-      latestVersion: version,
-      remoteVersion: version,
+      sourceId: gitcode.id,
+      url: gitcode.rawUrlPrefix + "a".repeat(40) + gitcode.rawUrlSuffix,
+      remoteVersion: phase === "all" ? updateVersion : version,
     }),
     "biligumi.extensionUpdateCache": {
       checkedAt: Date.now(),
-      currentVersion: manifest.version,
-      remoteVersion: manifest.version,
-      status: "current",
+      sourceId: "github",
+      remoteVersion: phase === "all" ? updateVersion : manifest.version,
     },
   };
 }
@@ -405,21 +407,52 @@ async function run(isExt) {
       return;
     }
     const dialog = page.locator("#biligumi-connector-settings");
+    const readStorage = (key) => io.evaluate(
+      async ({ isExt, key }) => isExt ? (await chrome.storage.local.get(key))[key] : fixture.store[key],
+      { isExt, key },
+    );
+    const banner = panel.locator(".biligumi-update-banner-actions");
+    await banner.waitFor();
+    const viewport = page.viewportSize();
+    await page.setViewportSize({ ...viewport, width: 620 });
+    log("窄屏单个更新按钮占满整行", true, await banner.evaluate((row) =>
+      row.children.length === 2 && row.querySelector(".primary").offsetWidth === row.clientWidth));
+    await page.setViewportSize(viewport);
+    await banner.locator(".dismiss").click();
+    await banner.waitFor({ state: "detached" });
+    log("关闭更新横幅后保存本次版本", updateVersion,
+      await readStorage(isExt ? "biligumi.extensionUpdateDismissedVersion" : "biligumi.scriptUpdateDismissedVersion"));
     const saveWithEscape = async (role, value, key) => {
       await action("settings").first().click();
       const input = dialog.locator('[data-role="' + role + '"]');
       await input.fill(value);
       await input.press("Escape");
       await dialog.waitFor({ state: "detached" });
-      return io.evaluate(
-        async ({ isExt, key }) => isExt ? (await chrome.storage.local.get(key))[key] : fixture.store[key],
-        { isExt, key },
-      );
+      return readStorage(key);
     };
     log("未失焦按 Esc 保存跳过秒数", "47",
       await saveWithEscape("settings-oped-skip-seconds", "47", "biligumi.opedSkipSeconds"));
     const offsets = await saveWithEscape("settings-long-video-offset", "01:23:45", "biligumi.longVideoEpisodeOffsets");
     log("未失焦按 Esc 保存首集时间", 5025, JSON.parse(offsets)["mid:123456"]);
+    const thresholdKey = "biligumi.autoWatchThresholds";
+    const thresholds = await readStorage(thresholdKey);
+    await setStorage(thresholdKey, "{");
+    const seconds = dialog.locator("[data-role=settings-oped-skip-seconds]");
+    await action("settings").first().click();
+    await seconds.press("Escape");
+    await dialog.waitFor({ state: "detached" });
+    await action("settings").first().click();
+    await seconds.fill("59");
+    await seconds.press("Escape");
+    const notice = dialog.locator("[data-role=settings-save-error]");
+    await notice.waitFor();
+    assert.match(await notice.innerText(), /存储数据格式异常/);
+    log("设置保存失败时保留草稿", "59", await seconds.inputValue());
+    await notice.locator("[data-action=settings-discard]").click();
+    await dialog.waitFor({ state: "detached" });
+    log("损坏存储下可直接关闭或放弃草稿，原值不变", ["{", "47"],
+      [await readStorage(thresholdKey), await readStorage("biligumi.opedSkipSeconds")]);
+    await setStorage(thresholdKey, thresholds);
     await page.locator(".bili-danmaku-x-dm").hover();
     await page.locator('[data-action="danmaku-repeat"]').click({ button: "right" });
     await wait(460);

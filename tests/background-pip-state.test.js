@@ -120,6 +120,14 @@ test("a newly initialized worker selects the persisted PiP tab", async () => {
   assert.deepEqual(worker.sentTargets, [pipTab.id]);
 });
 
+test("a failed command-time storage read still tries live tabs, then resumes using the stored priority", async () => {
+  const worker = createBackground({ lastActiveBilibiliTabId: recentTab.id });
+  worker.failNextRead();
+  assert.equal((await worker.executeSkipCommand()).ok, true);
+  assert.equal((await worker.executeSkipCommand()).ok, true);
+  assert.deepEqual(worker.sentTargets, [pipTab.id, recentTab.id]);
+});
+
 test("an explicit refusal stops skip-command delivery to other videos", async () => {
   const worker = createBackground({ lastActiveBilibiliTabId: recentTab.id }, (id) =>
     id === recentTab.id ? { ok: false, handled: true, reason: "disabled" } : { ok: true });

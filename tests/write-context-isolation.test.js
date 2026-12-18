@@ -26,7 +26,7 @@ function sandbox(source, extension, names, extra = {}) {
     window: { setTimeout: (callback) => timers.push(callback) },
     document: { querySelector: () => ({ value: "1" }), getElementById: () => null },
     PANEL_ID: "panel", SETTINGS_ID: "settings", STORAGE: extractObjectConstant(source, "STORAGE"),
-    pendingRequests: new Map(), setBusy: noop, render: noop, showError: noop,
+    pendingRequests: new Map(), render: noop, showError: noop,
     isVideoCollectionSelectionAheadOfRoute: () => false,
     writeJsonValue: noop, displaySubjectName: (subject) => subject.name,
     loadSubjectBundle: async () => {}, loadSubjectBundlePreservingLocal: async () => {}, refreshCollectionAfterSave: async () => {},
@@ -36,7 +36,7 @@ function sandbox(source, extension, names, extra = {}) {
   const functions = [...new Set([
     "captureCollectionOperationContext", "isCollectionOperationContextCurrent", "setAccessTokenState", "trackCollectionWrite",
     "writeCollectionEdit", "ensureToken", "hasCollection", "getCollectionType", "ensureCollectionForEpisodeSync",
-    "getNormalEpisodes", "getEpisodeCollectionType", "collectionMatchesPatch",
+    "getNormalEpisodes", "getEpisodeCollectionType", "collectionMatchesPatch", "setBusy", "applySingleEpisodeProgress",
     "captureRouteContext", "isRouteContextCurrent", "ensureRouteContext",
     ...names,
   ])];
@@ -87,20 +87,30 @@ async function testProgress(source, extension) {
   }
 }
 
+function progressSandbox(source, extension, extra) {
+  return sandbox(source, extension, [
+    "checkAutoWatchProgress", "getAutoWatchProgressSample", "patchEpisodes", "recordEpisodeSync", "pruneSyncHistory",
+    "toggleEpisode", "saveProgressFromInput", "applyLocalEpisodeProgress",
+  ], {
+    isSupportedWatchPage: () => true, isCurrentVideoAutoProgressDisabled: () => false,
+    getActiveVideoElement: () => ({ duration: 100, currentTime: 90 }), maybeOfferLongVideoAutoIdentify: noop,
+    refreshLongVideoEpisodeGuess: () => null, getLongVideoEpisodeModeDecision: () => false,
+    isCurrentCollectionPartAutoMarkEligible: () => true, getAutoWatchScopeKey: () => "scope",
+    updateAutoWatchJumpState: noop, getAutoWatchThreshold: () => 80,
+    recordCurrentCollectionSegmentProgressIfNeeded: async () => true, getAutoWatchFailureRecord: () => null,
+    clearCurrentCollectionSegmentProgress: async () => {}, clearAutoWatchFailureRecord: noop,
+    formatEpisodeSort: String, getEpisodeDisplayNo: (episode) => episode.sort,
+    handleAutoWatchSyncFailure: (error) => { throw error; },
+    ...extra,
+  });
+}
+
 async function testAutomaticProgress(source, extension) {
   for (const kind of ["success", "token", "route"]) {
     const gate = deferred();
     const calls = [];
-    const scope = sandbox(source, extension, ["checkAutoWatchProgress", "getAutoWatchProgressSample", "patchEpisodes", "recordEpisodeSync", "pruneSyncHistory", "applySingleEpisodeProgress"], {
-      isSupportedWatchPage: () => true, isCurrentVideoAutoProgressDisabled: () => false,
-      getActiveVideoElement: () => ({ duration: 100, currentTime: 90 }), maybeOfferLongVideoAutoIdentify: noop,
-      refreshLongVideoEpisodeGuess: () => null, getLongVideoEpisodeModeDecision: () => false,
-      isCurrentCollectionPartAutoMarkEligible: () => true, getAutoWatchScopeKey: () => "scope",
-      updateAutoWatchJumpState: noop, getAutoWatchThreshold: () => 80,
-      recordCurrentCollectionSegmentProgressIfNeeded: () => gate.promise, getAutoWatchFailureRecord: () => null,
-      clearCurrentCollectionSegmentProgress: async () => {}, clearAutoWatchFailureRecord: noop,
-      formatEpisodeSort: String, getEpisodeDisplayNo: (episode) => episode.sort,
-      handleAutoWatchSyncFailure: (error) => { throw error; },
+    const scope = progressSandbox(source, extension, {
+      recordCurrentCollectionSegmentProgressIfNeeded: () => gate.promise,
       bgmRequest: async (path, options) => { calls.push({ path, options }); },
     });
     scope.getCurrentNormalEpisode = () => scope.state.episodes[0];
@@ -115,25 +125,40 @@ async function testAutomaticProgress(source, extension) {
   }
 }
 
+function bundleSandbox(source, extension, extra) {
+  return sandbox(source, extension, [
+    "loadSubjectBundle", "loadSubjectBundleFresh", "loadSubjectBundlePreservingLocal", "mergePendingCollection",
+    "createBgmApiRelayScope", "finishBgmApiRelayScope", "isBgmApiRelayScopeActive", "replaceBgmApiRelayScope",
+    "beginPanelLoad", "advancePanelLoad", "finishPanelLoad", "showError",
+  ], {
+    subjectBundleRequests: new Map(), bgmApiRetryRequests: new Map(),
+    panelLoadProgress: { loadId: 0, total: 0, done: 0, label: "" }, updatePanelProgressBar: noop,
+    getCollectionReadPath: async () => "/v0/users/account_A/collections/101",
+    refreshSubjectInfoLinksInBackground: noop, checkAutoWatchProgress: async () => {},
+    refreshStandaloneEpisodeInference: async () => null, rememberBindingSubject: async () => {},
+    bgmRequest: async (path) => path.startsWith("/v0/subjects/") ? { id: 101, name: "A" } : { type: 3, rate: 9, comment: "A response" },
+    bgmRequestPagedData: async (path) => ({ data: path.startsWith("/v0/episodes?") ? [{ id: 1001, type: 0, sort: 1 }] : [] }),
+    loadSubjectCharacters: async () => ({ characters: [], error: "" }),
+    ...extra,
+  });
+}
+
 async function testBundle(source, extension) {
   for (const name of ["loadSubjectBundleFresh", "loadSubjectBundlePreservingLocal"]) {
     for (const kind of ["success", "token", "route", "route-error", "token-error", "write", "write-error", "search", "search-error"]) {
       const entered = deferred();
       const gate = deferred();
-      const scope = sandbox(source, extension, [name, "loadSubjectBundleFresh", "createBgmApiRelayScope", "finishBgmApiRelayScope", "mergePendingCollection"], {
-        bgmApiRetryRequests: new Map(), getCollectionReadPath: async () => "/v0/users/account_A/collections/101",
-        beginPanelLoad: () => 1, advancePanelLoad: noop, finishPanelLoad: noop,
-        refreshSubjectInfoLinksInBackground: noop, checkAutoWatchProgress: async () => {},
-        refreshStandaloneEpisodeInference: async () => null,
-        bgmRequest: async (path) => path.startsWith("/v0/subjects/") ? { id: 101, name: "A" } : { type: 3, rate: 9, comment: "A response" },
-        bgmRequestPagedData: async (path) => ({ data: path.startsWith("/v0/episodes?") ? [{ id: 1001, type: 0, sort: 1 }] : [] }),
-        loadSubjectCharacters: async () => ({ characters: [], error: "" }),
+      const scope = bundleSandbox(source, extension, {
         rememberBindingSubject: async () => { entered.resolve(); await gate.promise; },
       });
       const context = scope.api.captureCollectionOperationContext();
+      if (name === "loadSubjectBundlePreservingLocal") scope.api.setBusy("foreground refresh");
       const task = name === "loadSubjectBundleFresh"
         ? scope.api[name](101, "TOKEN_A", context.pageContext) : scope.api[name](null);
       await entered.promise;
+      assert.equal(scope.state.busy, true);
+      assert.equal(scope.state.message, name === "loadSubjectBundleFresh" ? "正在读取 Bangumi 数据..." : "foreground refresh");
+      assert.equal(scope.panelLoadProgress.loadId, name === "loadSubjectBundleFresh" ? 1 : 0);
       if (kind.startsWith("search")) {
         scope.subjectSearchSeq += 1;
         scope.state.searchResults = [{ id: 202 }];
@@ -148,7 +173,17 @@ async function testBundle(source, extension) {
       if (kind.endsWith("-error")) gate.reject(new Error("late storage failure"));
       else gate.resolve();
       await task;
+      assert.equal(scope.panelLoadProgress.total, 0);
       assert.equal(scope.state.collection.comment, kind === "success" || kind === "search" ? "A response" : kind === "search-error" ? "A" : "B", `${name}: ${kind}`);
+      if (kind === "success" || kind.startsWith("write")) {
+        if (name === "loadSubjectBundleFresh") {
+          assert.equal(scope.state.busy, false, "both completion and interruption must release the foreground spinner");
+          assert.doesNotMatch(scope.state.message, /正在读取/);
+        } else {
+          assert.equal(scope.state.busy, true, "a background refresh must leave foreground activity alone");
+          assert.equal(scope.state.message, "foreground refresh");
+        }
+      }
       if (kind.startsWith("route")) assert.equal(scope.state.episodes[0].id, 2001);
       if (kind.startsWith("search")) {
         assert.equal(scope.state.searchResults[0].id, 202);
@@ -193,12 +228,14 @@ async function testRateAndDelete(source, extension) {
         assert.equal(token, "TOKEN_A"); entered.resolve(); await gate.promise;
       },
     });
+    scope.state.ratingWrite = { context: scope.api.captureCollectionOperationContext() };
     const task = scope.api.deleteCollection(101);
     await entered.promise;
     if (kind !== "success") changeContext(scope, kind);
     gate.resolve();
     await task;
     assert.equal(scope.state.collection && scope.state.collection.comment, kind === "success" ? null : "B");
+    if (kind === "success") assert.equal(scope.state.ratingWrite, null);
   }
   const calls = [];
   const scope = sandbox(source, extension, ["tryConfirmCollectionDeletedViaApi", "createBgmApiRelayScope", "finishBgmApiRelayScope"], {
@@ -266,7 +303,13 @@ async function testEditor(source, extension) {
 }
 
 function settingsSandbox(source, extension, store, tokenInput) {
-  const scope = sandbox(source, extension, ["closeSettings", "queueApplySettingsFromDialog", "applySettingsFromDialog", "persistDialogSettings", "readSettingsHotkey", "setOpedSkipEnabled", "clearSavedAccessToken", "getApiRelayAutoFallbackSetting", "normalizeAccessTokenInput", "isValidAccessToken", "syncAccessTokenFromStorage", "syncApiRelayAutoFallbackFromStorage", "bindAccessTokenChanges", "queueClearSavedAccessToken", ...(extension ? ["bindStorageMirrorUpdates", "beginStorageCacheUpdate"] : [])], {
+  const scope = sandbox(source, extension, [
+    "closeSettings", "queueApplySettingsFromDialog", "applySettingsFromDialog", "persistDialogSettings", "writeSettingsValues",
+    "readSettingsHotkey", "setOpedSkipEnabled", "clearSavedAccessToken", "getApiRelayAutoFallbackSetting",
+    "normalizeAccessTokenInput", "isValidAccessToken", "syncAccessTokenFromStorage", "syncApiRelayAutoFallbackFromStorage",
+    "bindAccessTokenChanges", "queueClearSavedAccessToken", "showSettingsSaveError",
+    ...(extension ? ["bindStorageMirrorUpdates", "beginStorageCacheUpdate"] : ["writeValue"]),
+  ], {
     BANGUMI_ACCESS_TOKEN_LENGTH: 40, requestInlineConfirm: async () => true,
     isSettingsDialogOpen: () => true, getLongVideoSettingsContext: () => ({ ownerKey: "" }),
     parseTimecode: () => 0, normalizeLongVideoOffsetSeconds: () => 0, normalizeAutoWatchThreshold: () => 80,
@@ -275,11 +318,9 @@ function settingsSandbox(source, extension, store, tokenInput) {
     syncSubjectInfoPanel: noop, syncCharacterStrip: noop, layoutPanelWithoutOwningBiliDom: noop, refreshOpedSkipButton: noop,
     getAutoWatchScopeKey: () => "scope", withBindingsLock: callback => callback(),
     readJsonValueFresh: async (key, fallback) => JSON.parse(store[key] ?? JSON.stringify(fallback)),
-    writeSettingsValues: async (values, committed) => {
-      Object.assign(store, values);
-      for (const key of Object.keys(values)) committed(key);
-    },
-    writeValue: (key, value) => { store[key] = value; }, writeValueAsync: async (key, value) => { store[key] = value; },
+    GM_setValuesAsync: async (values) => { Object.assign(store, values); },
+    GM_setValue: (key, value) => { store[key] = value; },
+    writeValueAsync: async (key, value) => { store[key] = value; },
     writeListValue: noop, writeListValueAsync: async () => {}, writeJsonValueAsync: async () => {},
     settingsPersistQueue: Promise.resolve(), tokenStorageChangeHandler: null, relayStorageChangeHandler: null,
   });
@@ -409,6 +450,95 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
   const source = readSource(path);
   const extension = label === "extension";
 
+  for (const action of ["toggleEpisode", "saveProgressFromInput"]) {
+    test(label + ": silent auto-watch overlapping " + action + " preserves both commits and releases the spinner", async () => {
+      const foreground = deferred();
+      const writes = [];
+      const renders = [];
+      const scope = progressSandbox(source, extension, {
+        getCurrentNormalEpisode: () => scope.state.episodes[1],
+        render: () => renders.push(scope.state.busy),
+        bgmRequest: async (_path, { body }) => {
+          writes.push(...body.episode_id);
+          if (body.episode_id.includes(1001)) await foreground.promise;
+        },
+      });
+      const task = action === "toggleEpisode" ? scope.api.toggleEpisode(1001, false) : scope.api.saveProgressFromInput();
+      assert.equal(scope.state.busy, true);
+      const message = scope.state.message;
+      await scope.api.checkAutoWatchProgress();
+      assert.deepEqual(writes, [1001, 1002]);
+      assert.equal(scope.state.busy, true, "the silent operation cannot end a pending foreground write");
+      assert.equal(scope.state.message, message);
+      assert.equal(scope.api.getEpisodeCollectionType(1002), 2);
+      foreground.resolve();
+      await task;
+      assert.equal(scope.api.getEpisodeCollectionType(1001), 2);
+      assert.equal(scope.api.getEpisodeCollectionType(1002), 2, "only the episodes in the foreground PATCH should change");
+      assert.equal(scope.state.busy, false);
+      assert.equal(renders.at(-1), false);
+      assert.doesNotMatch(scope.state.message, /正在/);
+    });
+  }
+
+  test(label + ": partial progress save keeps a committed batch when undoing later episodes fails", async () => {
+    const scope = progressSandbox(source, extension, {
+      bgmRequest: async (_path, { body }) => { if (body.type === 0) throw new Error("undo rejected"); },
+    });
+    scope.state.episodeCollections = [{ episode: scope.state.episodes[1], type: 2 }];
+    await assert.rejects(scope.api.saveProgressFromInput(), /undo rejected/);
+    assert.equal(scope.api.getEpisodeCollectionType(1001), 2);
+    assert.equal(scope.api.getEpisodeCollectionType(1002), 2);
+  });
+
+  test(label + ": a background bundle cannot replace or finish the active manual progress bar", async () => {
+    const entered = deferred();
+    const gate = deferred();
+    const scope = bundleSandbox(source, extension, {
+      rememberBindingSubject: async () => { entered.resolve(); await gate.promise; },
+      checkAutoWatchProgress: async () => { throw new Error("background check failed"); },
+    });
+    const manual = scope.api.loadSubjectBundle();
+    await entered.promise;
+    const progress = { ...scope.panelLoadProgress };
+    assert.ok(progress.total > 0 && progress.done > 0);
+    scope.rememberBindingSubject = async () => {};
+    await scope.api.loadSubjectBundlePreservingLocal(null);
+    assert.deepEqual(scope.panelLoadProgress, progress);
+    assert.equal(scope.state.busy, true);
+    assert.equal(scope.state.error, "");
+    gate.resolve();
+    await manual;
+    assert.equal(scope.panelLoadProgress.total, 0);
+    assert.equal(scope.state.busy, false);
+  });
+
+  test(label + ": bundle reuse requires a stable write version and no in-flight write at read start", async () => {
+    for (const timing of ["before", "during", "both during", "stable"]) {
+      const gate = deferred();
+      const write = deferred();
+      let reads = 0;
+      const scope = bundleSandbox(source, extension, {
+        getCollectionReadPath: () => { reads++; return gate.promise; },
+      });
+      let pending;
+      if (timing.includes("during")) pending = scope.api.trackCollectionWrite(write.promise);
+      const first = scope.api.loadSubjectBundle();
+      if (timing === "before") pending = scope.api.trackCollectionWrite(write.promise);
+      if (timing !== "both during") {
+        write.resolve();
+        await pending;
+      }
+      const second = scope.api.loadSubjectBundle();
+      assert.equal(reads, timing === "stable" ? 1 : 2, timing);
+      write.resolve();
+      gate.resolve("/v0/users/account_A/collections/101");
+      await Promise.all([pending, first, second]);
+      assert.equal(scope.subjectBundleRequests.size, 0);
+      assert.equal(scope.state.busy, false);
+    }
+  });
+
   test(label + ": a revoked relay setting survives unrelated saves and reaches a second open tab", async () => {
     const key = "biligumi.apiRelayAutoFallback";
     const store = { [key]: "0" };
@@ -439,6 +569,43 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       assert.equal(b.state.apiRelayAutoFallbackEnabled, next === "1");
       assert.equal(checkbox.checked, next === "1");
     }
+  });
+
+  test(label + ": dialog state publishes only the settings actually accepted by platform storage", async () => {
+    const store = {};
+    const scope = settingsSandbox(source, extension, store, { value: "" });
+    const changes = { characterStripEnabled: false, subjectInfoPanelEnabled: true };
+    const keys = { [scope.STORAGE.characterStrip]: "0", [scope.STORAGE.subjectInfoPanel]: "1" };
+    if (extension) {
+      const batch = deferred();
+      const save = scope.GM_setValuesAsync;
+      scope.GM_setValuesAsync = (values) => {
+        assert.deepEqual({ ...values }, keys);
+        return batch.promise;
+      };
+      const task = scope.api.persistDialogSettings(changes);
+      assert.equal(scope.state.characterStripEnabled, true, "the cache has no optimistic update before the callback");
+      batch.reject(new Error("quota exhausted"));
+      await assert.rejects(task, /quota exhausted/);
+      assert.deepEqual(store, {});
+      assert.equal(scope.state.characterStripEnabled, true, "a rejected batch cannot publish any key");
+      scope.GM_setValuesAsync = save;
+    } else {
+      const save = scope.GM_setValue;
+      scope.GM_setValue = (key, value) => {
+        if (key === scope.STORAGE.subjectInfoPanel) throw new Error("quota exhausted");
+        save(key, value);
+      };
+      await assert.rejects(scope.api.persistDialogSettings(changes), /油猴存储不可用/);
+      assert.deepEqual(store, { [scope.STORAGE.characterStrip]: "0" });
+      assert.equal(scope.state.characterStripEnabled, false, "the successful key is published despite a later failure");
+      scope.GM_setValue = save;
+    }
+    assert.equal(scope.state.subjectInfoPanelEnabled, false);
+    await scope.api.persistDialogSettings(changes);
+    assert.deepEqual(store, keys);
+    assert.equal(scope.state.characterStripEnabled, false);
+    assert.equal(scope.state.subjectInfoPanelEnabled, true);
   });
 
   test(label + ": deletion confirmation belongs to the active account, subject and page", async () => {

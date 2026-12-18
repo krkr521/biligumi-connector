@@ -120,6 +120,7 @@ export interface AutoWatchObservation {
   autoWatchLastVideoTime: number;
   autoWatchLastObservedAt: number;
   autoWatchSawHiddenSinceLastObservation: boolean;
+  autoWatchSeekVideo: HTMLVideoElement | null;
   autoWatchSeekStartTime: number | null;
   autoWatchBlockedKey: string;
 }

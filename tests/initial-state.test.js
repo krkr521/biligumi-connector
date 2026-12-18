@@ -21,7 +21,8 @@ function readSnapshot(source, records) {
   runInSandbox([
     "readValue", "readJsonValue", "tryParseJson", "readListValue", "parseList", "stripWhitelistComment",
     "sanitizeWhitelistToken", "isSuspiciousWhitelistToken", "isInitialRecord", "readInitialMap", "initialNumber",
-    "initialBindingEvidence", "initialSyncEntry", "normalizeCollectionMappings", "normalizeCollectionSegmentProgress",
+    "initialBindingEvidence", "initialSyncEntry", "normalizeCollectionMappings", "normalizeCollectionMappingRule",
+    "normalizeCollectionSegmentProgress",
     "normalizeAnimeMovieClassifications", "normalizeScoreDetailMode", "normalizeOpedSkipSeconds",
     "normalizeDanmakuFavorites", "normalizeStoredDanmakuFavoriteText", "normalizeDanmakuText",
   ].map(name => extractFunction(source, name)).join("\n"), sandbox);
@@ -30,6 +31,23 @@ function readSnapshot(source, records) {
 
 for (const [platform, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
   const source = readSource(path);
+  test(platform + " startup validates individual mapping rules and keeps legitimate episode zero", () => {
+    const rule = { seasonKey: " S1 ", subjectId: "42", sourceStart: "0", sourceEnd: "12", targetStart: "1", createdAt: 20 };
+    const state = readSnapshot(source, {
+      collectionMappings: {
+        bvTest: [rule, null, { ...rule, sourceStart: "" }, { ...rule, subjectId: 1.5 }, { ...rule, segmentCount: 0 }],
+        BVempty: [{ ...rule, targetStart: 0 }],
+        BVinvalid: rule,
+        "invalid-key": [rule],
+      },
+    });
+    assert.deepEqual(state.collectionMappings, {
+      BVTEST: [{ id: "S1:0-12", seasonKey: "S1", subjectId: 42, sourceStart: 0, sourceEnd: 12, targetStart: 1,
+        targetEpisodeZero: false, segmentCount: 1, autoProgress: true, createdAt: 20 }],
+    });
+    assert.deepEqual(readSnapshot(source, { collectionMappings: [rule] }).collectionMappings, {});
+  });
+
   test(platform + " startup keeps valid map entries, zero offsets and disabled flags", () => {
     const state = readSnapshot(source, {
       bindings: { valid: "42", empty: "", bad: null, fraction: 1.2, invalid: 0, array: [12] },
@@ -46,6 +64,7 @@ for (const [platform, path] of [["userscript", USERSCRIPT_PATH], ["extension", E
     assert.deepEqual(state.bindings, { valid: 42 });
     assert.deepEqual(state.bindingSubjects, { valid: { names: ["标题"], totalEpisodes: 12, updatedAt: 30 } });
     assert.deepEqual(state.whitelistLabels, { owner: "名字" });
+    assert.equal(state.autoWatchSeekVideo, null);
     assert.deepEqual(state.autoWatchThresholds, { owner: 90 });
     assert.deepEqual(state.opedSkips, { default: { enabled: false, seconds: 79 } });
     assert.deepEqual(state.longVideoEpisodeOffsets, { owner: 0 });
@@ -70,5 +89,28 @@ for (const [platform, path] of [["userscript", USERSCRIPT_PATH], ["extension", E
     assert.equal(legacy.text, "旧格式");
     assert.equal(typeof legacy.id, "string");
     assert.equal(typeof legacy.createdAt, "number");
+  });
+
+  test(platform + " only persists whitelist labels changed by startup cleanup or migration", () => {
+    const writes = [];
+    const state = readSnapshot(source, { whitelist: ["owner"], whitelistLabels: { owner: "名字" } });
+    let raw = '["owner"]';
+    const api = runInSandbox([
+      "normalizeStoredWhitelist", "tryParseJson", "parseWhitelistInput", "parseList", "stripWhitelistComment",
+      "getWhitelistComment", "cleanOwnerName", "isSuspiciousOwnerName", "sanitizeWhitelistToken",
+      "isSuspiciousWhitelistToken", "pruneWhitelistLabels", "normalizeWhitelistToken",
+    ].map((name) => extractFunction(source, name)).join("\n"), {
+      state, STORAGE: extractObjectConstant(source, "STORAGE"), readValue: () => raw,
+      writeListValue: (_key, items) => { raw = JSON.stringify(items); },
+      writeJsonValue: (_key, labels) => writes.push({ ...labels }),
+    });
+    api.normalizeStoredWhitelist();
+    assert.deepEqual(writes, []);
+    state.whitelistLabels.stale = "过期";
+    api.normalizeStoredWhitelist();
+    raw = '["owner # 新名字"]';
+    api.normalizeStoredWhitelist();
+    api.normalizeStoredWhitelist();
+    assert.deepEqual(writes, [{ owner: "名字" }, { owner: "新名字" }]);
   });
 }

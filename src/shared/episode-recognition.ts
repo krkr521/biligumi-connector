@@ -17,6 +17,9 @@ declare const isCurrentVideoAutoProgressDisabled: typeof import("./long-video").
 declare const getLongVideoEpisodeModeDecision: typeof import("./long-video").getLongVideoEpisodeModeDecision;
 declare const detectCurrentEpisodeNo: typeof import("./titles").detectCurrentEpisodeNo;
 declare const getCurrentCollectionLayoutContext: typeof import("./collection-layout").getCurrentCollectionLayoutContext;
+declare const getCurrentCollectionPartContext: typeof import("./collection-layout").getCurrentCollectionPartContext;
+declare const isCurrentOrdinaryEpisodeCollection: typeof import("./collection-layout").isCurrentOrdinaryEpisodeCollection;
+declare const getCollectionMappingRule: typeof import("./collection-layout").getCollectionMappingRule;
 declare const isActiveVideoPartNode: typeof import("./parts").isActiveVideoPartNode;
 declare const getCurrentPartNoFromUrl: typeof import("./episodes").getCurrentPartNoFromUrl;
 declare const refreshCurrentEpisodeRecognitionState: typeof import("./long-video").refreshCurrentEpisodeRecognitionState;
@@ -45,12 +48,14 @@ declare const showError: typeof import("./relay").showError;
     const nextEpisodeNo = detectCurrentEpisodeNo(rawTitle);
     const safeNextEpisodeNo = Number(nextEpisodeNo);
     if (nextEpisodeNo == null || !Number.isFinite(safeNextEpisodeNo) || safeNextEpisodeNo < 0) {
+      if (state.currentEpisodeNo == null) return;
       const layout = getCurrentCollectionLayoutContext();
-      if (
-        state.currentEpisodeNo != null
-        && layout
-        && (layout.currentKind === "unmapped" || layout.currentKind === "long-range")
-      ) {
+      const part = layout?.currentKind === "episode" ? getCurrentCollectionPartContext() : null;
+      // A blank title can be transient while the normal player is loading.
+      // A settled, unnumbered title or a part without a usable mapping cannot
+      // safely inherit the previous episode's progress target.
+      if (rawTitle.trim() || layout?.currentKind === "unmapped" || layout?.currentKind === "long-range"
+        || (part && !isCurrentOrdinaryEpisodeCollection(part) && !getCollectionMappingRule(part))) {
         state.rawTitle = rawTitle;
         state.currentEpisodeNo = null;
         render(true);

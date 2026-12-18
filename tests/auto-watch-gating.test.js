@@ -135,6 +135,7 @@ function createSandbox() {
       autoWatchLastVideoTime: 0,
       autoWatchLastObservedAt: 0,
       autoWatchSawHiddenSinceLastObservation: false,
+      autoWatchSeekVideo: null,
       autoWatchSeekStartTime: null,
       autoWatchBlockedKey: "",
       autoWatchAuthBlocked: false,
@@ -281,6 +282,69 @@ function rejectWith(status, extra = {}) {
     listeners.seeked({ target: sandbox.video });
     assert.equal(sandbox.state.autoWatchBlockedKey, "7:11:scope");
   }
+  for (const reason of ["hidden", "replaced", "replaced-seeked", "missing-seeked", "emptied", "abort", "reset"]) {
+    const { sandbox, writes, listeners } = createLongPlayback(90);
+    const video = sandbox.video;
+    await playTo(sandbox, [1100, 1150]);
+    video.seeking = true;
+    listeners.seeking({ target: video });
+    listeners.emptied({ target: { ...video } });
+    await playTo(sandbox, [1200]);
+    assert.equal(sandbox.state.autoWatchSeekVideo, video);
+    assert.equal(sandbox.state.autoWatchSeekStartTime, 1150, "keep the active seek until it ends");
+    video.seeking = false;
+    if (reason === "hidden") {
+      sandbox.video = null;
+      listeners.seeked({ target: video });
+      sandbox.video = video;
+    } else if (reason.startsWith("replaced")) {
+      sandbox.video = { ...video };
+      video.currentTime = 2000;
+      if (reason === "replaced-seeked") listeners.seeked({ target: video });
+      else await sandbox.api.checkAutoWatchProgress();
+    } else if (reason === "missing-seeked") {
+      await sandbox.api.checkAutoWatchProgress();
+    } else if (reason === "reset") {
+      sandbox.api.resetAutoWatchObservationState();
+    } else {
+      listeners[reason]({ target: video });
+    }
+    assert.equal(sandbox.state.autoWatchSeekStartTime, null, reason);
+    assert.equal(sandbox.state.autoWatchSeekVideo, null, reason);
+    await playTo(sandbox, [1210, 1300]);
+    assert.deepEqual(writes, [11], "resume observation after " + reason);
+  }
+  {
+    const { sandbox, writes, listeners } = createLongPlayback(90);
+    await playTo(sandbox, [20]);
+    listeners.seeking({ target: sandbox.video });
+    sandbox.video.seeking = false;
+    sandbox.state.autoWatchSawHiddenSinceLastObservation = true;
+    await playTo(sandbox, [1250, 1300]);
+    assert.equal(sandbox.state.autoWatchBlockedKey, "7:11:scope", "a missed seeked still settles a large forward jump");
+    assert.deepEqual(writes, []);
+  }
+  {
+    const { sandbox, writes } = createLongPlayback(100);
+    await playTo(sandbox, [1438, 1439]);
+    sandbox.getEpisodeCollectionType = (id) => id === 11 ? 2 : 0;
+    await playTo(sandbox, [1440.25]);
+    assert.equal(sandbox.state.autoWatchBoundary.guess.episode.id, 12, "a manually completed episode yields to the live guess immediately");
+    await playTo(sandbox, [1680, 1920, 2160, 2400, 2640, 2879, 2880]);
+    assert.deepEqual(writes, [12]);
+  }
+  {
+    const sandbox = createSandbox();
+    sandbox.autoWatchThreshold = 100;
+    sandbox.video.duration = 1440;
+    await playTo(sandbox, [1438, 1439.98]);
+    assert.equal(sandbox.patchCalls, 0);
+    sandbox.video.ended = true;
+    await sandbox.api.checkAutoWatchProgress();
+    assert.equal(sandbox.patchCalls, 1, "a short audio/video tail counts as complete on ended");
+    const inferred = { active: true, episodeDuration: 1440, episodeElapsed: 1439.98 };
+    assert.equal(sandbox.getAutoWatchProgressSample(sandbox.video, inferred).watchedPercent, 99);
+  }
   {
     const { sandbox, writes } = createLongPlayback(100);
     await playTo(sandbox, [1438, 1439]);
@@ -422,9 +486,13 @@ function rejectWith(status, extra = {}) {
   {
     const sandbox = createSandbox();
     sandbox.patchImpl = rejectWith(403);
+    sandbox.state.busy = true;
+    sandbox.state.message = "正在标记已看章节...";
     await crossThresholdNaturally(sandbox);
     assert.equal(sandbox.state.autoWatchAuthBlocked, true);
     assert.match(sandbox.state.error, /403/);
+    assert.equal(sandbox.state.busy, true, "an automatic failure cannot finish the foreground operation");
+    assert.equal(sandbox.state.message, "正在标记已看章节...");
     await playTo(sandbox, [7300, 7400]);
     assert.equal(sandbox.patchCalls, 1);
   }

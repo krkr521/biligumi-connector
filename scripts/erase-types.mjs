@@ -5,6 +5,27 @@ const typeModifiers = new Set([
   ts.SyntaxKind.PrivateKeyword, ts.SyntaxKind.ProtectedKeyword, ts.SyntaxKind.PublicKeyword,
 ]);
 
+function isTypeDeclaration(node) {
+  if (ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)
+    || node.modifiers?.some(token => token.kind === ts.SyntaxKind.DeclareKeyword)) return true;
+  if (ts.isModuleDeclaration(node) && node.body) {
+    return ts.isModuleBlock(node.body)
+      ? node.body.statements.every(isTypeDeclaration)
+      : isTypeDeclaration(node.body);
+  }
+  if (ts.isImportDeclaration(node)) {
+    if (node.importClause?.isTypeOnly) return true;
+    if (node.importClause?.name) return false;
+    const entries = node.importClause?.namedBindings?.elements;
+    return !!entries?.length && entries.every(entry => entry.isTypeOnly);
+  }
+  if (ts.isExportDeclaration(node)) {
+    const entries = node.exportClause?.elements;
+    return node.isTypeOnly || (!!entries?.length && entries.every(entry => entry.isTypeOnly));
+  }
+  return false;
+}
+
 // Only the type syntax is removed. Preserve source indentation, comments,
 // literal contents and the connector's insertion points. All offsets come
 // from the locked TypeScript parser, in UTF-16 like String.prototype.slice.
@@ -15,28 +36,31 @@ export function eraseTypes(path, text) {
   }
   const ranges = [];
   function visit(node) {
-    if (ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)
-      || ts.isImportDeclaration(node) && node.importClause?.isTypeOnly
-      || ts.isExportDeclaration(node) && node.isTypeOnly
-      || node.modifiers?.some(token => token.kind === ts.SyntaxKind.DeclareKeyword)
+    if (isTypeDeclaration(node) || ts.isIndexSignatureDeclaration(node)
       || ts.isPropertyDeclaration(node) && node.modifiers?.some(token => token.kind === ts.SyntaxKind.AbstractKeyword)
-      || (ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node)) && !node.body
+      || (ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node) || ts.isConstructorDeclaration(node)
+        || ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node)) && !node.body
       || ts.isHeritageClause(node) && node.token === ts.SyntaxKind.ImplementsKeyword) {
-      // Drop the declaration's leading whitespace, including blank lines
-      // between erased blocks. Keep any preceding comments.
+      // Keep the newline after a leading // comment if another token follows
+      // on the declaration's last line. Otherwise drop redundant blank lines.
       const trivia = text.slice(node.pos, node.getStart(file));
-      ranges.push([node.pos + trivia.trimEnd().length, node.end]);
+      const comments = trivia.trimEnd();
+      const keepGap = comments && node.end < text.length && !/[\r\n]/.test(text[node.end]);
+      ranges.push([node.pos + (keepGap ? trivia.length : comments.length), node.end]);
       return;
     }
+    if (ts.isModuleDeclaration(node) || ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+      throw new Error("Only type-only namespaces, imports and exports are supported in " + path);
+    }
     if (ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isNonNullExpression(node)) {
-      ranges.push([node.expression.end, node.end, ts.isNumericLiteral(node.expression)]);
+      let operand = node.expression;
+      while (ts.isNonNullExpression(operand)) operand = operand.expression;
+      ranges.push([node.expression.end, node.end, ts.isNumericLiteral(operand)]);
       visit(node.expression);
       return;
     }
     if (ts.isTypeAssertionExpression(node)) {
-      ranges.push([node.getStart(file), node.expression.getStart(file)]);
-      visit(node.expression);
-      return;
+      throw new Error("Angle-bracket type assertions are not erasable in " + path + ". Use 'as' instead.");
     }
     if (ts.isTypeNode(node) && !ts.isExpressionWithTypeArguments(node)) return;
     if (ts.isTypeParameterDeclaration(node) || ts.isParameter(node) && node.name.text === "this") return;
@@ -79,12 +103,12 @@ export function eraseTypes(path, text) {
     cursor = end;
     // Consume only redundant horizontal space. Never rewrite the text of
     // strings/templates, or join identifiers in expressions such as key!in(obj).
-    if (!result || /[ \t\n]$/.test(result)) {
+    if (!result || /[ \t\r\n]$/.test(result)) {
       while (/[ \t]/.test(text.charAt(cursor))) cursor++;
     } else if (/[$\p{ID_Continue}]$/u.test(result) && /^[$\p{ID_Continue}]/u.test(text.slice(cursor))
       || numeric && text[cursor] === ".") {
       result += " ";
     }
   }
-  return (result + text.slice(cursor)).replace(/^(?:[ \t]*\n)+/, "").trimEnd();
+  return (result + text.slice(cursor)).replace(/^(?:[ \t]*\r?\n)+/, "").trimEnd();
 }

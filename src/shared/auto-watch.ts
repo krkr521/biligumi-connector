@@ -64,7 +64,8 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
       if (!video || video !== getActiveVideoElement()) return;
       // currentTime may already be the destination. Keep the first observed
       // position over a burst of seeking events from the same scrub gesture.
-      if (state.autoWatchSeekStartTime == null) {
+      if (state.autoWatchSeekVideo !== video || state.autoWatchSeekStartTime == null) {
+        state.autoWatchSeekVideo = video;
         state.autoWatchSeekStartTime = state.autoWatchBoundary?.video === video
           ? state.autoWatchBoundary.guess.currentTime
           : state.autoWatchLastVideo === video ? state.autoWatchLastVideoTime : null;
@@ -72,11 +73,18 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
       state.autoWatchBoundary = null;
     }, true);
     document.addEventListener("seeked", (event) => {
-      const video = event.target && (event.target as Element).tagName === "VIDEO" ? event.target as HTMLVideoElement : null;
-      if (!video || video !== getActiveVideoElement()) return;
-      handleAutoWatchSeekEnd(video);
+      const video = state.autoWatchSeekVideo;
+      if (!video || event.target !== video) return;
+      const active = getActiveVideoElement();
+      handleAutoWatchSeekEnd(video, !!active && video !== active);
       checkAutoWatchProgress().catch(showError);
     }, true);
+    for (const eventName of ["emptied", "abort"]) {
+      document.addEventListener(eventName, (event) => {
+        const video = state.autoWatchSeekVideo;
+        if (video && event.target === video) handleAutoWatchSeekEnd(video, true);
+      }, true);
+    }
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "hidden") {
         state.autoWatchSawHiddenSinceLastObservation = true;
@@ -92,6 +100,12 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     if (!isSupportedWatchPage()) return;
     if (isCurrentVideoAutoProgressDisabled()) return;
     const video = getActiveVideoElement();
+    // A detached player can drop seeked. Settle a completed seek on this
+    // player, but never attribute a previous player's jump to its replacement.
+    const seekingVideo = state.autoWatchSeekVideo;
+    if (seekingVideo && (seekingVideo !== video || !seekingVideo.seeking)) {
+      handleAutoWatchSeekEnd(seekingVideo, seekingVideo !== video);
+    }
     maybeOfferLongVideoAutoIdentify(video);
     let longVideoGuess = video ? refreshLongVideoEpisodeGuess(video) : null;
     const longVideoModeEnabled = getLongVideoEpisodeModeDecision() === true;
@@ -109,8 +123,12 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
       const advance = longVideoGuess.currentTime - previous.guess.currentTime;
       const elapsed = Math.max(0, (Date.now() - state.autoWatchLastObservedAt) / 1000);
       if (advance > 0 && advance < AUTO_WATCH_LARGE_FORWARD_JUMP_SECONDS && advance <= elapsed * 4 + 2) {
-        finishedEpisode = previous.guess.episode;
-        longVideoGuess = { ...previous.guess, episodeElapsed: previous.guess.episodeDuration };
+        if (getEpisodeCollectionType(previous.guess.episode.id) === 2) {
+          state.autoWatchBoundary = null;
+        } else {
+          finishedEpisode = previous.guess.episode;
+          longVideoGuess = { ...previous.guess, episodeElapsed: previous.guess.episodeDuration };
+        }
       }
     }
     if (!isCurrentCollectionPartAutoMarkEligible(longVideoGuess)) return;
@@ -192,7 +210,7 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     return {
       duration,
       elapsed,
-      watchedPercent: Math.max(0, Math.min(100, Math.floor((elapsed / duration) * 100))),
+      watchedPercent: !usesInferredEpisode && video.ended ? 100 : Math.max(0, Math.min(100, Math.floor((elapsed / duration) * 100))),
       usesInferredEpisode,
     };
   }
@@ -256,7 +274,6 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
 
   function showAutoWatchSyncNotice(message: string): void {
     if (state.error === message) return;
-    state.busy = false;
     state.error = message;
     render();
   }

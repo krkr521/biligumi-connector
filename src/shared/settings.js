@@ -10,6 +10,11 @@
     return `
       <div class="biligumi-settings-dialog biligumi-settings-main" data-action="noop">
         <div class="biligumi-settings-title">设置</div>
+        <div class="biligumi-settings-save-error" data-role="settings-save-error" hidden>
+          <span data-role="settings-save-message" role="alert"></span>
+          <button type="button" class="biligumi-button" data-action="settings-cancel">重试保存并关闭</button>
+          <button type="button" class="biligumi-button" data-action="settings-discard">放弃修改并关闭</button>
+        </div>
         <div class="biligumi-settings-body">
           <div class="biligumi-settings-section">
             <h3 class="biligumi-settings-section-title">账号与授权</h3>

@@ -74,9 +74,13 @@ export type {
     const cleanedWhitelist = parseList([...state.whitelist, ...migrated.items].join("\n"));
     const changedWhitelist = cleanedWhitelist.join("\n") !== state.whitelist.join("\n");
     state.whitelist = cleanedWhitelist;
-    state.whitelistLabels = pruneWhitelistLabels({ ...state.whitelistLabels, ...migrated.labels }, state.whitelist);
+    const previousLabels = state.whitelistLabels;
+    state.whitelistLabels = pruneWhitelistLabels({ ...previousLabels, ...migrated.labels }, state.whitelist);
     if (changedWhitelist || Object.keys(migrated.labels).length) writeListValue(STORAGE.whitelist, state.whitelist);
-    writeJsonValue(STORAGE.whitelistLabels, state.whitelistLabels);
+    if (Object.keys(previousLabels).length !== Object.keys(state.whitelistLabels).length
+      || Object.entries(state.whitelistLabels).some(([key, label]) => previousLabels[key] !== label)) {
+      writeJsonValue(STORAGE.whitelistLabels, state.whitelistLabels);
+    }
   }
 
   function getWhitelistComment(value: unknown): string {

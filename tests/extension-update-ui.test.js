@@ -1,0 +1,102 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const test = require("node:test");
+const { EXTENSION_PATH, repoRoot, readSource, extractFunction, runInSandbox } = require("./_source");
+
+const optionsSource = readSource(path.join(repoRoot, "extension/options.js"));
+const available = { ok: true, update: { status: "available", currentVersion: "1", remoteVersion: "2", source: { id: "gitcode" } } };
+
+function optionsFixture() {
+  const node = () => ({
+    classList: { add() {}, remove() {} },
+    addEventListener(name, handler) { this[name] = handler; },
+  });
+  const check = node(), open = node(), status = node();
+  const nodes = { "check-update": check, "open-update": open, "update-status": status, shortcut: node() };
+  const document = { ...node(), getElementById: id => nodes[id] };
+  const requests = [];
+  const runtime = { sendMessage(message, reply) { requests.push({ message, reply }); } };
+  const chrome = { runtime };
+  runInSandbox(optionsSource, { chrome, document });
+  document.DOMContentLoaded();
+  assert.equal(open.disabled, true);
+  requests[0].reply(available);
+  assert.equal(open.disabled, false);
+  assert.equal(open.textContent, "下载新版");
+  return { check, open, status, requests, runtime, chrome };
+}
+
+test("options: an open callback cannot enable the button or replace the status of a newer check", () => {
+  for (const checkFirst of [false, true]) {
+    const { check, open, requests, status } = optionsFixture();
+    open.click();
+    assert.equal(requests[1].message.sourceId, "gitcode");
+    check.click();
+    assert.equal(check.disabled, true);
+    const finishCheck = () => requests[2].reply(available);
+    const finishOpen = () => requests[1].reply({ ok: false });
+    if (checkFirst) finishCheck();
+    else finishOpen();
+    assert.equal(open.disabled, true);
+    assert.match(status.textContent, checkFirst ? /发现新版本/ : /正在检查/);
+    if (checkFirst) finishOpen();
+    else finishCheck();
+    assert.equal(check.disabled, false);
+    assert.equal(open.disabled, false);
+    assert.match(status.textContent, /发现新版本/);
+  }
+});
+
+test("options: failed checks clear the previous download label and source", () => {
+  for (const failure of ["reply", "status", "lastError", "throw"]) {
+    const { check, open, requests, status, runtime } = optionsFixture();
+    const send = runtime.sendMessage;
+    if (failure === "throw") runtime.sendMessage = () => { throw new Error("invalidated"); };
+    check.click();
+    runtime.sendMessage = send;
+    if (failure === "lastError") runtime.lastError = { message: "unavailable" };
+    if (failure === "status") requests[1].reply({ ok: true, update: { status: "error" } });
+    if (failure === "reply" || failure === "lastError") requests[1].reply(failure === "reply" ? { ok: false } : available);
+    delete runtime.lastError;
+    assert.match(status.textContent, /无法检查/);
+    assert.equal(open.textContent, "打开项目页");
+    assert.equal(open.disabled, false);
+    open.click();
+    assert.equal(requests.at(-1).message.sourceId, "");
+  }
+});
+
+test("options: losing the runtime cannot leave either button disabled", () => {
+  const { check, open, status, chrome } = optionsFixture();
+  delete chrome.runtime;
+  check.click();
+  assert.equal(check.disabled, false);
+  assert.equal(open.disabled, false);
+  assert.equal(open.textContent, "打开项目页");
+  open.click();
+  assert.equal(open.disabled, false);
+  assert.match(status.textContent, /无法打开项目页/);
+});
+
+test("content: a synchronous open failure releases the settings button for another attempt", async () => {
+  const states = [];
+  const api = runInSandbox(extractFunction(readSource(EXTENSION_PATH), "openExtensionUpdatePage"), {
+    EXTENSION_UPDATE_OPEN_MESSAGE: "open", extensionUpdateState: {}, extensionUpdateOpening: false,
+    isExtensionRuntimeAvailable: () => true, syncSettingsExtensionUpdateUi: () => states.push(api.extensionUpdateOpening),
+    chrome: { runtime: { sendMessage() { throw new Error("invalidated"); } } },
+  });
+  await assert.rejects(api.openExtensionUpdatePage(), /invalidated/);
+  api.chrome.runtime.sendMessage = (_message, reply) => reply({ ok: true });
+  await api.openExtensionUpdatePage();
+  assert.deepEqual(states, [true, false, true, false]);
+  let reply;
+  api.chrome.runtime.sendMessage = (_message, callback) => { reply = callback; };
+  const pending = api.openExtensionUpdatePage();
+  api.isExtensionRuntimeAvailable = () => false;
+  delete api.chrome.runtime;
+  reply();
+  await assert.rejects(pending, /扩展上下文已失效/);
+  assert.equal(api.extensionUpdateOpening, false);
+});

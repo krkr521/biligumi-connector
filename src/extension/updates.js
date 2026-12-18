@@ -150,28 +150,26 @@
     extensionUpdateOpening = true;
     syncSettingsExtensionUpdateUi();
     return new Promise((resolve, reject) => {
-      if (!isExtensionRuntimeAvailable()) {
+      const finish = (error) => {
         extensionUpdateOpening = false;
         syncSettingsExtensionUpdateUi();
-        reject(new Error("扩展上下文已失效，请刷新页面后重试。"));
-        return;
+        if (error) reject(error);
+        else resolve();
+      };
+      try {
+        if (!isExtensionRuntimeAvailable()) throw new Error("扩展上下文已失效，请刷新页面后重试。");
+        chrome.runtime.sendMessage({
+          type: EXTENSION_UPDATE_OPEN_MESSAGE,
+          sourceId: extensionUpdateState.source && extensionUpdateState.source.id || "github",
+        }, (result) => {
+          if (!isExtensionRuntimeAvailable()) return finish(new Error("扩展上下文已失效，请刷新页面后重试。"));
+          if (chrome.runtime.lastError) return finish(new Error(chrome.runtime.lastError.message));
+          if (!result || !result.ok) return finish(new Error(String(result && result.error || "无法打开插件下载页")));
+          finish();
+        });
+      } catch (error) {
+        finish(error);
       }
-      chrome.runtime.sendMessage({
-        type: EXTENSION_UPDATE_OPEN_MESSAGE,
-        sourceId: extensionUpdateState.source && extensionUpdateState.source.id || "github",
-      }, (result) => {
-        extensionUpdateOpening = false;
-        syncSettingsExtensionUpdateUi();
-        if (chrome.runtime.lastError) {
-          reject(new Error(chrome.runtime.lastError.message));
-          return;
-        }
-        if (!result || !result.ok) {
-          reject(new Error(String(result && result.error || "无法打开插件下载页")));
-          return;
-        }
-        resolve();
-      });
     });
   }
 

@@ -198,6 +198,30 @@ test("retry implementation and notice remain identical across both builds", () =
 });
 
 for (const [label, source] of sources) {
+  test(`${label}: a timed-out write without a body cannot be verified or replayed`, async () => {
+    const api = setup(source);
+    for (const data of [undefined, ""]) {
+      await assert.rejects(api.bgmRequestWithRetry("PATCH", "https://api.bgm.tv/v0/users/-/collections/100", data, {
+        writeScope: { uncertain: true },
+      }), /缺少请求内容.*核对/);
+    }
+    assert.deepEqual(api.calls, []);
+    assert.deepEqual(api.delays, []);
+  });
+
+  test(`${label}: web requests distinguish a timeout and safely parse escaped deletion tokens`, async () => {
+    const api = runInSandbox(["bgmWebRequest", "makeNetworkError", "decodeJsString", "parseSubjectRemoveHash"]
+      .map((name) => extractFunction(source, name)).join("\n"), {
+      SCRIPT_VERSION: "test", BGM_WEB_BASE: "https://bgm.tv", GM_xmlhttpRequest: (request) => request.ontimeout(),
+    });
+    await assert.rejects(api.bgmWebRequest("/subject/1"), { transportKind: "timeout" });
+    assert.equal(api.decodeJsString("\\u0041\\x42\\'\\\"\\\\"), "AB'\"\\");
+    assert.equal(api.decodeJsString("\\u005cx41"), "\\x41", "a decoded backslash must not start a second escape");
+    assert.equal(api.decodeJsString("\\\\u0041"), "\\u0041");
+    assert.equal(api.parseSubjectRemoveHash('/subject/1/remove?gh=a%2Bb', 1), "a+b");
+    assert.equal(api.parseSubjectRemoveHash('/subject/1/remove?gh=%zz', 1), "");
+  });
+
   test(`${label}: falsey exceptions and malformed statuses do not cause retries`, async () => {
     const api = setup(source);
     for (const failure of [null, undefined, false, "", { status: null }, { status: "" }, { status: false }]) {

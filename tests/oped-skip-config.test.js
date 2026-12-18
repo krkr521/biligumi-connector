@@ -76,6 +76,13 @@ function buildApi(source) {
 const snapshot = (value) => JSON.parse(JSON.stringify(value));
 
 for (const [label, source] of [["userscript", userscriptSource], ["extension", extensionSource]]) {
+  test(`${label}: the skip control recognizes three-digit time labels`, () => {
+    const { isOpedSkipTimeText } = runInSandbox(extractFunction(source, "isOpedSkipTimeText"), {});
+    assert.equal(isOpedSkipTimeText("123:01 / 180:42"), true);
+    assert.equal(isOpedSkipTimeText("0:02 / 105:01:02 跳OP/ED"), true);
+    assert.equal(isOpedSkipTimeText("1234:01 / 180:42"), false);
+  });
+
   const { api, state } = buildApi(source);
   state.subjectId = 123;
 

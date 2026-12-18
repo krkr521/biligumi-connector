@@ -610,10 +610,6 @@
     }
   }
 
-  function isAllowedHttpUrl(url) {
-    return Boolean(classifyHttpTarget(url));
-  }
-
   function filterRequestHeaders(headers, target = "api") {
     const allowed = target === "api"
       ? new Set(["accept", "content-type", "authorization"])
@@ -825,7 +821,7 @@
 
   async function getCandidateTabs() {
     await runtimeStateUpdateQueue.catch(() => {});
-    const state = await getRuntimeState();
+    const state = await getRuntimeState().catch(() => ({}));
     const candidateIds = [];
 
     const activeTabs = await tabsQuery({ active: true, lastFocusedWindow: true });

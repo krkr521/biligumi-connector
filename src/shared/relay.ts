@@ -227,8 +227,9 @@ declare const trackCollectionWrite: typeof import("./api").trackCollectionWrite;
   }
 
   function handleBgmApiRelayKeydown(event: KeyboardEvent): void {
+    if (!event.isTrusted) return;
     const wrapper = document.getElementById(API_RELAY_ID);
-    if (!wrapper || !event || event.key !== "Escape") return;
+    if (!wrapper || event.key !== "Escape") return;
     event.preventDefault();
     event.stopPropagation();
     settleBgmApiRelayPrompt("cancel");
@@ -243,12 +244,14 @@ declare const trackCollectionWrite: typeof import("./api").trackCollectionWrite;
       const consumers = Array.from(pending.waiters.keys()).flatMap((request) => request.consumers.filter(isBgmApiRelayConsumerCurrent));
       const failed = consumers.find((consumer) => consumer.mode === "search")
         || consumers.find((consumer) => consumer.mode === "preview") || consumers[0];
-      state.apiRelayRetryNotice = {
-        authenticated: pending.authenticated,
-        mode: failed.mode || (state.subjectId ? "subject" : (state.nonMainBusy || state.nonMainKeyword ? "preview" : "search")),
-        keyword: failed.keyword,
-        context: failed.context,
-      };
+      if (failed) {
+        state.apiRelayRetryNotice = {
+          authenticated: pending.authenticated,
+          mode: failed.mode || (state.subjectId ? "subject" : (state.nonMainBusy || state.nonMainKeyword ? "preview" : "search")),
+          keyword: failed.keyword,
+          context: failed.context,
+        };
+      }
     }
     for (const [request, resolve] of pending.waiters) {
       // A header refresh must not replay a pending collection write.

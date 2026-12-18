@@ -416,6 +416,8 @@ assert.equal(sandbox.api.isCollectionRangeMappingEligible(plainFiveEpisodeContex
   "five uploaded episodes out of a declared thirteen remain an ordinary ongoing season");
 assert.equal(sandbox.api.isCollectionRangeMappingEligible(plainFiveEpisodeContext, 5), false,
   "a complete one-part-per-episode season still uses ordinary binding");
+assert.equal(sandbox.api.isOrdinaryEpisodeCollectionForTotal(plainFiveEpisodeContext, null), false,
+  "unknown episode totals must not be mistaken for an explicitly unfinished season");
 assert.equal(sandbox.api.isOrdinaryEpisodeCollectionForTotal(plainFiveEpisodeContext, 0), true);
 assert.equal(sandbox.api.isOrdinaryEpisodeCollectionForTotal(plainFiveEpisodeContext, 13), true);
 assert.equal(sandbox.api.isCollectionRangeMappingEligible({

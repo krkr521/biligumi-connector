@@ -105,6 +105,34 @@ const togglePanelCollapsed = extractFunction(userscriptSource, "togglePanelColla
 assert.ok(togglePanelCollapsed.includes('settleBgmApiRelayPrompt("cancel", { preserveNotice: true })'), "collapsing an active relay prompt must settle it as cancel");
 const settleRelayPrompt = extractFunction(userscriptSource, "settleBgmApiRelayPrompt");
 assert.ok(settleRelayPrompt.includes("state.apiRelayRetryNotice = {"), "collapse cancellation must retain a retry notice for the next expansion");
+test("only a trusted Escape event dismisses the API fallback prompt", () => {
+  const events = [];
+  const scope = {
+    API_RELAY_ID: "relay", document: { getElementById: () => ({}) },
+    settleBgmApiRelayPrompt: (choice) => events.push(choice),
+  };
+  vm.runInNewContext(extractFunction(userscriptSource, "handleBgmApiRelayKeydown"), scope);
+  const event = { key: "Escape", preventDefault: () => events.push("prevent"), stopPropagation: () => events.push("stop") };
+  scope.handleBgmApiRelayKeydown({ ...event, isTrusted: false });
+  assert.deepEqual(events, []);
+  scope.handleBgmApiRelayKeydown({ ...event, isTrusted: true });
+  assert.deepEqual(events, ["prevent", "stop", "cancel"]);
+});
+
+test("a collapsed relay prompt still settles when its last consumer expires during cancellation", () => {
+  const decisions = [];
+  const request = { consumers: [{}] };
+  const waiters = new Map([[request, (choice) => decisions.push(choice)]]);
+  const scope = {
+    state: {}, BGM_API_RELAYS: {}, pruneBgmApiRelayPrompt: () => ({ waiters }),
+    isBgmApiRelayConsumerCurrent: () => false, removeBgmApiRelayPrompt() {}, render() {},
+  };
+  vm.runInNewContext(settleRelayPrompt, scope);
+  scope.settleBgmApiRelayPrompt("cancel", { preserveNotice: true });
+  assert.equal(scope.state.apiRelayRetryNotice, null);
+  assert.deepEqual(decisions, ["cancel"]);
+  assert.equal(waiters.size, 0);
+});
 const renderRelayRetryNotice = extractFunction(userscriptSource, "renderBgmApiRelayRetryNotice");
 assert.match(renderRelayRetryNotice, /retry-official-api-notice/);
 assert.match(renderRelayRetryNotice, /use-api-relay-notice/);

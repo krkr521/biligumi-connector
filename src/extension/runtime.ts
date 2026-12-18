@@ -346,7 +346,13 @@ declare let cancelBridgedInitialState: (() => void) | null;
     let bridgeTabId: number | null = null;
     let closeRequested = false;
     const earlyClosures = new Set<number>();
-    const stopListening = () => chrome.runtime.onMessage.removeListener(onClosed);
+    const stopListening = () => {
+      try {
+        chrome.runtime?.onMessage?.removeListener(onClosed);
+      } catch (_error) {
+        // The extension context can disappear before the open request settles.
+      }
+    };
     const markClosed = () => {
       if (handle.closed) return;
       handle.closed = true;
@@ -369,9 +375,13 @@ declare let cancelBridgedInitialState: (() => void) | null;
       closed: false,
       focus() {
         if (handle.closed || closeRequested || bridgeTabId === null || !isExtensionRuntimeAvailable()) return;
-        chrome.runtime.sendMessage({ type: "biligumi-focus-delete-bridge", tabId: bridgeTabId }, (result?: WorkerReply) => {
-          if (chrome.runtime.lastError || !result?.ok) console.warn("[Biligumi Connector] Failed to focus delete bridge tab");
-        });
+        try {
+          chrome.runtime.sendMessage({ type: "biligumi-focus-delete-bridge", tabId: bridgeTabId }, (result?: WorkerReply) => {
+            if (chrome.runtime?.lastError || !result?.ok) console.warn("[Biligumi Connector] Failed to focus delete bridge tab");
+          });
+        } catch (_error) {
+          // Focusing the tab is best effort during an extension reload.
+        }
       },
       close() {
         if (handle.closed || closeRequested) return;
@@ -380,7 +390,7 @@ declare let cancelBridgedInitialState: (() => void) | null;
         if (!isExtensionRuntimeAvailable()) return stopListening();
         try {
           chrome.runtime.sendMessage({ type: "biligumi-close-delete-bridge", tabId: bridgeTabId }, (result?: WorkerReply) => {
-            if (chrome.runtime.lastError || !result?.ok) {
+            if (chrome.runtime?.lastError || !result?.ok) {
               stopListening();
               console.warn("[Biligumi Connector] Failed to close delete bridge tab");
               return;
@@ -401,7 +411,7 @@ declare let cancelBridgedInitialState: (() => void) | null;
     chrome.runtime.onMessage.addListener(onClosed);
     try {
       chrome.runtime.sendMessage({ type: "biligumi-open-delete-bridge", url: String(url || ""), active }, (result?: WorkerReply<{ tabId: number | null }>) => {
-        if (chrome.runtime.lastError || !result?.ok || !Number.isInteger(result.tabId)) return failed();
+        if (!isExtensionRuntimeAvailable() || chrome.runtime.lastError || !result?.ok || !Number.isInteger(result.tabId)) return failed();
         bridgeTabId = result.tabId!;
         resolveReady();
         if (earlyClosures.has(bridgeTabId)) markClosed();
@@ -422,12 +432,16 @@ declare let cancelBridgedInitialState: (() => void) | null;
       window.close();
       return;
     }
-    chrome.runtime.sendMessage({ type: "biligumi-close-delete-bridge" }, (result?: WorkerReply) => {
-      void chrome.runtime.lastError;
-      if (result && !result.ok) {
-        console.warn("[Biligumi Connector] Failed to close delete bridge tab:", result.error);
-      }
-    });
+    try {
+      chrome.runtime.sendMessage({ type: "biligumi-close-delete-bridge" }, (result?: WorkerReply) => {
+        void chrome.runtime?.lastError;
+        if (result && !result.ok) {
+          console.warn("[Biligumi Connector] Failed to close delete bridge tab:", result.error);
+        }
+      });
+    } catch (_error) {
+      window.close();
+    }
   }
 
   function showExtensionReloadRequired(): void {

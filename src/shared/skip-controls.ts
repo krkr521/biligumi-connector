@@ -106,14 +106,15 @@ declare const isCurrentEpisodeNumber: typeof import("./episodes").isCurrentEpiso
   }
 
   function isOpedSkipTimeText(value: string | null): boolean {
-    return /^\s*\d{1,2}:\d{2}(?::\d{2})?\s*\/\s*\d{1,2}:\d{2}(?::\d{2})?(?:\s*跳OP\/ED)?\s*$/.test(String(value || ""));
+    return /^\s*\d{1,3}:\d{2}(?::\d{2})?\s*\/\s*\d{1,3}:\d{2}(?::\d{2})?(?:\s*跳OP\/ED)?\s*$/.test(String(value || ""));
   }
 
-  function handleAutoWatchSeekEnd(video: HTMLVideoElement): void {
+  function handleAutoWatchSeekEnd(video: HTMLVideoElement, cancelled = false): void {
     const start = state.autoWatchSeekStartTime;
+    state.autoWatchSeekVideo = null;
     state.autoWatchSeekStartTime = null;
     state.autoWatchBoundary = null;
-    if (state.routeRefreshPending || isVideoCollectionSelectionAheadOfRoute() || isCurrentVideoAutoProgressDisabled()) return;
+    if (cancelled || state.routeRefreshPending || isVideoCollectionSelectionAheadOfRoute() || isCurrentVideoAutoProgressDisabled()) return;
     const end = Number(video.currentTime);
     if (start == null || !Number.isFinite(start) || !Number.isFinite(end)) return;
     const longVideoGuess = refreshLongVideoEpisodeGuess(video);
@@ -149,6 +150,7 @@ declare const isCurrentEpisodeNumber: typeof import("./episodes").isCurrentEpiso
     }
     if (state.autoWatchLastVideoKey && state.autoWatchLastVideoKey !== syncKey) {
       if (state.autoWatchBlockedKey !== syncKey) state.autoWatchBlockedKey = "";
+      state.autoWatchSeekVideo = null;
       state.autoWatchSeekStartTime = null;
       state.autoWatchLastObservedAt = 0;
       state.autoWatchSawHiddenSinceLastObservation = false;
@@ -186,16 +188,18 @@ declare const isCurrentEpisodeNumber: typeof import("./episodes").isCurrentEpiso
     state.autoWatchLastVideoTime = 0;
     state.autoWatchLastObservedAt = 0;
     state.autoWatchSawHiddenSinceLastObservation = false;
+    state.autoWatchSeekVideo = null;
     state.autoWatchSeekStartTime = null;
     state.autoWatchBlockedKey = "";
   }
 
   function getCurrentNormalEpisode(episodes = getNormalEpisodes()): Episode | null {
+    if (state.currentEpisodeNo == null) return null;
     const currentNo = Number(state.currentEpisodeNo);
     if (!Number.isFinite(currentNo)) return null;
-    if (state.currentEpisodeNo != null && state.currentEpisodeNumberSource === "label") {
+    if (state.currentEpisodeNumberSource === "label") {
       const directNo = getEpisodeLabelLocalNo(currentNo, episodes);
-      if (directNo != null) return episodes[directNo - 1];
+      if (directNo != null) return episodes[directNo - 1] || null;
       const inferred = state.standaloneEpisodeInference?.result && getStandaloneEpisodeInferenceResult();
       return inferred ? episodes.find((ep) => Number(ep.id) === inferred.episodeId) || null : null;
     }

@@ -17,6 +17,7 @@ declare const trackCollectionWrite: typeof import("./api").trackCollectionWrite;
 declare const bgmRequest: typeof import("./relay").bgmRequest;
 
   async function getCollectionReadPath(subjectId = state.subjectId, tokenSnapshot = state.token || "", relayScope: RelayScope | null = null): Promise<string> {
+    if (subjectId == null || !Number.isSafeInteger(subjectId) || subjectId <= 0) return "";
     const username = await getCurrentUsername(tokenSnapshot, relayScope);
     return username ? `/v0/users/${encodeURIComponent(username)}/collections/${subjectId}` : "";
   }
@@ -136,18 +137,23 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
       try {
         await loadSubjectBundlePreservingLocal(state.collection);
       } catch (error) {
-        if (isCurrent() && state.collectionRefreshContext === context) throw error;
-        return;
+        if (!isCurrent() || state.collectionRefreshContext !== context || state.message !== message) return;
+        state.busy = false;
+        state.message = "";
+        throw error;
       }
     }
-    if (!isCurrent()) return;
-    if (state.collectionRefreshContext !== context && state.message !== message) return;
+    if (!isCurrent() || state.message !== message) return;
     state.busy = false;
     state.message = safeRate ? `评分已更新为 ${safeRate} ${getRateLevel(safeRate)}。` : "评分已清除。";
     state.error = "";
     render();
     window.setTimeout(() => {
-      if (isCurrent() && state.collectionRefreshContext === context) loadSubjectBundlePreservingLocal(state.collection).catch(showError);
+      const canRefresh = () => isCurrent() && state.collectionRefreshContext === context && !state.busy;
+      if (!canRefresh()) return;
+      loadSubjectBundlePreservingLocal(state.collection).catch((error) => {
+        if (canRefresh()) showError(error);
+      });
     }, 1200);
   }
 
@@ -214,6 +220,7 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
     state.collection = null;
     state.episodeCollections = [];
     state.pendingCollection = null;
+    state.ratingWrite = null;
     state.busy = false;
     state.message = "Bangumi 收藏记录已删除。";
     state.error = "";

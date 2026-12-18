@@ -3,6 +3,6 @@
   "compilerOptions": {
     "types": ["chrome"]
   },
-  "include": ["src/extension/**/*.ts", "src/worker/options.ts", "src/types/**/*.d.ts"],
+  "include": ["src/extension/**/*.ts", "src/types/**/*.d.ts"],
   "exclude": []
 }

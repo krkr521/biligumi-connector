@@ -7,7 +7,6 @@
   const PAGE_STATE_MESSAGE = "biligumi-read-page-state-v1";
   const DELETE_BRIDGE_STORAGE_KEY = "biligumi.deleteBridge";
   const storageCache = Object.create(null);
-  let storageReady = false;
   let tokenStorageChangeHandler = null;
   let relayStorageChangeHandler = null;
   let bridgedInitialState = {};
@@ -22,7 +21,6 @@
     const storageKeys = location.hostname === "bgm.tv" ? [DELETE_BRIDGE_STORAGE_KEY] : null;
     preloadChromeStorage(storageKeys, (ready) => {
       if (!ready) return;
-      storageReady = true;
       bindStorageMirrorUpdates();
       if (location.hostname !== "www.bilibili.com") {
         runUserscriptConnector();
@@ -374,6 +372,7 @@
     autoWatchLastVideoTime: 0,
     autoWatchLastObservedAt: 0,
     autoWatchSawHiddenSinceLastObservation: false,
+    autoWatchSeekVideo: null,
     autoWatchSeekStartTime: null,
     autoWatchBlockedKey: "",
     autoWatchAuthBlocked: false,
@@ -2602,6 +2601,22 @@
       min-width: auto;
       text-align: left;
     }
+    #${SETTINGS_ID} .biligumi-settings-save-error:not([hidden]) {
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 12px;
+      color: #bd2441;
+      background: #fff2f4;
+    }
+    #${SETTINGS_ID} [data-role="settings-save-message"] {
+      flex: 1 1 240px;
+      overflow-wrap: anywhere;
+    }
     #${SETTINGS_ID} .biligumi-oped-hotkey-line {
       display: grid;
       grid-template-columns: minmax(0, 1fr) auto auto;
@@ -2851,6 +2866,7 @@
       #${PANEL_ID} .biligumi-update-banner-actions .biligumi-button {
         width: 100%;
       }
+      #${PANEL_ID} .biligumi-update-banner-actions:not(:has(> .biligumi-button:not(.primary, .dismiss))) > .biligumi-button.primary,
       #${PANEL_ID} .biligumi-update-banner-actions .biligumi-button.dismiss {
         grid-column: 1 / -1;
       }
@@ -4919,9 +4935,9 @@
     `;
   }
 
-  function dismissExtensionUpdateNotice() {
+  async function dismissExtensionUpdateNotice() {
     if (!extensionUpdateState.remoteVersion) return;
-    writeValue(STORAGE.extensionUpdateDismissedVersion, extensionUpdateState.remoteVersion);
+    await writeValueAsync(STORAGE.extensionUpdateDismissedVersion, extensionUpdateState.remoteVersion);
     render();
   }
 
@@ -5225,6 +5241,11 @@
     return `
       <div class="biligumi-settings-dialog biligumi-settings-main" data-action="noop">
         <div class="biligumi-settings-title">设置</div>
+        <div class="biligumi-settings-save-error" data-role="settings-save-error" hidden>
+          <span data-role="settings-save-message" role="alert"></span>
+          <button type="button" class="biligumi-button" data-action="settings-cancel">重试保存并关闭</button>
+          <button type="button" class="biligumi-button" data-action="settings-discard">放弃修改并关闭</button>
+        </div>
         <div class="biligumi-settings-body">
           <div class="biligumi-settings-section">
             <h3 class="biligumi-settings-section-title">账号与授权</h3>
@@ -5997,8 +6018,9 @@
     }
     if (action === "settings") openSettings();
     if (action === "settings-cancel") closeSettings();
+    if (action === "settings-discard" && inSettings) closeSettings({ discard: true });
     handlePlatformAction(action);
-    if (action === "settings-reset") resetSettingsToDefaults().catch(showError);
+    if (action === "settings-reset") resetSettingsToDefaults().catch((error) => showSettingsSaveError(error, settings));
     if (action === "clear-settings-token") queueClearSavedAccessToken();
     if (action === "open-whitelist-space") openWhitelistSpace(target);
     if (action === "delete-whitelist-item") deleteWhitelistSettingItem(target).catch(showError);
@@ -6054,7 +6076,7 @@
   function handlePlatformAction(action) {
     if (action === "check-extension-update") checkExtensionUpdate({ force: true }).catch(() => {});
     if (action === "open-extension-update") openExtensionUpdatePage().catch(showError);
-    if (action === "dismiss-extension-update") dismissExtensionUpdateNotice();
+    if (action === "dismiss-extension-update") dismissExtensionUpdateNotice().catch(showError);
   }
 
   function handlePanelKeydown(event) {
@@ -7100,7 +7122,10 @@
     const routeContext = captureRouteContext();
     const requestKey = `${subjectId}|${state.token || ""}|${routeContext.pageKey}|${routeContext.routeSeq}|${routeContext.href}`;
     const existing = subjectBundleRequests.get(requestKey);
+    const collectionWriteCount = state.collectionWriteCount || 0;
+    const collectionWriteVersion = state.collectionWriteVersion || 0;
     if (existing && existing.collectionRefreshContext === state.collectionRefreshContext
+      && existing.collectionWriteCount === 0 && existing.collectionWriteVersion === collectionWriteVersion
       && isBgmApiRelayScopeActive(existing.relayScope)
       && (!relayScope || existing.relayScope.choice === relayScope.choice)) {
       existing.uiContext.searchSeq = subjectSearchSeq;
@@ -7113,7 +7138,10 @@
       .finally(() => {
         if (subjectBundleRequests.get(requestKey)?.promise === promise) subjectBundleRequests.delete(requestKey);
       });
-    subjectBundleRequests.set(requestKey, { promise, uiContext, relayScope: scope, collectionRefreshContext: state.collectionRefreshContext });
+    subjectBundleRequests.set(requestKey, {
+      promise, uiContext, relayScope: scope, collectionRefreshContext: state.collectionRefreshContext,
+      collectionWriteCount, collectionWriteVersion,
+    });
     return promise;
   }
 
@@ -7126,13 +7154,14 @@
     }
     let loadId = 0;
     const collectionRefreshContext = state.collectionRefreshContext;
-    const isCurrent = () => !relayScope.closed && state.collectionRefreshContext === collectionRefreshContext
+    const isCurrentTarget = () => state.collectionRefreshContext === collectionRefreshContext
       && isRouteContextCurrent(routeContext) && Number(state.subjectId) === Number(subjectId) && String(state.token || "") === String(tokenSnapshot || "");
+    const isCurrent = () => !relayScope.closed && isCurrentTarget();
     try {
       const collectionPath = tokenSnapshot ? await getCollectionReadPath(subjectId, tokenSnapshot, relayScope) : "";
       if (!isCurrent()) return;
       const total = tokenSnapshot ? (5 + (collectionPath ? 1 : 0)) : 3;
-      if (uiContext.searchSeq === subjectSearchSeq) loadId = beginPanelLoad(total, loading);
+      if (!preserveLocal && uiContext.searchSeq === subjectSearchSeq) loadId = beginPanelLoad(total, loading);
       if (tokenSnapshot && loadId) advancePanelLoad("已确认账号与收藏路径", loadId);
       const trackProgress = (promise, label) => Promise.resolve(promise).then((value) => {
         if (loadId && isCurrent() && uiContext.searchSeq === subjectSearchSeq) advancePanelLoad(label, loadId);
@@ -7163,15 +7192,17 @@
         ? { subjectId, token: String(tokenSnapshot || ""), collectionRefreshContext } : null;
       // A newer search owns the panel status, even while this subject's shared
       // data request is still valid and should finish populating its details.
-      if (uiContext.searchSeq === subjectSearchSeq) {
-        if (!preserveLocal) state.message = state.token ? "已同步 Bangumi 数据。" : "未设置 Access Token，只能查看公开条目信息。";
+      if (!preserveLocal && uiContext.searchSeq === subjectSearchSeq) {
+        state.message = state.token ? "已同步 Bangumi 数据。" : "未设置 Access Token，只能查看公开条目信息。";
         state.error = "";
         state.busy = false;
       }
       render();
       refreshSubjectInfoLinksInBackground(subjectId);
       refreshStandaloneEpisodeInference().catch(() => {});
-      if (preserveLocal) checkAutoWatchProgress().catch(showError);
+      if (preserveLocal) checkAutoWatchProgress().catch((error) => {
+        if (!state.busy && isCurrentTarget() && uiContext.searchSeq === subjectSearchSeq) showError(error);
+      });
     } catch (error) {
       if (isCurrent() && uiContext.searchSeq === subjectSearchSeq) throw error;
     } finally {
@@ -7300,7 +7331,7 @@
     const expectedSubjectId = Number(subjectId);
     loadSubjectInfoSupplement(subjectId)
       .then((supplement) => {
-        if (Number(state.subjectId) !== expectedSubjectId) return;
+        if (!state.subjectInfoPanelEnabled || Number(state.subjectId) !== expectedSubjectId) return;
         state.subjectInfoLinks = supplement && supplement.links ? supplement.links : {};
         state.subjectInfoWebRows = supplement && Array.isArray(supplement.rows) ? supplement.rows : [];
         const actorRelations = supplement && supplement.actorRelations ? supplement.actorRelations : {};
@@ -7385,7 +7416,7 @@
 
   function collectionMatchesPatch(collection, pending) {
     // A matching score alone does not confirm changes to tags, status or comment.
-    return collection && (["type", "rate", "tags", "comment", "private"]).every((key) => {
+    return Boolean(collection && (["type", "rate", "tags", "comment", "private"]).every((key) => {
       if (!Object.prototype.hasOwnProperty.call(pending, key)) return true;
       if (key === "tags") {
         const normalize = (tags) => JSON.stringify(Array.from(new Set(Array.isArray(tags) ? tags : [])).sort());
@@ -7394,7 +7425,7 @@
       if (key === "private") return Boolean(collection[key]) === Boolean(pending[key]);
       if (key === "comment") return String(collection[key] || "") === String(pending[key] || "");
       return Number(collection[key] || 0) === Number(pending[key] || 0);
-    });
+    }));
   }
 
   function mergePendingCollection(collection) {
@@ -7413,6 +7444,7 @@
   }
 
   async function getCollectionReadPath(subjectId = state.subjectId, tokenSnapshot = state.token || "", relayScope = null) {
+    if (subjectId == null || !Number.isSafeInteger(subjectId) || subjectId <= 0) return "";
     const username = await getCurrentUsername(tokenSnapshot, relayScope);
     return username ? `/v0/users/${encodeURIComponent(username)}/collections/${subjectId}` : "";
   }
@@ -7543,18 +7575,23 @@
       try {
         await loadSubjectBundlePreservingLocal(state.collection);
       } catch (error) {
-        if (isCurrent() && state.collectionRefreshContext === context) throw error;
-        return;
+        if (!isCurrent() || state.collectionRefreshContext !== context || state.message !== message) return;
+        state.busy = false;
+        state.message = "";
+        throw error;
       }
     }
-    if (!isCurrent()) return;
-    if (state.collectionRefreshContext !== context && state.message !== message) return;
+    if (!isCurrent() || state.message !== message) return;
     state.busy = false;
     state.message = safeRate ? `评分已更新为 ${safeRate} ${getRateLevel(safeRate)}。` : "评分已清除。";
     state.error = "";
     render();
     window.setTimeout(() => {
-      if (isCurrent() && state.collectionRefreshContext === context) loadSubjectBundlePreservingLocal(state.collection).catch(showError);
+      const canRefresh = () => isCurrent() && state.collectionRefreshContext === context && !state.busy;
+      if (!canRefresh()) return;
+      loadSubjectBundlePreservingLocal(state.collection).catch((error) => {
+        if (canRefresh()) showError(error);
+      });
     }, 1200);
   }
 
@@ -7621,6 +7658,7 @@
     state.collection = null;
     state.episodeCollections = [];
     state.pendingCollection = null;
+    state.ratingWrite = null;
     state.busy = false;
     state.message = "Bangumi 收藏记录已删除。";
     state.error = "";
@@ -8012,15 +8050,25 @@
       return;
     }
 
-    setBusy("正在同步章节进度...");
-    if (toDone.length && !(await patchEpisodes(toDone, 2, "正在标记已看章节...", false, context))) return;
-    if (toUndone.length && !(await patchEpisodes(toUndone, 0, "正在取消多余章节...", false, context))) return;
-    if (!isCollectionOperationContextCurrent(context) || state.collectionRefreshContext !== context) return;
-    applyLocalEpisodeProgress(wantedDone);
-    state.busy = false;
-    state.message = `章节进度已提交为 ${count}/${episodes.length}。`;
-    state.error = "";
+    // Each PATCH commits independently. Keep the first batch even if the
+    // second fails, and leave unrelated automatic marks intact.
+    let message = "正在标记已看章节...";
+    if (toDone.length) {
+      if (!await patchEpisodes(toDone, 2, message, false, context) || !isCollectionOperationContextCurrent(context)) return;
+      applyLocalEpisodeProgress(toDone, 2);
+    }
+    if (toUndone.length) {
+      message = "正在取消多余章节...";
+      if (!await patchEpisodes(toUndone, 0, message, false, context) || !isCollectionOperationContextCurrent(context)) return;
+      applyLocalEpisodeProgress(toUndone, 0);
+    }
+    if (state.message === message) {
+      state.busy = false;
+      state.message = state.collectionRefreshContext === context
+        ? `章节进度已提交为 ${count}/${episodes.length}。` : "章节进度已提交。";
+    }
     render();
+    if (state.collectionRefreshContext !== context) return;
     window.setTimeout(() => {
       if (isCollectionOperationContextCurrent(context) && state.collectionRefreshContext === context) loadSubjectBundle().catch(showError);
     }, 900);
@@ -8052,11 +8100,26 @@
       });
     } catch (error) {
       if (!isCollectionOperationContextCurrent(context)) return false;
+      if (message && state.message === message) {
+        state.busy = false;
+        state.message = "";
+      }
       throw error;
     }
     if (!isCollectionOperationContextCurrent(context)) return false;
     if (type === 2) recordEpisodeSync(episodeIds);
-    if (reload && state.collectionRefreshContext === context) await loadSubjectBundle();
+    if (reload) {
+      if (state.collectionRefreshContext === context) {
+        await loadSubjectBundle();
+      } else {
+        for (const id of episodeIds) applySingleEpisodeProgress(id, type);
+        if (message && state.message === message) {
+          state.busy = false;
+          state.message = type === 2 ? "章节已标记为看过。" : "已取消章节标记。";
+        }
+        render();
+      }
+    }
     return isCollectionOperationContextCurrent(context);
   }
 
@@ -8090,19 +8153,19 @@
     state.syncHistory = Object.fromEntries(entries.slice(0, 300));
   }
 
-  function applyLocalEpisodeProgress(wantedDone) {
+  function applyLocalEpisodeProgress(episodeIds, type) {
+    const changed = new Set(episodeIds);
     const byId = new Map(state.episodeCollections.map((entry) => [Number(entry.episode && entry.episode.id), entry]));
     for (const ep of getNormalEpisodes()) {
       const episodeId = Number(ep.id);
-      const nextType = wantedDone.has(episodeId) ? 2 : 0;
+      if (!changed.has(episodeId)) continue;
       const existing = byId.get(episodeId);
       if (existing) {
-        existing.type = nextType;
+        existing.type = type;
       } else {
-        state.episodeCollections.push({ episode: ep, type: nextType, updated_at: 0 });
+        state.episodeCollections.push({ episode: ep, type, updated_at: 0 });
       }
     }
-    render();
   }
 
   function bindAutoWatchProgressEvents() {
@@ -8124,7 +8187,8 @@
       if (!video || video !== getActiveVideoElement()) return;
       // currentTime may already be the destination. Keep the first observed
       // position over a burst of seeking events from the same scrub gesture.
-      if (state.autoWatchSeekStartTime == null) {
+      if (state.autoWatchSeekVideo !== video || state.autoWatchSeekStartTime == null) {
+        state.autoWatchSeekVideo = video;
         state.autoWatchSeekStartTime = state.autoWatchBoundary?.video === video
           ? state.autoWatchBoundary.guess.currentTime
           : state.autoWatchLastVideo === video ? state.autoWatchLastVideoTime : null;
@@ -8132,11 +8196,18 @@
       state.autoWatchBoundary = null;
     }, true);
     document.addEventListener("seeked", (event) => {
-      const video = event.target && (event.target).tagName === "VIDEO" ? event.target : null;
-      if (!video || video !== getActiveVideoElement()) return;
-      handleAutoWatchSeekEnd(video);
+      const video = state.autoWatchSeekVideo;
+      if (!video || event.target !== video) return;
+      const active = getActiveVideoElement();
+      handleAutoWatchSeekEnd(video, !!active && video !== active);
       checkAutoWatchProgress().catch(showError);
     }, true);
+    for (const eventName of ["emptied", "abort"]) {
+      document.addEventListener(eventName, (event) => {
+        const video = state.autoWatchSeekVideo;
+        if (video && event.target === video) handleAutoWatchSeekEnd(video, true);
+      }, true);
+    }
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "hidden") {
         state.autoWatchSawHiddenSinceLastObservation = true;
@@ -8152,6 +8223,12 @@
     if (!isSupportedWatchPage()) return;
     if (isCurrentVideoAutoProgressDisabled()) return;
     const video = getActiveVideoElement();
+    // A detached player can drop seeked. Settle a completed seek on this
+    // player, but never attribute a previous player's jump to its replacement.
+    const seekingVideo = state.autoWatchSeekVideo;
+    if (seekingVideo && (seekingVideo !== video || !seekingVideo.seeking)) {
+      handleAutoWatchSeekEnd(seekingVideo, seekingVideo !== video);
+    }
     maybeOfferLongVideoAutoIdentify(video);
     let longVideoGuess = video ? refreshLongVideoEpisodeGuess(video) : null;
     const longVideoModeEnabled = getLongVideoEpisodeModeDecision() === true;
@@ -8169,8 +8246,12 @@
       const advance = longVideoGuess.currentTime - previous.guess.currentTime;
       const elapsed = Math.max(0, (Date.now() - state.autoWatchLastObservedAt) / 1000);
       if (advance > 0 && advance < AUTO_WATCH_LARGE_FORWARD_JUMP_SECONDS && advance <= elapsed * 4 + 2) {
-        finishedEpisode = previous.guess.episode;
-        longVideoGuess = { ...previous.guess, episodeElapsed: previous.guess.episodeDuration };
+        if (getEpisodeCollectionType(previous.guess.episode.id) === 2) {
+          state.autoWatchBoundary = null;
+        } else {
+          finishedEpisode = previous.guess.episode;
+          longVideoGuess = { ...previous.guess, episodeElapsed: previous.guess.episodeDuration };
+        }
       }
     }
     if (!isCurrentCollectionPartAutoMarkEligible(longVideoGuess)) return;
@@ -8252,7 +8333,7 @@
     return {
       duration,
       elapsed,
-      watchedPercent: Math.max(0, Math.min(100, Math.floor((elapsed / duration) * 100))),
+      watchedPercent: !usesInferredEpisode && video.ended ? 100 : Math.max(0, Math.min(100, Math.floor((elapsed / duration) * 100))),
       usesInferredEpisode,
     };
   }
@@ -8316,7 +8397,6 @@
 
   function showAutoWatchSyncNotice(message) {
     if (state.error === message) return;
-    state.busy = false;
     state.error = message;
     render();
   }
@@ -9249,14 +9329,15 @@
   }
 
   function isOpedSkipTimeText(value) {
-    return /^\s*\d{1,2}:\d{2}(?::\d{2})?\s*\/\s*\d{1,2}:\d{2}(?::\d{2})?(?:\s*跳OP\/ED)?\s*$/.test(String(value || ""));
+    return /^\s*\d{1,3}:\d{2}(?::\d{2})?\s*\/\s*\d{1,3}:\d{2}(?::\d{2})?(?:\s*跳OP\/ED)?\s*$/.test(String(value || ""));
   }
 
-  function handleAutoWatchSeekEnd(video) {
+  function handleAutoWatchSeekEnd(video, cancelled = false) {
     const start = state.autoWatchSeekStartTime;
+    state.autoWatchSeekVideo = null;
     state.autoWatchSeekStartTime = null;
     state.autoWatchBoundary = null;
-    if (state.routeRefreshPending || isVideoCollectionSelectionAheadOfRoute() || isCurrentVideoAutoProgressDisabled()) return;
+    if (cancelled || state.routeRefreshPending || isVideoCollectionSelectionAheadOfRoute() || isCurrentVideoAutoProgressDisabled()) return;
     const end = Number(video.currentTime);
     if (start == null || !Number.isFinite(start) || !Number.isFinite(end)) return;
     const longVideoGuess = refreshLongVideoEpisodeGuess(video);
@@ -9292,6 +9373,7 @@
     }
     if (state.autoWatchLastVideoKey && state.autoWatchLastVideoKey !== syncKey) {
       if (state.autoWatchBlockedKey !== syncKey) state.autoWatchBlockedKey = "";
+      state.autoWatchSeekVideo = null;
       state.autoWatchSeekStartTime = null;
       state.autoWatchLastObservedAt = 0;
       state.autoWatchSawHiddenSinceLastObservation = false;
@@ -9329,16 +9411,18 @@
     state.autoWatchLastVideoTime = 0;
     state.autoWatchLastObservedAt = 0;
     state.autoWatchSawHiddenSinceLastObservation = false;
+    state.autoWatchSeekVideo = null;
     state.autoWatchSeekStartTime = null;
     state.autoWatchBlockedKey = "";
   }
 
   function getCurrentNormalEpisode(episodes = getNormalEpisodes()) {
+    if (state.currentEpisodeNo == null) return null;
     const currentNo = Number(state.currentEpisodeNo);
     if (!Number.isFinite(currentNo)) return null;
-    if (state.currentEpisodeNo != null && state.currentEpisodeNumberSource === "label") {
+    if (state.currentEpisodeNumberSource === "label") {
       const directNo = getEpisodeLabelLocalNo(currentNo, episodes);
-      if (directNo != null) return episodes[directNo - 1];
+      if (directNo != null) return episodes[directNo - 1] || null;
       const inferred = state.standaloneEpisodeInference?.result && getStandaloneEpisodeInferenceResult();
       return inferred ? episodes.find((ep) => Number(ep.id) === inferred.episodeId) || null : null;
     }
@@ -9509,28 +9593,26 @@
     extensionUpdateOpening = true;
     syncSettingsExtensionUpdateUi();
     return new Promise((resolve, reject) => {
-      if (!isExtensionRuntimeAvailable()) {
+      const finish = (error) => {
         extensionUpdateOpening = false;
         syncSettingsExtensionUpdateUi();
-        reject(new Error("扩展上下文已失效，请刷新页面后重试。"));
-        return;
+        if (error) reject(error);
+        else resolve();
+      };
+      try {
+        if (!isExtensionRuntimeAvailable()) throw new Error("扩展上下文已失效，请刷新页面后重试。");
+        chrome.runtime.sendMessage({
+          type: EXTENSION_UPDATE_OPEN_MESSAGE,
+          sourceId: extensionUpdateState.source && extensionUpdateState.source.id || "github",
+        }, (result) => {
+          if (!isExtensionRuntimeAvailable()) return finish(new Error("扩展上下文已失效，请刷新页面后重试。"));
+          if (chrome.runtime.lastError) return finish(new Error(chrome.runtime.lastError.message));
+          if (!result || !result.ok) return finish(new Error(String(result && result.error || "无法打开插件下载页")));
+          finish();
+        });
+      } catch (error) {
+        finish(error);
       }
-      chrome.runtime.sendMessage({
-        type: EXTENSION_UPDATE_OPEN_MESSAGE,
-        sourceId: extensionUpdateState.source && extensionUpdateState.source.id || "github",
-      }, (result) => {
-        extensionUpdateOpening = false;
-        syncSettingsExtensionUpdateUi();
-        if (chrome.runtime.lastError) {
-          reject(new Error(chrome.runtime.lastError.message));
-          return;
-        }
-        if (!result || !result.ok) {
-          reject(new Error(String(result && result.error || "无法打开插件下载页")));
-          return;
-        }
-        resolve();
-      });
     });
   }
 
@@ -9544,14 +9626,26 @@
     render();
   }
 
-  async function closeSettings() {
+  async function closeSettings({ discard = false } = {}) {
     const root = document.getElementById(SETTINGS_ID);
+    if (!isSettingsDialogOpen(root)) return;
     settleInlineConfirm(false);
-    // Retain the draft if the write failed, or a newer dialog took its place.
-    if (!await queueApplySettingsFromDialog() || root !== document.getElementById(SETTINGS_ID)) return;
+    if (!discard && !await queueApplySettingsFromDialog({ closing: true })) return;
+    if (root !== document.getElementById(SETTINGS_ID)) return;
     state.settingsOpen = false;
     removeModal();
     render();
+  }
+
+  function showSettingsSaveError(error, settings = document.getElementById(SETTINGS_ID)) {
+    if (!settings || settings !== document.getElementById(SETTINGS_ID)) return;
+    const notice = settings.querySelector("[data-role='settings-save-error']");
+    const message = settings.querySelector("[data-role='settings-save-message']");
+    if (notice && message) {
+      message.textContent = `设置保存失败：${error?.message || String(error)}`;
+      notice.hidden = false;
+    }
+    showError(error);
   }
 
   async function persistDialogSettings(changes) {
@@ -9631,7 +9725,7 @@
     return Boolean(input && input.checked);
   }
 
-  async function applySettingsFromDialog({ saveRelay = false } = {}) {
+  async function applySettingsFromDialog({ saveRelay = false, closing = false } = {}) {
     const settings = document.getElementById(SETTINGS_ID);
     if (!isSettingsDialogOpen(settings)) return false;
 
@@ -9682,6 +9776,12 @@
     const offsetChanged = longVideoContext.ownerKey && !offsetIsInvalid
       && nextLongVideoOffsetSeconds !== normalizeLongVideoOffsetSeconds(state.longVideoEpisodeOffsets[longVideoContext.ownerKey]);
     const longVideoSettingsChanged = nextLongVideoEpisodeGuessEnabled !== state.longVideoEpisodeGuessEnabled || offsetChanged;
+    // Closing an unchanged dialog must work even when storage cannot be read.
+    // Relay consent is handled separately by its explicit change event.
+    if (closing && !tokenChanged && !characterStripChanged && !subjectInfoPanelChanged && !longVideoSettingsChanged
+      && (hotkey === null || hotkey === state.opedSkipHotkey) && nextOpedSkipSeconds === state.opedSkipSeconds
+      && nextOpedSkipEnabled === getOpedSkipConfig().enabled && nextAutoWatchThreshold === getAutoWatchThreshold()
+      && whitelistInput?.value === formatWhitelistForSettings()) return true;
     const parsedWhitelist = parseWhitelistInput(String(whitelistInput && whitelistInput.value || ""));
     const changes = {
       whitelist: parsedWhitelist.items,
@@ -9697,17 +9797,20 @@
 
     const subjectId = state.subjectId;
     const scopeKey = getAutoWatchScopeKey();
-    await withBindingsLock(async () => {
+    const saved = await withBindingsLock(async () => {
       changes.autoWatchThresholds = await readJsonValueFresh(STORAGE.autoWatchThresholds, {});
       changes.opedSkips = await readJsonValueFresh(STORAGE.opedSkips, {});
       if (offsetChanged) {
         changes.longVideoEpisodeOffsets = await readJsonValueFresh(STORAGE.longVideoEpisodeOffsets, {});
         changes.longVideoEpisodeOffsets[longVideoContext.ownerKey] = nextLongVideoOffsetSeconds;
       }
+      if (settings !== document.getElementById(SETTINGS_ID)) return false;
       setAutoWatchThreshold(nextAutoWatchThreshold, changes, scopeKey);
       setOpedSkipEnabled(nextOpedSkipEnabled, subjectId, changes);
       await persistDialogSettings(changes);
+      return true;
     });
+    if (!saved) return false;
 
     if (longVideoSettingsChanged) {
       state.longVideoDetectionCache = null;
@@ -9879,10 +9982,12 @@
   function queueClearSavedAccessToken() {
     if (!state.token) return settingsPersistQueue;
     const tokenSnapshot = state.token;
+    const settings = document.getElementById(SETTINGS_ID);
     settingsPersistQueue = settingsPersistQueue
-      .then(() => (state.token ? requestInlineConfirm({ context: "settings", danger: true, message: "确定清除已保存的 Access Token 吗？\n清除后需要重新填写 Token 才能访问需要登录的 Bangumi 功能。" }) : false))
-      .then((confirmed) => (confirmed && state.token === tokenSnapshot ? clearSavedAccessToken() : undefined))
-      .catch(showError);
+      .then(() => (state.token === tokenSnapshot && settings === document.getElementById(SETTINGS_ID)
+        ? requestInlineConfirm({ context: "settings", danger: true, message: "确定清除已保存的 Access Token 吗？\n清除后需要重新填写 Token 才能访问需要登录的 Bangumi 功能。" }) : false))
+      .then((confirmed) => (confirmed && state.token === tokenSnapshot && settings === document.getElementById(SETTINGS_ID) ? clearSavedAccessToken() : undefined))
+      .catch((error) => showSettingsSaveError(error, settings));
     return settingsPersistQueue;
   }
 
@@ -9923,7 +10028,7 @@
     row.remove();
     syncSettingsWhitelistInput(settings);
     if (!await queueApplySettingsFromDialog()) {
-      if (parent) parent.insertBefore(row, sibling);
+      if (parent && parent.isConnected) parent.insertBefore(row, sibling && sibling.parentNode === parent ? sibling : null);
       syncSettingsWhitelistInput(settings);
       return;
     }
@@ -10178,9 +10283,15 @@
   function queueApplySettingsFromDialog(options) {
     const settings = document.getElementById(SETTINGS_ID);
     settingsPersistQueue = settingsPersistQueue
-      .then(() => settings === document.getElementById(SETTINGS_ID) && applySettingsFromDialog(options))
+      .then(async () => {
+        if (settings !== document.getElementById(SETTINGS_ID)) return false;
+        const saved = await applySettingsFromDialog(options);
+        const notice = settings?.querySelector("[data-role='settings-save-error']");
+        if (saved && notice) notice.hidden = true;
+        return saved;
+      })
       .catch((error) => {
-        showError(error);
+        showSettingsSaveError(error, settings);
         return false;
       });
     return settingsPersistQueue;
@@ -10635,8 +10746,9 @@
   }
 
   function handleBgmApiRelayKeydown(event) {
+    if (!event.isTrusted) return;
     const wrapper = document.getElementById(API_RELAY_ID);
-    if (!wrapper || !event || event.key !== "Escape") return;
+    if (!wrapper || event.key !== "Escape") return;
     event.preventDefault();
     event.stopPropagation();
     settleBgmApiRelayPrompt("cancel");
@@ -10651,12 +10763,14 @@
       const consumers = Array.from(pending.waiters.keys()).flatMap((request) => request.consumers.filter(isBgmApiRelayConsumerCurrent));
       const failed = consumers.find((consumer) => consumer.mode === "search")
         || consumers.find((consumer) => consumer.mode === "preview") || consumers[0];
-      state.apiRelayRetryNotice = {
-        authenticated: pending.authenticated,
-        mode: failed.mode || (state.subjectId ? "subject" : (state.nonMainBusy || state.nonMainKeyword ? "preview" : "search")),
-        keyword: failed.keyword,
-        context: failed.context,
-      };
+      if (failed) {
+        state.apiRelayRetryNotice = {
+          authenticated: pending.authenticated,
+          mode: failed.mode || (state.subjectId ? "subject" : (state.nonMainBusy || state.nonMainKeyword ? "preview" : "search")),
+          keyword: failed.keyword,
+          context: failed.context,
+        };
+      }
     }
     for (const [request, resolve] of pending.waiters) {
       // A header refresh must not replay a pending collection write.
@@ -10897,6 +11011,7 @@
   }
 
   async function verifyTimedOutCollectionWrite(url, data, options) {
+    if (!data) throw new Error("写入超时，缺少请求内容，无法核对写入结果。请刷新后检查收藏。");
     // A timeout may mean a lost response. Read from the approved origin without
     // using the GET cache or recursively prompting for another fallback.
     const { origin, pathname } = new URL(url);
@@ -11051,7 +11166,7 @@
           resolve(response.responseText || "");
         },
         onerror: () => reject(makeNetworkError("Bangumi 网页请求失败，可能是网络或 userscript 跨域权限问题")),
-        ontimeout: () => reject(makeNetworkError("Bangumi 网页请求超时")),
+        ontimeout: () => reject(makeNetworkError("Bangumi 网页请求超时", "timeout")),
       });
     });
   }
@@ -11116,16 +11231,17 @@
     if (callMatch) return decodeJsString(callMatch[1]);
     const hrefPattern = new RegExp(`/subject/${escapedId}/remove\\?gh=([^"'&\\s<>]+)`);
     const hrefMatch = text.match(hrefPattern);
-    return hrefMatch ? decodeURIComponent(hrefMatch[1]) : "";
+    if (!hrefMatch) return "";
+    try {
+      return decodeURIComponent(hrefMatch[1]);
+    } catch (_) {
+      return "";
+    }
   }
 
   function decodeJsString(value) {
-    return String(value || "")
-      .replace(/\\u([0-9a-fA-F]{4})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
-      .replace(/\\x([0-9a-fA-F]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
-      .replace(/\\'/g, "'")
-      .replace(/\\"/g, '"')
-      .replace(/\\\\/g, "\\");
+    return String(value || "").replace(/\\(?:u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2})|(['"\\]))/g,
+      (_match, unicode, hex, literal) => literal || String.fromCharCode(parseInt(unicode || hex, 16)));
   }
 
   function isRetryableApiError(error) {
@@ -11427,7 +11543,7 @@
     if (seasons.length) return seasons.length === 1 ? seasons[0] : 0;
     // Keep legacy part/cour evidence for title-binding isolation, but a real
     // season marker above always takes precedence over these subdivisions.
-    const subdivision = text.match(new RegExp("(?<![a-z0-9])(?:part|cour)\\s*(" + en + ")(?=$|[^a-z0-9])", "u"))
+    const subdivision = text.match(new RegExp("(?<![a-z0-9])(?:part|cour)\\s*[:._-]?\\s*(" + en + ")(?=$|[^a-z0-9])", "u"))
       || text.match(new RegExp("(?<![a-z0-9])(" + en + ")\\s*(?:part|cour)\\b", "u"))
       || text.match(new RegExp("第\\s*(" + cn + ")\\s*部", "u"));
     return subdivision ? number(subdivision[1]) : 0;
@@ -12627,12 +12743,14 @@
     const nextEpisodeNo = detectCurrentEpisodeNo(rawTitle);
     const safeNextEpisodeNo = Number(nextEpisodeNo);
     if (nextEpisodeNo == null || !Number.isFinite(safeNextEpisodeNo) || safeNextEpisodeNo < 0) {
+      if (state.currentEpisodeNo == null) return;
       const layout = getCurrentCollectionLayoutContext();
-      if (
-        state.currentEpisodeNo != null
-        && layout
-        && (layout.currentKind === "unmapped" || layout.currentKind === "long-range")
-      ) {
+      const part = layout?.currentKind === "episode" ? getCurrentCollectionPartContext() : null;
+      // A blank title can be transient while the normal player is loading.
+      // A settled, unnumbered title or a part without a usable mapping cannot
+      // safely inherit the previous episode's progress target.
+      if (rawTitle.trim() || layout?.currentKind === "unmapped" || layout?.currentKind === "long-range"
+        || (part && !isCurrentOrdinaryEpisodeCollection(part) && !getCollectionMappingRule(part))) {
         state.rawTitle = rawTitle;
         state.currentEpisodeNo = null;
         render(true);
@@ -13291,6 +13409,7 @@
   }
 
   function isOrdinaryEpisodeCollectionForTotal(context, declaredTotalEpisodes) {
+    if (declaredTotalEpisodes == null) return false;
     if (!context || context.seasonKey !== "default" || Number(context.groupStart) !== 1) return false;
     if (context.hasSplitEpisodes || Number(context.segmentCount) > 1) return false;
     const logicalCount = getCollectionLogicalEpisodeCount(context);
@@ -14356,7 +14475,7 @@
     // videos use season-local labels (1..12). EP0 and fractional labels keep
     // their explicit sort instead of shifting following episodes by position.
     const targetSort = !absoluteSort && firstSort > 1 && label > 0 && label <= episodes.length
-      ? firstSort + label - 1
+      ? Number((firstSort + label - 1).toFixed(6))
       : label;
     let localNo = null;
     for (let index = 0; index < episodes.length; index += 1) {
@@ -15420,6 +15539,7 @@
   }
 
   function getRateLevel(score, showCaution = true) {
+    if (!Number.isFinite(score) || score <= 0) return "未评价";
     const labels = {
       1: "不忍直视",
       2: "很差",
@@ -15491,7 +15611,7 @@
     // Invert the season offset used by getEpisodeLabelLocalNo. A fractional
     // chapter changes array positions without changing subsequent labels.
     const firstSort = Number(episodes[0]?.sort);
-    return firstSort > 1 && bangumiSort >= firstSort ? bangumiSort - firstSort + 1 : bangumiSort;
+    return firstSort > 1 && bangumiSort >= firstSort ? Number((bangumiSort - firstSort + 1).toFixed(6)) : bangumiSort;
   }
 
   function isCurrentEpisodeNumber(episode, localNo, total) {
@@ -15622,9 +15742,8 @@
   }
 
   function formatEpisodeSort(sort) {
-    if (!Number.isFinite(sort)) return "?";
-    if (sort === 0) return "0";
-    return sort < 10 ? `0${sort}` : String(sort);
+    if (!Number.isFinite(sort) || sort < 0) return "?";
+    return sort >= 1 && sort < 10 ? `0${sort}` : String(sort);
   }
 
   function formatScore(score) {
@@ -15795,9 +15914,13 @@
     const cleanedWhitelist = parseList([...state.whitelist, ...migrated.items].join("\n"));
     const changedWhitelist = cleanedWhitelist.join("\n") !== state.whitelist.join("\n");
     state.whitelist = cleanedWhitelist;
-    state.whitelistLabels = pruneWhitelistLabels({ ...state.whitelistLabels, ...migrated.labels }, state.whitelist);
+    const previousLabels = state.whitelistLabels;
+    state.whitelistLabels = pruneWhitelistLabels({ ...previousLabels, ...migrated.labels }, state.whitelist);
     if (changedWhitelist || Object.keys(migrated.labels).length) writeListValue(STORAGE.whitelist, state.whitelist);
-    writeJsonValue(STORAGE.whitelistLabels, state.whitelistLabels);
+    if (Object.keys(previousLabels).length !== Object.keys(state.whitelistLabels).length
+      || Object.entries(state.whitelistLabels).some(([key, label]) => previousLabels[key] !== label)) {
+      writeJsonValue(STORAGE.whitelistLabels, state.whitelistLabels);
+    }
   }
 
   function getWhitelistComment(value) {
@@ -16168,7 +16291,13 @@
     let bridgeTabId = null;
     let closeRequested = false;
     const earlyClosures = new Set();
-    const stopListening = () => chrome.runtime.onMessage.removeListener(onClosed);
+    const stopListening = () => {
+      try {
+        chrome.runtime?.onMessage?.removeListener(onClosed);
+      } catch (_error) {
+        // The extension context can disappear before the open request settles.
+      }
+    };
     const markClosed = () => {
       if (handle.closed) return;
       handle.closed = true;
@@ -16191,9 +16320,13 @@
       closed: false,
       focus() {
         if (handle.closed || closeRequested || bridgeTabId === null || !isExtensionRuntimeAvailable()) return;
-        chrome.runtime.sendMessage({ type: "biligumi-focus-delete-bridge", tabId: bridgeTabId }, (result) => {
-          if (chrome.runtime.lastError || !result?.ok) console.warn("[Biligumi Connector] Failed to focus delete bridge tab");
-        });
+        try {
+          chrome.runtime.sendMessage({ type: "biligumi-focus-delete-bridge", tabId: bridgeTabId }, (result) => {
+            if (chrome.runtime?.lastError || !result?.ok) console.warn("[Biligumi Connector] Failed to focus delete bridge tab");
+          });
+        } catch (_error) {
+          // Focusing the tab is best effort during an extension reload.
+        }
       },
       close() {
         if (handle.closed || closeRequested) return;
@@ -16202,7 +16335,7 @@
         if (!isExtensionRuntimeAvailable()) return stopListening();
         try {
           chrome.runtime.sendMessage({ type: "biligumi-close-delete-bridge", tabId: bridgeTabId }, (result) => {
-            if (chrome.runtime.lastError || !result?.ok) {
+            if (chrome.runtime?.lastError || !result?.ok) {
               stopListening();
               console.warn("[Biligumi Connector] Failed to close delete bridge tab");
               return;
@@ -16223,7 +16356,7 @@
     chrome.runtime.onMessage.addListener(onClosed);
     try {
       chrome.runtime.sendMessage({ type: "biligumi-open-delete-bridge", url: String(url || ""), active }, (result) => {
-        if (chrome.runtime.lastError || !result?.ok || !Number.isInteger(result.tabId)) return failed();
+        if (!isExtensionRuntimeAvailable() || chrome.runtime.lastError || !result?.ok || !Number.isInteger(result.tabId)) return failed();
         bridgeTabId = result.tabId;
         resolveReady();
         if (earlyClosures.has(bridgeTabId)) markClosed();
@@ -16244,12 +16377,16 @@
       window.close();
       return;
     }
-    chrome.runtime.sendMessage({ type: "biligumi-close-delete-bridge" }, (result) => {
-      void chrome.runtime.lastError;
-      if (result && !result.ok) {
-        console.warn("[Biligumi Connector] Failed to close delete bridge tab:", result.error);
-      }
-    });
+    try {
+      chrome.runtime.sendMessage({ type: "biligumi-close-delete-bridge" }, (result) => {
+        void chrome.runtime?.lastError;
+        if (result && !result.ok) {
+          console.warn("[Biligumi Connector] Failed to close delete bridge tab:", result.error);
+        }
+      });
+    } catch (_error) {
+      window.close();
+    }
   }
 
   function showExtensionReloadRequired() {

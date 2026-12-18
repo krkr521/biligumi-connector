@@ -1,0 +1,7 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": ["chrome"]
+  },
+  "include": ["src/worker/options.ts", "tests/types/options.ts"]
+}

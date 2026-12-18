@@ -85,6 +85,20 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(api.getEpisodeDisplayNo(rows[3], 4, rows), 0);
   });
 
+  test(label + ": fractional season offsets round-trip and sub-episode labels have no redundant zero", () => {
+    const api = setupGrid(source, [14, 15, 15.1]);
+    const target = api.state.episodes[2];
+    assert.equal(api.getEpisodeDisplayNo(target), 2.1);
+    assert.equal(api.getEpisodeLabelLocalNo(2.1), 3);
+    assert.equal(api.formatEpisodeSort(-1), "?");
+    assert.equal(api.formatEpisodeSort(0.5), "0.5");
+    assert.equal(api.formatEpisodeSort(1.5), "01.5");
+    runInSandbox(extractFunction(source, "getRateLevel"), api);
+    assert.equal(api.getRateLevel(0), "未评价");
+    assert.equal(api.getRateLevel(-1), "未评价");
+    assert.equal(api.getRateLevel(1, false), "不忍直视");
+  });
+
   test(label + ": official progress supports long-running series past episode 999", () => {
     const api = runInSandbox(extractFunction(source, "parseOfficialBangumiProgressEpisodeNo"), {});
     assert.equal(api.parseOfficialBangumiProgressEpisodeNo("正片（1024 / 1200）"), 1024);
@@ -187,6 +201,32 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
 
     api.state.episodes = episodes([13, 14, 15]);
     assert.deepEqual(api.state.episodes.map((ep) => api.getEpisodeDisplayNo(ep)), [1, 2, 3]);
+  });
+
+  test(label + ": late layout and title evidence can invalidate a stale episode without losing transient blank titles", () => {
+    for (const [kind, ordinary, title, clear] of [
+      [null, false, "  ", false],
+      ["episode", true, "", false],
+      ["episode", false, "", true],
+      ["unmapped", false, "", true],
+      ["long-range", false, "", true],
+      [null, false, "番名 花絮", true],
+    ]) {
+      const api = setup(source);
+      api.state.currentEpisodeNo = 3;
+      api.rawTitle = title;
+      api.getLongVideoEpisodeModeDecision = () => null;
+      api.getCurrentCollectionLayoutContext = () => kind && { currentKind: kind };
+      api.collection = kind === "episode" ? { episodeNo: 3 } : null;
+      api.isCurrentOrdinaryEpisodeCollection = () => ordinary;
+      const renders = [];
+      api.render = keepPanel => renders.push(keepPanel);
+      api.refreshEpisodeContextIfChanged(1);
+      api.refreshEpisodeContextIfChanged(1);
+      assert.equal(api.state.currentEpisodeNo, clear ? null : 3, String(kind));
+      assert.deepEqual(renders, clear ? [true] : [], String(kind));
+      if (clear) assert.equal(api.state.rawTitle, title);
+    }
   });
 
   test(`${label}: a late EP0 title refresh does not confuse zero with an unset number`, () => {
