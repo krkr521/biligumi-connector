@@ -69,14 +69,19 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
 
   // @shared request-bangumi-first-party-delete.js
 
-  async function confirmCollectionDeletedViaApi(subjectId: number, tokenSnapshot = state.token || "", expectedUsername = ""): Promise<void> {
-    if (!(await tryConfirmCollectionDeletedViaApi(subjectId, tokenSnapshot, expectedUsername))) {
+  async function confirmCollectionDeletedViaApi(subjectId: number, tokenSnapshot = state.token || "", expectedUsername = "",
+    context?: CollectionOperationContext): Promise<void> {
+    if (!(await tryConfirmCollectionDeletedViaApi(subjectId, tokenSnapshot, expectedUsername, context))) {
       throw new Error("无法确认 Bangumi 收藏是否已删除，请稍后刷新并核对收藏状态。");
     }
   }
 
-  async function tryConfirmCollectionDeletedViaApi(subjectId: number, tokenSnapshot = state.token || "", expectedUsername = ""): Promise<boolean> {
-    const relayScope = createBgmApiRelayScope();
+  async function tryConfirmCollectionDeletedViaApi(subjectId: number, tokenSnapshot = state.token || "", expectedUsername = "",
+    context?: CollectionOperationContext): Promise<boolean> {
+    // A committed removal still needs an official read for its original
+    // account. A different page cannot authorize fallback or own its retries.
+    const background = context && !isCollectionOperationContextCurrent(context);
+    const relayScope = createBgmApiRelayScope(background ? "official" : "");
     try {
       const path = expectedUsername
         ? `/v0/users/${encodeURIComponent(expectedUsername)}/collections/${subjectId}`
@@ -84,11 +89,13 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       if (!path) return false;
       for (let attempt = 0; attempt < DELETE_VERIFY_ATTEMPTS; attempt += 1) {
         try {
-          const collection = await bgmRequest(path, { auth: true, authToken: tokenSnapshot, allow404: true, dedup: false, relayScope });
+          const collection = await bgmRequest(path, {
+            auth: true, authToken: tokenSnapshot, allow404: true, dedup: false, relayScope, maxRetries: background ? 0 : undefined,
+          });
           // Only the adapter's explicit 404 sentinel confirms deletion.
           if (collection === null) return true;
         } catch (_error) {
-          if (!isBgmApiRelayScopeActive(relayScope)) return false;
+          if (background || !isBgmApiRelayScopeActive(relayScope)) return false;
         }
         if (attempt + 1 < DELETE_VERIFY_ATTEMPTS) await sleep(DELETE_VERIFY_POLL_MS);
       }

@@ -80,17 +80,19 @@
 
     let loginNoticeShown = false;
     let cancelled = false;
+    const verification = [subjectId, tokenSnapshot, expectedUsername];
+    if (operationContext) verification.push(operationContext);
     try {
       while (Date.now() - createdAt <= DELETE_BRIDGE_TTL_MS) {
         const current = readJsonValue(STORAGE.deleteBridge, null);
         if (!current || current.nonce !== nonce) {
           // Another opener may have reused the slot after success but before
           // this poll. Verify the original collection just as on timeout.
-          if (await tryConfirmCollectionDeletedViaApi(subjectId, tokenSnapshot, expectedUsername)) return;
+          if (await tryConfirmCollectionDeletedViaApi(...verification)) return;
           throw new Error("Bangumi 删除任务已被替换或取消，请重试。");
         }
         if (current.status === "success") {
-          await confirmCollectionDeletedViaApi(subjectId, tokenSnapshot, expectedUsername);
+          await confirmCollectionDeletedViaApi(...verification);
           return;
         }
         if (current.status === "error") {
@@ -121,7 +123,7 @@
       const afterTtl = readJsonValue(STORAGE.deleteBridge, null);
       if (afterTtl && afterTtl.nonce === nonce) {
         if (afterTtl.status === "success") {
-          await confirmCollectionDeletedViaApi(subjectId, tokenSnapshot, expectedUsername);
+          await confirmCollectionDeletedViaApi(...verification);
           return;
         }
         if (afterTtl.status === "error") {
@@ -133,7 +135,7 @@
             const current = readJsonValue(STORAGE.deleteBridge, null);
             if (!current || current.nonce !== nonce) break;
             if (current.status === "success") {
-              await confirmCollectionDeletedViaApi(subjectId, tokenSnapshot, expectedUsername);
+              await confirmCollectionDeletedViaApi(...verification);
               return;
             }
             if (current.status === "error") {
@@ -144,7 +146,7 @@
         }
       }
       // Status channel may have been lost after a real delete — last chance via API.
-      if (await tryConfirmCollectionDeletedViaApi(subjectId, tokenSnapshot, expectedUsername)) return;
+      if (await tryConfirmCollectionDeletedViaApi(...verification)) return;
       throw new Error("等待 Bangumi 登录或删除结果超时，请重新点击删除后再试。");
     } finally {
       try {

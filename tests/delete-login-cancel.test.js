@@ -680,6 +680,58 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(calls[0].options.relayScope.closed, true);
     assert.deepEqual(delays, []);
   });
+
+  for (const automatic of [false, true]) {
+    test(label + ": a previous deletion cannot use the new page's " + (automatic ? "automatic" : "manual") + " relay", async () => {
+      for (const mode of ["current", "subject", "return", "account", "clear", "timeout", "replacement", "confirmed"]) {
+        const { api: opener, db, bridge } = setup(file);
+        const { api, calls, prompts } = verificationFixture(file, count => {
+          if (mode === "confirmed" || count > 1) return null;
+          throw Object.assign(new Error("network"), { isTransportFailure: true, transportKind: "connection", status: 0 });
+        });
+        Object.assign(api, {
+          STORAGE: opener.STORAGE, location: { href: "https://www.bilibili.com/video/BV1A" },
+          BGM_API_AUTO_FALLBACK_PROBE_TIMEOUT_MS: 2000, readValueFresh: async () => automatic ? "1" : "0",
+        });
+        const source = readSource(file);
+        const names = ["captureCollectionOperationContext", "isCollectionOperationContextCurrent",
+          "captureRouteContext", "isRouteContextCurrent", "hasAutomaticRelayConsent"];
+        runInSandbox(names.map(name => extractFunction(source, name, { async: name === "hasAutomaticRelayConsent" })).join("\n"), api);
+        Object.assign(api.state, { accountVersion: 1, token: "token", apiRelayAutoFallbackEnabled: automatic });
+        Object.assign(opener, {
+          state: api.state, isCollectionOperationContextCurrent: api.isCollectionOperationContextCurrent,
+          confirmCollectionDeletedViaApi: api.confirmCollectionDeletedViaApi,
+          tryConfirmCollectionDeletedViaApi: api.tryConfirmCollectionDeletedViaApi,
+          GM_openInTab() {
+            db.task.status = mode === "timeout" ? "awaiting-login" : "processing";
+            return bridge;
+          },
+        });
+        const context = api.captureCollectionOperationContext();
+        db.onTick = () => {
+          if (mode === "account" || mode === "clear") {
+            api.state.token = mode === "clear" ? "" : "replacement";
+            api.state.accountVersion++;
+          } else if (mode !== "current") {
+            api.routeRefreshSeq += 2;
+            if (mode !== "return") api.state.subjectId = 202;
+          }
+          if (mode === "timeout") db.clock += opener.DELETE_BRIDGE_TTL_MS + 1;
+          else if (mode === "replacement") db.task = null;
+          else db.task.status = "success";
+        };
+        const deletion = opener.requestBangumiFirstPartyDelete(101, "account", "token", context);
+        if (mode === "confirmed" || (mode === "current" && automatic)) await deletion;
+        else await assert.rejects(deletion, /无法确认|替换|超时/);
+        assert.equal(prompts.length, !automatic && mode === "current" ? 1 : 0, mode);
+        assert.equal(calls.length, automatic && mode === "current" ? 2 : 1, mode);
+        assert.equal(calls[0].url, "https://api.bgm.tv/v0/users/account/collections/101");
+        assert.equal(calls[0].options.authToken, "token");
+        if (mode !== "current") assert.equal(calls[0].options.maxRetries, 0, mode);
+        if (calls[1]) assert.match(calls[1].url, /^https:\/\/api\.bgmapi\.com\//);
+      }
+    });
+  }
 }
 
 test("extension: after an opener reload only a matching closed login can be replaced", async () => {
