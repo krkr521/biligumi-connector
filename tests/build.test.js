@@ -146,6 +146,7 @@ test("type-only statements keep ASI boundaries before expressions and labels", a
     "function* g() { yield\ntype T = 1; 42; } g().next().value",
     "let x = 1\ninterface T {}\n+foo(); x",
     "function f(ok) { if (ok) return\ntype T = number; 7; } f(true)",
+    "if (true) debugger\ntype T = number; foo()",
     "if (true) foo()\ntype T = 1; [0].map(foo).join();",
     "function f() { loop: while (true) if (false) foo(); else break\ntype T = 1; foo(); } f()",
     "const x = foo\nfunction f(n: number): number; function f(n: number) {return n;} f(x())",
@@ -155,6 +156,29 @@ test("type-only statements keep ASI boundaries before expressions and labels", a
     const baseline = ts.transpileModule(input, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
     const run = output => vm.runInNewContext(output, { foo: () => 7 });
     assert.equal(run(code), run(baseline), code);
+  }
+});
+
+test("erasing multiline arrow signatures keeps return, yield, throw and async attached", async () => {
+  const { eraseTypes } = await import("../scripts/erase-types.mjs");
+  const examples = [
+    "function f() { return <T>\n(x: T) => x; } typeof f()",
+    "function* f() { yield <T>\n(x: T) => x; } typeof f().next().value",
+    "try { throw <T>\n(x: T) => x; } catch (e) { typeof e; }",
+    "const f = async <T>\n(x: T): Promise<T> => x; typeof f",
+    "const f = (x: number)\n: number => x; f(42)",
+    "function f() { return <T> // input\n() // output\n: number => 42; } f()()",
+  ];
+  for (const newline of ["\n", "\r\n", "\u2028", "\u2029"]) {
+    for (const example of examples) {
+      const input = example.replaceAll("\n", newline);
+      const code = eraseTypes("fixture.ts", input);
+      const expected = ts.transpileModule(input, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+      assert.equal(vm.runInNewContext(code), vm.runInNewContext(expected), code);
+      if (input.includes("// input")) {
+        assert.ok(code.includes("// input" + newline) && code.includes("// output" + newline), code);
+      }
+    }
   }
 });
 
@@ -168,6 +192,25 @@ test("assertions keep token boundaries after regexes and preserve adjacent comme
   ].join("\n"));
   for (const comment of ["input", "one", "two", "three", "four"]) assert.ok(code.includes("/* " + comment + " */"), code);
   assert.equal(vm.runInNewContext(code), 3);
+  const escaped = String.raw`const \u{61} = "x"; function ain(value: object) { return false; } \u{61}!in({ x: 1 })`;
+  assert.equal(vm.runInNewContext(eraseTypes("fixture.ts", escaped)), true);
+});
+
+test("erasing as and satisfies preserves binary operand precedence", async () => {
+  const { eraseTypes } = await import("../scripts/erase-types.mjs");
+  for (const expression of [
+    "1 + 2 as number * 3",
+    "1 << 2 satisfies number + 1",
+    "2 ** 3 as number ** 2",
+    "1 + 2 as number * 3 as number ** 2",
+    "1 + n! as number satisfies number * 3",
+    "1 + 2 /* sum */ as // unit\nnumber * 3",
+  ]) {
+    const input = "const n: number | undefined = 2; const result = " + expression + "; result";
+    const code = eraseTypes("fixture.ts", input);
+    const expected = ts.transpileModule(input, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+    assert.equal(vm.runInNewContext(code), vm.runInNewContext(expected), code);
+  }
 });
 
 test("type erasure rejects runtime namespaces, inline type specifiers and angle-bracket assertions", async () => {

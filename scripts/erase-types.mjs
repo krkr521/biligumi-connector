@@ -4,6 +4,7 @@ const typeModifiers = new Set([
   ts.SyntaxKind.AbstractKeyword, ts.SyntaxKind.OverrideKeyword, ts.SyntaxKind.ReadonlyKeyword,
   ts.SyntaxKind.PrivateKeyword, ts.SyntaxKind.ProtectedKeyword, ts.SyntaxKind.PublicKeyword,
 ]);
+const lineBreak = /[\r\n\u2028\u2029]/;
 
 function isTypeDeclaration(node) {
   if (ts.isTypeAliasDeclaration(node) || ts.isInterfaceDeclaration(node)
@@ -34,7 +35,7 @@ function needsTerminator(node) {
   }
   return ts.isExpressionStatement(node) || ts.isVariableStatement(node)
     || ts.isReturnStatement(node) || ts.isThrowStatement(node)
-    || ts.isBreakStatement(node) || ts.isContinueStatement(node)
+    || ts.isBreakStatement(node) || ts.isContinueStatement(node) || ts.isDebuggerStatement(node)
     || ts.isPropertyDeclaration(node);
 }
 
@@ -74,6 +75,13 @@ export function eraseTypes(path, text) {
       throw new Error("Only type-only namespaces, 'import type' and 'export type' are supported in " + path);
     }
     if (ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isNonNullExpression(node)) {
+      // The assertion can group a sum before a following multiplication,
+      // or force left grouping even between two exponentiation operators.
+      if (ts.isBinaryExpression(node.expression)) {
+        const start = node.expression.getStart(file);
+        const end = node.expression.end;
+        ranges.push([start, start, false, "("], [end, end, false, ")"]);
+      }
       let operand = node.expression;
       while (ts.isNonNullExpression(operand)) operand = operand.expression;
       // Leading trivia on the operator and on its type can carry independent
@@ -96,15 +104,26 @@ export function eraseTypes(path, text) {
       throw new Error("Parameter properties require runtime transformation in " + path);
     }
     if (node.type) {
-      const colon = node.getChildren(file).find(token => token.kind === ts.SyntaxKind.ColonToken);
+      const tokens = node.getChildren(file);
+      const colon = tokens.find(token => token.kind === ts.SyntaxKind.ColonToken);
       if (!colon) throw new Error("Unsupported type annotation in " + path);
-      ranges.push([colon.getStart(file), node.type.end]);
+      // JS forbids a line break before =>. Keep comments and newlines
+      // between the parameter list and return annotation inside the list.
+      const close = ts.isArrowFunction(node) && tokens.find(token => token.kind === ts.SyntaxKind.CloseParenToken);
+      const gap = close && text.slice(close.end, colon.getStart(file));
+      if (gap && lineBreak.test(gap)) ranges.push([close.getStart(file), node.type.end, false, gap + ")"]);
+      else ranges.push([colon.getStart(file), node.type.end]);
     }
     if (node.typeParameters || node.typeArguments) {
       const tokens = node.getChildren(file);
       const open = tokens.find(token => token.kind === ts.SyntaxKind.LessThanToken);
       const close = tokens.find(token => token.kind === ts.SyntaxKind.GreaterThanToken);
-      ranges.push([open.getStart(file), close.end]);
+      // Likewise, dropping <T> must not expose a newline after return,
+      // yield, throw or async. Move the opening parenthesis ahead of it.
+      const paren = ts.isArrowFunction(node) && tokens.find(token => token.kind === ts.SyntaxKind.OpenParenToken);
+      const gap = paren && text.slice(close.end, paren.getStart(file));
+      if (gap && lineBreak.test(gap)) ranges.push([open.getStart(file), paren.end, false, "(" + gap]);
+      else ranges.push([open.getStart(file), close.end]);
     }
     if (node.parameters?.[0]?.name.text === "this") {
       const [first, next] = node.parameters;
@@ -136,9 +155,10 @@ export function eraseTypes(path, text) {
     }
     // Consume only redundant horizontal space. Never rewrite the text of
     // strings/templates, or join identifiers in expressions such as key!in(obj).
+    // An identifier ending in a Unicode code point escape ends with a literal }.
     if (!result || /[ \t\r\n]$/.test(result)) {
       while (/[ \t]/.test(text.charAt(cursor))) cursor++;
-    } else if (/[$/\p{ID_Continue}]$/u.test(result) && /^[$\p{ID_Continue}]/u.test(text.slice(cursor))
+    } else if (/[$/}\p{ID_Continue}]$/u.test(result) && /^[$\p{ID_Continue}]/u.test(text.slice(cursor))
       || numeric && text[cursor] === ".") {
       result += " ";
     }
