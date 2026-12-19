@@ -185,6 +185,8 @@ declare const isCurrentEpisodeNumber: typeof import("./episodes").isCurrentEpiso
   }
 
   function resetAutoWatchObservationState(): void {
+    // A pause and immediate resume must still invalidate an older pending mark.
+    state.autoWatchGeneration = (state.autoWatchGeneration || 0) + 1;
     state.autoWatchBoundary = null;
     state.autoWatchLastVideo = null;
     state.autoWatchLastPlaybackTime = 0;

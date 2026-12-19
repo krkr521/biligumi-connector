@@ -350,7 +350,7 @@ declare const updateStoredCollectionSegmentProgress: Platform["updateStoredColle
     return Math.max(1, Number(context.fragmentCount) || 1, Number(rule.segmentCount) || 1);
   }
 
-  async function recordCurrentCollectionSegmentProgressIfNeeded(): Promise<boolean> {
+  async function recordCurrentCollectionSegmentProgressIfNeeded(canRecord?: () => boolean): Promise<boolean> {
     const context = getCurrentCollectionPartContext();
     if (!context) {
       const layout = getCurrentCollectionLayoutContext();
@@ -371,6 +371,7 @@ declare const updateStoredCollectionSegmentProgress: Platform["updateStoredColle
     if (!key) return false;
     let complete = false;
     await updateStoredCollectionSegmentProgress((progress) => {
+      if (canRecord && !canRecord()) return false;
       const previous = progress[key] && Array.isArray(progress[key].completed) ? progress[key].completed : [];
       const completed = Array.from(new Set(previous.concat(fragmentIndex))).sort((left, right) => left - right);
       progress[key] = { completed, updatedAt: Date.now() };

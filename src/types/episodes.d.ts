@@ -111,6 +111,7 @@ export interface AutoWatchSample {
 }
 
 export interface AutoWatchObservation {
+  autoWatchGeneration: number;
   subjectId: number | null;
   routeRefreshPending: boolean;
   message: string;

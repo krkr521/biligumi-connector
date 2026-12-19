@@ -76,7 +76,8 @@
     state.collectionEditContext = null;
     state.collectionRefreshContext = null;
     state.collectionDeleteConfirmContext = null;
-    state.autoWatchBoundary = null;
+    resetAutoWatchObservationState();
+    state.autoWatchFailures = {};
     state.collection = null;
     state.episodeCollections = [];
     state.pendingCollection = null;

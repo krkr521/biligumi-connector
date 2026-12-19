@@ -34,7 +34,7 @@ function sandbox(source, extension, names, extra = {}) {
     ...extra,
   };
   const functions = [...new Set([
-    "captureCollectionOperationContext", "isCollectionOperationContextCurrent", "setAccessTokenState", "getCollectionWriteState", "trackCollectionWrite",
+    "captureCollectionOperationContext", "isCollectionOperationContextCurrent", "setAccessTokenState", "resetAutoWatchObservationState", "getCollectionWriteState", "trackCollectionWrite",
     "writeCollectionEdit", "handleCollectionOperationFailure", "applyProgressTarget", "ensureToken", "hasCollection", "getCollectionType", "ensureCollectionForEpisodeSync",
     "getNormalEpisodes", "getEpisodeCollectionType", "collectionMatchesPatch", "setBusy", "applySingleEpisodeProgress", "isEpisodeWriteUncertain", "acknowledgeEpisodeWrites", "readEpisodeWriteResult",
     "captureRouteContext", "isRouteContextCurrent", "ensureRouteContext",
@@ -882,8 +882,55 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": switching accounts requires a new playback observation before auto-watch", async () => {
+    const video = { duration: 100, currentTime: 79 };
+    const writes = [];
+    const scope = progressSandbox(source, extension, {
+      getActiveVideoElement: () => video, getCurrentNormalEpisode: () => scope.state.episodes[0],
+      AUTO_WATCH_LARGE_FORWARD_JUMP_SECONDS: 300,
+      bgmRequest: async (_path, options) => writes.push(options.authToken),
+    }, ["updateAutoWatchJumpState", "isNaturalAutoWatchTimeAdvance"]);
+    await scope.api.checkAutoWatchProgress();
+    video.currentTime = 80;
+    await scope.api.checkAutoWatchProgress();
+    assert.deepEqual(writes, ["TOKEN_A"]);
+    scope.state.autoWatchFailures = { stale: { circuitOpen: true } };
+    changeContext(scope, "token");
+    await scope.api.checkAutoWatchProgress();
+    assert.deepEqual(writes, ["TOKEN_A"], "the paused frame belongs to account A");
+    assert.deepEqual(Object.keys(scope.state.autoWatchFailures), []);
+    video.currentTime = 79;
+    await scope.api.checkAutoWatchProgress();
+    video.currentTime = 80;
+    await scope.api.checkAutoWatchProgress();
+    assert.deepEqual(writes, ["TOKEN_A", "TOKEN_B"]);
+  });
+
+  test(label + ": pausing while a fragment is saved retires the automatic write, even after resuming", async () => {
+    for (const resume of [false, true]) {
+      const gate = deferred();
+      const patches = [];
+      const scope = progressSandbox(source, extension, {
+        getCurrentNormalEpisode: () => scope.state.episodes[0],
+        recordCurrentCollectionSegmentProgressIfNeeded: () => gate.promise,
+        bgmRequest: async (_path, { body }) => patches.push(body.type),
+        withBindingsLock: async callback => callback(), readJsonValueFresh: async () => ({}), writeJsonValueAsync: noop,
+        getCurrentVideoProgressKey: () => "video-a", getLongVideoLegacyDecisionKey: () => "video-a",
+        refreshStandaloneEpisodeInference: async () => {}, detectCurrentEpisodeNo: () => 1, getPageTitle: () => "episode 1",
+      }, ["setCurrentVideoAutoProgressDisabled", "isCurrentVideoAutoProgressDisabled", "updateLongVideoMap", "refreshCurrentEpisodeRecognitionState"]);
+      const check = scope.api.checkAutoWatchProgress();
+      await scope.api.setCurrentVideoAutoProgressDisabled(true);
+      if (resume) await scope.api.setCurrentVideoAutoProgressDisabled(false);
+      gate.resolve(true);
+      await check;
+      assert.deepEqual(patches, []);
+      await scope.api.toggleEpisode(1001, false);
+      assert.deepEqual(patches, [2], "manual toggles are independent of tracking");
+    }
+  });
+
   test(label + ": a pending automatic retry cannot supersede a manual verification or follow a stale subject", async () => {
-    for (const change of ["manual", "route", "token", "deleted"]) {
+    for (const change of ["manual", "route", "token", "deleted", "paused"]) {
       const gate = deferred();
       const entered = deferred();
       let reads = 0;
@@ -891,6 +938,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       const scope = progressSandbox(source, extension, {
         getCurrentUsername: async () => "account_A", requestBangumiFirstPartyDelete: async () => {},
         getCurrentNormalEpisode: () => scope.state.episodes[0],
+        readValueFresh: async () => "TOKEN_A",
         createBgmApiRelayScope: () => ({}), finishBgmApiRelayScope: noop,
         bgmRequestPagedData: async () => {
           if (++reads === 1) { entered.resolve(); return gate.promise; }
@@ -903,6 +951,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       await entered.promise;
       if (change === "manual") await scope.api.saveProgressFromInput();
       else if (change === "deleted") await scope.api.deleteCollection(101);
+      else if (change === "paused") scope.isCurrentVideoAutoProgressDisabled = () => true;
       else changeContext(scope, change);
       gate.resolve({ data: [] });
       await retry;

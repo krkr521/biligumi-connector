@@ -399,6 +399,7 @@
     syncHistory: readInitialMap(STORAGE.syncHistory, initialSyncEntry),
     autoEpisodeSyncing: false,
     autoEpisodeSyncLastKey: "",
+    autoWatchGeneration: 0,
     autoWatchBoundary: null,
     autoWatchLastVideo: null,
     autoWatchLastPlaybackTime: 0,
@@ -8381,8 +8382,9 @@
     if (confirmed.length) recordEpisodeSync(confirmed);
   }
 
-  async function readEpisodeWriteResult(context, allowFallback) {
+  async function readEpisodeWriteResult(context, allowFallback, canContinue) {
     const scope = createBgmApiRelayScope(allowFallback ? "" : "official");
+    if (canContinue) scope.canContinue = canContinue;
     try {
       const page = await bgmRequestPagedData(`/v0/users/-/collections/${context.subjectId}/episodes?episode_type=0`, {
         auth: true, authToken: context.token, dedup: false, pageSize: 200, relayScope: scope, maxRetries: 0,
@@ -8514,7 +8516,8 @@
     await patchEpisodes([episodeId], isDone ? 0 : 2, isDone ? "正在取消章节标记..." : "正在标记章节看过...");
   }
 
-  async function patchEpisodes(episodeIds, type, message, reload = true, context = captureCollectionOperationContext()) {
+  async function patchEpisodes(episodeIds, type, message, reload = true,
+    context = captureCollectionOperationContext(), canContinue) {
     if (!isCollectionOperationContextCurrent(context) || state.collectionEditContext?.deleting) return false;
     if (!state.subjectId) throw new Error("请先绑定 Bangumi 条目");
     ensureCollectionForEpisodeSync();
@@ -8531,13 +8534,13 @@
       const owner = state.collectionRefreshContext;
       const version = writes.version;
       const published = writes.publishedRead;
-      const current = () => state.autoEpisodeSyncing === context && isCollectionOperationContextCurrent(context)
+      const current = () => state.autoEpisodeSyncing === context && (!canContinue || canContinue()) && isCollectionOperationContextCurrent(context)
         && !state.collectionEditContext?.deleting && hasCollection() && state.collectionRefreshContext === owner
         && !state.manualProgressWrites?.has(`${context.accountVersion}:${context.subjectId}`)
         && !writes.count && writes.version === version && writes.publishedRead === published && writes.deletionVersion === deletionVersion;
       if (!current()) return false;
       try {
-        const progress = await readEpisodeWriteResult(context, true);
+        const progress = await readEpisodeWriteResult(context, true, canContinue);
         const token = await readValueFresh(STORAGE.token, "");
         if (token !== context.token || !current()) return false;
         if (progress.some(row => row.episode.id === id && row.type === type)) {
@@ -8560,6 +8563,7 @@
         auth: true,
         authToken: context.token,
         body: { episode_id: episodeIds, type },
+        canContinue,
         expectNoContent: true,
       });
     } catch (error) {
@@ -8772,8 +8776,12 @@
     }
     const verifyingProgress = () => state.manualProgressWrites?.get(`${state.accountVersion}:${state.subjectId}`)?.verifying;
     if (state.autoEpisodeSyncing || verifyingProgress()) return;
-    if (!(await recordCurrentCollectionSegmentProgressIfNeeded())) return;
-    if (!isCollectionOperationContextCurrent(context) || !hasCollection() || state.collectionEditContext?.deleting
+    const generation = state.autoWatchGeneration;
+    const canAutoMark = () => generation === state.autoWatchGeneration && !isCurrentVideoAutoProgressDisabled()
+      && !state.routeRefreshPending && !isVideoCollectionSelectionAheadOfRoute()
+      && isCollectionOperationContextCurrent(context) && hasCollection() && !state.collectionEditContext?.deleting;
+    if (!(await recordCurrentCollectionSegmentProgressIfNeeded(canAutoMark))) return;
+    if (!canAutoMark()
       || state.autoEpisodeSyncing || verifyingProgress() || getEpisodeCollectionType(currentEpisode.id) === 2) return;
     if (finishedEpisode && (state.autoWatchBoundary !== previous || video.seeking || getActiveVideoElement() !== video)) return;
     const clearCompletedBoundary = () => {
@@ -8796,13 +8804,14 @@
     const ownsSync = () => state.autoEpisodeSyncing === context && isCollectionOperationContextCurrent(context);
     try {
       try {
-        if (!(await patchEpisodes([Number(currentEpisode.id)], 2, "", false, context))) {
+        if (!(await patchEpisodes([Number(currentEpisode.id)], 2, "", false, context, canAutoMark))) {
           if (ownsSync()) state.autoEpisodeSyncLastKey = "";
           return;
         }
       } catch (error) {
         if (!ownsSync()) return;
         state.autoEpisodeSyncLastKey = "";
+        if (!canAutoMark()) return;
         handleAutoWatchSyncFailure(error, syncKey);
         return;
       }
@@ -9923,6 +9932,8 @@
   }
 
   function resetAutoWatchObservationState() {
+    // A pause and immediate resume must still invalidate an older pending mark.
+    state.autoWatchGeneration = (state.autoWatchGeneration || 0) + 1;
     state.autoWatchBoundary = null;
     state.autoWatchLastVideo = null;
     state.autoWatchLastPlaybackTime = 0;
@@ -10225,7 +10236,8 @@
     state.collectionEditContext = null;
     state.collectionRefreshContext = null;
     state.collectionDeleteConfirmContext = null;
-    state.autoWatchBoundary = null;
+    resetAutoWatchObservationState();
+    state.autoWatchFailures = {};
     state.collection = null;
     state.episodeCollections = [];
     state.pendingCollection = null;
@@ -11385,6 +11397,7 @@
 
   function isBgmApiRelayScopeActive(scope) {
     return !scope?.closed && scope?.choice !== "cancel"
+      && (!scope?.canContinue || scope.canContinue())
       && (!scope?.origin || isBgmApiRetryContextCurrent(scope.origin, "subject"));
   }
 
@@ -11646,11 +11659,16 @@
       ? Number(/^\/v0\/users\/-\/collections\/(\d+)(?:[/?]|$)/.exec(path)?.[1]) : 0;
     const isWrite = Boolean(writeSubjectId);
     if (isWrite && authToken !== retryContext.token) return Promise.reject(new Error("账号已切换，写入已取消。"));
+    if (isWrite && options.canContinue && !options.canContinue()) return Promise.reject(new Error("自动进度追踪已停止。"));
     const writeScope = isWrite ? beginCollectionWrite(path, options.body, retryContext) : null;
+    if (writeScope) writeScope.canContinue = options.canContinue;
     const retryScope = writeScope || (options.relayScope && typeof options.relayScope === "object" ? options.relayScope : null);
     // Later pages of the same load must keep its original route, subject and account.
     if (retryScope && !retryScope.origin) retryScope.origin = retryContext;
-    if (!isBgmApiRelayScopeActive(retryScope)) return Promise.reject(new Error("这批 Bangumi API 请求已结束。"));
+    if (!isBgmApiRelayScopeActive(retryScope)) {
+      writeScope?.release();
+      return Promise.reject(new Error("这批 Bangumi API 请求已结束。"));
+    }
     const forcedRetryChoice = retryScope?.choice || "";
     const automatic = state.apiRelayAutoFallbackEnabled;
     const dedupKey = JSON.stringify([method, url, authKey, forcedRetryChoice, automatic, Boolean(options.allow404), Boolean(options.expectNoContent), data]);
@@ -15144,7 +15162,7 @@
     return Math.max(1, Number(context.fragmentCount) || 1, Number(rule.segmentCount) || 1);
   }
 
-  async function recordCurrentCollectionSegmentProgressIfNeeded() {
+  async function recordCurrentCollectionSegmentProgressIfNeeded(canRecord) {
     const context = getCurrentCollectionPartContext();
     if (!context) {
       const layout = getCurrentCollectionLayoutContext();
@@ -15165,6 +15183,7 @@
     if (!key) return false;
     let complete = false;
     await updateStoredCollectionSegmentProgress((progress) => {
+      if (canRecord && !canRecord()) return false;
       const previous = progress[key] && Array.isArray(progress[key].completed) ? progress[key].completed : [];
       const completed = Array.from(new Set(previous.concat(fragmentIndex))).sort((left, right) => left - right);
       progress[key] = { completed, updatedAt: Date.now() };

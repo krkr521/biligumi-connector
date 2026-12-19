@@ -81,6 +81,7 @@ declare const trackCollectionWrite: typeof import("./api").trackCollectionWrite;
 
   function isBgmApiRelayScopeActive(scope: RelayScope | null): scope is ActiveRelayScope | null {
     return !scope?.closed && scope?.choice !== "cancel"
+      && (!scope?.canContinue || scope.canContinue())
       && (!scope?.origin || isBgmApiRetryContextCurrent(scope.origin, "subject"));
   }
 
@@ -342,11 +343,16 @@ declare const trackCollectionWrite: typeof import("./api").trackCollectionWrite;
       ? Number(/^\/v0\/users\/-\/collections\/(\d+)(?:[/?]|$)/.exec(path)?.[1]) : 0;
     const isWrite = Boolean(writeSubjectId);
     if (isWrite && authToken !== retryContext.token) return Promise.reject(new Error("账号已切换，写入已取消。"));
+    if (isWrite && options.canContinue && !options.canContinue()) return Promise.reject(new Error("自动进度追踪已停止。"));
     const writeScope = isWrite ? beginCollectionWrite(path, options.body, retryContext) : null;
+    if (writeScope) writeScope.canContinue = options.canContinue;
     const retryScope = writeScope || (options.relayScope && typeof options.relayScope === "object" ? options.relayScope : null);
     // Later pages of the same load must keep its original route, subject and account.
     if (retryScope && !retryScope.origin) retryScope.origin = retryContext;
-    if (!isBgmApiRelayScopeActive(retryScope)) return Promise.reject(new Error("这批 Bangumi API 请求已结束。"));
+    if (!isBgmApiRelayScopeActive(retryScope)) {
+      writeScope?.release();
+      return Promise.reject(new Error("这批 Bangumi API 请求已结束。"));
+    }
     const forcedRetryChoice = retryScope?.choice || "";
     const automatic = state.apiRelayAutoFallbackEnabled;
     const dedupKey = JSON.stringify([method, url, authKey, forcedRetryChoice, automatic, Boolean(options.allow404), Boolean(options.expectNoContent), data]);

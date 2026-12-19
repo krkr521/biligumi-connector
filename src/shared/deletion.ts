@@ -361,8 +361,9 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     if (confirmed.length) recordEpisodeSync(confirmed);
   }
 
-  async function readEpisodeWriteResult(context: CollectionOperationContext, allowFallback: boolean) {
+  async function readEpisodeWriteResult(context: CollectionOperationContext, allowFallback: boolean, canContinue?: () => boolean) {
     const scope = createBgmApiRelayScope(allowFallback ? "" : "official");
+    if (canContinue) scope.canContinue = canContinue;
     try {
       const page = await bgmRequestPagedData(`/v0/users/-/collections/${context.subjectId}/episodes?episode_type=0`, {
         auth: true, authToken: context.token, dedup: false, pageSize: 200, relayScope: scope, maxRetries: 0,
@@ -494,7 +495,8 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     await patchEpisodes([episodeId], isDone ? 0 : 2, isDone ? "正在取消章节标记..." : "正在标记章节看过...");
   }
 
-  async function patchEpisodes(episodeIds: number[], type: WatchedStatus, message: string, reload = true, context = captureCollectionOperationContext()): Promise<boolean> {
+  async function patchEpisodes(episodeIds: number[], type: WatchedStatus, message: string, reload = true,
+    context = captureCollectionOperationContext(), canContinue?: () => boolean): Promise<boolean> {
     if (!isCollectionOperationContextCurrent(context) || state.collectionEditContext?.deleting) return false;
     if (!state.subjectId) throw new Error("请先绑定 Bangumi 条目");
     ensureCollectionForEpisodeSync();
@@ -511,13 +513,13 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       const owner = state.collectionRefreshContext;
       const version = writes.version;
       const published = writes.publishedRead;
-      const current = () => state.autoEpisodeSyncing === context && isCollectionOperationContextCurrent(context)
+      const current = () => state.autoEpisodeSyncing === context && (!canContinue || canContinue()) && isCollectionOperationContextCurrent(context)
         && !state.collectionEditContext?.deleting && hasCollection() && state.collectionRefreshContext === owner
         && !state.manualProgressWrites?.has(`${context.accountVersion}:${context.subjectId}`)
         && !writes.count && writes.version === version && writes.publishedRead === published && writes.deletionVersion === deletionVersion;
       if (!current()) return false;
       try {
-        const progress = await readEpisodeWriteResult(context, true);
+        const progress = await readEpisodeWriteResult(context, true, canContinue);
         const token = await readValueFresh(STORAGE.token, "");
         if (token !== context.token || !current()) return false;
         if (progress.some(row => row.episode.id === id && row.type === type)) {
@@ -540,6 +542,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         auth: true,
         authToken: context.token,
         body: { episode_id: episodeIds, type },
+        canContinue,
         expectNoContent: true,
       });
     } catch (error) {

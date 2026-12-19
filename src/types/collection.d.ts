@@ -102,6 +102,7 @@ export interface RetryContext {
 }
 
 export interface RelayScope {
+  canContinue?: () => boolean;
   choice?: RelayDecision | "";
   closed: boolean;
   origin?: RetryContext;
@@ -142,6 +143,7 @@ export type BgmRequestBody = CollectionBody | {
 };
 
 export interface BgmRequestOptions {
+  canContinue?: () => boolean;
   method?: BgmMethod;
   body?: BgmRequestBody;
   auth?: boolean;

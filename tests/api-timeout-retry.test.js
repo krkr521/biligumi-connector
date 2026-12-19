@@ -1118,6 +1118,31 @@ for (const [label, source] of sources) {
     }
   });
 
+  test(label + ": pausing auto-watch during backoff or verification stops its PATCH without blocking manual progress", async () => {
+    for (const phase of ["before", "backoff", "verification"]) {
+      const api = setup(source);
+      let active = phase !== "before";
+      api.sleep = async () => { if (phase === "backoff") active = false; };
+      api.respond = async ({ method }) => {
+        if (api.calls.length === 1) throw timeout();
+        if (method === "GET") {
+          active = false;
+          return { total: 0, data: [] };
+        }
+      };
+      const target = path + "/episodes";
+      await assert.rejects(api.bgmRequest(target, { ...episodes([1001], 2), canContinue: () => active }));
+      assert.deepEqual(api.calls.map(call => call.method), phase === "before" ? []
+        : phase === "backoff" ? ["PATCH"] : ["PATCH", "GET"]);
+      assert.equal(api.state.collectionWriteScopes.size, 0);
+      assert.equal(api.bgmApiRetryRequests.size, 0);
+      api.respond = async () => null;
+      await api.bgmRequest(target, episodes([1001], 0));
+      assert.equal(api.calls.at(-1).method, "PATCH");
+      assert.equal(JSON.parse(api.calls.at(-1).data).type, 0);
+    }
+  });
+
   test(label + ": overlapping fields wait for an in-flight request and disjoint writes run immediately", async () => {
     const api = setup(source);
     const gate = deferred();

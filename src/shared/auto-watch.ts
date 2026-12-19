@@ -176,8 +176,12 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     }
     const verifyingProgress = () => state.manualProgressWrites?.get(`${state.accountVersion}:${state.subjectId}`)?.verifying;
     if (state.autoEpisodeSyncing || verifyingProgress()) return;
-    if (!(await recordCurrentCollectionSegmentProgressIfNeeded())) return;
-    if (!isCollectionOperationContextCurrent(context) || !hasCollection() || state.collectionEditContext?.deleting
+    const generation = state.autoWatchGeneration;
+    const canAutoMark = () => generation === state.autoWatchGeneration && !isCurrentVideoAutoProgressDisabled()
+      && !state.routeRefreshPending && !isVideoCollectionSelectionAheadOfRoute()
+      && isCollectionOperationContextCurrent(context) && hasCollection() && !state.collectionEditContext?.deleting;
+    if (!(await recordCurrentCollectionSegmentProgressIfNeeded(canAutoMark))) return;
+    if (!canAutoMark()
       || state.autoEpisodeSyncing || verifyingProgress() || getEpisodeCollectionType(currentEpisode.id) === 2) return;
     if (finishedEpisode && (state.autoWatchBoundary !== previous || video.seeking || getActiveVideoElement() !== video)) return;
     const clearCompletedBoundary = () => {
@@ -200,13 +204,14 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     const ownsSync = () => state.autoEpisodeSyncing === context && isCollectionOperationContextCurrent(context);
     try {
       try {
-        if (!(await patchEpisodes([Number(currentEpisode.id)], 2, "", false, context))) {
+        if (!(await patchEpisodes([Number(currentEpisode.id)], 2, "", false, context, canAutoMark))) {
           if (ownsSync()) state.autoEpisodeSyncLastKey = "";
           return;
         }
       } catch (error) {
         if (!ownsSync()) return;
         state.autoEpisodeSyncLastKey = "";
+        if (!canAutoMark()) return;
         handleAutoWatchSyncFailure(error, syncKey);
         return;
       }

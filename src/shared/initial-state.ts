@@ -195,6 +195,7 @@ declare const normalizeAnimeMovieClassifications: typeof import("./long-video").
     syncHistory: readInitialMap(STORAGE.syncHistory, initialSyncEntry),
     autoEpisodeSyncing: false,
     autoEpisodeSyncLastKey: "",
+    autoWatchGeneration: 0,
     autoWatchBoundary: null,
     autoWatchLastVideo: null,
     autoWatchLastPlaybackTime: 0,

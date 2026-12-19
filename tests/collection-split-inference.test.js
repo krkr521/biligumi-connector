@@ -317,6 +317,20 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a cancelled auto-watch cannot save a fragment after waiting for the storage lock", async () => {
+    const { api, progress } = setup(source);
+    const proposal = await api.buildCollectionRangeBindingProposal(200);
+    api.putCollectionMappingRule(api.state.collectionMappings, proposal.rule);
+    const gate = Promise.withResolvers();
+    let active = true;
+    api.updateStoredCollectionSegmentProgress = async mutate => { await gate.promise; return mutate(progress); };
+    const recording = api.recordCurrentCollectionSegmentProgressIfNeeded(() => active);
+    active = false;
+    gate.resolve();
+    assert.equal(await recording, false);
+    assert.deepEqual(progress, {});
+  });
+
   test(`${label}: a later episode inherits the mapping and waits for its declared second fragment`, async () => {
     const { api, append } = setup(source);
     const proposal = await api.buildCollectionRangeBindingProposal(200);
