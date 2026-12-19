@@ -25,12 +25,10 @@ type RangeGroup = {
   partCount: number;
 };
 
-declare const state: { bindings: Record<string, number> };
 declare const parseChineseNumber: typeof import("./collection-layout").parseChineseNumber;
 declare const hasMultipleEpisodeLabels: typeof import("./titles").hasMultipleEpisodeLabels;
 declare const stripTrailingDurationText: typeof import("./episodes").stripTrailingDurationText;
 declare const getCurrentPartNoFromUrl: typeof import("./episodes").getCurrentPartNoFromUrl;
-declare const getLongVideoEpisodeModeDecision: typeof import("./long-video").getLongVideoEpisodeModeDecision;
 declare const getNormalEpisodes: typeof import("./episodes").getNormalEpisodes;
 declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoOwnerInfo;
 
@@ -233,11 +231,9 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
   function getCurrentLongVideoPartBindingKey(): string {
     const part = getCurrentVideoPartContext();
     if (!part || part.partCount <= 1 || !part.seasonNo) return "";
-    const key = `bili:${part.bvid}:p${part.partNo}`;
-    if (getLongVideoEpisodeModeDecision() === true || isExplicitLongVideoPartRange(part)) return key;
-    // Unbinding a sibling resets mode choices for the BV, but leaves this part's own binding intact.
-    const savedSubjectId = Number(state.bindings && state.bindings[key]);
-    return Number.isSafeInteger(savedSubjectId) && savedSubjectId > 0 ? key : "";
+    // Season identity is independent of whether timeline inference is enabled.
+    // Even an unbound "S2" must not read or overwrite S1's archive binding.
+    return `bili:${part.bvid}:p${part.partNo}`;
   }
 
   function getCurrentLongVideoRangeGroupContext(part = getCurrentVideoPartContext(), nodes = getVideoPartListNodes()): RangeGroup | null {

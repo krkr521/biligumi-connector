@@ -192,6 +192,44 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": the first upload of a new season cannot inherit or replace an archive binding", () => {
+    const { api } = setup(source);
+    runInSandbox([
+      "getCurrentBinding", "getDirectBindingKeysForCurrentPage", "getBindingKeysForCurrentPage",
+      "getCurrentLongVideoPartBindingKey", "parseLongVideoPartTitle", "isExplicitLongVideoPartRange",
+      "getCollectionPartBindingKey", "getCollectionPartDirectBindingSubjectId", "normalizeBindings",
+    ].map(name => extractFunction(source, name)).join("\n"), api);
+    let bindings;
+    Object.assign(api, {
+      STORAGE: { bindings: "bindings" }, readJsonValue: key => key === "bindings" ? bindings : {},
+      normalizeBindingSubjects: data => data, normalizeCollectionMappings: data => data,
+      getLongVideoEpisodeModeDecision: () => false, getCurrentLongVideoRangeGroupKey: () => "",
+      getOfficialBangumiSectionBindingKeys: () => [], getOfficialBangumiBaseBindingKeys: () => [],
+      getStableBiliSubjectKey: () => "BVTEST", getTitleBindingKey: () => "title:123|example",
+      location: { pathname: "/video/BVTEST" }, canReuseOfficialDirectBinding: () => true,
+      migrateCurrentBindingKeys: () => {}, isOfficialBangumiPage: () => false,
+    });
+    for (const titles of [
+      ["S1", "S2"], ["第一季", "第二季"], ["S1E1", "S2E1"], ["1x1", "2x1"],
+      ["S1E1", "S1E2", "S1E3", "S2E1"], ["1x1", "1x2", "1x3", "2x1"],
+    ]) {
+      const nodes = titles.map(title => ({ title }));
+      const partNo = titles.length, title = titles.at(-1), key = "bili:BVTEST:p" + partNo;
+      api.getVideoPartListNodes = () => nodes;
+      api.getCurrentVideoPartContext = () => ({
+        bvid: "BVTEST", partCount: nodes.length, partNo, title, ...api.parseLongVideoPartTitle(title),
+      });
+      bindings = { BVTEST: 100, "/video/BVTEST": 100, "title:123|example": 100 };
+      assert.equal(api.getCurrentBinding(), null, title);
+      assert.deepEqual(Array.from(api.getBindingKeysForCurrentPage()), [key], title);
+      bindings[key] = 200;
+      assert.equal(api.getCurrentBinding(), 200, title);
+      nodes.push({ title: "S2E2" });
+      assert.equal(api.getCurrentBinding(), 200, title);
+      assert.equal(bindings.BVTEST, 100);
+    }
+  });
+
   test(label + ": a short split upload cannot inherit an archive binding or mark the whole episode", async () => {
     const { api } = setup(source);
     const names = ["getDirectBindingKeysForCurrentPage", "getBindingKeysForCurrentPage"];

@@ -182,7 +182,7 @@
     const longVideoPartKey = getCurrentLongVideoPartBindingKey();
     if (longVideoPartKey) return [longVideoPartKey];
     const collectionLayout = getCurrentCollectionLayoutContext();
-    if (collectionLayout && (collectionLayout.currentKind !== "episode" || collectionLayout.singleSplitEpisode)) {
+    if (collectionLayout && (collectionLayout.currentKind !== "episode" || collectionLayout.singleEpisodeSeason)) {
       return getDirectBindingKeysForCurrentPage();
     }
     return [
@@ -197,7 +197,7 @@
       return [longVideoPartKey, getCurrentLongVideoRangeGroupKey()].filter(Boolean);
     }
     const collectionLayout = getCurrentCollectionLayoutContext();
-    if (collectionLayout && (collectionLayout.currentKind !== "episode" || collectionLayout.singleSplitEpisode)) {
+    if (collectionLayout && (collectionLayout.currentKind !== "episode" || collectionLayout.singleEpisodeSeason)) {
       return [`bili:${collectionLayout.part.bvid}:p${collectionLayout.part.partNo}`];
     }
     const officialSectionKeys = getOfficialBangumiSectionBindingKeys();

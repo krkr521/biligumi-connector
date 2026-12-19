@@ -475,12 +475,14 @@ declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").nor
         firstFragment.set(key, parsed.fragmentIndex);
         return false;
       });
-      if (!split && !hasMultipleEpisodeLabels(currentRow?.title || part.title)) return null;
+      const seasonNo = currentRow?.parsed?.seasonNo;
+      const multiSeason = seasonNo && rows.some(row => row.parsed?.seasonNo && row.parsed.seasonNo !== seasonNo);
+      if (!split && !multiSeason && !hasMultipleEpisodeLabels(currentRow?.title || part.title)) return null;
     }
     const qualifiedCurrentRow = shortList ? null : parsedRows.find((row) => row.partNo === part.partNo) || null;
-    // An upload may contain four or more fragments but only one logical
-    // episode. Without a mapping context its manual binding belongs to this P.
-    const singleSplitEpisode = !!qualifiedCurrentRow && qualifiedCurrentRow.parsed.fragmentCount > 1
+    // A new season may contain only its first episode, possibly split into
+    // fragments. Until it can form a mapping, its binding belongs to this P.
+    const singleEpisodeSeason = !!qualifiedCurrentRow
       && !parsedRows.some(row => row.parsed.seasonKey === qualifiedCurrentRow.parsed.seasonKey
         && row.parsed.episodeNo !== qualifiedCurrentRow.parsed.episodeNo);
     const currentLongVideo = currentRow && currentRow.longVideo || parseLongVideoPartTitle(part.title);
@@ -495,7 +497,7 @@ declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").nor
       rows,
       parsedRows,
       currentRow,
-      singleSplitEpisode,
+      singleEpisodeSeason,
       currentParsed: qualifiedCurrentRow && qualifiedCurrentRow.parsed || null,
       currentLongVideo: isLongRange ? currentLongVideo : null,
       currentKind: qualifiedCurrentRow ? "episode" : (isLongRange ? "long-range" : "unmapped"),

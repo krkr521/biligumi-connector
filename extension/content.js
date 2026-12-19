@@ -7160,7 +7160,7 @@
     const longVideoPartKey = getCurrentLongVideoPartBindingKey();
     if (longVideoPartKey) return [longVideoPartKey];
     const collectionLayout = getCurrentCollectionLayoutContext();
-    if (collectionLayout && (collectionLayout.currentKind !== "episode" || collectionLayout.singleSplitEpisode)) {
+    if (collectionLayout && (collectionLayout.currentKind !== "episode" || collectionLayout.singleEpisodeSeason)) {
       return getDirectBindingKeysForCurrentPage();
     }
     return [
@@ -7175,7 +7175,7 @@
       return [longVideoPartKey, getCurrentLongVideoRangeGroupKey()].filter(Boolean);
     }
     const collectionLayout = getCurrentCollectionLayoutContext();
-    if (collectionLayout && (collectionLayout.currentKind !== "episode" || collectionLayout.singleSplitEpisode)) {
+    if (collectionLayout && (collectionLayout.currentKind !== "episode" || collectionLayout.singleEpisodeSeason)) {
       return [`bili:${collectionLayout.part.bvid}:p${collectionLayout.part.partNo}`];
     }
     const officialSectionKeys = getOfficialBangumiSectionBindingKeys();
@@ -14392,12 +14392,14 @@
         firstFragment.set(key, parsed.fragmentIndex);
         return false;
       });
-      if (!split && !hasMultipleEpisodeLabels(currentRow?.title || part.title)) return null;
+      const seasonNo = currentRow?.parsed?.seasonNo;
+      const multiSeason = seasonNo && rows.some(row => row.parsed?.seasonNo && row.parsed.seasonNo !== seasonNo);
+      if (!split && !multiSeason && !hasMultipleEpisodeLabels(currentRow?.title || part.title)) return null;
     }
     const qualifiedCurrentRow = shortList ? null : parsedRows.find((row) => row.partNo === part.partNo) || null;
-    // An upload may contain four or more fragments but only one logical
-    // episode. Without a mapping context its manual binding belongs to this P.
-    const singleSplitEpisode = !!qualifiedCurrentRow && qualifiedCurrentRow.parsed.fragmentCount > 1
+    // A new season may contain only its first episode, possibly split into
+    // fragments. Until it can form a mapping, its binding belongs to this P.
+    const singleEpisodeSeason = !!qualifiedCurrentRow
       && !parsedRows.some(row => row.parsed.seasonKey === qualifiedCurrentRow.parsed.seasonKey
         && row.parsed.episodeNo !== qualifiedCurrentRow.parsed.episodeNo);
     const currentLongVideo = currentRow && currentRow.longVideo || parseLongVideoPartTitle(part.title);
@@ -14412,7 +14414,7 @@
       rows,
       parsedRows,
       currentRow,
-      singleSplitEpisode,
+      singleEpisodeSeason,
       currentParsed: qualifiedCurrentRow && qualifiedCurrentRow.parsed || null,
       currentLongVideo: isLongRange ? currentLongVideo : null,
       currentKind: qualifiedCurrentRow ? "episode" : (isLongRange ? "long-range" : "unmapped"),
@@ -15547,11 +15549,9 @@
   function getCurrentLongVideoPartBindingKey() {
     const part = getCurrentVideoPartContext();
     if (!part || part.partCount <= 1 || !part.seasonNo) return "";
-    const key = `bili:${part.bvid}:p${part.partNo}`;
-    if (getLongVideoEpisodeModeDecision() === true || isExplicitLongVideoPartRange(part)) return key;
-    // Unbinding a sibling resets mode choices for the BV, but leaves this part's own binding intact.
-    const savedSubjectId = Number(state.bindings && state.bindings[key]);
-    return Number.isSafeInteger(savedSubjectId) && savedSubjectId > 0 ? key : "";
+    // Season identity is independent of whether timeline inference is enabled.
+    // Even an unbound "S2" must not read or overwrite S1's archive binding.
+    return `bili:${part.bvid}:p${part.partNo}`;
   }
 
   function getCurrentLongVideoRangeGroupContext(part = getCurrentVideoPartContext(), nodes = getVideoPartListNodes()) {
