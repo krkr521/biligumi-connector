@@ -300,6 +300,32 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": adding an AV page without a known uploader allows only that archive", () => {
+    const api = loadParsingFixture(source, [
+      "getPreferredWhitelistCandidate", "getCurrentRouteKey", "normalizeWhitelistToken", "getWhitelistCandidates",
+      "getBvIdFromUrl", "isWhitelistedOwner", "isWhitelistedPage", "matchesWhitelistEntry",
+      "sanitizeWhitelistToken", "isSuspiciousWhitelistToken",
+    ], {
+      URL, state: { whitelist: [] }, getPageOwnerInfo: () => ({}), getStableBiliSubjectKey: () => "",
+      location: new URL("https://www.bilibili.com/video/av123?p=2"),
+    }, []);
+    const fallback = api.getPreferredWhitelistCandidate();
+    assert.equal(fallback, "/video/av123");
+    api.getPageOwnerInfo = () => ({ mid: "999", name: "UP123" });
+    for (const entry of [fallback, "/video/av000123/", "https://WWW.BILIBILI.COM/VIDEO/AV123/", "http://bilibili.com/video/av123"]) {
+      api.state.whitelist = [entry];
+      for (const [path, allowed] of [
+        ["/video/av1234", false], ["/video/av12", false], ["/video/av123", true], ["/video/AV000123/?p=3", true],
+        ["/video/BV1D4bV6AE8p/?from=/video/av123/", false], ["/bangumi/play/ep123?ref=/video/av123", false],
+      ]) {
+        api.location = new URL(path, "https://www.bilibili.com");
+        api.state.pageKey = api.getCurrentRouteKey();
+        assert.equal(api.isWhitelistedOwner(), false, entry);
+        assert.equal(api.isWhitelistedPage(), allowed, entry + " on " + path);
+      }
+    }
+  });
+
   test(label + ": cross-owner and preview title bindings resolve only positive numeric IDs", () => {
     const api = loadParsingFixture(source, [
       "getTitleBindingSubjectIdsByToken", "getUniqueTitleBindingByToken",

@@ -557,6 +557,10 @@ declare const getNonMainPreviewTitleToken: typeof import("./titles").getNonMainP
     }
     const video = normalized.match(/^(?:bili:|\/video\/)?(bv[a-z0-9]{10})\/?$/);
     if (video) return matchPage && video[1] === normalizeWhitelistToken(getBvIdFromUrl());
+    // An AV path saved before the uploader loads identifies one archive.
+    // Compare IDs as strings, ignoring leading zeros and the trailing slash.
+    const av = /^\/video\/av(\d+)\/?$/.exec(normalized);
+    if (av) return matchPage && av[1].replace(/^0+/, "") === /^\/video\/av0*([1-9]\d*)\/?$/i.exec(location.pathname)?.[1];
     return candidates.some(candidate => candidate.includes(normalized));
   }
 
