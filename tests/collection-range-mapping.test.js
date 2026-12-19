@@ -42,8 +42,26 @@ for (const [label, currentBindingSource] of [
 ]) {
   assert.match(currentBindingSource, /isOrdinaryEpisodeCollectionForTotal\(collectionContext, declaredTotalEpisodes\)/,
     `${label} may reuse a whole-BV binding only for a strict ordinary episode list`);
-  assert.match(currentBindingSource, /if \(collectionLayout\) return null;/,
-    `${label} must fail closed on long-range and non-content parts of a recognized mixed collection`);
+  const migrations = [];
+  const page = {
+    state: {}, STORAGE: { bindings: "bindings" },
+    readJsonValue: key => key === "bindings" ? { title: 202 } : {},
+    normalizeBindings: value => value, normalizeBindingSubjects: value => value,
+    normalizeCollectionMappings: value => value, getCurrentCollectionPartContext: () => null,
+    getDirectBindingKeysForCurrentPage: () => [], getCurrentLongVideoPartBindingKey: () => "",
+    getCurrentCollectionLayoutContext: () => page.layout, isOfficialBangumiPage: () => false,
+    getTitleBindingKey: () => "title", canReuseTitleBinding: () => true,
+    migrateCurrentBindingKeys: id => migrations.push(id),
+  };
+  runInSandbox(currentBindingSource, page);
+  for (const currentKind of ["long-range", "unmapped"]) {
+    page.layout = { currentKind };
+    assert.equal(page.getCurrentBinding(), null, label + ": no title fallback on " + currentKind);
+  }
+  assert.deepEqual(migrations, []);
+  page.layout = null;
+  assert.equal(page.getCurrentBinding(), 202, label + ": an ordinary video can still reuse its title");
+  assert.deepEqual(migrations, [202]);
 }
 let bindingReuseContext = {
   bvid: "BV1MB3W6HEZN",
