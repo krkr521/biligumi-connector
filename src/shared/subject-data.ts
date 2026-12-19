@@ -243,10 +243,25 @@ declare const bgmWebRequest: typeof import("./api").bgmWebRequest;
     return 2;
   }
 
-  function collectionMatchesPatch(collection: CollectionPatch | null, pending: CollectionPatch): boolean {
-    // A matching score alone does not confirm changes to tags, status or comment.
-    return Boolean(collection && (["type", "rate", "tags", "comment", "private"] as const).every((key) => {
-      if (!Object.prototype.hasOwnProperty.call(pending, key)) return true;
+  function collectionMatchesPatch(collection: CollectionPatch | null, pending: CollectionPatch, mode: "confirm" | "verify" | "editor" = "confirm"): boolean {
+    if (!collection) return false;
+    const fields = (["type", "rate", "tags", "comment", "private"] as const).filter(key => Object.hasOwn(pending, key));
+    // A form displays defaults for absent fields. A readback must instead
+    // supply all written fields before it proves success or permits a replay.
+    if (mode !== "editor" && !fields.every(key => {
+      if (!Object.hasOwn(collection, key)) return false;
+      const value: unknown = collection[key];
+      if (key === "tags") return Array.isArray(value) && value.every(tag => typeof tag === "string");
+      if (key === "comment") return typeof value === "string";
+      if (key === "private") return typeof value === "boolean" || value === 0 || value === 1;
+      const number = typeof value === "string" && /^\d+$/.test(value) ? Number(value) : value;
+      return typeof number === "number" && Number.isInteger(number)
+        && (key === "type" ? number >= 1 && number <= 5 : number >= 0 && number <= 10);
+    })) {
+      if (mode === "verify") throw new Error("收藏返回的字段不完整或格式异常，无法核对写入结果，请刷新后检查收藏。");
+      return false;
+    }
+    return fields.every((key) => {
       if (key === "tags") {
         const normalize = (tags: string[] | undefined) => JSON.stringify(Array.from(new Set(Array.isArray(tags) ? tags : [])).sort());
         return normalize(collection.tags) === normalize(pending.tags);
@@ -254,7 +269,7 @@ declare const bgmWebRequest: typeof import("./api").bgmWebRequest;
       if (key === "private") return Boolean(collection[key]) === Boolean(pending[key]);
       if (key === "comment") return String(collection[key] || "") === String(pending[key] || "");
       return Number(collection[key] || 0) === Number(pending[key] || 0);
-    }));
+    });
   }
 
   function mergePendingCollection(collection: CollectionPatch | null): CollectionPatch | null {

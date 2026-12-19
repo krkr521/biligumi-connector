@@ -48,7 +48,7 @@ declare const parseTags: typeof import("./input").parseTags;
       if (!state.collection?.type) throw new Error("收藏记录已变化，请刷新后重新编辑。");
       for (const key of Object.keys(payload) as (keyof CollectionPatch)[]) {
         const field = { [key]: payload[key] };
-        if (collectionMatchesPatch(initial, field) && !collectionMatchesPatch(state.collection, field)) delete payload[key];
+        if (collectionMatchesPatch(initial, field, "editor") && !collectionMatchesPatch(state.collection, field, "editor")) delete payload[key];
       }
       if (!Object.keys(payload).length) return closeCollectionEditor();
     }

@@ -252,7 +252,7 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
     if (typeof username !== "string" || !username.trim()) throw new Error("写入超时，无法确认当前账号。请刷新后检查收藏。");
     const path = pathname.replace("/users/-/", "/users/" + encodeURIComponent(username) + "/");
     const collection = parseCollectionResponse(await read(path), subjectId);
-    return collectionMatchesPatch(collection, body);
+    return collectionMatchesPatch(collection, body, "verify");
   }
 
   async function bgmRequestWithRetry(method: BgmMethod, url: string, data: string | undefined, options: BgmTransportOptions): Promise<unknown> {

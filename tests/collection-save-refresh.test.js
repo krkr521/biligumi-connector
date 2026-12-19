@@ -327,6 +327,21 @@ for (const [label, sourcePath] of [["userscript", USERSCRIPT_PATH], ["extension"
     assert.deepEqual(harness.delays, []);
   });
 
+  test(label + ": missing fields do not confirm clearing score, tags, comment or privacy", () => {
+    const { scope, state } = createHarness(sourcePath);
+    const cleared = { rate: 0, tags: [], comment: "", private: false };
+    for (const key of Object.keys(cleared)) {
+      const pending = { subjectId: 101, accountVersion: 0, ...cleared, createdAt: Date.now() };
+      state.pendingCollection = pending;
+      const incomplete = { type: 3, ...cleared };
+      delete incomplete[key];
+      assert.deepEqual(plain(scope.api.mergePendingCollection(incomplete)), { type: 3, ...cleared });
+      assert.equal(state.pendingCollection, pending);
+      scope.api.mergePendingCollection({ type: 3, ...cleared });
+      assert.equal(state.pendingCollection, null);
+    }
+  });
+
   test(`${label}: matching rate alone cannot discard pending status, tags, comment or privacy`, () => {
     const harness = createHarness(sourcePath);
     for (const key of ["type", "tags", "comment", "private"]) {

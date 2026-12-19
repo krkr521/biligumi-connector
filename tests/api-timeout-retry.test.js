@@ -1084,6 +1084,28 @@ for (const [label, source] of sources) {
     }
   });
 
+  test(label + ": missing or malformed fields cannot settle a lost collection write in either direction", async () => {
+    const cleared = { type: 3, comment: "", rate: 0, tags: [], private: false };
+    for (const [body, collection] of [
+      [cleared, { type: 3 }], [{ comment: "new" }, { type: 3 }], [rating(8).body, { type: 2 }],
+      [cleared, { ...cleared, private: "false" }], [cleared, { ...cleared, comment: [] }],
+      [cleared, { ...cleared, tags: "bad" }], [cleared, { ...cleared, tags: [null] }],
+      [cleared, { ...cleared, rate: false }], [cleared, { ...cleared, rate: 11 }],
+      [cleared, cleared],
+    ]) {
+      const api = setup(source);
+      api.state.username = "account";
+      api.respond = async () => {
+        if (api.calls.length === 1) throw timeout();
+        return collection;
+      };
+      const request = api.bgmRequest(path, { method: "PATCH", body, auth: true });
+      if (body === collection) await request;
+      else await assert.rejects(request, error => error.writeUncertain && /收藏.*核对/.test(error.message));
+      assert.deepEqual(api.calls.map(call => call.method), ["PATCH", "GET"]);
+    }
+  });
+
   test(label + ": transient verification failures retry only the GET until a mismatch is known", async () => {
     for (const failure of [timeout(), Object.assign(new Error("unavailable"), { status: 503 })]) {
       for (const applied of [true, false]) {

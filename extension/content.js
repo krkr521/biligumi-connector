@@ -7674,10 +7674,25 @@
     return 2;
   }
 
-  function collectionMatchesPatch(collection, pending) {
-    // A matching score alone does not confirm changes to tags, status or comment.
-    return Boolean(collection && (["type", "rate", "tags", "comment", "private"]).every((key) => {
-      if (!Object.prototype.hasOwnProperty.call(pending, key)) return true;
+  function collectionMatchesPatch(collection, pending, mode = "confirm") {
+    if (!collection) return false;
+    const fields = (["type", "rate", "tags", "comment", "private"]).filter(key => Object.hasOwn(pending, key));
+    // A form displays defaults for absent fields. A readback must instead
+    // supply all written fields before it proves success or permits a replay.
+    if (mode !== "editor" && !fields.every(key => {
+      if (!Object.hasOwn(collection, key)) return false;
+      const value = collection[key];
+      if (key === "tags") return Array.isArray(value) && value.every(tag => typeof tag === "string");
+      if (key === "comment") return typeof value === "string";
+      if (key === "private") return typeof value === "boolean" || value === 0 || value === 1;
+      const number = typeof value === "string" && /^\d+$/.test(value) ? Number(value) : value;
+      return typeof number === "number" && Number.isInteger(number)
+        && (key === "type" ? number >= 1 && number <= 5 : number >= 0 && number <= 10);
+    })) {
+      if (mode === "verify") throw new Error("收藏返回的字段不完整或格式异常，无法核对写入结果，请刷新后检查收藏。");
+      return false;
+    }
+    return fields.every((key) => {
       if (key === "tags") {
         const normalize = (tags) => JSON.stringify(Array.from(new Set(Array.isArray(tags) ? tags : [])).sort());
         return normalize(collection.tags) === normalize(pending.tags);
@@ -7685,7 +7700,7 @@
       if (key === "private") return Boolean(collection[key]) === Boolean(pending[key]);
       if (key === "comment") return String(collection[key] || "") === String(pending[key] || "");
       return Number(collection[key] || 0) === Number(pending[key] || 0);
-    }));
+    });
   }
 
   function mergePendingCollection(collection) {
@@ -10966,7 +10981,7 @@
       if (!state.collection?.type) throw new Error("收藏记录已变化，请刷新后重新编辑。");
       for (const key of Object.keys(payload)) {
         const field = { [key]: payload[key] };
-        if (collectionMatchesPatch(initial, field) && !collectionMatchesPatch(state.collection, field)) delete payload[key];
+        if (collectionMatchesPatch(initial, field, "editor") && !collectionMatchesPatch(state.collection, field, "editor")) delete payload[key];
       }
       if (!Object.keys(payload).length) return closeCollectionEditor();
     }
@@ -12031,7 +12046,7 @@
     if (typeof username !== "string" || !username.trim()) throw new Error("写入超时，无法确认当前账号。请刷新后检查收藏。");
     const path = pathname.replace("/users/-/", "/users/" + encodeURIComponent(username) + "/");
     const collection = parseCollectionResponse(await read(path), subjectId);
-    return collectionMatchesPatch(collection, body);
+    return collectionMatchesPatch(collection, body, "verify");
   }
 
   async function bgmRequestWithRetry(method, url, data, options) {
