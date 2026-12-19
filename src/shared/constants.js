@@ -51,6 +51,7 @@
   const settingsDialogSnapshots = new WeakMap();
   const panelEventNodes = new WeakSet();
   const panelMarkupCache = new WeakMap();
+  let panelLayoutReservation = null;
   const bangumiStatus = { issue: "", unavailable: false, history: "" };
   let bangumiStatusCheckId = 0;
   const subjectInfoLinkRequests = new Map();

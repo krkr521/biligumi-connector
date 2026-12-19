@@ -176,6 +176,7 @@
   const settingsDialogSnapshots = new WeakMap();
   const panelEventNodes = new WeakSet();
   const panelMarkupCache = new WeakMap();
+  let panelLayoutReservation = null;
   const bangumiStatus = { issue: "", unavailable: false, history: "" };
   let bangumiStatusCheckId = 0;
   const subjectInfoLinkRequests = new Map();
@@ -3818,7 +3819,7 @@
     window.addEventListener("resize", () => window.requestAnimationFrame(repositionPanel), { passive: true });
     if (window.MutationObserver && document.body) {
       const observer = new MutationObserver((mutations) => {
-        if (mutations.some(isBiliMusicOverlayMutation)) {
+        if (panelLayoutReservation?.target.isConnected === false || mutations.some(isBiliMusicOverlayMutation)) {
           window.requestAnimationFrame(repositionPanel);
         }
       });
@@ -3829,7 +3830,10 @@
 
   function repositionPanel() {
     const panel = document.getElementById(PANEL_ID);
-    if (!panel) return;
+    if (!panel) {
+      clearReservedLayoutSpace();
+      return;
+    }
     if (panel.parentElement !== document.body) document.body.appendChild(panel);
     layoutPanelWithoutOwningBiliDom();
   }
@@ -3940,25 +3944,42 @@
   }
 
   function reserveLayoutSpace(target, reserve) {
-    const previous = window.__biligumiReservedLayoutTarget;
-    if (previous && previous !== target) {
-      previous.style.marginBottom = "";
-      previous.__biligumiReserved = null;
+    if (panelLayoutReservation?.target !== target) {
+      clearReservedLayoutSpace(false);
+      const next = { target, observer: null };
+      if (window.MutationObserver) {
+        // Watch only the active anchor. The site can replace its inline style
+        // without resizing the viewport or changing the height of the panel.
+        next.observer = new MutationObserver(() => {
+          if (next === panelLayoutReservation && target.style.marginBottom !== next.margin) {
+            window.requestAnimationFrame(repositionPanel);
+          }
+        });
+        next.observer.observe(target, { attributes: true, attributeFilter: ["style"] });
+      }
+      panelLayoutReservation = next;
     }
-    if (target.__biligumiReserved !== reserve) {
-      target.style.marginBottom = `${reserve}px`;
-      target.__biligumiReserved = reserve;
+    const current = panelLayoutReservation;
+    const style = target.style;
+    const priority = style.getPropertyPriority("margin-bottom");
+    if (style.marginBottom !== current.margin || priority !== current.priority) {
+      current.original = style.marginBottom;
+      current.priority = priority;
     }
-    window.__biligumiReservedLayoutTarget = target;
+    current.margin = `${reserve}px`;
+    if (style.marginBottom !== current.margin) style.setProperty("margin-bottom", current.margin, priority);
   }
 
-  function clearReservedLayoutSpace() {
-    window.__biligumiStableReserve = 0;
-    const previous = window.__biligumiReservedLayoutTarget;
+  function clearReservedLayoutSpace(resetPeak = true) {
+    if (resetPeak) window.__biligumiStableReserve = 0;
+    const previous = panelLayoutReservation;
     if (!previous) return;
-    previous.style.marginBottom = "";
-    previous.__biligumiReserved = null;
-    window.__biligumiReservedLayoutTarget = null;
+    panelLayoutReservation = null;
+    previous.observer?.disconnect();
+    const style = previous.target.style;
+    if (style.marginBottom === previous.margin && style.getPropertyPriority("margin-bottom") === previous.priority) {
+      style.setProperty("margin-bottom", previous.original, previous.priority);
+    }
   }
 
   function findDirectChildByText(host, keywords) {
