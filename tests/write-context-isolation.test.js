@@ -306,6 +306,7 @@ async function testEditor(source, extension) {
 function settingsSandbox(source, extension, store, tokenInput) {
   const scope = sandbox(source, extension, [
     "closeSettings", "queueApplySettingsFromDialog", "applySettingsFromDialog", "persistDialogSettings", "writeSettingsValues",
+    "isInitialRecord", "normalizeStoredMap", "initialNumber", "initialOpedSkip",
     "getSettingsDialogSnapshot", "formatWhitelistForSettings",
     "readSettingsHotkey", "setOpedSkipEnabled", "clearSavedAccessToken", "getApiRelayAutoFallbackSetting",
     "normalizeAccessTokenInput", "isValidAccessToken", "syncAccessTokenFromStorage", "syncApiRelayAutoFallbackFromStorage",
@@ -983,7 +984,8 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         withBindingsLock: async callback => callback(), readJsonValueFresh: async () => ({}), writeJsonValueAsync: noop,
         getCurrentVideoProgressKey: () => "video-a", getLongVideoLegacyDecisionKey: () => "video-a",
         refreshStandaloneEpisodeInference: async () => {}, detectCurrentEpisodeNo: () => 1, getPageTitle: () => "episode 1",
-      }, ["setCurrentVideoAutoProgressDisabled", "isCurrentVideoAutoProgressDisabled", "updateLongVideoMap", "refreshCurrentEpisodeRecognitionState"]);
+      }, ["setCurrentVideoAutoProgressDisabled", "isCurrentVideoAutoProgressDisabled", "updateLongVideoMap", "refreshCurrentEpisodeRecognitionState",
+        "isInitialRecord", "normalizeStoredMap", "initialBoolean"]);
       const check = scope.api.checkAutoWatchProgress();
       await scope.api.setCurrentVideoAutoProgressDisabled(true);
       if (resume) await scope.api.setCurrentVideoAutoProgressDisabled(false);

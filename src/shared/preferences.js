@@ -53,6 +53,10 @@
       } else if (field === "apiRelayAutoFallbackEnabled") {
         if (!changes[field]) state.apiRelayRevocationPending = false;
         syncApiRelayAutoFallbackFromStorage(values[key]);
+      } else if (field === "opedSkips") {
+        state.opedSkips = normalizeStoredMap(changes[field], initialOpedSkip);
+      } else if (field === "autoWatchThresholds" || field === "longVideoEpisodeOffsets") {
+        state[field] = normalizeStoredMap(changes[field], initialNumber);
       } else {
         state[field] = changes[field];
       }

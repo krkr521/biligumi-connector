@@ -347,6 +347,7 @@ for (const [label, source] of [["userscript", userscriptSource], ["extension", e
     for (const name of ["setAutoWatchThreshold", "refreshSettingsTokenHelp", "updateAutoWatchThresholdPreview", "syncSubjectInfoPanel", "syncCharacterStrip", "layoutPanelWithoutOwningBiliDom", "refreshOpedSkipButton", "resetAutoWatchObservationState", "remountSettingsDialog", "render"]) sandbox[name] = noop;
     runInSandbox(
       extractFunction(source, "applySettingsFromDialog", { async: true })
+      + ["isInitialRecord", "normalizeStoredMap", "initialNumber", "initialOpedSkip"].map(name => extractFunction(source, name)).join("\n")
       + extractFunction(source, "getSettingsDialogSnapshot")
       + extractFunction(source, "beginApiRelayRevocation")
       + extractFunction(source, "syncApiRelayAutoFallbackFromStorage")

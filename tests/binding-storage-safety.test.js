@@ -114,7 +114,7 @@ for (const [platform, file] of [["userscript", USERSCRIPT_PATH], ["extension", E
       "getCachedAnimeMovieClassification", "getLoadedAnimeMovieClassification", "getAnimeMoviePlatformDecision",
       "isSingleEpisodeAnimeMovie", "getEpisodeDisplayDurationSeconds", "cacheAnimeMovieClassification",
       "normalizeAnimeMovieClassifications", "resolveLongVideoBindingSubject", "setLongVideoEpisodeModeDecision",
-      "updateLongVideoMap", "requestBindSubject"]);
+      "updateLongVideoMap", "initialBoolean", "requestBindSubject"]);
     const key = api.STORAGE.animeMovieClassifications;
     const damaged = api.store[key] = '{"101":';
     const calls = [];

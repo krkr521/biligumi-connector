@@ -67,6 +67,7 @@ function fixture(file, favorites = [], paused = {}) {
       "tryParseJson", "readJsonValue", "parseStoredJsonForUpdate", "readValueFresh", "readJsonValueFresh",
       "writeValue", "writeValueAsync", "writeJsonValueAsync", "updateStoredDanmakuFavorites",
       "updateLongVideoMap", "getLongVideoVideoOffsetSeconds", "normalizeLongVideoOffsetSeconds",
+      "isInitialRecord", "normalizeStoredMap", "initialNumber", "initialBoolean",
       "setLongVideoVideoOffsetSeconds", "clearLongVideoVideoOffset",
       "setLongVideoEpisodeModeDecision", "clearLongVideoEpisodeModeDecision",
       "normalizeAnimeMovieClassifications", "cacheAnimeMovieClassification",
@@ -101,6 +102,26 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     await invalidate(() => a.clearLongVideoEpisodeModeDecision());
     assert.deepEqual(read(STORAGE.longVideoEpisodeVideoOffsets), { B: 120 });
     assert.deepEqual(read(STORAGE.longVideoEpisodeModes), { B: false });
+  });
+
+  test(label + ": unrelated writes preserve raw video preferences without enabling malformed entries", async () => {
+    const { tab, store, STORAGE, read } = fixture(file, [], { A: true, "A:p3": null });
+    store.set(STORAGE.longVideoEpisodeModes, JSON.stringify({ A: "false", B: false }));
+    store.set(STORAGE.longVideoEpisodeVideoOffsets, JSON.stringify({ A: null, B: "0" }));
+    const api = tab("X");
+    await api.setLongVideoEpisodeModeDecision(true);
+    await api.setLongVideoVideoOffsetSeconds(150);
+    await api.setCurrentVideoAutoProgressDisabled(true);
+    assert.deepEqual(read(STORAGE.longVideoEpisodeModes), { A: "false", B: false, X: true });
+    assert.deepEqual(read(STORAGE.longVideoEpisodeVideoOffsets), { A: null, B: "0", X: 150 });
+    assert.deepEqual(read(STORAGE.disabledAutoProgressVideos), { A: true, "A:p3": null, X: true });
+    assert.deepEqual(structuredClone(api.state.longVideoEpisodeModes), { B: false, X: true });
+    assert.deepEqual(structuredClone(api.state.longVideoEpisodeVideoOffsets), { B: 0, X: 150 });
+    api.key = "A:p3";
+    assert.equal(api.isCurrentVideoAutoProgressDisabled(), true);
+    assert.equal(api.getLongVideoVideoOffsetSeconds(), null);
+    assert.equal(await api.updateLongVideoMap("longVideoEpisodeModes", () => null), false);
+    assert.equal(api.state.longVideoEpisodeModes.A, undefined);
   });
 
   test(label + ": failed long-video writes leave memory, disk and detection caches intact", async () => {

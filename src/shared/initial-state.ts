@@ -3,7 +3,10 @@ import type { CollectionWriteScope, CollectionWriteState, ManualProgressQueue } 
 import type { ConnectorState } from "../types/initial-state";
 import type { BindingEvidence } from "../types/storage";
 
-export type { isUsableBindingEvidence, normalizeBindings, normalizeBindingEpisodeTotal, normalizeBindingSubjects };
+export type {
+  initialBoolean, initialNumber, normalizeStoredMap,
+  isUsableBindingEvidence, normalizeBindings, normalizeBindingEpisodeTotal, normalizeBindingSubjects,
+};
 
 declare const readValue: Platform["readValue"];
 
@@ -35,6 +38,19 @@ declare const normalizeAnimeMovieClassifications: typeof import("./long-video").
   function initialNumber(value: unknown): number | undefined {
     if (typeof value === "string" && value.trim()) value = Number(value);
     return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+  }
+
+  function initialBoolean(value: unknown): boolean | undefined {
+    return typeof value === "boolean" ? value : undefined;
+  }
+
+  function initialOpedSkip(value: unknown): ConnectorState["opedSkips"][string] | undefined {
+    if (!isInitialRecord(value)) return;
+    const settings: ConnectorState["opedSkips"][string] = {};
+    if (typeof value.enabled === "boolean") settings.enabled = value.enabled;
+    const seconds = initialNumber(value.seconds);
+    if (seconds !== undefined) settings.seconds = seconds;
+    return settings;
   }
 
   function normalizeBindingEpisodeTotal(value: unknown): number | null {
@@ -157,14 +173,7 @@ declare const normalizeAnimeMovieClassifications: typeof import("./long-video").
     searchResults: [],
     nonMainPreviewEnabled: true,
     autoWatchThresholds: readInitialMap(STORAGE.autoWatchThresholds, initialNumber),
-    opedSkips: readInitialMap(STORAGE.opedSkips, (value) => {
-      if (!isInitialRecord(value)) return;
-      const settings: ConnectorState["opedSkips"][string] = {};
-      if (typeof value.enabled === "boolean") settings.enabled = value.enabled;
-      const seconds = initialNumber(value.seconds);
-      if (seconds !== undefined) settings.seconds = seconds;
-      return settings;
-    }),
+    opedSkips: readInitialMap(STORAGE.opedSkips, initialOpedSkip),
     opedSkipSeconds: normalizeOpedSkipSeconds(readValue(STORAGE.opedSkipSeconds, DEFAULT_OPED_SKIP_SECONDS)),
     opedSkipHotkey: "",
     subjectInfoPanelEnabled: readValue(STORAGE.subjectInfoPanel, "0") === "1",
@@ -173,9 +182,9 @@ declare const normalizeAnimeMovieClassifications: typeof import("./long-video").
     longVideoEpisodeGuessEnabled: readValue(STORAGE.longVideoEpisodeGuess, "0") === "1",
     longVideoEpisodeOffsets: readInitialMap(STORAGE.longVideoEpisodeOffsets, initialNumber),
     longVideoEpisodeVideoOffsets: readInitialMap(STORAGE.longVideoEpisodeVideoOffsets, initialNumber),
-    longVideoEpisodeModes: readInitialMap(STORAGE.longVideoEpisodeModes, (value) => typeof value === "boolean" ? value : undefined),
+    longVideoEpisodeModes: readInitialMap(STORAGE.longVideoEpisodeModes, initialBoolean),
     animeMovieClassifications: normalizeAnimeMovieClassifications(readJsonValue(STORAGE.animeMovieClassifications, {})),
-    disabledAutoProgressVideos: readInitialMap(STORAGE.disabledAutoProgressVideos, (value) => typeof value === "boolean" ? value : undefined),
+    disabledAutoProgressVideos: readInitialMap(STORAGE.disabledAutoProgressVideos, initialBoolean),
     longVideoEpisodeGuess: null,
     longVideoEpisodeRenderKey: "",
     longVideoDetectionCache: null,

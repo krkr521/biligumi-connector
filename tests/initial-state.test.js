@@ -26,7 +26,7 @@ function readSnapshot(source, records) {
   runInSandbox([
     "readValue", "readJsonValue", "tryParseJson", "readListValue", "storedWhitelistText", "parseList", "stripWhitelistComment",
     "sanitizeWhitelistToken", "isSuspiciousWhitelistToken", "readInitialMap", ...bindingHelpers,
-    "initialSyncEntry", "normalizeCollectionMappings", "normalizeCollectionMappingRule",
+    "initialSyncEntry", "initialBoolean", "initialOpedSkip", "normalizeCollectionMappings", "normalizeCollectionMappingRule",
     "normalizeCollectionSegmentProgress",
     "normalizeAnimeMovieClassifications", "normalizeScoreDetailMode", "normalizeOpedSkipSeconds",
     "normalizeDanmakuFavorites", "normalizeStoredDanmakuFavoriteText", "normalizeDanmakuText",

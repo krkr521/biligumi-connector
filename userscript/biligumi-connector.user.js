@@ -256,6 +256,19 @@
     return typeof value === "number" && Number.isFinite(value) ? value : undefined;
   }
 
+  function initialBoolean(value) {
+    return typeof value === "boolean" ? value : undefined;
+  }
+
+  function initialOpedSkip(value) {
+    if (!isInitialRecord(value)) return;
+    const settings = {};
+    if (typeof value.enabled === "boolean") settings.enabled = value.enabled;
+    const seconds = initialNumber(value.seconds);
+    if (seconds !== undefined) settings.seconds = seconds;
+    return settings;
+  }
+
   function normalizeBindingEpisodeTotal(value) {
     // Only an explicit zero is evidence of an unfinished series.
     const total = typeof value === "string" && /^\d+$/.test(value.trim()) ? Number(value) : value;
@@ -376,14 +389,7 @@
     searchResults: [],
     nonMainPreviewEnabled: true,
     autoWatchThresholds: readInitialMap(STORAGE.autoWatchThresholds, initialNumber),
-    opedSkips: readInitialMap(STORAGE.opedSkips, (value) => {
-      if (!isInitialRecord(value)) return;
-      const settings = {};
-      if (typeof value.enabled === "boolean") settings.enabled = value.enabled;
-      const seconds = initialNumber(value.seconds);
-      if (seconds !== undefined) settings.seconds = seconds;
-      return settings;
-    }),
+    opedSkips: readInitialMap(STORAGE.opedSkips, initialOpedSkip),
     opedSkipSeconds: normalizeOpedSkipSeconds(readValue(STORAGE.opedSkipSeconds, DEFAULT_OPED_SKIP_SECONDS)),
     opedSkipHotkey: "",
     subjectInfoPanelEnabled: readValue(STORAGE.subjectInfoPanel, "0") === "1",
@@ -392,9 +398,9 @@
     longVideoEpisodeGuessEnabled: readValue(STORAGE.longVideoEpisodeGuess, "0") === "1",
     longVideoEpisodeOffsets: readInitialMap(STORAGE.longVideoEpisodeOffsets, initialNumber),
     longVideoEpisodeVideoOffsets: readInitialMap(STORAGE.longVideoEpisodeVideoOffsets, initialNumber),
-    longVideoEpisodeModes: readInitialMap(STORAGE.longVideoEpisodeModes, (value) => typeof value === "boolean" ? value : undefined),
+    longVideoEpisodeModes: readInitialMap(STORAGE.longVideoEpisodeModes, initialBoolean),
     animeMovieClassifications: normalizeAnimeMovieClassifications(readJsonValue(STORAGE.animeMovieClassifications, {})),
-    disabledAutoProgressVideos: readInitialMap(STORAGE.disabledAutoProgressVideos, (value) => typeof value === "boolean" ? value : undefined),
+    disabledAutoProgressVideos: readInitialMap(STORAGE.disabledAutoProgressVideos, initialBoolean),
     longVideoEpisodeGuess: null,
     longVideoEpisodeRenderKey: "",
     longVideoDetectionCache: null,
@@ -10542,6 +10548,10 @@
       } else if (field === "apiRelayAutoFallbackEnabled") {
         if (!changes[field]) state.apiRelayRevocationPending = false;
         syncApiRelayAutoFallbackFromStorage(values[key]);
+      } else if (field === "opedSkips") {
+        state.opedSkips = normalizeStoredMap(changes[field], initialOpedSkip);
+      } else if (field === "autoWatchThresholds" || field === "longVideoEpisodeOffsets") {
+        state[field] = normalizeStoredMap(changes[field], initialNumber);
       } else {
         state[field] = changes[field];
       }
@@ -16206,7 +16216,18 @@
       const latest = await readJsonValueFresh(STORAGE[name], {});
       const next = update({ ...latest });
       if (next) await writeJsonValueAsync(STORAGE[name], next);
-      state[name] = next ?? latest;
+      // Preserve other tabs' raw entries on disk, but use the same parsers
+      // as startup before a saved or cancelled edit reaches playback.
+      const stored = next ?? latest;
+      if (name === "animeMovieClassifications") {
+        state.animeMovieClassifications = normalizeAnimeMovieClassifications(stored);
+      } else if (name === "longVideoEpisodeVideoOffsets") {
+        state.longVideoEpisodeVideoOffsets = normalizeStoredMap(stored, initialNumber);
+      } else if (name === "longVideoEpisodeModes") {
+        state.longVideoEpisodeModes = normalizeStoredMap(stored, initialBoolean);
+      } else {
+        state.disabledAutoProgressVideos = normalizeStoredMap(stored, initialBoolean);
+      }
       state.longVideoDetectionCache = null;
       state.longVideoDetectionKeyMemo = null;
       return next !== null;

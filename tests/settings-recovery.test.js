@@ -37,6 +37,7 @@ function settingsFixture(source, store = new Map()) {
     "closeSettings", "isSettingsDialogOpen", "queueApplySettingsFromDialog", "applySettingsFromDialog",
     "bindSettingsAutoSave", "getSettingsDialogSnapshot", "setAutoWatchThreshold", "setOpedSkipEnabled",
     "persistDialogSettings", "writeSettingsValues", "writeValue", "hasAutomaticRelayConsent",
+    "isInitialRecord", "normalizeStoredMap", "initialNumber", "initialOpedSkip",
     "beginApiRelayRevocation", "syncApiRelayAutoFallbackFromStorage", "resetSettingsToDefaults",
     "showSettingsSaveError", "handlePanelClick", "getApiRelayAutoFallbackSetting", "getOpedSkipConfig",
     "normalizeAccessTokenInput", "isValidAccessToken", "getGlobalOpedSkipSeconds", "normalizeOpedSkipSeconds",
@@ -253,6 +254,27 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(inputs.discard.disabled, false);
     await api.closeSettings({ discard: true });
     assert.equal(api.state.settingsOpen, false);
+  });
+
+  test(label + ": saving one preference does not activate malformed values from another UP or subject", async () => {
+    const { api, inputs, store } = settingsFixture(source);
+    const keys = api.STORAGE;
+    const badSkip = { enabled: "false", seconds: null };
+    store.set(keys.autoWatchThresholds, JSON.stringify({ scope: 80, other: null }));
+    store.set(keys.opedSkips, JSON.stringify({ default: { enabled: false }, 101: { enabled: true }, 202: badSkip }));
+    api.state.subjectId = 101;
+    const settings = api.document.getElementById("settings");
+    api.settingsDialogSnapshots.delete(settings);
+    api.getSettingsDialogSnapshot(settings);
+    inputs["auto-watch-threshold"].value = "90";
+    inputs["oped-skip-enabled"].checked = false;
+    assert.equal(await api.queueApplySettingsFromDialog(), true);
+    assert.deepEqual(JSON.parse(store.get(keys.autoWatchThresholds)), { scope: 90, other: null });
+    assert.deepEqual(JSON.parse(store.get(keys.opedSkips))[202], badSkip);
+    api.getAutoWatchScopeKey = () => "other";
+    api.state.subjectId = 202;
+    assert.equal(api.getAutoWatchThreshold(), api.DEFAULT_AUTO_WATCH_THRESHOLD);
+    assert.deepEqual(structuredClone(api.getOpedSkipConfig()), { enabled: false, seconds: 85 });
   });
 
   test(label + ": reset uses the subject and UP displayed when the settings dialog opened", async () => {

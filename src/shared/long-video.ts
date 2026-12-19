@@ -54,6 +54,9 @@ export type LongVideoState = Pick<CollectionState, "subjectId" | "message" | "er
   longVideoDetectionKeyMemo: { cheapKey: string; fullKey: string; stamp: number } | null;
 };
 declare const state: LongVideoState;
+declare const normalizeStoredMap: typeof import("./initial-state").normalizeStoredMap;
+declare const initialBoolean: typeof import("./initial-state").initialBoolean;
+declare const initialNumber: typeof import("./initial-state").initialNumber;
 declare const animeMovieClassificationRequests: Map<string, Promise<boolean>>;
 declare const getLongVideoOwnerKey: typeof import("./parts").getLongVideoOwnerKey;
 declare const getLongVideoOwnerLabel: typeof import("./parts").getLongVideoOwnerLabel;
@@ -141,7 +144,18 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
       const latest = await readJsonValueFresh(STORAGE[name], {}) as (typeof state)[K];
       const next = update({ ...latest });
       if (next) await writeJsonValueAsync(STORAGE[name], next);
-      state[name] = next ?? latest;
+      // Preserve other tabs' raw entries on disk, but use the same parsers
+      // as startup before a saved or cancelled edit reaches playback.
+      const stored = next ?? latest;
+      if (name === "animeMovieClassifications") {
+        state.animeMovieClassifications = normalizeAnimeMovieClassifications(stored);
+      } else if (name === "longVideoEpisodeVideoOffsets") {
+        state.longVideoEpisodeVideoOffsets = normalizeStoredMap(stored, initialNumber);
+      } else if (name === "longVideoEpisodeModes") {
+        state.longVideoEpisodeModes = normalizeStoredMap(stored, initialBoolean);
+      } else {
+        state.disabledAutoProgressVideos = normalizeStoredMap(stored, initialBoolean);
+      }
       state.longVideoDetectionCache = null;
       state.longVideoDetectionKeyMemo = null;
       return next !== null;
