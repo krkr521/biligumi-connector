@@ -17965,14 +17965,30 @@
     return { seasonNo, episodeStart: null, episodeEnd: null, rangeLabel: rangeLabelPrefix };
   }
 
-  function getVideoPartNodeBvid(node, href) {
+  function getVideoPartNodeHref(node) {
+    const direct = node?.getAttribute?.("href");
+    if (direct) return direct;
+    // A row can wrap its link. Ignore unrelated buttons and links in
+    // deeper descendants, including the nested P lists of a UGC archive.
+    const link = node?.children?.length === 1 ? node.children[0] : null;
+    const href = link?.tagName === "A" && link.getAttribute("href");
+    return href && /^(?:(?:https?:)?\/\/[^/?#]+)?\/video\/BV\w+\/?(?:[?#]|$)/i.test(href) ? href : null;
+  }
+
+  function getVideoPartNodeBvid(node, href = getVideoPartNodeHref(node), archive = "") {
     if (!node || typeof node.getAttribute !== "function") return "";
+    let owner = "";
     for (const name of ["data-key", "data-bvid", "href"]) {
-      const value = String((name === "href" && href !== undefined ? href : node.getAttribute(name)) || "");
+      const value = String((name === "href" ? href : node.getAttribute(name)) || "");
       const match = value.match(/^BV[\w]+$/i) || value.match(/\/video\/(BV[\w]+)(?:[/?#]|$)/i);
-      if (match) return String(match[1] || match[0]).toUpperCase();
+      if (!match) continue;
+      const id = String(match[1] || match[0]).toUpperCase();
+      // A recycled row can update its link before its data-key. When
+      // scanning one BV, a conflict between two other BVs is still foreign.
+      if (owner && owner !== id && (!archive || owner === archive || id === archive)) return null;
+      owner = id;
     }
-    return "";
+    return owner;
   }
 
   function getArchivePartCount(bvid) {
@@ -17994,14 +18010,14 @@
     // empty parent results local to this scan as the SPA reuses menus.
     const parentOwners = new Map();
     const ownerBvid = (node, href) => {
-      let owner = getVideoPartNodeBvid(node, href);
+      let owner = getVideoPartNodeBvid(node, href, bvid);
       const parent = node.parentElement;
-      if (owner || !parent) return owner;
+      if (owner !== "" || !parent) return owner;
       const cached = parentOwners.get(parent);
       if (cached !== undefined) return cached;
       for (let current = parent; current; current = current.parentElement) {
-        owner = getVideoPartNodeBvid(current);
-        if (owner) break;
+        owner = getVideoPartNodeBvid(current, current.getAttribute?.("href") || null, bvid);
+        if (owner !== "") break;
       }
       parentOwners.set(parent, owner);
       return owner;
@@ -18032,13 +18048,13 @@
       const playerRequiresOwner = containerSelector === ".bpx-player-ctrl-eplist-episodes-content"
         && Array.from(document.querySelectorAll(".video-pod__list .video-pod__item")).some((node) => {
           const owner = getVideoPartNodeBvid(node);
-          return (owner && owner !== bvid)
+          return (owner !== "" && owner !== bvid)
             || (typeof node.querySelector === "function" && node.querySelector(".single-p, .multi-p"));
         });
       let positions;
       let bareLinks = 0, unlinked = 0;
       const valid = nodes.every((node, index) => {
-        const href = node.getAttribute?.("href");
+        const href = getVideoPartNodeHref(node);
         const match = href && href.match(/^[^#]*?[?&]p=([^&#]*)/);
         const bare = !match && href && /^(?:(?:https?:)?\/\/[^/?#]+)?\/video\/BV\w+\/?(?:[?#]|$)/i.test(href);
         if (match || bare) {
@@ -18048,6 +18064,10 @@
           if (part !== index + 1) (positions ??= [])[index] = part;
         } else unlinked++;
         const owner = ownerBvid(node, href);
+        if (owner === null) {
+          pendingCount = Math.max(2, pendingCount, nodes.length, pageCount);
+          return false;
+        }
         if (owner) return owner === bvid;
         if (playerRequiresOwner) return false;
         const previous = rowOwners.get(node);
@@ -18084,10 +18104,16 @@
       const checked = new Set();
       for (const active of document.querySelectorAll(selector)) {
         const container = typeof active.closest === "function" ? active.closest(containerSelector) : active.parentElement;
-        if (!container?.children || checked.has(container)) continue;
-        checked.add(container);
-        const nodes = Array.from(container.children);
-        if (validList(nodes, containerSelector)) return rememberList(nodes);
+        if (!container?.children) continue;
+        if (!checked.has(container)) {
+          checked.add(container);
+          const nodes = Array.from(container.children);
+          if (validList(nodes, containerSelector)) return rememberList(nodes);
+        }
+        // A foreign sibling can reject the entire UGC list before the
+        // active row is visited. Its conflicting IDs still rule out fallback.
+        const row = active.closest?.(".page-item, .video-pod__item, .bpx-player-ctrl-eplist-multi-menu-item");
+        if (row && getVideoPartNodeBvid(row, undefined, bvid) === null) pendingCount = Math.max(2, pendingCount, pageCount);
         // A linked window such as P2-P3 still owns the current selection.
         // Wait for its rows even if another menu appears to be complete.
         if (pendingCount) return pendingRows();
@@ -18184,9 +18210,13 @@
         + ".bpx-player-ctrl-eplist-episodes-content > .bpx-player-ctrl-eplist-multi-menu-item");
       const lists = new Map();
       for (const row of rows) {
-        const href = row.getAttribute("href");
-        const owner = row.closest("[data-bvid], [data-key], [href*='/video/BV']");
-        const key = owner ? getVideoPartNodeBvid(owner) : "";
+        const href = getVideoPartNodeHref(row);
+        let key = getVideoPartNodeBvid(row, href, verifiedBvid);
+        if (key === "") {
+          const owner = row.parentElement?.closest("[data-bvid], [data-key], [href*='/video/BV']");
+          if (owner) key = getVideoPartNodeBvid(owner, undefined, verifiedBvid);
+        }
+        if (key === null) return null;
         if (verifiedBvid && key && key !== verifiedBvid) continue;
         // A single linked P2 is enough evidence while the other rows load.
         if (Number(href?.match(/^[^#]*?[?&]p=(\d+)(?:[&#]|$)/)?.[1]) > 1) return null;

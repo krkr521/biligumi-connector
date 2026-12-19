@@ -97,6 +97,7 @@ const IDENTICAL_FUNCTIONS = [
   "getCurrentAvEpisodePart",
   "getArchivePartCount",
   "getVideoPartListNodes",
+  "getVideoPartNodeHref",
   "getVideoPartNodeBvid",
   "getActiveEpisodeText",
   "isActiveVideoPartNode",

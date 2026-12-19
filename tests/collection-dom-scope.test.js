@@ -164,7 +164,7 @@ const constants = [
   "MIN_COLLECTION_PARSED_PARTS", "MAX_COLLECTION_SEGMENTS", "COLLECTION_PART_ROWS_CACHE_MS",
 ];
 const functions = [
-  "getBvIdFromUrl", "getCurrentPartNoFromUrl", "getArchivePartCount", "getVideoPartListNodes", "getVideoPartNodeBvid", "isActiveVideoPartNode",
+  "getBvIdFromUrl", "getCurrentPartNoFromUrl", "getArchivePartCount", "getVideoPartListNodes", "getVideoPartNodeHref", "getVideoPartNodeBvid", "isActiveVideoPartNode",
   "isVideoCollectionSelectionAheadOfRoute", "getActiveEpisodeText", "getActiveEpisodeNodeText", "isVisible",
   "getVideoPartNodeTitle", "getCurrentVideoPartContext", "getLongVideoPartCacheKey", "getCollectionPartRows", "getQualifiedCollectionPartRows",
   "getCurrentCollectionLayoutContext", "getCurrentCollectionPartContext", "parseCollectionPartTitle",
@@ -919,6 +919,13 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       assert.equal(api.detectCurrentEpisodeNo(heading), 1, "the other BV's parts are irrelevant");
       api.document = linkedVideoPod(titles, [FIRST_BVID, CURRENT_BVID].map(bv => "/video/" + bv), 1).document;
       assert.equal(api.detectCurrentEpisodeNo(heading), 1, "standalone videos in a UGC list are not parts");
+      const href = { href: links[1] };
+      const anchor = element("simple-base-item active", href, [], titles[1]);
+      anchor.tagName = "A";
+      api.document = element("document", {}, [element("video-pod__list", {}, [element("video-pod__item", {}, [anchor])])]);
+      assert.equal(api.detectCurrentEpisodeNo(heading), null, "a lone nested P2 link contradicts a single video");
+      href.href = links[1].replace(CURRENT_BVID, FIRST_BVID);
+      assert.equal(api.detectCurrentEpisodeNo(heading), 1, "the nested P2 belongs to a different archive");
     }
   });
 
@@ -958,6 +965,55 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     first["data-key"] = CURRENT_BVID;
     second.href = "/video/" + CURRENT_BVID + "/?p=2";
     assert.equal(api.getVideoPartListNodes().length, 2, "both rows have a closer direct owner");
+  });
+
+  test(label + ": conflicting BV attributes on an active P cannot select a foreign episode or an old player row", () => {
+    const own = "/video/" + CURRENT_BVID + "/";
+    const foreign = "/video/" + FIRST_BVID + "/";
+    for (const [key, href, explicit] of [
+      [CURRENT_BVID, foreign + "?p=2", ""],
+      [FIRST_BVID, own + "?p=2", ""],
+      [CURRENT_BVID, "?p=2", FIRST_BVID],
+    ]) {
+      const pod = linkedVideoPod(["第1集", "第3集"], [own, href], 1);
+      Object.assign(pod.links[1], { "data-key": key, "data-bvid": explicit });
+      const hidden = playerPartList(["第4集", "第5集"], 1, CURRENT_BVID);
+      const api = setup(source, element("document", {}, [pod.document, hidden.root]), { titles: ["第1集", "第2集"], urlPart: 2 });
+      assert.equal(api.detectCurrentEpisodeNo("作品 第1集"), null);
+      assert.equal(api.getVideoPartListNodes().length, 0);
+      pod.links[0].href = foreign;
+      assert.equal(api.detectCurrentEpisodeNo("作品 第1集"), null, "a preceding foreign row cannot hide the active conflict");
+      pod.links[0].href = own;
+      Object.assign(pod.links[1], { "data-key": CURRENT_BVID, "data-bvid": CURRENT_BVID, href: own + "?p=2" });
+      assert.equal(api.detectCurrentEpisodeNo("作品 第1集"), 3, "the row can be used when all identifiers agree");
+    }
+  });
+
+  test(label + ": a disagreement between unrelated BVs cannot hide this archive's own player menu", () => {
+    const links = [1, 2].map(n => "/video/" + FIRST_BVID + "/?p=" + n);
+    const pod = linkedVideoPod(["第1集", "第3集"], links, 1);
+    pod.links[1]["data-key"] = "BV1D4bV6AE8p";
+    const player = playerPartList(["第1集", "第2集"], 1, CURRENT_BVID);
+    const api = setup(source, element("document", {}, [pod.document, player.root]), { titles: ["第1集", "第2集"], urlPart: 2 });
+    assert.equal(api.detectCurrentEpisodeNo("作品 第1集"), 2);
+  });
+
+  test(label + ": a single child episode link supplies the same BV and P as a linked row", () => {
+    const own = "/video/" + CURRENT_BVID + "/";
+    const links = [{ href: own + "?p=2" }, { href: own }];
+    const rows = ["第2集", "第3集"].map((title, index) => {
+      const link = element("simple-base-item", links[index], [element("title", {}, [], title)]);
+      link.tagName = "A";
+      return element("video-pod__item", {}, [link]);
+    });
+    const api = setup(source, element("document", {}, [element("video-pod__list", {}, rows)]),
+      { titles: ["第3集", "第2集"], urlPart: 2 });
+    assert.equal(api.detectCurrentEpisodeNo("作品 第1集"), 2);
+    links[0].href = "/video/" + FIRST_BVID + "/?p=2";
+    assert.equal(api.detectCurrentEpisodeNo("作品 第1集"), null);
+    links[0].href = "https://space.bilibili.com/123?p=2";
+    links[1].href = "#";
+    assert.equal(api.detectCurrentEpisodeNo("作品 第1集"), 3, "unrelated child links leave DOM ordering alone");
   });
 
   test(`${label}: ordinary multi-P lists retain DOM selection and URL p precedence`, () => {
