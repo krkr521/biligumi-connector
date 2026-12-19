@@ -257,6 +257,18 @@ for (const implementation of implementations) {
     assert.equal(api.cleanTitle("番名 Season 2 Episode 1-12"), "番名 S2");
   });
 
+  test(label + ": full-width episode labels follow the same exclusions as ASCII", () => {
+    for (const [title, expected] of [
+      ["作品 第１２集", 12], ["第１．５話", 1.5], ["第１０８０集", 1080],
+      ["Ｓ２Ｅ０３", 3], ["ＥＰ０７", 7], ["＃１２", 12],
+    ]) assert.equal(api.detectEpisodeNo(title), expected, title);
+    assert.equal(api.detectEpisodeNo("第０集"), null);
+    assert.equal(api.detectEpisodeNo("第０集", { allowZero: true }), 0);
+    for (const title of ["共１２集", "１２集（全）", "更新至第１２话", "ＥＰ０３ ＰＶ", "第２－３集", "Ｓ１Ｅ１～３", "第①集"]) {
+      assert.equal(api.detectEpisodeNo(title), null, title);
+    }
+  });
+
   test(label + ": joined episode labels never select just one episode", () => {
     for (const title of [
       "S1E1 + E3", "S1E1 & S1E3", "S1E1 S1E2", "S1E1 / S1E2", "S1E1 and E2",

@@ -13783,7 +13783,7 @@
   }
 
   function isNonMainEpisodeTitle(value) {
-    const title = normalizeTitleText(value);
+    const title = normalizeTitleText(value).normalize("NFKC");
     return NON_MAIN_KEYWORD_PATTERN.test(title) || NON_MAIN_EPISODE_PATTERN.test(title);
   }
 
@@ -13887,7 +13887,9 @@
   }
 
   function detectEpisodeNo(text, options = {}) {
-    const title = String(text || "");
+    // Fold full-width ASCII without turning a decorative ① or a superscript
+    // into an episode number. Run every exclusion against the same label.
+    const title = String(text || "").replace(/[！-～]+/g, token => token.normalize("NFKC"));
     if (isNonMainEpisodeTitle(title)) return null;
     if (hasEpisodeRangeMarker(title)) return null;
     const allowBare = options && options.allowBare === true;
@@ -13944,7 +13946,7 @@
   }
 
   function hasEpisodeRangeMarker(text) {
-    const title = String(text || "");
+    const title = String(text || "").normalize("NFKC");
     return hasMultipleEpisodeLabels(title)
       || new RegExp(EPISODE_RANGE_MARKER_SOURCE, "i").test(title)
       || new RegExp(LABELED_EPISODE_RANGE_SOURCE, "i").test(title)
