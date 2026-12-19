@@ -7516,7 +7516,7 @@
     const automatic = state.apiRelayAutoFallbackEnabled;
     const writes = getCollectionWriteState(subjectId);
     const collectionWriteVersion = writes.count ? null : writes.version;
-    // A delayed batch refresh must neither replace nor serve a manual GET.
+    // A delayed progress refresh must neither replace nor serve a manual GET.
     if (existing && confirmedEpisodes) return;
     if (existing && !existing.uiContext.confirmedEpisodes && existing.automatic === automatic && existing.collectionRefreshContext === state.collectionRefreshContext
       && collectionWriteVersion !== null && existing.collectionWriteVersion === collectionWriteVersion
@@ -9279,6 +9279,15 @@
     if (state.autoWatchRateLimitRetryAt && now < state.autoWatchRateLimitRetryAt) return;
     if (failure && failure.retryAt && now < failure.retryAt) return;
 
+    // One delayed GET can cover several consecutive marks. Carry forward
+    // only the confirmed IDs from an uninterrupted series on this page.
+    const writes = getCollectionWriteState(context.subjectId, context.accountVersion);
+    const unchanged = (snapshot) => !!snapshot && !writes.count
+      && writes.version === snapshot.version && writes.readSeq === snapshot.readSeq && writes.publishedRead === snapshot.publishedRead;
+    const previous = state.collectionRefreshContext;
+    const confirmed = new Map(unchanged(previous?.autoProgress) && isCollectionOperationContextCurrent(previous)
+      ? previous.autoProgress.confirmed : undefined);
+
     // Rebinding can start a new PATCH before the previous request settles.
     // Only the request that owns the slot may update the panel or release it.
     // A manual target can depend on this change as soon as the PATCH is
@@ -9308,6 +9317,9 @@
         return;
       }
       applySingleEpisodeProgress(Number(currentEpisode.id), 2);
+      confirmed.set(currentEpisode.id, 2);
+      const { version, readSeq, publishedRead } = writes;
+      context.autoProgress = { version, readSeq, publishedRead, confirmed };
       releaseProgress();
       delete context.applied;
       clearAutoWatchFailureRecord(syncKey);
@@ -9331,8 +9343,9 @@
         // A successful reload rebuilds the timeline. Let other earned
         // episodes finish first so the refresh cannot invalidate their queue.
         if (isCollectionOperationContextCurrent(context) && state.collectionRefreshContext === context && !state.busy
-          && !state.autoWatchBoundary?.pending.size) {
-          loadSubjectBundle().catch(showError);
+          && !state.autoWatchBoundary?.pending.size && unchanged(context.autoProgress)) {
+          delete context.autoProgress;
+          loadSubjectBundle(null, confirmed).catch(showError);
         }
       }, 900);
     } finally {

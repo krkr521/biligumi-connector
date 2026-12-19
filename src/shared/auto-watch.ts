@@ -1,5 +1,5 @@
 import type { Platform } from "../types/platform";
-import type { CollectionOperationContext, CollectionState } from "../types/collection";
+import type { CollectionOperationContext, CollectionState, CollectionWriteState } from "../types/collection";
 import type { AutoWatchObservation, AutoWatchSample, LongVideoGuess, PlayingEpisode } from "../types/episodes";
 
 export type {
@@ -11,7 +11,13 @@ export type {
 };
 
 type AutoWatchFailure = { count: number; retryAt: number; circuitOpen: boolean };
-type AutoEpisodeOperation = CollectionOperationContext & { writing?: boolean; applied?: Promise<void>; segmentProgressKey?: string };
+type AutoProgress = Pick<CollectionWriteState, "version" | "readSeq" | "publishedRead"> & { confirmed: Map<number, 2> };
+type AutoEpisodeOperation = CollectionOperationContext & {
+  writing?: boolean;
+  applied?: Promise<void>;
+  segmentProgressKey?: string;
+  autoProgress?: AutoProgress;
+};
 
 export type AutoWatchSync = {
   autoEpisodeSyncing: false | AutoEpisodeOperation;
@@ -53,6 +59,7 @@ declare const clearCurrentCollectionSegmentProgress: typeof import("./mapping").
 declare const getEpisodeDisplayNo: typeof import("./episodes").getEpisodeDisplayNo;
 declare const formatEpisodeSort: typeof import("./episodes").formatEpisodeSort;
 declare const loadSubjectBundle: Platform["loadSubjectBundle"];
+declare const getCollectionWriteState: typeof import("./api").getCollectionWriteState;
 declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
 
   function bindAutoWatchProgressEvents(): void {
@@ -293,6 +300,15 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     if (state.autoWatchRateLimitRetryAt && now < state.autoWatchRateLimitRetryAt) return;
     if (failure && failure.retryAt && now < failure.retryAt) return;
 
+    // One delayed GET can cover several consecutive marks. Carry forward
+    // only the confirmed IDs from an uninterrupted series on this page.
+    const writes = getCollectionWriteState(context.subjectId, context.accountVersion);
+    const unchanged = (snapshot?: AutoProgress): snapshot is AutoProgress => !!snapshot && !writes.count
+      && writes.version === snapshot.version && writes.readSeq === snapshot.readSeq && writes.publishedRead === snapshot.publishedRead;
+    const previous: AutoEpisodeOperation | null = state.collectionRefreshContext;
+    const confirmed = new Map<number, 2>(unchanged(previous?.autoProgress) && isCollectionOperationContextCurrent(previous)
+      ? previous.autoProgress.confirmed : undefined);
+
     // Rebinding can start a new PATCH before the previous request settles.
     // Only the request that owns the slot may update the panel or release it.
     // A manual target can depend on this change as soon as the PATCH is
@@ -322,6 +338,9 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
         return;
       }
       applySingleEpisodeProgress(Number(currentEpisode.id), 2);
+      confirmed.set(currentEpisode.id, 2);
+      const { version, readSeq, publishedRead } = writes;
+      context.autoProgress = { version, readSeq, publishedRead, confirmed };
       releaseProgress();
       delete context.applied;
       clearAutoWatchFailureRecord(syncKey);
@@ -345,8 +364,9 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
         // A successful reload rebuilds the timeline. Let other earned
         // episodes finish first so the refresh cannot invalidate their queue.
         if (isCollectionOperationContextCurrent(context) && state.collectionRefreshContext === context && !state.busy
-          && !state.autoWatchBoundary?.pending.size) {
-          loadSubjectBundle().catch(showError);
+          && !state.autoWatchBoundary?.pending.size && unchanged(context.autoProgress)) {
+          delete context.autoProgress;
+          loadSubjectBundle(null, confirmed).catch(showError);
         }
       }, 900);
     } finally {

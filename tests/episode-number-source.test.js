@@ -69,7 +69,7 @@ function setupAutoIdentification(source) {
   Object.assign(api.state, {
     token: "test", subject: { id: 111 }, episodes: episodes([1, 2, 3, 4, 5, 6]), episodeCollections: [],
     longVideoEpisodeGuessEnabled: true, longVideoEpisodeModes: {}, longVideoIdentifyDismissedKey: "",
-    pageKey: "BVTEST", autoWatchFailures: {},
+    pageKey: "BVTEST", autoWatchFailures: {}, collectionWrites: new Map(),
   });
   assert.equal(currentSort(api, "测试动画 第1集 开始连播"), 1);
   Object.assign(api, {
@@ -96,7 +96,7 @@ function setupAutoIdentification(source) {
     "setLongVideoEpisodeModeDecision", "updateLongVideoMap", "buildLongVideoBindingPromptState",
     "captureVideoPartBindingGuard", "clearLongVideoBindingPrompt",
     "isInitialRecord", "normalizeStoredMap", "initialBoolean",
-    "resolveLongVideoBindingPrompt", "stopLongVideoBindingWaitLoop", "checkAutoWatchProgress",
+    "resolveLongVideoBindingPrompt", "stopLongVideoBindingWaitLoop", "checkAutoWatchProgress", "getCollectionWriteState",
     "isSameAutoWatchTimeline", "observeLongVideoAutoWatch", "getAutoWatchProgressSample", "getAutoWatchFailureRecord", "clearAutoWatchFailureRecord",
     "updateAutoWatchJumpState", "resetAutoWatchObservationState", "getEpisodeCollectionType", "applySingleEpisodeProgress",
   ];

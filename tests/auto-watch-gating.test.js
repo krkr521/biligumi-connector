@@ -49,6 +49,7 @@ const GATING_FUNCTIONS = [
   ["cancelPendingAutoWatch"],
   ["isSameAutoWatchTimeline"],
   ["observeLongVideoAutoWatch"],
+  ["getCollectionWriteState"],
   ["checkAutoWatchProgress", { async: true }],
   ["getAutoWatchProgressSample"],
   ["getAutoWatchFailureRecord"],
@@ -110,6 +111,7 @@ function createSandbox(source = userscriptSource) {
       pageKey: "video-A",
       token: "token",
       subjectId: 7,
+      collectionWrites: new Map(),
       autoEpisodeSyncing: false,
       autoEpisodeSyncLastKey: "",
       autoWatchLastVideoKey: "",
@@ -260,7 +262,7 @@ function addManualControls(source, { sandbox, detection }) {
     PANEL_ID: "panel", ensureToken() {}, ensureCollectionForEpisodeSync() {},
     getNormalEpisodes: () => sandbox.state.episodes,
   });
-  runInSandbox(["saveProgressFromInput", "applyProgressTarget", "toggleEpisode", "getCollectionWriteState"]
+  runInSandbox(["saveProgressFromInput", "applyProgressTarget", "toggleEpisode"]
     .map(name => extractFunction(source, name, { async: source.includes("  async function " + name + "(") })).join("\n"), sandbox);
 }
 

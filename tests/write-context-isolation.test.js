@@ -87,8 +87,11 @@ async function testProgress(source, extension) {
   }
 }
 
-function progressSandbox(source, extension, extra, names = []) {
-  return sandbox(source, extension, [
+function progressSandbox(source, extension, extra, names = [], withBundle = false) {
+  const build = withBundle
+    ? (names, extra) => bundleSandbox(source, extension, extra, names)
+    : (names, extra) => sandbox(source, extension, names, extra);
+  return build([
     "checkAutoWatchProgress", "getAutoWatchProgressSample", "patchEpisodes", "recordEpisodeSync", "pruneSyncHistory",
     "toggleEpisode", "saveProgressFromInput", "applyLocalEpisodeProgress", ...names,
   ], {
@@ -1467,6 +1470,49 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         assert.equal(scope.state.manualProgressWrites.size, 0);
         await scope.api.loadSubjectBundle();
         assert.equal(scope.api.getEpisodeCollectionType(1001), initial, "subsequent refreshes are independent");
+      }
+    }
+  });
+
+  test(label + ": an automatic refresh retains each acknowledged episode until an independent read", async () => {
+    for (const action of ["one", "two", "manual", "between"]) {
+      const patches = [];
+      let reads = 0;
+      const scope = progressSandbox(source, extension, {
+        bgmRequest: async (path, { method, body }) => {
+          if (method !== "PATCH") return path.startsWith("/v0/subjects/") ? { id: 101 } : { type: 3 };
+          patches.push([Array.from(body.episode_id), body.type]);
+          return scope.api.trackCollectionWrite(Promise.resolve(), 101, scope.state.accountVersion);
+        },
+        bgmRequestPagedData: async path => {
+          if (path.startsWith("/v0/episodes?")) return { data: scope.state.episodes };
+          reads++;
+          return { data: [{ episode: { id: 1003 }, type: 1 }] };
+        },
+      }, [], true);
+      scope.state.episodes.push({ id: 1003, type: 0, sort: 3 });
+      scope.getCurrentNormalEpisode = () => scope.state.episodes[0];
+      await scope.api.checkAutoWatchProgress();
+      assert.equal(scope.api.getEpisodeCollectionType(1001), 2);
+      if (action === "manual" || action === "between") await scope.api.loadSubjectBundle();
+      const second = action === "two" || action === "between";
+      if (second) {
+        scope.getCurrentNormalEpisode = () => scope.state.episodes[1];
+        await scope.api.checkAutoWatchProgress();
+      }
+      for (const callback of scope.timers.splice(0)) callback();
+      await new Promise(setImmediate);
+      assert.equal(reads, action === "between" ? 2 : 1, action);
+      assert.equal(scope.api.getEpisodeCollectionType(1001), ["one", "two"].includes(action) ? 2 : 0, action);
+      assert.equal(scope.api.getEpisodeCollectionType(1002), second ? 2 : 0, action);
+      assert.equal(scope.api.getEpisodeCollectionType(1003), 1, action);
+      if (action === "one") {
+        scope.document.querySelector = () => ({ value: "0" });
+        await scope.api.saveProgressFromInput();
+        assert.deepEqual(patches, [[[1001], 2], [[1001], 0]]);
+      } else {
+        await scope.api.loadSubjectBundle();
+        assert.equal(scope.api.getEpisodeCollectionType(1002), 0);
       }
     }
   });

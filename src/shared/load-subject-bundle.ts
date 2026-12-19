@@ -47,7 +47,7 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
     const automatic = state.apiRelayAutoFallbackEnabled;
     const writes = getCollectionWriteState(subjectId);
     const collectionWriteVersion = writes.count ? null : writes.version;
-    // A delayed batch refresh must neither replace nor serve a manual GET.
+    // A delayed progress refresh must neither replace nor serve a manual GET.
     if (existing && confirmedEpisodes) return;
     if (existing && !existing.uiContext.confirmedEpisodes && existing.automatic === automatic && existing.collectionRefreshContext === state.collectionRefreshContext
       && collectionWriteVersion !== null && existing.collectionWriteVersion === collectionWriteVersion
