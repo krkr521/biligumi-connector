@@ -162,6 +162,27 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": cancelling an enable shows the consent another tab saved during confirmation", async () => {
+    for (const failure of [false, true]) {
+      const { api, store, inputs, toggleRelay, writes, errors } = settingsFixture(source);
+      const key = api.STORAGE.apiRelayAutoFallback;
+      store.set(key, "0");
+      api.syncApiRelayAutoFallbackFromStorage("0");
+      const gate = Promise.withResolvers();
+      api.requestInlineConfirm = () => gate.promise;
+      const pending = toggleRelay(true);
+      store.set(key, "1");
+      api.syncApiRelayAutoFallbackFromStorage("1");
+      if (failure) gate.reject(new Error("dialog closed"));
+      else gate.resolve(false);
+      await pending;
+      assert.equal(inputs["api-relay-auto-fallback"].checked, true);
+      assert.equal(await api.hasAutomaticRelayConsent(), true);
+      assert.deepEqual(writes, []);
+      assert.deepEqual(errors, failure ? ["dialog closed"] : []);
+    }
+  });
+
   test(label + ": an in-flight enable cannot resume relay after a later revoke", async () => {
     const { api, store, inputs, toggleRelay } = settingsFixture(source);
     const key = api.STORAGE.apiRelayAutoFallback;

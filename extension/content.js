@@ -11401,14 +11401,15 @@
               message: "启用后，官方 API 连接失败或超时时，将自动把包括 Bangumi Access Token、Authorization 请求头、收藏、评分和进度在内的请求内容发送到第三方 api.bgmapi.com。\n该站点不是 Bangumi 官方服务，可能读取或记录这些信息。确定启用吗？",
             });
           } catch (error) {
-            relayAutoFallbackInput.checked = false;
+            relayAutoFallbackInput.checked = state.apiRelayAutoFallbackEnabled;
             showError(error);
             return;
           } finally {
             state.apiRelayAutoFallbackConfirmationPending = false;
           }
           if (!confirmed) {
-            relayAutoFallbackInput.checked = false;
+            // Another tab can change the effective setting during confirmation.
+            relayAutoFallbackInput.checked = state.apiRelayAutoFallbackEnabled;
             return;
           }
           if (wrapper !== document.getElementById(SETTINGS_ID) || !relayAutoFallbackInput.checked) return;
