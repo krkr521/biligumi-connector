@@ -514,8 +514,8 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
 
   function getCurrentRouteSelectionKey(): string {
     const routeKey = getCurrentRouteKey();
-    return /\/video\/BV[\w]+/i.test(routeKey)
-      ? `${routeKey.toUpperCase()}:p${getCurrentPartNoFromUrl() || 1}`
+    return /^\/video\/(?:BV[\w]+|av[1-9]\d*)\/?$/i.test(routeKey)
+      ? `${routeKey.replace(/\/$/, "").toUpperCase()}:p${getCurrentPartNoFromUrl() || 1}`
       : routeKey;
   }
 

@@ -390,6 +390,36 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": legacy AV links save a usable mode per part and read only that part's duration", async () => {
+    const { api, saves, sample, flush } = setupAutoIdentification(source);
+    runInSandbox(["getCurrentPartNoFromUrl", "getLongVideoDurationSeconds", "getCurrentVideoProgressKey",
+      "resetLongVideoEpisodeGuess"].map(name => extractFunction(source, name)).join("\n"), api);
+    api.URL = URL;
+    api.state.pageKey = "/video/av123/";
+    api.location = { pathname: api.state.pageKey, href: "https://www.bilibili.com/video/av123/" };
+    api.getPageInitialState = () => ({
+      videoData: { videos: 2, pages: [{ page: 1, duration: 8640 }, { page: 2, duration: 1440 }] },
+    });
+    await sample(6910);
+    assert.equal(saves.length, 1, "automatic recognition must have a durable key on AV pages");
+    saves[0].resolve();
+    await flush();
+    assert.equal(api.getLongVideoEpisodeModeDecision(), true);
+    assert.equal(api.getCurrentVideoProgressKey(), "aid:123:p1");
+    assert.equal(api.state.currentEpisodeNo, 5);
+    api.location.href += "?p=2";
+    assert.equal(api.getLongVideoEpisodeModeDecision(), null);
+    assert.equal(api.getLongVideoDurationSeconds(null), 1440);
+    assert.equal(api.getCurrentVideoProgressKey(), "aid:123:p2");
+    api.state.longVideoBindingPrompt = api.buildLongVideoBindingPromptState(111, api.captureRouteContext(),
+      { mode: "identify", phase: "prompt" });
+    const save = api.resolveLongVideoBindingPrompt(false);
+    saves[1].resolve();
+    await save;
+    assert.equal(api.getLongVideoEpisodeModeDecision(), false);
+    assert.deepEqual(structuredClone(api.state.longVideoEpisodeModes), { "aid:123:p1": true, "aid:123:p2": false });
+  });
+
   test(label + ": cancelling a metadata wait resumes safely for short and automatically identified videos", async () => {
     for (const duration of [1440, 8640]) {
       const { api, saves, marked, sample, flush } = setupAutoIdentification(source);

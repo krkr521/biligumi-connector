@@ -76,6 +76,7 @@ declare const resetLongVideoEpisodeGuess: typeof import("./timeline").resetLongV
 declare const detectCurrentEpisodeNo: typeof import("./titles").detectCurrentEpisodeNo;
 declare const refreshStandaloneEpisodeInference: typeof import("./inference").refreshStandaloneEpisodeInference;
 declare const getCurrentVideoPartContext: typeof import("./parts").getCurrentVideoPartContext;
+declare const getCurrentPartNoFromUrl: typeof import("./episodes").getCurrentPartNoFromUrl;
 declare const isExplicitLongVideoPartRange: typeof import("./parts").isExplicitLongVideoPartRange;
 declare const getEpisodeDisplayDurationSeconds: typeof import("./timeline").getEpisodeDisplayDurationSeconds;
 declare const getNormalEpisodes: typeof import("./episodes").getNormalEpisodes;
@@ -281,11 +282,15 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
 
   function getLongVideoLegacyDecisionKey(): string {
     const match = location.pathname.match(/\/video\/(BV[\w]+)/i);
-    return match ? `bvid:${match[1].toUpperCase()}` : "";
+    if (match) return `bvid:${match[1].toUpperCase()}`;
+    const av = location.pathname.match(/^\/video\/av([1-9]\d*)\/?$/i);
+    return av ? `aid:${av[1]}` : "";
   }
 
   function getLongVideoDecisionKey(): string {
     const legacyKey = getLongVideoLegacyDecisionKey();
+    // AV links lack a reliable BV identity for matching sidebar parts.
+    if (legacyKey.startsWith("aid:")) return `${legacyKey}:p${getCurrentPartNoFromUrl() || 1}`;
     const part = getCurrentVideoPartContext();
     return legacyKey && part && part.partCount > 1 && part.seasonNo
       ? `${legacyKey}:p${part.partNo}`
@@ -318,8 +323,8 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
     const pages = Array.isArray(videoData.pages) ? videoData.pages : [];
     if (!pages.length && Number(videoData.videos) > 1) return 0;
     const part = getCurrentVideoPartContext();
-    if (pages.length > 1 || Number(videoData.videos) > 1 || (part?.partCount ?? 0) > 1) {
-      const partNo = part?.partNo ?? 1;
+    const partNo = part?.partNo ?? getCurrentPartNoFromUrl() ?? 1;
+    if (partNo > 1 || pages.length > 1 || Number(videoData.videos) > 1 || (part?.partCount ?? 0) > 1) {
       const page = pages[partNo - 1];
       if (page?.page != null && Number(page.page) !== partNo) return 0;
       const duration = Number(page?.duration);

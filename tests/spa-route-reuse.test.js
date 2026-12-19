@@ -307,6 +307,16 @@ for (const [label, file, extension] of [["userscript", USERSCRIPT_PATH, false], 
     assert.equal(scope.getCurrentRouteSelectionKey(), second);
   });
 
+  test(`${label}: legacy AV routes reset playback on part changes without losing the archive key`, () => {
+    const scope = { URL, location: { href: "https://www.bilibili.com/video/av123/" } };
+    runInSandbox(functions(source, ["getCurrentRouteSelectionKey", "getCurrentRouteKey", "getCurrentPartNoFromUrl"]), scope);
+    const archive = scope.getCurrentRouteKey();
+    const first = scope.getCurrentRouteSelectionKey();
+    scope.location.href += "?p=2";
+    assert.notEqual(scope.getCurrentRouteSelectionKey(), first);
+    assert.equal(scope.getCurrentRouteKey(), archive);
+  });
+
   test(`${label}: a sidebar BV or P selection ahead of the URL is recognized as a partial transition`, () => {
     let selected = [{ bvid: "BV1GfeJ6PEWC", activePart: 1, itemClass: "normal" }];
     const item = ({ bvid, activePart }) => ({
