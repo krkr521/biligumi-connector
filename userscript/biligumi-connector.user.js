@@ -8991,6 +8991,13 @@
     // A reused player can change its selected P or title before the URL
     // changes, including while a fragment write or network retry is waiting.
     const partKey = getLongVideoPartCacheKey(longVideoGuess?.segment?.part ?? undefined);
+    if (!longVideoGuess?.active && state.currentEpisodePartKey && state.currentEpisodePartKey !== partKey) {
+      // A late title correction can precede the threshold sample itself.
+      // Re-recognize the new P without transferring the old watch interval.
+      resetAutoWatchObservationState();
+      refreshEpisodeContextIfChanged(episodeContextRefreshSeq);
+      return;
+    }
     const canAutoMark = () => generation === state.autoWatchGeneration && !isCurrentVideoAutoProgressDisabled()
       && !state.routeRefreshPending && !isVideoCollectionSelectionAheadOfRoute() && !isOfficialExtra()
       && isCollectionOperationContextCurrent(context) && hasCollection() && !state.collectionEditContext?.deleting
@@ -14255,7 +14262,7 @@
     if (typeof state !== "undefined" && state.officialEpisodeOrdinal && state.officialEpisodeOrdinal.routeKey !== routeKey) {
       delete state.officialEpisodeOrdinal;
     }
-    const recognized = (value, source = "label") => {
+    const recognized = (value, source = "label", part = null) => {
       if (value == null || typeof state === "undefined") return value;
       // The virtual list can unmount while playing or while marking is
       // paused. A title label cannot replace a confirmed position on this EP.
@@ -14266,12 +14273,13 @@
         source = "ordinal";
       }
       state.currentEpisodeNumberSource = source;
+      state.currentEpisodePartKey = part ? getLongVideoPartCacheKey(part) : "";
       return value;
     };
     const collectionContext = getCurrentCollectionPartContext();
     if (collectionContext && !isCurrentOrdinaryEpisodeCollection(collectionContext)) {
       const collectionRule = getCollectionMappingRule(collectionContext);
-      if (collectionRule) return recognized(getCollectionMappedEpisodeNo(collectionContext, collectionRule), "ordinal");
+      if (collectionRule) return recognized(getCollectionMappedEpisodeNo(collectionContext, collectionRule), "ordinal", collectionContext);
       return null;
     }
     const layout = getCurrentCollectionLayoutContext();
@@ -14298,11 +14306,11 @@
       if (isNonMainEpisodeTitle(part.title) || hasEpisodeRangeMarker(part.title)
         || (part.episodeStart != null && part.episodeEnd !== part.episodeStart)) return null;
       const partEpisodeNo = detectEpisodeNo(part.title, { allowBare: true, allowZero: true });
-      if (partEpisodeNo != null) return recognized(partEpisodeNo);
+      if (partEpisodeNo != null) return recognized(partEpisodeNo, "label", part);
     }
     const titleEpisodeNo = detectEpisodeNo(rawTitle, { allowZero: true });
-    if (titleEpisodeNo != null) return recognized(titleEpisodeNo);
-    return recognized(detectEpisodeNo(getActiveEpisodeText(), { allowBare: true, allowZero: true }) ?? getCurrentVideoPartEpisodeNo());
+    if (titleEpisodeNo != null) return recognized(titleEpisodeNo, "label", part);
+    return recognized(detectEpisodeNo(getActiveEpisodeText(), { allowBare: true, allowZero: true }) ?? getCurrentVideoPartEpisodeNo(), "label", part);
   }
 
   function scheduleEpisodeContextRefresh() {

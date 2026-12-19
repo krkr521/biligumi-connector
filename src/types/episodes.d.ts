@@ -22,6 +22,7 @@ export interface EpisodeListState {
   episodeCollections: EpisodeCollection[];
   currentEpisodeNo: number | null;
   currentEpisodeNumberSource: "" | "label" | "ordinal";
+  currentEpisodePartKey?: string;
   officialEpisodeOrdinal?: { routeKey: string; position: number };
 }
 

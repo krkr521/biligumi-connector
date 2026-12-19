@@ -1,4 +1,4 @@
-import type { EpisodeListState } from "../types/episodes";
+import type { EpisodeListState, VideoPart } from "../types/episodes";
 
 export type {
   detectCurrentEpisodeNo,
@@ -21,7 +21,7 @@ type SubjectName = { id: number; name?: string; name_cn?: string };
 type EpisodeDetectionOptions = { allowBare?: boolean; allowZero?: boolean };
 type EpisodeNumberSource = Exclude<EpisodeListState["currentEpisodeNumberSource"], "">;
 
-declare const state: Pick<EpisodeListState, "currentEpisodeNumberSource" | "officialEpisodeOrdinal"> & {
+declare const state: Pick<EpisodeListState, "currentEpisodeNumberSource" | "currentEpisodePartKey" | "officialEpisodeOrdinal"> & {
   routeSelectionKey: string;
   rawTitle: string;
   pageTitle: string;
@@ -39,6 +39,7 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
 declare const isWhitelistedPage: typeof import("./video-page").isWhitelistedPage;
 declare const displaySubjectName: typeof import("./episodes").displaySubjectName;
 declare const getCurrentVideoPartContext: typeof import("./parts").getCurrentVideoPartContext;
+declare const getLongVideoPartCacheKey: typeof import("./parts").getLongVideoPartCacheKey;
 declare const getCurrentCollectionPartContext: typeof import("./collection-layout").getCurrentCollectionPartContext;
 declare const getCurrentCollectionLayoutContext: typeof import("./collection-layout").getCurrentCollectionLayoutContext;
 declare const isCurrentOrdinaryEpisodeCollection: typeof import("./collection-layout").isCurrentOrdinaryEpisodeCollection;
@@ -503,7 +504,7 @@ declare const refreshEpisodeContextIfChanged: typeof import("./episode-recogniti
     if (typeof state !== "undefined" && state.officialEpisodeOrdinal && state.officialEpisodeOrdinal.routeKey !== routeKey) {
       delete state.officialEpisodeOrdinal;
     }
-    const recognized = (value: number | null, source: EpisodeNumberSource = "label") => {
+    const recognized = (value: number | null, source: EpisodeNumberSource = "label", part: VideoPart | null = null) => {
       if (value == null || typeof state === "undefined") return value;
       // The virtual list can unmount while playing or while marking is
       // paused. A title label cannot replace a confirmed position on this EP.
@@ -514,12 +515,13 @@ declare const refreshEpisodeContextIfChanged: typeof import("./episode-recogniti
         source = "ordinal";
       }
       state.currentEpisodeNumberSource = source;
+      state.currentEpisodePartKey = part ? getLongVideoPartCacheKey(part) : "";
       return value;
     };
     const collectionContext = getCurrentCollectionPartContext();
     if (collectionContext && !isCurrentOrdinaryEpisodeCollection(collectionContext)) {
       const collectionRule = getCollectionMappingRule(collectionContext);
-      if (collectionRule) return recognized(getCollectionMappedEpisodeNo(collectionContext, collectionRule), "ordinal");
+      if (collectionRule) return recognized(getCollectionMappedEpisodeNo(collectionContext, collectionRule), "ordinal", collectionContext);
       return null;
     }
     const layout = getCurrentCollectionLayoutContext();
@@ -546,11 +548,11 @@ declare const refreshEpisodeContextIfChanged: typeof import("./episode-recogniti
       if (isNonMainEpisodeTitle(part.title) || hasEpisodeRangeMarker(part.title)
         || (part.episodeStart != null && part.episodeEnd !== part.episodeStart)) return null;
       const partEpisodeNo = detectEpisodeNo(part.title, { allowBare: true, allowZero: true });
-      if (partEpisodeNo != null) return recognized(partEpisodeNo);
+      if (partEpisodeNo != null) return recognized(partEpisodeNo, "label", part);
     }
     const titleEpisodeNo = detectEpisodeNo(rawTitle, { allowZero: true });
-    if (titleEpisodeNo != null) return recognized(titleEpisodeNo);
-    return recognized(detectEpisodeNo(getActiveEpisodeText(), { allowBare: true, allowZero: true }) ?? getCurrentVideoPartEpisodeNo());
+    if (titleEpisodeNo != null) return recognized(titleEpisodeNo, "label", part);
+    return recognized(detectEpisodeNo(getActiveEpisodeText(), { allowBare: true, allowZero: true }) ?? getCurrentVideoPartEpisodeNo(), "label", part);
   }
 
   function scheduleEpisodeContextRefresh(): void {

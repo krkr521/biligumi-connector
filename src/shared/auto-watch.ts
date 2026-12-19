@@ -22,6 +22,7 @@ declare const state: AutoWatchObservation & AutoWatchSync & Pick<CollectionState
   "token" | "busy" | "collectionRefreshContext" | "collectionEditContext" | "accountVersion" | "manualProgressWrites"> & {
   routeSelectionKey: string;
   rawTitle: string;
+  currentEpisodePartKey?: string;
   autoWatchAuthBlocked: boolean;
   autoWatchRateLimitRetryAt: number;
   autoWatchFailures: Record<string, AutoWatchFailure>;
@@ -29,6 +30,7 @@ declare const state: AutoWatchObservation & AutoWatchSync & Pick<CollectionState
 declare const showError: typeof import("./relay").showError;
 declare const handleAutoWatchSeekEnd: typeof import("./skip-controls").handleAutoWatchSeekEnd;
 declare const isVideoCollectionSelectionAheadOfRoute: typeof import("./episode-recognition").isVideoCollectionSelectionAheadOfRoute;
+declare const refreshEpisodeContextIfChanged: typeof import("./episode-recognition").refreshEpisodeContextIfChanged;
 declare const isSupportedWatchPage: typeof import("./api").isSupportedWatchPage;
 declare const isNonMainEpisodeTitle: typeof import("./titles").isNonMainEpisodeTitle;
 declare const resetAutoWatchObservationState: typeof import("./skip-controls").resetAutoWatchObservationState;
@@ -194,6 +196,13 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     // A reused player can change its selected P or title before the URL
     // changes, including while a fragment write or network retry is waiting.
     const partKey = getLongVideoPartCacheKey(longVideoGuess?.segment?.part ?? undefined);
+    if (!longVideoGuess?.active && state.currentEpisodePartKey && state.currentEpisodePartKey !== partKey) {
+      // A late title correction can precede the threshold sample itself.
+      // Re-recognize the new P without transferring the old watch interval.
+      resetAutoWatchObservationState();
+      refreshEpisodeContextIfChanged(episodeContextRefreshSeq);
+      return;
+    }
     const canAutoMark = () => generation === state.autoWatchGeneration && !isCurrentVideoAutoProgressDisabled()
       && !state.routeRefreshPending && !isVideoCollectionSelectionAheadOfRoute() && !isOfficialExtra()
       && isCollectionOperationContextCurrent(context) && hasCollection() && !state.collectionEditContext?.deleting

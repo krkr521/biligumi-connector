@@ -163,7 +163,7 @@ const constants = [
 const functions = [
   "getBvIdFromUrl", "getCurrentPartNoFromUrl", "getVideoPartListNodes", "isActiveVideoPartNode",
   "isVideoCollectionSelectionAheadOfRoute", "getActiveEpisodeText", "getActiveEpisodeNodeText", "isVisible",
-  "getVideoPartNodeTitle", "getCurrentVideoPartContext", "getCollectionPartRows", "getQualifiedCollectionPartRows",
+  "getVideoPartNodeTitle", "getCurrentVideoPartContext", "getLongVideoPartCacheKey", "getCollectionPartRows", "getQualifiedCollectionPartRows",
   "getCurrentCollectionLayoutContext", "getCurrentCollectionPartContext", "parseCollectionPartTitle",
   "parseBareCollectionEpisodeTitle", "parseChineseNumber", "parseCollectionFragment", "parseLongVideoPartTitle",
   "normalizeTitleText", "isNonMainEpisodeTitle", "stripTrailingDurationText", "getCollectionLogicalEpisodeCount",

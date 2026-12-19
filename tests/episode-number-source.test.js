@@ -16,7 +16,7 @@ const functions = [
   "detectCurrentEpisodeNo", "detectEpisodeNo", "isNonMainEpisodeTitle", "normalizeTitleText", "isTotalEpisodeCountMatch",
   "isEpisodeRangeMatch", "hasEpisodeRangeMarker", "hasMultipleEpisodeLabels", "parseChineseNumber", "isCommonResolutionNumber",
   "getNormalEpisodes", "getCurrentNormalEpisode", "isCurrentEpisodeNumber", "getEpisodeLabelLocalNo", "getEpisodeCollectionTypes",
-  "getCollectionMappedEpisodeNo", "parseLongVideoPartTitle", "isExplicitLongVideoPartRange",
+  "getCollectionMappedEpisodeNo", "parseLongVideoPartTitle", "isExplicitLongVideoPartRange", "getLongVideoPartCacheKey",
   "selectLongVideoEpisodeSegment", "getLongVideoEpisodeSegment", "getLongVideoDetection",
   "getAnimeMoviePlatformDecision", "buildLongVideoEpisodeTimeline", "getEpisodeDurationSeconds",
   "parseEpisodeDurationText", "normalizeLongVideoOffsetSeconds", "median", "inferLongVideoEpisode",
@@ -92,7 +92,7 @@ function setupAutoIdentification(source) {
   const names = [
     "maybeOfferLongVideoAutoIdentify", "applyLongVideoAutoAccept", "getLongVideoBindReadiness",
     "getLongVideoDecisionKey", "getLongVideoLegacyDecisionKey", "getLongVideoEpisodeModeDecision",
-    "getLongVideoIdentifyDismissKey", "getLongVideoPartCacheKey", "captureRouteContext", "isRouteContextCurrent",
+    "getLongVideoIdentifyDismissKey", "captureRouteContext", "isRouteContextCurrent",
     "setLongVideoEpisodeModeDecision", "updateLongVideoMap", "buildLongVideoBindingPromptState",
     "isInitialRecord", "normalizeStoredMap", "initialBoolean",
     "resolveLongVideoBindingPrompt", "stopLongVideoBindingWaitLoop", "checkAutoWatchProgress",
@@ -123,6 +123,28 @@ function setupGrid(source, sorts) {
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
   const source = readSource(file);
+  test(label + ": a corrected ordinary P cannot transfer the previous episode's watch interval", async () => {
+    for (const title of ["花絮", "第2集", "第1集"]) {
+      const { api, marked, sample } = setupAutoIdentification(source);
+      api.getActiveVideoElement().duration = 100;
+      api.part = { bvid: "BVTEST", partNo: 2, partCount: 3, title: "第1集" };
+      api.rawTitle = "全集";
+      api.state.currentEpisodeNo = api.detectCurrentEpisodeNo(api.rawTitle);
+      await sample(79);
+      api.part.title = title;
+      await sample(81);
+      await sample(82);
+      assert.deepEqual(marked, title === "第1集" ? [1000] : [], title);
+      if (title === "花絮") assert.equal(api.state.currentEpisodeNo, null);
+      if (title === "第2集") {
+        assert.equal(api.state.currentEpisodeNo, 2);
+        await sample(79);
+        await sample(81);
+        assert.deepEqual(marked, [1001]);
+      }
+    }
+  });
+
   test(label + ": a corrected part range invalidates the timeline before a threshold mark or retry", async () => {
     for (const changeDuringSave of [false, true]) {
       const { api, marked, sample } = setupAutoIdentification(source);
