@@ -168,6 +168,9 @@ module.exports = async function recognition({ page, io, isExt, log, panel, actio
   await wait(5200); // Let the last scheduled episode refresh pass before mounting the menu.
   log("分 P 列表未就绪时不使用整条 BV 的旧时间线", [0, []],
     [await panel.locator(".biligumi-episode.current").count(), await writes()]);
+  const trackingButtons = panel.locator('[data-action="set-auto-progress-mode"]');
+  log("分 P 标题未到达前不能改写整条 BV 的追踪开关", [true, true],
+    await trackingButtons.evaluateAll(buttons => buttons.map(button => button.disabled)));
   await page.evaluate(() => document.querySelector("aside").insertAdjacentHTML("beforeend",
     '<div class="multi-p"><div class="page-list"><div class="page-item active">S1E1</div><div class="page-item">S2E1</div></div></div>'));
   await player.evaluate(el => el.play());
@@ -175,6 +178,21 @@ module.exports = async function recognition({ page, io, isExt, log, panel, actio
   await player.evaluate(el => el.pause());
   log("分 P 列表迟到后载入独立绑定并保留该 P 的暂停", [1, [], 202],
     [await panel.locator('[data-mode="paused"].active').count(), await writes(), (await readBindings())[partKey]]);
+  log("分 P 标题到达后可以更改追踪开关", [false, false],
+    await trackingButtons.evaluateAll(buttons => buttons.map(button => button.disabled)));
+
+  // A linked list can replace the ordinary menu in reverse order while
+  // the current media and ?p=2 stay the same. P1 has no query parameter.
+  await open({ parts: ["第1集", "第2集"], partNo: 2 });
+  await current(1002).waitFor();
+  await page.locator(".multi-p").evaluate((row, bvid) => {
+    row.outerHTML = '<div class="video-pod"><div class="video-pod__list">'
+      + '<a class="video-pod__item" href="/video/' + bvid + '/?p=2">第2集</a>'
+      + '<a class="video-pod__item" href="/video/' + bvid + '/">第1集</a></div></div>';
+  }, video);
+  await finishShortVideo();
+  await panel.locator(".biligumi-episode.done").first().waitFor();
+  log("倒序链接列表仍按地址中的 P2 标记第二集", [[1002]], await writes());
 
   for (const seconds of [80, 360]) {
     await open({ long: true, seconds });
@@ -268,6 +286,9 @@ module.exports = async function recognition({ page, io, isExt, log, panel, actio
 
   await open({ long: null, initialDuration: 0 });
   await progress.waitFor();
+  // The empty player emits no events on its own. Trigger the unknown-duration
+  // check now so the click does not race the five-second fallback poll.
+  await player.dispatchEvent("durationchange");
   await action("cancel-long-video-bind").click();
   await action("retry-long-video-bind-wait").click();
   await action("cancel-long-video-bind").click();
