@@ -4057,7 +4057,8 @@
       const addsAnchor = mutation => Array.from(mutation.addedNodes).some(node =>
         node.nodeType === 1 && (node.matches(anchors) || node.querySelector(anchors)));
       const observer = new MutationObserver((mutations) => {
-        if (panelLayoutReservation?.target.isConnected === false || (!panelLayoutReservation && mutations.some(addsAnchor))
+        if (panelLayoutReservation?.target.isConnected === false
+          || ((!panelLayoutReservation || panelLayoutReservation.widthOnly) && mutations.some(addsAnchor))
           || mutations.some(isBiliMusicOverlayMutation)) {
           window.requestAnimationFrame(repositionPanel);
         }
@@ -4119,7 +4120,11 @@
           panel.style.width = "min(350px, calc(100vw - 32px))";
         }
       }
-      clearReservedLayoutSpace();
+      // A narrow sidebar can expand after the startup timers finish without
+      // a viewport resize. Leave its own margin untouched while fixed.
+      const narrow = panel && !rightColumn && window.ResizeObserver && findRightColumn(true);
+      if (narrow) watchPanelLayoutTarget(narrow, true);
+      else clearReservedLayoutSpace();
       return;
     }
 
@@ -4187,19 +4192,21 @@
     return mainList || modules[0] || null;
   }
 
-  function reserveLayoutSpace(target, reserve) {
-    if (panelLayoutReservation?.target !== target) {
-      clearReservedLayoutSpace(false);
-      const next = { target, observer: null, resizeObserver: null };
+  function watchPanelLayoutTarget(target, widthOnly) {
+    if (panelLayoutReservation?.target !== target || panelLayoutReservation.widthOnly !== widthOnly) {
+      clearReservedLayoutSpace(widthOnly);
+      const next = { target, widthOnly, observer: null, resizeObserver: null };
       if (window.ResizeObserver) {
         // A list can expand long after startup. The reserved margin is
         // outside its border box, so it does not trigger another resize.
         next.resizeObserver = new ResizeObserver(() => {
-          if (next === panelLayoutReservation) window.requestAnimationFrame(repositionPanel);
+          if (next === panelLayoutReservation && (!widthOnly || target.offsetWidth > 240)) {
+            window.requestAnimationFrame(repositionPanel);
+          }
         });
         next.resizeObserver.observe(target, { box: "border-box" });
       }
-      if (window.MutationObserver) {
+      if (!widthOnly && window.MutationObserver) {
         // Watch only the active anchor. The site can replace its inline style
         // without resizing the viewport or changing the height of the panel.
         next.observer = new MutationObserver(() => {
@@ -4211,7 +4218,11 @@
       }
       panelLayoutReservation = next;
     }
-    const current = panelLayoutReservation;
+    return panelLayoutReservation;
+  }
+
+  function reserveLayoutSpace(target, reserve) {
+    const current = watchPanelLayoutTarget(target, false);
     const style = target.style;
     const priority = style.getPropertyPriority("margin-bottom");
     if (style.marginBottom !== current.margin || priority !== current.priority) {
@@ -4229,6 +4240,7 @@
     panelLayoutReservation = null;
     previous.observer?.disconnect();
     previous.resizeObserver?.disconnect();
+    if (previous.widthOnly) return;
     const style = previous.target.style;
     if (style.marginBottom === previous.margin && style.getPropertyPriority("margin-bottom") === previous.priority) {
       style.setProperty("margin-bottom", previous.original, previous.priority);

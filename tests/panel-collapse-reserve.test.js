@@ -68,7 +68,7 @@ function layoutHarness(source) {
     repositionPanel() { api.repositions++; },
     repaint(node, addedNodes = []) { callbacks.get(node)?.([{ target: node, addedNodes }]); },
   };
-  runInSandbox(["reserveLayoutSpace", "clearReservedLayoutSpace", "bindViewportLayoutEvents"]
+  runInSandbox(["watchPanelLayoutTarget", "reserveLayoutSpace", "clearReservedLayoutSpace", "bindViewportLayoutEvents"]
     .map(name => extractFunction(source, name)).join("\n"), api);
   api.bindViewportLayoutEvents();
   return api;
@@ -88,6 +88,43 @@ function anchor(margin, priority = "") {
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
   const source = readSource(file);
+  test(label + ": a narrow sidebar that widens without a window resize can anchor the existing panel", () => {
+    const api = layoutHarness(source);
+    const panel = { style: {}, classList: { toggle() {} }, getBoundingClientRect: () => ({ height: 400 }) };
+    const up = { ...anchor("8px"), getBoundingClientRect: () => ({ bottom: 120 }) };
+    const column = { ...anchor("17px"), offsetWidth: 185, offsetHeight: 500, visibility: "visible",
+      querySelector: () => ({ querySelector: () => up }), getBoundingClientRect: () => ({ left: 820, width: column.offsetWidth }) };
+    api.document.getElementById = () => panel;
+    api.document.querySelector = selector => selector === ".right-container" ? column : null;
+    api.document.querySelectorAll = () => [column];
+    api.window.getComputedStyle = node => node;
+    Object.assign(api, {
+      PANEL_ID: "panel", isVisible: () => true, hasOverlappingBiliMusicOverlay: () => false,
+      findOfficialBangumiLayoutAnchor: () => null, stabilizePanelReserve: (_panel, value) => value,
+    });
+    runInSandbox(["findRightColumn", "layoutPanelWithoutOwningBiliDom"].map(name => extractFunction(source, name)).join("\n"), api);
+    api.repositionPanel = api.layoutPanelWithoutOwningBiliDom;
+    api.repositionPanel();
+    for (let cycle = 0; cycle < 2; cycle++) {
+      assert.equal(panel.style.position, "fixed");
+      assert.equal(up.style.marginBottom, "8px");
+      const resized = api.sizes.get(column);
+      assert.equal(typeof resized, "function", "fixed layout should notice the sidebar widening");
+      resized();
+      assert.equal(api.sizes.get(column), resized, "the initial resize notification must not restart observation");
+      column.offsetWidth = 350;
+      resized();
+      assert.equal(panel.style.position, "absolute");
+      assert.equal(up.style.marginBottom, "424px");
+      assert.equal(column.style.marginBottom, "17px");
+      assert.equal(api.sizes.has(column), false);
+      column.offsetWidth = 185;
+      api.sizes.get(up)();
+    }
+    api.clearReservedLayoutSpace();
+    assert.equal(api.sizes.size, 0);
+    assert.equal(column.style.marginBottom, "17px");
+  });
   test(label + ": a sidebar expanding after startup moves the panel without observing old anchors", () => {
     const api = layoutHarness(source);
     const first = anchor(""), second = anchor("");
