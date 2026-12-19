@@ -56,16 +56,33 @@
           // Only mutable user data needs refreshing after an edit. Bypass reads
           // cached before the write; retries here must never repeat the write.
           const options = { auth: true, authToken: context.token, allow404: true, dedup: false, relayScope };
-          const [collection, episodeCollections] = await Promise.all([
+          const alreadyRechecked = context.progressRechecked;
+          const [collection, initialProgress] = await Promise.all([
             bgmRequest(collectionPath, options),
-            bgmRequestPagedData(`/v0/users/-/collections/${context.subjectId}/episodes?episode_type=0`, { ...options, pageSize: 200 }),
+            alreadyRechecked ? null : bgmRequestPagedData(`/v0/users/-/collections/${context.subjectId}/episodes?episode_type=0`, { ...options, pageSize: 200 }),
           ]);
           if (!isCurrent()) return;
           if (writes.count || writes.version !== readVersion) continue;
+          let episodeCollections = initialProgress;
+          const snapshot = context.progressRefresh;
+          if (collection && initialProgress && !initialProgress.notFound && snapshot?.verifiedEarlier?.size
+            && scheduled === snapshot.confirmed && needsEpisodeProgressRecheck(snapshot, initialProgress.data)) {
+            const eligible = () => isCurrent() && !writes.count && writes.version === readVersion && getPendingEpisodeProgress(writes) === scheduled;
+            episodeCollections = null;
+            if (eligible()) {
+              const checked = await readEpisodeWriteResult(context, false, eligible).catch(() => null);
+              if (!isCurrent()) return;
+              if (writes.count || writes.version !== readVersion) continue;
+              if (eligible()) {
+                context.progressRechecked = true;
+                episodeCollections = checked ? { data: checked } : { notFound: true };
+              }
+            }
+          }
           if (readSeq > writes.publishedRead) {
             state.collection = mergePendingCollection(parseCollectionResponse(collection, context.subjectId));
-            const currentProgress = !writes.progressReadBarrier || readSeq > writes.progressReadBarrier;
-            progressUnavailable = Boolean(currentProgress && collection && episodeCollections?.notFound);
+            const currentProgress = episodeCollections && (!writes.progressReadBarrier || readSeq > writes.progressReadBarrier);
+            if (!alreadyRechecked) progressUnavailable = Boolean(currentProgress && collection && episodeCollections?.notFound);
             if (episodeCollections && currentProgress && !progressUnavailable
               && (collection || !state.collection || episodeCollections.data?.length)) {
               state.episodeCollections = episodeCollections.data || [];
@@ -76,7 +93,7 @@
               if (state.collection && (scheduled?.size || queue?.confirmedEpisodes?.size)) {
                 reconcileEpisodeProgress(writes, readSeq, scheduled, queue);
               }
-            } else if (currentProgress && scheduled && scheduled === context.progressRefresh?.confirmed && writes.readSeq === readSeq) {
+            } else if ((currentProgress || alreadyRechecked) && scheduled && scheduled === context.progressRefresh?.confirmed && writes.readSeq === readSeq) {
               context.progressRefresh.publishedRead = readSeq;
             }
             writes.publishedRead = readSeq;

@@ -262,7 +262,7 @@ function addManualControls(source, { sandbox, detection }) {
     PANEL_ID: "panel", ensureToken() {}, ensureCollectionForEpisodeSync() {}, setBusy() {},
     getNormalEpisodes: () => sandbox.state.episodes,
   });
-  runInSandbox(["saveProgressFromInput", "applyProgressTarget", "toggleEpisode", "finishManualProgressQueue",
+  runInSandbox(["saveProgressFromInput", "applyProgressTarget", "toggleEpisode", "finishManualProgressQueue", "inheritPendingEpisodeProgress",
     "isEpisodeWriteUncertain", "handleCollectionOperationFailure"]
     .map(name => extractFunction(source, name, { async: source.includes("  async function " + name + "(") })).join("\n"), sandbox);
 }

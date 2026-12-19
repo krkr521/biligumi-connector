@@ -14,6 +14,7 @@ declare const parseCollectionResponse: typeof import("./api").parseCollectionRes
 declare const getCollectionWriteState: typeof import("./api").getCollectionWriteState;
 declare const acknowledgeEpisodeWrites: typeof import("./deletion").acknowledgeEpisodeWrites;
 declare const getPendingEpisodeProgress: typeof import("./deletion").getPendingEpisodeProgress;
+declare const needsEpisodeProgressRecheck: typeof import("./deletion").needsEpisodeProgressRecheck;
 declare const readEpisodeWriteResult: typeof import("./deletion").readEpisodeWriteResult;
 declare const reconcileEpisodeProgress: typeof import("./deletion").reconcileEpisodeProgress;
 declare const isBgmApiRelayScopeActive: typeof import("./relay").isBgmApiRelayScopeActive;
@@ -102,6 +103,9 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
     let readSeq = 0;
     let supersededFailure = false;
     const collectionRefreshContext = state.collectionRefreshContext;
+    // A rating has a second automatic read. It may still need the rating,
+    // but cannot publish the stale progress we just had to recheck.
+    const alreadyRechecked = preserveLocal && collectionRefreshContext?.progressRechecked;
     const isCurrentTarget = () => state.accountVersion === accountVersion && state.collectionRefreshContext === collectionRefreshContext
       && isRouteContextCurrent(routeContext) && Number(state.subjectId) === Number(subjectId) && String(state.token || "") === String(tokenSnapshot || "");
     const isCurrent = () => !relayScope.closed && isCurrentTarget();
@@ -125,7 +129,7 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
           auth: true, authToken: tokenSnapshot, allow404: true, dedup: false, relayScope,
         }), subjectId)
         : null;
-      const readProgress = () => tokenSnapshot
+      const readProgress = () => tokenSnapshot && !alreadyRechecked
         ? bgmRequestPagedData(`/v0/users/-/collections/${subjectId}/episodes?episode_type=0`, { auth: true, authToken: tokenSnapshot, allow404: true, dedup: false, pageSize: 200, relayScope })
         : Promise.resolve(null);
       // A private reread after a PATCH cannot make the original public
@@ -179,15 +183,13 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
       // change seen in the same verification may predate both. Check once
       // before publishing it, without masking a later edit from another tab.
       if (collectionRefreshContext && snapshot?.verifiedEarlier?.size && initialCollection && initialProgress && !initialProgress.notFound
-        && uiContext.confirmedEpisodes === snapshot.confirmed && snapshot.confirmed.size) {
+        && confirmed === snapshot.confirmed && snapshot.confirmed.size) {
         const eligible = () => currentSubjectRead() && stable() && getPendingEpisodeProgress(writes) === snapshot.confirmed;
-        const remote = new Map(initialProgress.data.map(row => [row.episode.id, row.type]));
-        const differs = ([id, type]: [number, 0 | 2]) => (remote.get(id) ?? 0) !== type;
-        if (eligible() && [...snapshot.confirmed].some(differs)
-          && [...snapshot.verifiedEarlier].some(entry => !snapshot.confirmed.has(entry[0]) && differs(entry))) {
+        if (eligible() && needsEpisodeProgressRecheck(snapshot, initialProgress.data)) {
           const checked = await readEpisodeWriteResult(collectionRefreshContext, false, eligible).catch(() => null);
           if (!isCurrent()) return;
           if (eligible()) {
+            if (preserveLocal) collectionRefreshContext.progressRechecked = true;
             if (checked) episodeCollections = { ...initialProgress, data: checked, total: checked.length };
             else conflictingProgress = true;
           }
@@ -231,7 +233,7 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
         // page or a missing collection can clear the last known episodes.
         // A dedicated verification can finish while this bundle is still
         // loading. Its progress wins, but the collection read is still useful.
-        const currentProgress = !writes.progressReadBarrier || readSeq > writes.progressReadBarrier;
+        const currentProgress = !alreadyRechecked && (!writes.progressReadBarrier || readSeq > writes.progressReadBarrier);
         progressUnavailable = Boolean(currentProgress && collection && (episodeCollections?.notFound || conflictingProgress));
         const editRead = snapshot && snapshot.confirmed === confirmed && collectionRefreshContext === state.collectionEditContext
           && snapshot.readSeq === subjectRead && snapshot.publishedRead === writes.publishedRead;
@@ -244,7 +246,7 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
           if (scheduled?.size || queue?.confirmedEpisodes?.size) {
             reconcileEpisodeProgress(writes, canCarry ? readSeq : null, scheduled, queue);
           }
-        } else if (currentProgress && snapshot && scheduled === snapshot.confirmed && writes.readSeq === readSeq) {
+        } else if ((currentProgress || alreadyRechecked) && snapshot && scheduled === snapshot.confirmed && writes.readSeq === readSeq) {
           // An unavailable progress page cannot confirm a watch or undo.
           snapshot.readSeq = readSeq;
           snapshot.publishedRead = readSeq;

@@ -91,7 +91,8 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
         || getPendingEpisodeProgress(writes);
       if (confirmed) {
         const { version, readSeq, publishedRead } = writes;
-        context.progressRefresh = { version, readSeq, publishedRead, confirmed, createdAt: owner.progressRefresh?.createdAt ?? Date.now() };
+        const verifiedEarlier = queue?.refreshOwner === owner ? queue.verifiedEarlier : owner.progressRefresh?.verifiedEarlier;
+        context.progressRefresh = { version, readSeq, publishedRead, confirmed, verifiedEarlier, createdAt: owner.progressRefresh?.createdAt ?? Date.now() };
       }
     }
     state.collectionEditContext = context;

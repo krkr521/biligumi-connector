@@ -28,6 +28,7 @@ export interface CollectionOperationContext {
     confirmed: Map<number, 0 | 2>;
     verifiedEarlier?: ReadonlyMap<number, 0 | 2>;
   };
+  progressRechecked?: boolean;
   readonly deleting?: boolean;
   readonly subjectId: number;
   readonly token: string;
@@ -42,6 +43,7 @@ export interface ManualProgressQueue {
   singles?: Set<Promise<boolean>>;
   marking?: Map<CollectionOperationContext, readonly number[]>;
   confirmedEpisodes?: Map<number, 0 | 2>;
+  verifiedEarlier?: ReadonlyMap<number, 0 | 2>;
   verifying?: boolean;
 }
 

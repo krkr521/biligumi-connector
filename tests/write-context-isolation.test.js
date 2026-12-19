@@ -37,7 +37,7 @@ function sandbox(source, extension, names, extra = {}) {
   };
   const functions = [...new Set([
     "captureCollectionOperationContext", "isCollectionOperationContextCurrent", "setAccessTokenState", "resetAutoWatchObservationState", "getCollectionWriteState", "trackCollectionWrite",
-    "finishManualProgressQueue", "reconcileEpisodeProgress",
+    "finishManualProgressQueue", "reconcileEpisodeProgress", "inheritPendingEpisodeProgress", "needsEpisodeProgressRecheck",
     "writeCollectionEdit", "handleCollectionOperationFailure", "cancelPendingAutoWatch", "getPendingEpisodeProgress", "applyProgressTarget", "ensureToken", "hasCollection", "getCollectionType", "ensureCollectionForEpisodeSync",
     "initialSyncEntry", "normalizeStoredMap", "initialNumber", "isInitialRecord",
     "getEpisodeSortValue", "getNormalEpisodes", "getEpisodeCollectionType", "collectionMatchesPatch", "setBusy", "applySingleEpisodeProgress", "isEpisodeWriteUncertain", "acknowledgeEpisodeWrites", "readEpisodeWriteResult",
@@ -2041,6 +2041,71 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       }
     });
   }
+
+  test(label + ": intervening edits and episode writes keep the batch verification through a lagging read", async () => {
+    for (const action of ["editor", "status", "rating", "click", "batch", "other tab", "manual", "offline", "refresh during edit"]) {
+      const input = { value: "1" }, remote = new Set(), patches = [];
+      let checks = 0, reads = 0;
+      const scope = progressSandbox(source, extension, {
+        document: { querySelector: () => input }, getRateLevel: () => "", sleep: async () => {},
+        bgmRequest: async (path, { method, body }) => {
+          if (action === "offline" && method !== "PATCH" && !reads) return { type: 3, comment: "old" };
+          if (method !== "PATCH") return path.startsWith("/v0/subjects/") ? { id: 101 } : { type: 4, rate: 6, comment: "new" };
+          if (body.episode_id) {
+            patches.push([Array.from(body.episode_id), body.type]);
+            for (const id of body.episode_id) body.type === 2 ? remote.add(id) : remote.delete(id);
+          }
+          const lost = body.episode_id && patches.length === 2;
+          const result = lost ? Promise.reject(Object.assign(new Error("lost"), { transportKind: "ipc" })) : Promise.resolve();
+          return scope.api.trackCollectionWrite(result, 101, scope.state.accountVersion);
+        },
+        bgmRequestPagedData: async (path, options) => {
+          if (path.startsWith("/v0/episodes?")) return { data: scope.state.episodes };
+          if (options.maxRetries !== 0) {
+            reads++;
+            return { data: [] };
+          }
+          checks++;
+          if (checks === 2 && action === "offline") throw new Error("offline");
+          if (checks === 2 && action === "refresh during edit") {
+            remote.clear();
+            await scope.api.loadSubjectBundle();
+            return { data: [{ episode: { id: 1001 }, type: 2 }] };
+          }
+          return { data: Array.from(remote, id => ({ episode: { id }, type: 2 })) };
+        },
+      }, ["updateCollection", "rateSubject", "refreshCollectionAfterSave"], true);
+      scope.state.episodes.push({ id: 1003, type: 0, sort: 3 });
+      await scope.api.saveProgressFromInput();
+      input.value = "2";
+      await scope.api.saveProgressFromInput();
+      assert.equal(checks, 1);
+      if (action === "other tab") remote.delete(1001);
+      if (action === "manual") {
+        remote.clear();
+        await scope.api.loadSubjectBundle();
+      } else if (["editor", "other tab", "offline", "refresh during edit"].includes(action)) {
+        const edit = scope.api.captureCollectionOperationContext();
+        await scope.api.writeCollectionEdit(edit, { comment: "new" }, "saving");
+        await scope.api.refreshCollectionAfterSave(edit);
+      } else if (action === "rating") await scope.api.rateSubject(6);
+      else if (action === "status") await scope.api.updateCollection({ type: 4 });
+      else if (action === "click") await scope.api.toggleEpisode(1003, false);
+      else {
+        input.value = "3";
+        await scope.api.saveProgressFromInput();
+      }
+      for (const timer of scope.timers.splice(0)) timer();
+      await new Promise(setImmediate);
+      assert.equal(checks, action === "manual" ? 1 : 2, action);
+      assert.equal(reads, action === "refresh during edit" ? 2 : 1, action);
+      if (action === "offline") assert.match(scope.state.message, /暂时无法读取观看进度/);
+      for (const id of [1001, 1002, 1003]) assert.equal(scope.api.getEpisodeCollectionType(id), remote.has(id) ? 2 : 0, action);
+      input.value = "0";
+      await scope.api.saveProgressFromInput();
+      assert.equal(remote.size, 0, action + ": the reset must include the previously verified first episode");
+    }
+  });
 
   test(label + ": a lagging progress read cannot erase a prior change during or just after readback", async () => {
     for (const mode of ["during", "after", "click", "matched", "expired"]) {

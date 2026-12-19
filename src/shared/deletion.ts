@@ -10,6 +10,7 @@ export type {
   acknowledgeEpisodeWrites,
   applyLocalEpisodeProgress,
   readEpisodeWriteResult,
+  needsEpisodeProgressRecheck,
   reconcileEpisodeProgress,
   getPendingEpisodeProgress,
   patchEpisodes,
@@ -408,7 +409,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     // map before the last manual transport incremented the write version.
     if (snapshot && (snapshot.confirmed !== confirmed || snapshot.readSeq !== readSeq
       || snapshot.publishedRead !== publishedRead || snapshot.version === version)) return;
-    if (!count) owner.progressRefresh = { version, readSeq, publishedRead, confirmed, createdAt: Date.now() };
+    if (!count) owner.progressRefresh = { version, readSeq, publishedRead, confirmed, verifiedEarlier: queue.verifiedEarlier, createdAt: Date.now() };
   }
 
   function isEpisodeWriteUncertain(error: unknown): boolean {
@@ -457,6 +458,24 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     return snapshot.confirmed;
   }
 
+  function inheritPendingEpisodeProgress(queue: ManualProgressQueue, writes: CollectionWriteState): void {
+    if (queue.confirmedEpisodes) return;
+    const pending = getPendingEpisodeProgress(writes);
+    queue.confirmedEpisodes = new Map(pending);
+    if (pending) queue.verifiedEarlier = state.collectionRefreshContext?.progressRefresh?.verifiedEarlier;
+  }
+
+  // Only a read contradicting both sets of changes may predate the
+  // verification. A later edit to an older episode alone must stay visible.
+  function needsEpisodeProgressRecheck(snapshot: NonNullable<CollectionOperationContext["progressRefresh"]>,
+    rows: CollectionState["episodeCollections"]): boolean {
+    if (!snapshot.verifiedEarlier?.size || !snapshot.confirmed.size) return false;
+    const remote = new Map(rows.map(row => [row.episode.id, row.type]));
+    const differs = ([id, type]: [number, WatchedStatus]) => (remote.get(id) ?? 0) !== type;
+    return [...snapshot.confirmed].some(differs)
+      && [...snapshot.verifiedEarlier].some(entry => !snapshot.confirmed.has(entry[0]) && differs(entry));
+  }
+
   // Overlay only changes not yet reflected by this GET. A matching row
   // retires the acknowledgement so another tab's later edits can appear.
   function reconcileEpisodeProgress(writes: CollectionWriteState, readSeq: number | null,
@@ -484,11 +503,10 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     if (queue.latest !== context || !isCollectionOperationContextCurrent(context) || state.collectionEditContext?.deleting) return;
     ensureCollectionForEpisodeSync();
     const writes = getCollectionWriteState(context.subjectId, context.accountVersion);
-    queue.confirmedEpisodes ??= new Map(getPendingEpisodeProgress(writes));
+    inheritPendingEpisodeProgress(queue, writes);
     const deletionVersion = writes.deletionVersion;
     const active = () => isCollectionOperationContextCurrent(context) && hasCollection()
       && deletionVersion === writes.deletionVersion && !state.collectionEditContext?.deleting;
-    let verifiedEarlier: Map<number, WatchedStatus> | undefined;
     // A lost reply can leave either batch committed. Never use the old snapshot
     // for a queued target, even if the previous queue has already drained.
     const readBack = async (manual = false) => {
@@ -504,11 +522,13 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
           || state.collectionRefreshContext !== context) return false;
         state.episodeCollections = progress;
         writes.progressReadBarrier = writes.readSeq;
+        const verifiedEarlier = new Map<number, WatchedStatus>();
+        queue.verifiedEarlier = verifiedEarlier;
         // Retire reflected older writes before adding newly verified ones.
         // A later GET can then show another tab's edits to those episodes.
         queue.confirmedEpisodes?.forEach((type, id, confirmed) => {
           if (getEpisodeCollectionType(id) !== type) return;
-          if (!manual) (verifiedEarlier ??= new Map()).set(id, type);
+          if (!manual) verifiedEarlier.set(id, type);
           confirmed.delete(id);
         });
         // Keep an unacknowledged batch if the read could still predate it.
@@ -630,7 +650,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     // confirmed changes and yield to any intervening read or write.
     const confirmed = new Map(queue.confirmedEpisodes);
     const { version, readSeq, publishedRead } = writes;
-    context.progressRefresh = { version, readSeq, publishedRead, confirmed, verifiedEarlier, createdAt: Date.now() };
+    context.progressRefresh = { version, readSeq, publishedRead, confirmed, verifiedEarlier: queue.verifiedEarlier, createdAt: Date.now() };
     window.setTimeout(() => {
       if (!active() || state.collectionRefreshContext !== context || getPendingEpisodeProgress(writes) !== confirmed) return;
       loadSubjectBundle(null, confirmed, cleanupError).catch(showError);
@@ -681,7 +701,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       const automatic = state.autoEpisodeSyncing;
       if (automatic && automatic.writing && automatic.applied && automatic === state.collectionRefreshContext
         && isCollectionOperationContextCurrent(automatic)) manual.confirmedEpisodes ??= automatic.confirmedEpisodes;
-      manual.confirmedEpisodes ??= new Map(getPendingEpisodeProgress(writes));
+      inheritPendingEpisodeProgress(manual, writes);
     }
     // Automatic retries run in a new request after the cooldown. A lost
     // previous reply still needs verification, without blocking a manual save.
@@ -770,7 +790,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         const confirmed = queue?.confirmedEpisodes;
         if (!writes.count && confirmed?.size) {
           const { version, readSeq, publishedRead } = writes;
-          context.progressRefresh = { version, readSeq, publishedRead, confirmed, createdAt: Date.now() };
+          context.progressRefresh = { version, readSeq, publishedRead, confirmed, verifiedEarlier: queue?.verifiedEarlier, createdAt: Date.now() };
         }
         await loadSubjectBundle();
       } else {
