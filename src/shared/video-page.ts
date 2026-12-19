@@ -190,6 +190,10 @@ declare const getNonMainPreviewTitleToken: typeof import("./titles").getNonMainP
     // Chinese prefixes and suffixes may touch the name. Inside a title
     // require a separate label, so 第1集《特别篇》 remains a subtitle.
     const text = String(value || "").normalize("NFKC").trim().replace(/劇場版/g, "剧场版").replace(/特別篇/g, "特别篇");
+    // Uploader tags use brackets. Cached subject names can instead have
+    // a separate suffix. Never split a work name like Spring or NOVA.
+    const extra = /[【\[(]\s*(OVA|OAD|SP)\s*[】\])]|(?:^|\s)(OVA|OAD|SP)$/i.exec(text);
+    if (extra) return (extra[1] || extra[2]).toLowerCase();
     return /^(?:剧场版|特别篇)|(?:剧场版|特别篇)$/.exec(text)?.[0]
       || /[\s【\[(》」』】\]](剧场版|特别篇)[\s】\])《「『【\[]/u.exec(text)?.[1] || "";
   }
@@ -209,7 +213,10 @@ declare const getNonMainPreviewTitleToken: typeof import("./titles").getNonMainP
     // Keep preview searches generic, but never let binding an explicitly
     // labelled extra overwrite the TV title key stripped by cleanTitle.
     const cleanedEdition = getTitleEdition(cleanedTitle);
-    const edition = preview ? null : cleanedEdition || getTitleEdition(rawTitle) || getTitleEdition(sourceTitle);
+    // OVA/OAD/SP alone also enable preview mode. Keep a generic key for
+    // trailers and other promotional material even if they carry these tags.
+    const previewOnly = preview && shouldUseRawTitleForPreview(rawTitle.normalize("NFKC").replace(/\b(?:OVA|OAD|SP)\b/gi, " "));
+    const edition = previewOnly ? null : cleanedEdition || getTitleEdition(rawTitle) || getTitleEdition(sourceTitle);
     const token = normalizeBindingToken(cleanedTitle && edition && !cleanedEdition ? cleanedTitle + edition : cleanedTitle);
     const matchToken = normalizeTitleMatchToken(cleanedTitle);
     const suspiciousToken = /^(?:(?:第)?\d+(?:话|話|集)?|第|话|話|集|pv\d*|op\d*|ed\d*|预告|預告|番宣|动画|動畫|动漫|動漫|新番)$/i.test(matchToken);

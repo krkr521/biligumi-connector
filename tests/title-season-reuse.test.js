@@ -101,6 +101,52 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": bracketed OVA, OAD and SP labels keep preview search but cannot replace a TV binding", () => {
+    for (const owner of ["42", "77"]) {
+      const api = titleReuseFixture(owner);
+      loadParsingFixture(source, [
+        "getBindingKeysForCurrentPage", "shouldUseRawTitleForPreview", "getNonMainTitleBinding",
+        "getNonMainPreviewTitleToken", "getNonMainPreviewKeyword", "isAutoPreviewTitle", "isNonMainPreviewPage",
+      ], api, ["AUTO_PREVIEW_TITLE_PATTERN"]);
+      api.isWhitelistedPage = () => true;
+      api.state.nonMainPreviewEnabled = true;
+      api.state.bindingSubjects[111] = { names: ["工作细胞"] };
+      for (const [title, edition] of [
+        ["【OVA】工作细胞", "ova"], ["【OAD】工作细胞", "oad"], ["【SP】工作细胞", "sp"],
+        ["[ova] 工作细胞", "ova"], ["TV动画《工作细胞》（ ＯＡＤ ）", "oad"],
+        ["TV动画《工作细胞》（特别篇）", "特别篇"],
+      ]) {
+        api.rawTitle = api.state.rawTitle = title + " 第1集";
+        assert.equal(api.resolveCurrentPageTitle(), "工作细胞", title);
+        assert.equal(api.getCurrentBinding(), null, title);
+        assert.deepEqual(Array.from(api.getBindingKeysForCurrentPage()), ["/video/BVNEW", "title:42|工作细胞" + edition]);
+      }
+      assert.deepEqual(api.migrations, []);
+      for (const title of ["【OVA】工作细胞 PV", "【OAD】工作细胞 预告", "【Spring】工作细胞 第1集", "工作细胞 第1集《特别篇》"]) {
+        api.rawTitle = api.state.rawTitle = title;
+        assert.equal(api.getTitleBindingKey(), "title:42|工作细胞", title);
+        assert.equal(api.getCurrentBinding(), 111, title);
+      }
+      api.state.bindings["title:" + owner + "|工作细胞ova"] = 222;
+      api.state.bindingSubjects[222] = { names: ["工作细胞 OVA"] };
+      api.rawTitle = api.state.rawTitle = "[ova] 工作细胞 第2集";
+      assert.equal(api.getCurrentBinding(), 222, "another OVA still resolves its own binding");
+    }
+  });
+
+  test(label + ": old OVA, OAD and SP title aliases cannot authorize a TV episode migration", () => {
+    for (const owner of ["42", "77"]) {
+      const api = titleReuseFixture(owner);
+      for (const name of ["工作细胞 OVA", "工作细胞 OAD", "工作细胞 SP", "工作细胞（ＯＶＡ）"]) {
+        api.state.bindingSubjects[111] = { names: [name] };
+        assert.equal(api.getCurrentBinding(), null, name);
+      }
+      assert.deepEqual(api.migrations, []);
+      api.state.bindingSubjects[111] = { names: ["工作细胞", "Spring", "NOVA", "SPY×FAMILY"] };
+      assert.equal(api.getCurrentBinding(), 111, "letters inside an English name are not edition labels");
+    }
+  });
+
   test(label + ": an extra's cached name rejects an old generic key while identical extra titles still work", () => {
     for (const owner of ["42", "77"]) {
       const api = titleReuseFixture(owner);
@@ -111,7 +157,8 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       assert.deepEqual(api.migrations, []);
       for (const [title, name] of [["【特别篇】工作细胞", "工作细胞 特別篇"], ["【剧场版】工作细胞", "劇場版 工作細胞"],
         ["工作细胞特别篇", "工作细胞 特别篇"], ["剧场版工作细胞", "剧场版 工作细胞"],
-        ["《86》", "86"], ["《22/7》", "22/7"], ["《3月的狮子》", "3月的狮子"]]) {
+        ["《86》", "86"], ["《22/7》", "22/7"], ["《3月的狮子》", "3月的狮子"],
+        ["【Spring】", "Spring"], ["《NOVA》", "NOVA"], ["【SPY×FAMILY】", "SPY×FAMILY"]]) {
         const matching = titleReuseFixture(owner, title + " 第1集");
         matching.rawTitle = title + " 第2集";
         matching.state.bindingSubjects[111] = { names: [name] };
