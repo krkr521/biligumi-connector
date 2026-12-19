@@ -890,7 +890,52 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         }
       }
     });
+
+    test(label + ": a lone active P1 link on a multi-P " + (legacy ? "AV" : "BV") + " takes precedence over the old player", () => {
+      const titles = ["第1集", "第2集", "第3集"];
+      const links = titles.map((_, i) => "/video/" + CURRENT_BVID + "/?p=0" + (i + 1));
+      const direct = linkedVideoPod(titles.slice(0, 1), links.slice(0, 1), 0);
+      const anchor = element("simple-base-item normal active", { href: links[0] }, [], titles[0]);
+      anchor.tagName = "A";
+      const nested = element("video-pod__list", {}, [element("video-pod__item", {}, [anchor])]);
+      for (const urlPart of [1, 2]) {
+        const api = legacy ? legacyPartFixture(titles, urlPart - 1, "", urlPart).api
+          : setup(source, direct.document, { titles, urlPart });
+        const old = playerPartList(["第3集", "第2集", "第1集"], urlPart - 1);
+        for (const sidebar of [direct.document, nested]) {
+          api.document = element("document", {}, [sidebar, old.root]);
+          assert.equal(api.detectCurrentEpisodeNo("测试动画 第1集"), null, "P" + urlPart + " cannot use the previous menu");
+        }
+        const complete = linkedVideoPod([...titles].reverse(), [...links].reverse(), titles.length - urlPart);
+        api.document = element("document", {}, [complete.document, old.root]);
+        assert.equal(api.detectCurrentEpisodeNo("测试动画 第1集"), urlPart, "a complete reversed menu recovers");
+        const foreign = linkedVideoPod(["第3集"], [links[0].replace(CURRENT_BVID, FIRST_BVID)], 0);
+        const own = playerPartList(titles, urlPart - 1, CURRENT_BVID);
+        const heading = linkedVideoPod(["作品"], [links[0]], 0);
+        heading.links[0]["data-key"] = CURRENT_BVID;
+        heading.rows[0].children[0].className += " head";
+        const bare = linkedVideoPod(["作品"], ["/video/" + CURRENT_BVID], 0);
+        for (const sidebar of [foreign.document, heading.document, bare.document]) {
+          api.document = element("document", {}, [sidebar, own.root]);
+          assert.equal(api.detectCurrentEpisodeNo("测试动画 第1集"), urlPart, "a foreign P1 or UGC heading leaves the player available");
+        }
+      }
+    });
   }
+
+  test(label + ": an explicit P1 link alone still allows a single BV upload", () => {
+    const single = linkedVideoPod(["作品"], ["/video/" + CURRENT_BVID + "/?p=1"], 0);
+    const api = setup(source, single.document, { urlPart: 1 });
+    assert.equal(api.detectCurrentEpisodeNo("作品 第2集"), 2);
+    api.getPageInitialState = () => ({});
+    assert.equal(api.detectCurrentEpisodeNo("作品 第2集"), 2, "no part count");
+    const foreign = playerPartList(["第3集", "第4集"], 0, FIRST_BVID);
+    api.document = element("document", {}, [single.document, foreign.root]);
+    assert.equal(api.detectCurrentEpisodeNo("作品 第2集"), 2, "another archive's player is irrelevant");
+    const old = playerPartList(["第3集", "第4集"], 0);
+    api.document = element("document", {}, [single.document, old.root]);
+    assert.equal(api.detectCurrentEpisodeNo("作品 第2集"), null, "the hidden menu is the only evidence of multiple parts");
+  });
 
   test(label + ": AV links use a verified active P label instead of the archive's first episode", () => {
     for (const owner of [CURRENT_BVID, ""]) {

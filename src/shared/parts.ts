@@ -220,6 +220,7 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
       return partial ? Object.assign(nodes, { pendingCount: pageCount }) : nodes;
     };
     let pendingCount = 0;
+    let selectedFirstOnly = false;
     const pendingRows = () => Object.assign([], { pendingCount });
     const validList = (nodes: Element[], containerSelector: string): boolean => {
       if (!nodes.length || nodes.length > 500 || (pageCount && nodes.length > pageCount)) return false;
@@ -258,9 +259,20 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
         const previous = rowOwners.get(node);
         return !previous || previous.bvid === bvid || previous.identity !== rowIdentity(node);
       });
+      if (!valid) return false;
+      // A lone active ?p=1 is in DOM order, but a complete player menu
+      // can still be stale. P1 alone doesn't prove there are other parts.
+      if (!player && nodes.length === 1 && !positions && !bareLinks && !unlinked && isActiveVideoPartNode(nodes[0])
+        && !nodes[0].querySelector?.(".video-pod__item[data-key] .simple-base-item:is(.head, .normal)")) {
+        selectedFirstOnly = true;
+      }
+      if (player && selectedFirstOnly && nodes.length > 1) {
+        pendingCount = Math.max(pendingCount, nodes.length);
+        return false;
+      }
       // Shared archive links carry no ordering information. A lone bare
       // archive link, however, may identify P1 before the other hrefs arrive.
-      if (!valid || !positions || bareLinks === nodes.length) return valid && nodes.length > 1;
+      if (!positions || bareLinks === nodes.length) return nodes.length > 1;
       // An incomplete menu for this BV still rules out a single upload.
       // Even a lone P2 link proves this before page metadata arrives.
       pendingCount = Math.max(2, pendingCount, nodes.length, pageCount);
