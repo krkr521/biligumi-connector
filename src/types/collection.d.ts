@@ -70,7 +70,7 @@ export interface CollectionState {
   collectionDeleteConfirmContext: CollectionOperationContext | null;
   collectionWrites: Map<string, CollectionWriteState>;
   manualProgressWrites: Map<string, ManualProgressQueue>;
-  collectionWriteScopes: Map<string, CollectionWriteScope>;
+  collectionWriteScopes: Map<string | symbol, CollectionWriteScope>;
   subjectBundleContext: {
     subjectId: number;
     token: string;
@@ -116,6 +116,7 @@ export interface RelayScope {
 
 export interface CollectionWriteScope extends RelayScope {
   origin: RetryContext;
+  authorizing?: Promise<void>;
   transport: Promise<unknown> | null;
   uncertain: boolean;
   release(): void;

@@ -1040,6 +1040,74 @@ for (const [label, source] of sources) {
   const rating = (rate) => ({ method: "PATCH", body: { type: 3, rate }, auth: true });
   const episodes = (ids, type) => ({ method: "PATCH", body: { episode_id: ids, type }, auth: true });
 
+  test(label + ": the first collection write requires the stored account even before a change notification", async () => {
+    for (const request of [{ method: "POST", auth: true, body: { type: 3 } }, rating(6), episodes([1001], 2)]) {
+      for (const stored of ["", "other-token", null]) {
+        const api = setup(source);
+        api.state.apiRelayAutoFallbackEnabled = true;
+        api.readValueFresh = async key => {
+          assert.equal(key, api.STORAGE.token);
+          if (stored === null) throw new Error("storage offline");
+          return stored;
+        };
+        const target = request.body.episode_id ? path + "/episodes" : path;
+        await assert.rejects(api.bgmRequest(target, request), stored === null ? /storage offline/ : /Token 已更改/);
+        assert.deepEqual(api.calls, []);
+        assert.deepEqual(api.delays, []);
+        assert.equal(api.state.collectionWriteScopes.size, 0);
+      }
+    }
+  });
+
+  test(label + ": the first write rechecks the account, route and progress guard after reading storage", async () => {
+    for (const change of ["account", "route", "pause"]) {
+      const api = setup(source);
+      const gate = deferred();
+      let active = true;
+      api.readValueFresh = () => gate.promise;
+      const task = api.bgmRequest(path + "/episodes", { ...episodes([1001], 2), canContinue: () => active });
+      if (change === "account") api.state.accountVersion++;
+      if (change === "route") api.routeKey = "/video/BVB:p2";
+      if (change === "pause") active = false;
+      gate.resolve(api.state.token);
+      await assert.rejects(task, /请求已结束/);
+      assert.deepEqual(api.calls, [], change);
+      assert.equal(api.state.collectionWriteScopes.size, 0);
+    }
+  });
+
+  test(label + ": overlapping writes wait for the first account check and then verify their own credential", async () => {
+    const api = setup(source);
+    const gate = deferred();
+    let reads = 0;
+    api.readValueFresh = () => ++reads === 1 ? gate.promise : "";
+    const first = api.bgmRequest(path, rating(6));
+    const second = api.bgmRequest(path, rating(9));
+    assert.equal(reads, 1);
+    assert.deepEqual(api.calls, []);
+    gate.resolve(api.state.token);
+    await first;
+    await assert.rejects(second, /Token 已更改/);
+    assert.equal(reads, 2);
+    assert.deepEqual(api.calls.map(call => JSON.parse(call.data).rate), [6]);
+    assert.equal(api.state.collectionWriteScopes.size, 0);
+  });
+
+  test(label + ": an expired write cannot dispatch in the microtask after authorization", async () => {
+    for (const change of ["account", "route", "pause"]) {
+      const api = setup(source);
+      let active = true;
+      const task = api.bgmRequest(path + "/episodes", { ...episodes([1001], 2), canContinue: () => active });
+      await Promise.resolve();
+      if (change === "account") api.state.accountVersion++;
+      if (change === "route") api.routeKey = "/video/BVB:p2";
+      if (change === "pause") active = false;
+      await assert.rejects(task, /请求已结束/);
+      assert.deepEqual(api.calls, [], change);
+      assert.equal(api.state.collectionWriteScopes.size, 0);
+    }
+  });
+
   test(label + ": a lost connection or 5xx collection write needs a fresh read before any replay", async () => {
     for (const status of [0, 500, 502, 503, 504, 599]) {
       for (const request of [{ method: "POST", auth: true, body: { type: 3 } }, rating(6), episodes([1001], 2)]) {
@@ -1194,17 +1262,42 @@ for (const [label, source] of sources) {
     }
   });
 
+  test(label + ": a manually selected relay cannot receive a cleared token on the first or next page", async () => {
+    for (const clearAfter of [0, 1]) {
+      const api = setup(source);
+      runInSandbox([extractFunction(source, "appendQuery"),
+        extractFunction(source, "bgmRequestPagedData", { async: true })].join("\n"), api);
+      api.readValueFresh = key => {
+        assert.equal(key, api.STORAGE.token);
+        return api.calls.length < clearAfter ? api.state.token : "";
+      };
+      api.respond = async ({ url }) => {
+        const offset = Number(new URL(url).searchParams.get("offset"));
+        return { data: [{ episode: { id: 1001 + offset }, type: 2 }], total: 2, offset };
+      };
+      const request = api.bgmRequestPagedData(path + "/episodes?episode_type=0", {
+        auth: true, pageSize: 1, relayScope: { choice: "api.bgmapi.com" },
+      });
+      await assert.rejects(request, /Token 已更改/);
+      assert.equal(api.calls.length, clearAfter);
+      assert.ok(api.calls.every(call => new URL(call.url).hostname === "api.bgmapi.com"));
+      assert.deepEqual(api.delays, []);
+    }
+  });
+
   test(label + ": clearing credentials invalidates retries and fallback, even before the change notification", async () => {
     for (const when of ["backoff", "fallback", "storage"]) {
       const api = setup(source);
       api.state.apiRelayAutoFallbackEnabled = when === "fallback";
-      api.respond = async () => { throw timeout(); };
+      api.respond = async () => {
+        if (when === "fallback") api.state.token = "";
+        throw timeout();
+      };
       api.sleep = async () => {
         if (when === "backoff") api.state.token = "";
         if (when === "storage") api.readValueFresh = () => "";
       };
       const request = api.bgmRequest(path, rating(6));
-      if (when === "fallback") api.state.token = "";
       await assert.rejects(request);
       assert.deepEqual(api.calls.map((call) => call.method), ["PATCH"], when);
     }

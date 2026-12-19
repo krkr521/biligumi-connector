@@ -164,7 +164,7 @@ declare const normalizeAnimeMovieClassifications: typeof import("./long-video").
     collectionEditorContext: null,
     collectionRefreshContext: null,
     collectionEditContext: null,
-    collectionWriteScopes: new Map<string, CollectionWriteScope>(),
+    collectionWriteScopes: new Map<string | symbol, CollectionWriteScope>(),
     collectionDeleteConfirmContext: null,
     pendingCollection: null,
     ratingWrite: null,

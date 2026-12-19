@@ -919,7 +919,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         API_BASE: "https://api.bgm.tv", BGM_API_RELAYS: { "api.bgmapi.com": "https://api.bgmapi.com" },
         getCurrentRouteSelectionKey: () => "page-A", bgmApiRetryRequests: new Map(),
         Date: { now: () => clock }, getCurrentNormalEpisode: () => scope.state.episodes[0],
-        readValueFresh: async () => result === "token-changed" ? "TOKEN_B" : "TOKEN_A",
+        readValueFresh: async () => requests.length && result === "token-changed" ? "TOKEN_B" : "TOKEN_A",
         writeJsonValue: () => { histories++; },
         bgmRequestOnce: async (method, url, _data, options) => {
           requests.push(method);
@@ -932,7 +932,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
           }
           return null;
         },
-      }, ["bgmRequest", "bgmRequestWithRetry", "beginCollectionWrite", "bgmRequestPagedData", "readEpisodePages",
+      }, ["bgmRequest", "bgmRequestWithRetry", "assertBgmReplayAllowed", "beginCollectionWrite", "bgmRequestPagedData", "readEpisodePages",
         "isEpisodePage", "appendQuery", "buildBgmApiUrl", "isRelayEligibleTransportError", "isBgmApiRelayScopeActive",
         "createBgmApiRelayScope", "finishBgmApiRelayScope", "captureBgmApiRetryContext", "isBgmApiRetryContextCurrent",
         "applyBgmApiRequestScope", "handleAutoWatchSyncFailure", "isRetryableApiError", "getAutoWatchFailureRecord",
@@ -2009,6 +2009,40 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": deleting a collection retires both overlapping episode writes during account verification", async () => {
+    for (const phase of ["deleting", "recreated"]) {
+      const token = deferred(), deleting = deferred(), finish = deferred();
+      const requests = [];
+      let checks = 0;
+      const scope = progressSandbox(source, extension, {
+        ...extractConstants(source, ["REQUEST_MAX_RETRIES", "REQUEST_RETRY_BASE_MS"]),
+        API_BASE: "https://api.bgm.tv", BGM_API_RELAYS: {},
+        getCurrentUsername: async () => "account_A",
+        requestBangumiFirstPartyDelete: async () => { deleting.resolve(); await finish.promise; },
+        getCurrentRouteSelectionKey: () => "page-A", bgmApiRetryRequests: new Map(),
+        readValueFresh: () => { checks++; return token.promise; },
+        bgmRequestOnce: async method => { requests.push(method); },
+      }, ["deleteCollection", "bgmRequest", "bgmRequestWithRetry", "beginCollectionWrite", "assertBgmReplayAllowed",
+        "buildBgmApiUrl", "isRelayEligibleTransportError", "isBgmApiRelayScopeActive",
+        "captureBgmApiRetryContext", "isBgmApiRetryContextCurrent", "applyBgmApiRequestScope", "isRetryableApiError"]);
+      const saves = Promise.all([scope.api.toggleEpisode(1001, false), scope.api.toggleEpisode(1001, false)]);
+      assert.equal(checks, 1, "the second write is queued behind the first account check");
+      const removal = scope.api.deleteCollection(101);
+      await deleting.promise;
+      if (phase === "recreated") {
+        finish.resolve();
+        await removal;
+        scope.state.collection = { type: 3 };
+      }
+      token.resolve("TOKEN_A");
+      await saves;
+      finish.resolve();
+      await removal;
+      assert.deepEqual(requests, [], phase);
+      assert.equal(scope.state.collectionWriteScopes.size, 0);
+    }
+  });
+
   test(label + ": a progress retry already waiting on backoff cannot write through a deletion", async () => {
     const gate = deferred();
     const entered = deferred();
@@ -2244,6 +2278,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       const old = scope.api.rateSubject(8);
       const latest = scope.api.rateSubject(9);
       assert.equal(scope.state.collection.rate, 9);
+      await new Promise(setImmediate);
       assert.deepEqual(calls, [8], "the second transport waits for the first");
       first.resolve();
       await old;

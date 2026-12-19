@@ -311,7 +311,19 @@ declare const trackCollectionWrite: typeof import("./api").trackCollectionWrite;
     for (const key of keys) {
       const previous = active.get(key);
       if (previous && previous !== scope) {
-        previous.closed = true;
+        // An edit already checking its credentials owns its first attempt.
+        // Keep its other fields, then retire its retries before we proceed.
+        if (previous.authorizing) {
+          // Deletion and account changes must still be able to cancel it
+          // after the newer edit takes over the field's ordinary key.
+          const pending = Symbol();
+          active.set(pending, previous);
+          const retire = () => {
+            active.delete(pending);
+            previous.closed = true;
+          };
+          previous.authorizing.then(retire, retire);
+        } else previous.closed = true;
         if (previous.transport) predecessors.add(previous.transport);
       }
       active.set(key, scope);
@@ -379,8 +391,10 @@ declare const trackCollectionWrite: typeof import("./api").trackCollectionWrite;
     const officialRequestOptions = !forcedRetryChoice && automatic
       ? { ...requestOptions, maxRetries: 0, ...(request.readOnly ? { requestTimeoutMs: BGM_API_AUTO_FALLBACK_PROBE_TIMEOUT_MS } : {}) }
       : requestOptions;
+    // Later pages inherit the batch's manual relay choice. Recheck the stored
+    // credential just as we do when replaying a failed official request.
     const promise = (forcedRetryChoice && forcedRetryChoice !== "official"
-      ? bgmRequestWithRetry(method, buildBgmApiUrl(path, BGM_API_RELAYS[forcedRetryChoice]), data, requestOptions)
+      ? bgmRequestWithRetry(method, buildBgmApiUrl(path, BGM_API_RELAYS[forcedRetryChoice]), data, { ...requestOptions, replay: true })
       : bgmRequestWithRetry(method, url, data, officialRequestOptions)).catch(async (error: unknown) => {
       if (!isRelayEligibleTransportError(error) || forcedRetryChoice || writeScope?.closed) throw error;
       const automaticRelay = state.apiRelayAutoFallbackEnabled && await hasAutomaticRelayConsent();

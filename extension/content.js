@@ -12042,7 +12042,19 @@
     for (const key of keys) {
       const previous = active.get(key);
       if (previous && previous !== scope) {
-        previous.closed = true;
+        // An edit already checking its credentials owns its first attempt.
+        // Keep its other fields, then retire its retries before we proceed.
+        if (previous.authorizing) {
+          // Deletion and account changes must still be able to cancel it
+          // after the newer edit takes over the field's ordinary key.
+          const pending = Symbol();
+          active.set(pending, previous);
+          const retire = () => {
+            active.delete(pending);
+            previous.closed = true;
+          };
+          previous.authorizing.then(retire, retire);
+        } else previous.closed = true;
         if (previous.transport) predecessors.add(previous.transport);
       }
       active.set(key, scope);
@@ -12110,8 +12122,10 @@
     const officialRequestOptions = !forcedRetryChoice && automatic
       ? { ...requestOptions, maxRetries: 0, ...(request.readOnly ? { requestTimeoutMs: BGM_API_AUTO_FALLBACK_PROBE_TIMEOUT_MS } : {}) }
       : requestOptions;
+    // Later pages inherit the batch's manual relay choice. Recheck the stored
+    // credential just as we do when replaying a failed official request.
     const promise = (forcedRetryChoice && forcedRetryChoice !== "official"
-      ? bgmRequestWithRetry(method, buildBgmApiUrl(path, BGM_API_RELAYS[forcedRetryChoice]), data, requestOptions)
+      ? bgmRequestWithRetry(method, buildBgmApiUrl(path, BGM_API_RELAYS[forcedRetryChoice]), data, { ...requestOptions, replay: true })
       : bgmRequestWithRetry(method, url, data, officialRequestOptions)).catch(async (error) => {
       if (!isRelayEligibleTransportError(error) || forcedRetryChoice || writeScope?.closed) throw error;
       const automaticRelay = state.apiRelayAutoFallbackEnabled && await hasAutomaticRelayConsent();
@@ -12284,7 +12298,7 @@
   async function assertBgmReplayAllowed(options) {
     const { auth, authToken, automaticRelay, relayConsumers } = options;
     if (auth && authToken && (await readValueFresh(STORAGE.token, "")) !== authToken) {
-      throw new Error("Access Token 已更改，重试已取消。");
+      throw new Error("Access Token 已更改，请求已取消。");
     }
     if (automaticRelay && !(await hasAutomaticRelayConsent())) {
       throw new Error("自动回退已关闭，重试已取消。");
@@ -12359,8 +12373,27 @@
             if (await verifyTimedOutCollectionWrite(url, data, options)) return null;
             write.uncertain = false;
           }
+          const send = () => {
+            // An account notification, pause or deletion can run between
+            // resolving the storage check and dispatching its continuation.
+            if (!canRetry() || (write && state.collectionEditContext?.deleting)) {
+              throw new Error("这批 Bangumi API 请求已结束。");
+            }
+            return bgmRequestOnce(method, url, data, options);
+          };
+          if (write && !waiting && !attempt && !options.replay) {
+            // Storage change notifications can lag behind a token replacement
+            // or clear in another tab. Reserve the transport before yielding
+            // so an overlapping edit cannot overtake the account check.
+            write.authorizing = assertBgmReplayAllowed(options);
+            write.transport = write.authorizing.then(() => {
+              delete write.authorizing;
+              return send();
+            });
+            return await write.transport;
+          }
           if (waiting || attempt || options.replay) await assertBgmReplayAllowed(options);
-          const transport = bgmRequestOnce(method, url, data, options);
+          const transport = send();
           if (write) write.transport = transport;
           return await transport;
         } catch (error) {

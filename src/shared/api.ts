@@ -43,7 +43,7 @@ interface WebRequest {
 }
 
 declare const state: Pick<CollectionState,
-  "token" | "username" | "accountVersion" | "collectionWrites" | "subjectBundleContext"
+  "token" | "username" | "accountVersion" | "collectionWrites" | "subjectBundleContext" | "collectionEditContext"
 >;
 declare const bgmRequest: typeof import("./relay").bgmRequest;
 declare const bgmRequestOnce: Platform["bgmRequestOnce"];
@@ -199,7 +199,7 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
   async function assertBgmReplayAllowed(options: BgmTransportOptions): Promise<void> {
     const { auth, authToken, automaticRelay, relayConsumers } = options;
     if (auth && authToken && (await readValueFresh(STORAGE.token, "")) !== authToken) {
-      throw new Error("Access Token 已更改，重试已取消。");
+      throw new Error("Access Token 已更改，请求已取消。");
     }
     if (automaticRelay && !(await hasAutomaticRelayConsent())) {
       throw new Error("自动回退已关闭，重试已取消。");
@@ -274,8 +274,27 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
             if (await verifyTimedOutCollectionWrite(url, data, options)) return null;
             write.uncertain = false;
           }
+          const send = () => {
+            // An account notification, pause or deletion can run between
+            // resolving the storage check and dispatching its continuation.
+            if (!canRetry() || (write && state.collectionEditContext?.deleting)) {
+              throw new Error("这批 Bangumi API 请求已结束。");
+            }
+            return bgmRequestOnce(method, url, data, options);
+          };
+          if (write && !waiting && !attempt && !options.replay) {
+            // Storage change notifications can lag behind a token replacement
+            // or clear in another tab. Reserve the transport before yielding
+            // so an overlapping edit cannot overtake the account check.
+            write.authorizing = assertBgmReplayAllowed(options);
+            write.transport = write.authorizing.then(() => {
+              delete write.authorizing;
+              return send();
+            });
+            return await write.transport;
+          }
           if (waiting || attempt || options.replay) await assertBgmReplayAllowed(options);
-          const transport = bgmRequestOnce(method, url, data, options);
+          const transport = send();
           if (write) write.transport = transport;
           return await transport;
         } catch (error) {
