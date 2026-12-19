@@ -170,6 +170,49 @@ function bundleHarness(source, extension) {
 for (const [label, file, extension] of [["userscript", USERSCRIPT_PATH, false], ["extension", EXTENSION_PATH, true]]) {
   const source = readSource(file);
 
+  for (const dialog of ["settings", "collection"]) {
+    test(label + ": preserve the " + dialog + " draft only while playback and binding stay unchanged", async () => {
+      for (const mode of ["tracking", "late title", "part", "binding", "late part", "saving", "dismissed"]) {
+        if (dialog === "settings" && mode === "saving") continue;
+        const scope = routeHarness(source, extension);
+        const { state } = scope;
+        const old = { ...scope.captureRouteContext(), subjectId: state.subjectId, initialCollection: state.collection };
+        state.settingsOpen = dialog === "settings";
+        state.collectionEditorOpen = dialog === "collection";
+        if (state.collectionEditorOpen) state.collectionEditorContext = old;
+        if (mode === "saving") old.saving = true;
+        let removed = false;
+        scope.removeModal = () => { removed = true; };
+        scope.next = { pageKey: state.pageKey, rawTitle: state.rawTitle, subjectId: state.subjectId, episodeNo: 1 };
+        scope.location.href += "&spm_id_from=tracking";
+        if (mode === "late title") {
+          state.unconfirmedVideoTitle = state.rawTitle;
+          scope.next.rawTitle = "Confirmed episode";
+        }
+        if (mode === "part") scope.next.routeSelectionKey = "video:A:p2";
+        if (mode === "binding") scope.next.subjectId = 202;
+        beginRoute(scope);
+        if (mode === "late part") scope.next.routeSelectionKey = "video:A:p2";
+        if (mode === "dismissed") {
+          state.settingsOpen = false;
+          state.collectionEditorOpen = false;
+          state.collectionEditorContext = null;
+        }
+        await fireTimers(scope);
+        await fireTimers(scope);
+        assert.equal(scope.isRouteContextCurrent(old), false, "earlier operations remain expired");
+        const kept = mode === "tracking" || mode === "late title";
+        assert.equal(Boolean(state.settingsOpen), kept && dialog === "settings", mode);
+        assert.equal(Boolean(state.collectionEditorOpen), kept && dialog === "collection", mode);
+        if (kept) assert.equal(removed, false, mode);
+        if (kept && dialog === "collection") {
+          assert.equal(scope.isRouteContextCurrent(state.collectionEditorContext), true, mode);
+          assert.equal(state.collectionEditorContext.initialCollection, old.initialCollection);
+        } else assert.equal(state.collectionEditorContext ?? null, null, mode);
+      }
+    });
+  }
+
   test(`${label}: a part change preserves only accepted edits for the same subject and account`, async () => {
     for (const mode of ["saved", "missing", "draft", "draft after save", "expired", "account", "subject"]) {
       const scope = bundleHarness(source, extension);

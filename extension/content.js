@@ -3373,11 +3373,12 @@
   function scheduleRouteRefresh(previousRawTitle, previousPageKey = state.pageKey) {
     // Search links may be rewritten only to add/remove tracking parameters.
     // Refresh the page-state snapshot without waiting for an unchanged H1.
-    const samePlaybackSelection = Boolean(state.routeSelectionKey)
+    const sameSelection = Boolean(state.routeSelectionKey)
       && getCurrentRouteSelectionKey() === state.routeSelectionKey
       && getPageKey() === state.pageKey
-      && normalizeBindingToken(getPageTitle()) === normalizeBindingToken(state.rawTitle)
       && !isVideoCollectionSelectionAheadOfRoute();
+    const unchangedTitle = sameSelection
+      && normalizeBindingToken(getPageTitle()) === normalizeBindingToken(state.rawTitle);
     if (!state.routeRefreshPending) {
       const bundle = state.subjectBundleContext;
       // Capture before setting busy, and retain the decision across duplicate
@@ -3398,13 +3399,19 @@
     const seq = ++routeRefreshSeq;
     invalidatePageInitialState();
     const pageInitialStateReady = refreshPageInitialState();
-    state.settingsOpen = false;
+    // A tracking rewrite or late heading can leave the current editor
+    // intact. Recheck its actual binding when the page snapshot arrives.
+    const keepDraft = sameSelection && (unchangedTitle || state.unconfirmedVideoTitle)
+      && !state.collectionEditorContext?.saving;
+    if (!keepDraft) {
+      state.settingsOpen = false;
+      state.collectionEditorOpen = false;
+      state.collectionEditorContext = null;
+      removeModal();
+    }
     state.panelCollapseSave = null;
-    state.collectionEditorOpen = false;
-    state.collectionEditorContext = null;
     state.collectionDeleteConfirmContext = null;
     state.apiRelayRetryNotice = null;
-    removeModal();
     if (typeof removeBgmApiRelayPrompt === "function") removeBgmApiRelayPrompt();
     settleInlineConfirm(false);
     state.busy = true;
@@ -3419,7 +3426,7 @@
     } else {
       render();
     }
-    if (samePlaybackSelection) {
+    if (unchangedTitle) {
       const refresh = () => {
         if (seq !== routeRefreshSeq) return;
         // A new sidebar selection can begin while the page-state read is pending.
@@ -3486,8 +3493,23 @@
     if (videoChanged || !bothVideoRoutes) {
       state.unconfirmedVideoTitle = waitingForHeading ? oldHeading : "";
     }
+    const previousSubjectId = Number(state.subjectId);
     refreshPageContext();
     state.subjectId = getCurrentBinding();
+    if (state.settingsOpen || state.collectionEditorOpen) {
+      const editor = state.collectionEditorContext;
+      if (routeSelectionChanged || pageKeyChanged || previousSubjectId !== Number(state.subjectId)
+        || (state.collectionEditorOpen && (editor?.subjectId !== previousSubjectId || editor.pageKey !== state.pageKey))) {
+        state.settingsOpen = false;
+        state.collectionEditorOpen = false;
+        state.collectionEditorContext = null;
+        removeModal();
+      } else if (state.collectionEditorOpen) {
+        // Issue a new context for future saves. Old requests and callbacks
+        // must retain their expired href and sequence.
+        state.collectionEditorContext = { ...editor, ...captureRouteContext() };
+      }
+    }
     // Early bridge attempts may all have seen the preceding archive.
     // The existing episode refreshes will check this late snapshot too.
     if (videoChanged && state.unconfirmedVideoTitle) refreshPageInitialState();

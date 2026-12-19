@@ -40,8 +40,23 @@
     if (videoChanged || !bothVideoRoutes) {
       state.unconfirmedVideoTitle = waitingForHeading ? oldHeading : "";
     }
+    const previousSubjectId = Number(state.subjectId);
     refreshPageContext();
     state.subjectId = getCurrentBinding();
+    if (state.settingsOpen || state.collectionEditorOpen) {
+      const editor = state.collectionEditorContext;
+      if (routeSelectionChanged || pageKeyChanged || previousSubjectId !== Number(state.subjectId)
+        || (state.collectionEditorOpen && (editor?.subjectId !== previousSubjectId || editor.pageKey !== state.pageKey))) {
+        state.settingsOpen = false;
+        state.collectionEditorOpen = false;
+        state.collectionEditorContext = null;
+        removeModal();
+      } else if (state.collectionEditorOpen) {
+        // Issue a new context for future saves. Old requests and callbacks
+        // must retain their expired href and sequence.
+        state.collectionEditorContext = { ...editor, ...captureRouteContext() };
+      }
+    }
     // Early bridge attempts may all have seen the preceding archive.
     // The existing episode refreshes will check this late snapshot too.
     if (videoChanged && state.unconfirmedVideoTitle) refreshPageInitialState();
