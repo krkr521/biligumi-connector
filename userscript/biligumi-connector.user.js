@@ -15830,7 +15830,9 @@
   }
 
   function isCurrentOrdinaryEpisodeCollection(context = getCurrentCollectionPartContext()) {
-    if (!context) return false;
+    // A saved range still wins over the archive binding if parts disappear
+    // or the subject's declared total grows. Match getCurrentBinding.
+    if (!context || getCollectionMappingRule(context)) return false;
     const subjectId = Number(state.subjectId) || getCurrentDirectBindingSubjectId();
     const declaredTotalEpisodes = getStoredSubjectDeclaredTotalEpisodeCount(subjectId);
     return declaredTotalEpisodes != null
@@ -16302,9 +16304,12 @@
     const existingResolution = getCollectionMappingResolution(context);
     const declaredTotalEpisodes = await getSubjectDeclaredTotalEpisodeCountForMapping(subjectId);
     if (!isCurrent()) return null;
-    // Direct bindings check current coverage under the storage lock.
+    const coveringRule = existingResolution.rule || null;
+    const editingExisting = coveringRule && Number(coveringRule.subjectId) === Number(subjectId);
+    // Keep a confirmed range editable even if a new binding would now
+    // apply to the entire archive. Direct bindings recheck under the lock.
     if (!isCollectionRangeMappingEligible(context, declaredTotalEpisodes)
-      && !(declaredTotalEpisodes > 0 && context.seasonKey !== 'default')) return null;
+      && !(declaredTotalEpisodes > 0 && (context.seasonKey !== 'default' || editingExisting))) return null;
     if (existingResolution.ambiguous) throw new Error("当前分P命中多条合集规则，请先删除冲突规则");
     const inspectEpisodeZero = context.groupStart === 0 || existingResolution.rule?.sourceStart === 0;
     const episodeInfo = await getSubjectMainEpisodeInfoForMapping(subjectId, inspectEpisodeZero);
@@ -16314,7 +16319,6 @@
     if (!Number.isFinite(availableEpisodeCount) || availableEpisodeCount < episodeCount) {
       throw new Error("无法读取该 Bangumi 条目的正片话数，未创建合集映射");
     }
-    const coveringRule = existingResolution.rule || null;
     const siblingRules = getCollectionMappingRules(context.bvid)
       .filter((rule) => rule.seasonKey === context.seasonKey)
       .filter((rule) => !coveringRule || rule.id !== coveringRule.id)
@@ -16332,9 +16336,9 @@
     const priorRule = siblingRules.filter((rule) => rule.sourceEnd < sourceStart).at(-1) || null;
     const continuesPriorSubject = priorRule && priorRule.sourceEnd + 1 === sourceStart
       && Number(priorRule.subjectId) === Number(subjectId) && priorRule.targetStart != null;
-    const targetStart = coveringRule && Number(coveringRule.subjectId) === Number(subjectId) && coveringRule.targetStart != null ? Number(coveringRule.targetStart)
+    const targetStart = editingExisting && coveringRule.targetStart != null ? Number(coveringRule.targetStart)
       : continuesPriorSubject ? Number(priorRule.targetStart) + sourceStart - Number(priorRule.sourceStart) : 1;
-    const targetEpisodeZero = coveringRule && Number(coveringRule.subjectId) === Number(subjectId) ? coveringRule.targetEpisodeZero === true
+    const targetEpisodeZero = editingExisting ? coveringRule.targetEpisodeZero === true
       : continuesPriorSubject ? priorRule.targetEpisodeZero === true : episodeInfo.hasEpisodeZero === true;
     const startConfirmed = Boolean(coveringRule || suggestion || adjacentPrior);
     const proposal = {
@@ -16361,7 +16365,7 @@
         subjectId: Number(subjectId),
         targetEpisodeZero,
         segmentCount: context.segmentCount,
-        autoProgress: true,
+        autoProgress: !editingExisting || coveringRule.targetStart == null || coveringRule.autoProgress !== false,
       },
     };
     // Missing/deleted first fragments must not prevent opening the manual editor.

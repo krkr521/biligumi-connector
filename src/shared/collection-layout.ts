@@ -632,7 +632,9 @@ declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").nor
   }
 
   function isCurrentOrdinaryEpisodeCollection(context = getCurrentCollectionPartContext()) {
-    if (!context) return false;
+    // A saved range still wins over the archive binding if parts disappear
+    // or the subject's declared total grows. Match getCurrentBinding.
+    if (!context || getCollectionMappingRule(context)) return false;
     const subjectId = Number(state.subjectId) || getCurrentDirectBindingSubjectId();
     const declaredTotalEpisodes = getStoredSubjectDeclaredTotalEpisodeCount(subjectId);
     return declaredTotalEpisodes != null

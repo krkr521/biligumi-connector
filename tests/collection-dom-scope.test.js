@@ -217,6 +217,86 @@ function setup(source, document, { titles = [CURRENT_TITLE], urlPart = null, leg
 for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
   const source = readSource(path);
 
+  function savedRangeFixture(count, total, autoProgress = true) {
+    const titles = Array.from({ length: count }, (_, index) => "(" + (index + 1) + ")");
+    const list = partList(titles, 2);
+    const api = setup(source, element("document", {}, [list.root]), { titles, urlPart: 3 });
+    loadParsingFixture(source, [
+      "normalizeCollectionMappings", "normalizeCollectionMappingRule", "getCollectionBindingStartOptions",
+      "reviseCollectionRangeBindingProposal", "renderCollectionBindingEditor", "formatEpisodeSort",
+      "validateCollectionRangeBindingWrite", "sameCollectionMappingRule", "putCollectionMappingRule",
+      "removeCollectionMappingRule", "getEpisodeSortValue", "getNormalEpisodes", "getEpisodeLabelLocalNo",
+      "getCurrentNormalEpisode", "isCurrentCollectionPartAutoMarkEligible", "getCurrentBinding", "normalizeBindings",
+    ], api, []);
+    const { bvid } = api.getCurrentCollectionPartContext();
+    const storage = { mappings: { [bvid]: [
+      { seasonKey: "default", sourceStart: 1, sourceEnd: 1, targetStart: 1, subjectId: 888 },
+      { seasonKey: "default", sourceStart: 3, sourceEnd: 6, targetStart: 1, subjectId: 999, autoProgress },
+    ] } };
+    Object.assign(api, {
+      STORAGE: { collectionMappings: "mappings" }, readJsonValue: (key, fallback) => storage[key] || fallback,
+      normalizeBindingSubjects: value => value, getCollectionPartDirectBindingSubjectId: () => null,
+      getSubjectDeclaredTotalEpisodeCountForMapping: async () => total,
+      getSubjectMainEpisodeInfoForMapping: async () => ({ episodeCount: total, hasEpisodeZero: false }),
+    });
+    api.state.subject.total_episodes = total;
+    api.state.episodes = Array.from({ length: total }, (_, index) => ({ id: index + 100, sort: index + 1, type: 0 }));
+    const reload = () => {
+      api.state.subjectId = api.getCurrentBinding();
+      api.state.currentEpisodeNo = api.detectCurrentEpisodeNo("测试动画 全集");
+    };
+    reload();
+    return { api, bvid, storage, reload };
+  }
+
+  test(label + ": a saved offset still selects its target when the archive becomes ordinary", () => {
+    // Originally six parts and a four-episode subject. The upload can shrink or the declared total can grow.
+    for (const [count, total] of [[4, 4], [6, 6]]) {
+      const { api } = savedRangeFixture(count, total);
+      assert.match(api.renderCollectionMappingHint(), /当前：来源第3集 → Bangumi 第 01 集/);
+      assert.equal(api.getCurrentNormalEpisode()?.sort, 1);
+      assert.equal(api.getCurrentVideoPartEpisodeNo(), 1);
+      assert.equal(api.state.currentEpisodeNumberSource, "ordinal");
+      assert.equal(api.isCurrentCollectionPartAutoMarkEligible(), true);
+      api.state.currentEpisodeNo = 3;
+      api.state.currentEpisodeNumberSource = "label";
+      assert.equal(api.isCurrentCollectionPartAutoMarkEligible(), false, "stale archive label");
+    }
+  });
+
+  test(label + ": an ordinary archive cannot bypass a saved range's automatic progress setting", () => {
+    const { api } = savedRangeFixture(4, 4, false);
+    assert.equal(api.isCurrentCollectionPartAutoMarkEligible(), false);
+  });
+
+  test(label + ": adjusting a saved offset does not re-enable automatic progress", async () => {
+    const { api } = savedRangeFixture(6, 4, false);
+    const proposal = await api.buildCollectionRangeBindingProposal(999);
+    assert.equal(api.reviseCollectionRangeBindingProposal(proposal, 2).rule.autoProgress, false);
+  });
+
+  test(label + ": an existing offset remains editable without affecting siblings or the archive fallback", async () => {
+    const { api, bvid, storage, reload } = savedRangeFixture(6, 6);
+    const mappings = api.state.collectionMappings;
+    const sibling = mappings[bvid][0];
+    const proposal = await api.buildCollectionRangeBindingProposal(999);
+    assert.ok(proposal);
+    const revised = api.reviseCollectionRangeBindingProposal(proposal, 2);
+    assert.match(api.renderCollectionBindingEditor(revised), /当前播放：\(3\) → Bangumi 第 02 集/);
+    api.validateCollectionRangeBindingWrite(mappings, revised);
+    api.putCollectionMappingRule(mappings, revised.rule);
+    storage.mappings = mappings;
+    reload();
+    assert.equal(api.getCurrentNormalEpisode()?.sort, 2);
+    assert.deepEqual(api.state.collectionMappings[bvid][0], sibling);
+    api.removeCollectionMappingRule(mappings, bvid, api.getCollectionMappingRule());
+    reload();
+    assert.equal(api.getCurrentNormalEpisode()?.sort, 3);
+    assert.equal(api.state.currentEpisodeNumberSource, "label");
+    assert.equal(await api.buildCollectionRangeBindingProposal(999), null);
+    assert.deepEqual(Array.from(api.state.collectionMappings[bvid]), [sibling]);
+  });
+
   test(`${label}: a single-P BV does not inherit UGC rows or another BV's hidden P list`, () => {
     const fixture = ugcFixture();
     const api = setup(source, fixture.document);
