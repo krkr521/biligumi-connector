@@ -217,6 +217,10 @@
     const deleting = Boolean(state.collectionEditContext?.deleting);
     const disabled = deleting ? " disabled" : "";
     if (!hasCollection()) {
+      if (!state.collectionStatusKnown) {
+        const notice = state.busy ? "正在读取收藏状态..." : "尚未确认收藏状态，请刷新后重试。";
+        return `<div class="biligumi-row"><div class="biligumi-current">${notice}</div></div>`;
+      }
       const creating = state.ratingWrite && !state.ratingWrite.exists;
       return `
         <div class="biligumi-row">

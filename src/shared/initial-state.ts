@@ -146,6 +146,7 @@ declare const normalizeAnimeMovieClassifications: typeof import("./long-video").
     previewCharacterBusy: false,
     previewCharacterFailedKey: "",
     collection: null,
+    collectionStatusKnown: false,
     episodes: [],
     episodeCollections: [],
     currentEpisodeNo: null,

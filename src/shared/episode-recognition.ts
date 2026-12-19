@@ -144,6 +144,7 @@ declare const showError: typeof import("./relay").showError;
     if (state.apiRelayPrompt) removeBgmApiRelayPrompt();
     resetAutoWatchObservationState();
     state.collection = null;
+    state.collectionStatusKnown = false;
     state.episodes = [];
     state.episodeCollections = [];
     state.searchResults = [];

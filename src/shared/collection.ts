@@ -67,7 +67,7 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
       if (!saved.collection?.type || state.collectionEditContext !== previous.context || !isCollectionOperationContextCurrent(context)) return false;
     }
     const exists = hasCollection();
-    if (!exists && patch.type == null) return false;
+    if (!exists && (!state.collectionStatusKnown || patch.type == null)) return false;
     const pending = state.pendingCollection;
     const recent = pending && Number(pending.subjectId) === context.subjectId
       && pending.accountVersion === context.accountVersion
@@ -273,6 +273,7 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
     // Invalidate any reads started while the bridge was verifying deletion.
     state.collectionRefreshContext = context;
     state.collection = null;
+    state.collectionStatusKnown = true;
     state.episodeCollections = [];
     state.pendingCollection = null;
     state.ratingWrite = null;

@@ -350,6 +350,7 @@
     previewCharacterBusy: false,
     previewCharacterFailedKey: "",
     collection: null,
+    collectionStatusKnown: false,
     episodes: [],
     episodeCollections: [],
     currentEpisodeNo: null,
@@ -3500,6 +3501,7 @@
       state.collectionEditContext = null;
       state.collectionRefreshContext = null;
       state.collection = null;
+      state.collectionStatusKnown = false;
       state.episodes = [];
       state.episodeCollections = [];
     }
@@ -4038,7 +4040,7 @@
 
     panel.className = `biligumi-panel${state.panelCollapsed ? " biligumi-panel-collapsed" : ""}${isPanelLoadActive() ? " biligumi-panel-loading" : ""}`;
     const progress = getProgressInfo();
-    const progressSummary = !state.token && progress.total ? `正片 ${progress.total} 集` : progress.summary;
+    const progressSummary = !state.collectionStatusKnown && progress.total ? `正片 ${progress.total} 集` : progress.summary;
     const safeSubjectId = Number(state.subjectId) || 0;
     const bangumiUrl = safeSubjectId ? `${BGM_WEB_BASE}/subject/${safeSubjectId}` : `${BGM_WEB_BASE}/`;
     const subjectName = state.subject ? displaySubjectName(state.subject) : "Bangumi";
@@ -5268,6 +5270,10 @@
     const deleting = Boolean(state.collectionEditContext?.deleting);
     const disabled = deleting ? " disabled" : "";
     if (!hasCollection()) {
+      if (!state.collectionStatusKnown) {
+        const notice = state.busy ? "正在读取收藏状态..." : "尚未确认收藏状态，请刷新后重试。";
+        return `<div class="biligumi-row"><div class="biligumi-current">${notice}</div></div>`;
+      }
       const creating = state.ratingWrite && !state.ratingWrite.exists;
       return `
         <div class="biligumi-row">
@@ -7778,6 +7784,9 @@
       let progressUnavailable = false;
       if (!superseded && stableRead) {
         state.collection = mergePendingCollection(collection);
+        // A null collection permits creation only after a private GET
+        // confirmed its absence. Public subject reads also yield null.
+        state.collectionStatusKnown = Boolean(collectionPath);
         // A progress-only 404 cannot confirm an undo. Only an actual empty
         // page or a missing collection can clear the last known episodes.
         // A dedicated verification can finish while this bundle is still
@@ -8166,7 +8175,7 @@
       if (!saved.collection?.type || state.collectionEditContext !== previous.context || !isCollectionOperationContextCurrent(context)) return false;
     }
     const exists = hasCollection();
-    if (!exists && patch.type == null) return false;
+    if (!exists && (!state.collectionStatusKnown || patch.type == null)) return false;
     const pending = state.pendingCollection;
     const recent = pending && Number(pending.subjectId) === context.subjectId
       && pending.accountVersion === context.accountVersion
@@ -8372,6 +8381,7 @@
     // Invalidate any reads started while the bridge was verifying deletion.
     state.collectionRefreshContext = context;
     state.collection = null;
+    state.collectionStatusKnown = true;
     state.episodeCollections = [];
     state.pendingCollection = null;
     state.ratingWrite = null;
@@ -11082,6 +11092,7 @@
     resetAutoWatchObservationState();
     state.autoWatchFailures = {};
     state.collection = null;
+    state.collectionStatusKnown = false;
     state.episodeCollections = [];
     state.pendingCollection = null;
     state.ratingWrite = null;
@@ -14867,6 +14878,7 @@
     if (state.apiRelayPrompt) removeBgmApiRelayPrompt();
     resetAutoWatchObservationState();
     state.collection = null;
+    state.collectionStatusKnown = false;
     state.episodes = [];
     state.episodeCollections = [];
     state.searchResults = [];

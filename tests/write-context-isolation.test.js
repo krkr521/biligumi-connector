@@ -18,6 +18,7 @@ function sandbox(source, extension, names, extra = {}) {
   const state = {
     subjectId: 101, pageKey: "page-A", token: "TOKEN_A", username: "account_A",
     subject: { id: 101, name: "A" }, collection: { type: 3, rate: 4, comment: "A" },
+    collectionStatusKnown: true,
     collectionWrites: new Map(), collectionWriteScopes: new Map(), pendingCollection: null, episodes: [{ id: 1001, type: 0, sort: 1 }, { id: 1002, type: 0, sort: 2 }],
     episodeCollections: [], syncHistory: {}, manualProgressWrites: new Map(),
   };
@@ -539,6 +540,51 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       assert.equal(current.version, 0);
       assert.equal(scope.state.subjectBundleContext, snapshot, "old completion cannot invalidate the new bundle");
       assert.equal(scope.state.collection.comment, "new account or subject");
+    }
+  });
+
+  test(label + ": a new account must finish its collection lookup before the first POST", async () => {
+    for (const outcome of ["unavailable", "missing", "existing"]) {
+      const account = deferred();
+      const collection = deferred();
+      const methods = [];
+      const scope = bundleSandbox(source, extension, {
+        getCollectionReadPath: () => account.promise,
+        SUBJECT_TYPES: { 1: "想看" }, escapeHtml: String,
+        bgmRequest: async (path, options) => {
+          if (options.method) { methods.push(options.method); return; }
+          if (path.startsWith("/v0/subjects/")) return { id: 101 };
+          return collection.promise;
+        },
+      }, ["renderCollectionSection", "updateCollection"]);
+      scope.api.setAccessTokenState("TOKEN_B");
+      const read = scope.api.loadSubjectBundle().catch(scope.api.showError);
+      const assertUnavailable = async () => {
+        assert.doesNotMatch(scope.api.renderCollectionSection(), /set-collection-type/);
+        // Even a click dispatched by an old button cannot create a record.
+        await scope.api.updateCollection({ type: 1 });
+        assert.deepEqual(methods, []);
+      };
+      await assertUnavailable();
+      account.resolve("/v0/users/account_B/collections/101");
+      await new Promise(setImmediate);
+      await assertUnavailable();
+      if (outcome === "unavailable") collection.reject(new Error("读取失败"));
+      else collection.resolve(outcome === "missing" ? null : { type: 3 });
+      await read;
+      if (outcome === "unavailable") {
+        assert.match(scope.state.error, /读取失败/);
+        await assertUnavailable();
+        scope.bgmRequest = async (path, options) => {
+          if (options.method) { methods.push(options.method); return; }
+          return path.startsWith("/v0/subjects/") ? { id: 101 } : null;
+        };
+        await scope.api.loadSubjectBundle();
+      }
+      if (outcome !== "existing") assert.match(scope.api.renderCollectionSection(), /set-collection-type/);
+      scope.loadSubjectBundle = async () => {};
+      await scope.api.updateCollection({ type: 1 });
+      assert.deepEqual(methods, [outcome === "existing" ? "PATCH" : "POST"]);
     }
   });
 
@@ -2596,6 +2642,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       if (success) {
         assert.match(scope.state.message, /收藏记录已删除/);
         assert.equal(scope.state.collection, null);
+        assert.match(scope.api.renderCollectionSection(), /set-collection-type/);
         assert.doesNotMatch(scope.api.renderCollectionSection(), /rate-star/);
         scope.timers.shift()();
         await new Promise(setImmediate);

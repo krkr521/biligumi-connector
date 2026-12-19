@@ -63,6 +63,7 @@ export interface CollectionState {
   accountVersion: number;
   token: string;
   collection: CollectionPatch | null;
+  collectionStatusKnown: boolean;
   pendingCollection: PendingCollection | null;
   ratingWrite: {
     exists: boolean;

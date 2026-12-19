@@ -29,7 +29,7 @@ function createHarness(sourcePath, behavior = {}) {
   };
   const state = {
     subjectId: 101, token: "TOKEN_A", collectionWrites: new Map(), accountVersion: 0, username: "account_A", pageKey: "page-A",
-    collection: { ...plain(oldFields), ep_status: 4 }, pendingCollection: null,
+    collection: { ...plain(oldFields), ep_status: 4 }, collectionStatusKnown: true, pendingCollection: null,
     episodeCollections: [{ episode: { id: 1001 }, type: 1 }],
     collectionEditorOpen: true,
     collectionEditorContext: { subjectId: 101, pageKey: "page-A", routeSeq: 1, href: "https://www.bilibili.com/video/A" },

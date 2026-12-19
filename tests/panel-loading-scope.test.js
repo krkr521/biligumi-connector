@@ -89,12 +89,13 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     api.state.episodes = [{ id: 1, type: 0, sort: 1 }, { id: 2, type: 0, sort: 2 }, { id: 3, type: 1, sort: 3 }];
     runInSandbox(["getProgressInfo", "getNormalEpisodes", "getEpisodeSortValue", "getWatchedCount", "getEpisodeCollectionTypes"]
       .map(name => extractFunction(source, name)).join("\n"), api);
-    const footer = (token, episodeCollections = []) => {
-      Object.assign(api.state, { token, episodeCollections });
+    const footer = (token, episodeCollections = [], collectionStatusKnown = Boolean(token)) => {
+      Object.assign(api.state, { token, episodeCollections, collectionStatusKnown });
       api.render();
       return api.panel.innerHTML.split('class="biligumi-foot"')[1];
     };
     assert.match(footer(""), /正片 2 集/);
+    assert.match(footer("account", [], false), /正片 2 集/);
     assert.match(footer("account"), /0\/2 已看/);
     assert.match(footer("account", [{ episode: { id: 1 }, type: 2 }]), /1\/2 已看/);
     assert.doesNotMatch(footer(""), /已看/);

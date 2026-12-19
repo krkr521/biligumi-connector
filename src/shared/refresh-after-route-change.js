@@ -62,6 +62,7 @@
       state.collectionEditContext = null;
       state.collectionRefreshContext = null;
       state.collection = null;
+      state.collectionStatusKnown = false;
       state.episodes = [];
       state.episodeCollections = [];
     }

@@ -83,6 +83,7 @@
     resetAutoWatchObservationState();
     state.autoWatchFailures = {};
     state.collection = null;
+    state.collectionStatusKnown = false;
     state.episodeCollections = [];
     state.pendingCollection = null;
     state.ratingWrite = null;

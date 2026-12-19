@@ -617,7 +617,7 @@
 
     panel.className = `biligumi-panel${state.panelCollapsed ? " biligumi-panel-collapsed" : ""}${isPanelLoadActive() ? " biligumi-panel-loading" : ""}`;
     const progress = getProgressInfo();
-    const progressSummary = !state.token && progress.total ? `正片 ${progress.total} 集` : progress.summary;
+    const progressSummary = !state.collectionStatusKnown && progress.total ? `正片 ${progress.total} 集` : progress.summary;
     const safeSubjectId = Number(state.subjectId) || 0;
     const bangumiUrl = safeSubjectId ? `${BGM_WEB_BASE}/subject/${safeSubjectId}` : `${BGM_WEB_BASE}/`;
     const subjectName = state.subject ? displaySubjectName(state.subject) : "Bangumi";

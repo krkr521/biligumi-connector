@@ -192,6 +192,9 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
       let progressUnavailable = false;
       if (!superseded && stableRead) {
         state.collection = mergePendingCollection(collection);
+        // A null collection permits creation only after a private GET
+        // confirmed its absence. Public subject reads also yield null.
+        state.collectionStatusKnown = Boolean(collectionPath);
         // A progress-only 404 cannot confirm an undo. Only an actual empty
         // page or a missing collection can clear the last known episodes.
         // A dedicated verification can finish while this bundle is still
