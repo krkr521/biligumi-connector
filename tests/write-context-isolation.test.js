@@ -1699,6 +1699,55 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     });
   }
 
+  for (const [first, second] of [["batch", "automatic"], ["toggle", "automatic"], ["automatic", "toggle"]]) {
+    test(label + ": overlapping " + first + " and " + second + " keep both episodes across lagging reads", async () => {
+      for (const reverse of [false, true]) {
+        for (const third of [false, true]) {
+          const gates = [deferred(), deferred()], input = { value: "1" };
+          const patches = [], remote = new Set();
+          const scope = progressSandbox(source, extension, {
+            document: { querySelector: () => input },
+            bgmRequest: async (path, { method, body }) => {
+              if (method !== "PATCH") return path.startsWith("/v0/subjects/") ? { id: 101 } : { type: 3 };
+              const gate = gates[patches.length];
+              patches.push([Array.from(body.episode_id), body.type]);
+              const write = async () => {
+                if (gate) await gate.promise;
+                for (const id of body.episode_id) body.type === 2 ? remote.add(id) : remote.delete(id);
+              };
+              return scope.api.trackCollectionWrite(write(), 101, scope.state.accountVersion);
+            },
+            bgmRequestPagedData: async path => ({ data: path.startsWith("/v0/episodes?") ? scope.state.episodes : [] }),
+          }, [], true);
+          if (third) scope.state.episodes.push({ id: 1003, type: 0, sort: 3 });
+          scope.getCurrentNormalEpisode = () => scope.state.episodes[first === "automatic" ? 0 : 1];
+          const start = (kind, id) => kind === "automatic" ? scope.api.checkAutoWatchProgress()
+            : kind === "toggle" ? scope.api.toggleEpisode(id, false) : scope.api.saveProgressFromInput();
+          const a = start(first, 1001);
+          await new Promise(setImmediate);
+          const b = start(second, 1002);
+          await new Promise(setImmediate);
+          assert.deepEqual(patches, [[[1001], 2], [[1002], 2]]);
+          gates[reverse ? 1 : 0].resolve();
+          await new Promise(setImmediate);
+          gates[reverse ? 0 : 1].resolve();
+          await Promise.all([a, b]);
+          if (third) {
+            input.value = "3";
+            await scope.api.saveProgressFromInput();
+          }
+          for (const timer of scope.timers.splice(0)) timer();
+          await new Promise(setImmediate);
+          assert.equal(scope.state.busy, false);
+          input.value = "0";
+          await scope.api.saveProgressFromInput();
+          assert.deepEqual(patches.at(-1), [third ? [1001, 1002, 1003] : [1001, 1002], 0]);
+          assert.equal(remote.size, 0);
+        }
+      }
+    });
+  }
+
   test(label + ": the delayed batch refresh keeps confirmed changes without hiding unrelated progress", async () => {
     for (const initial of [0, 2]) {
       for (const lost of [false, true]) {

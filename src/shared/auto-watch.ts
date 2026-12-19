@@ -14,6 +14,7 @@ type AutoWatchFailure = { count: number; retryAt: number; circuitOpen: boolean }
 type AutoEpisodeOperation = CollectionOperationContext & {
   writing?: boolean;
   applied?: Promise<void>;
+  confirmedEpisodes?: Map<number, 0 | 2>;
   segmentProgressKey?: string;
 };
 
@@ -314,7 +315,13 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     // only the confirmed IDs from an uninterrupted series on this page.
     const writes = getCollectionWriteState(context.subjectId, context.accountVersion);
     const previousRefresh = state.collectionRefreshContext?.progressRefresh;
-    const confirmed = new Map(getPendingEpisodeProgress(writes));
+    const manual = state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`);
+    // The automatic PATCH may overlap a click on a different episode.
+    // Either request can finish last and own the next refresh.
+    const confirmed = manual?.refreshOwner && manual.refreshOwner === state.collectionRefreshContext
+      && isCollectionOperationContextCurrent(manual.refreshOwner) && manual.confirmedEpisodes
+      || new Map(getPendingEpisodeProgress(writes));
+    context.confirmedEpisodes = confirmed;
 
     // Rebinding can start a new PATCH before the previous request settles.
     // Only the request that owns the slot may update the panel or release it.
@@ -336,10 +343,10 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
         state.autoEpisodeSyncLastKey = "";
         // A rejected automatic mark changes the refresh owner too. Preserve
         // unrelated acknowledgements without extending their expiry.
-        if (previousRefresh && state.collectionRefreshContext === context && !writes.count) {
+        if (state.collectionRefreshContext === context && !writes.count) {
           if (writes.unverifiedEpisodes?.has(currentEpisode.id)) confirmed.delete(currentEpisode.id);
           const { version, readSeq, publishedRead } = writes;
-          if (confirmed.size) context.progressRefresh = { version, readSeq, publishedRead, confirmed, createdAt: previousRefresh.createdAt };
+          if (confirmed.size) context.progressRefresh = { version, readSeq, publishedRead, confirmed, createdAt: previousRefresh?.createdAt ?? Date.now() };
         }
         if (!canAutoMark()) return;
         handleAutoWatchSyncFailure(error, syncKey);

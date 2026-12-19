@@ -382,9 +382,14 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     // scheduling a GET but must retain earlier, still unreflected changes.
     const owner = queue.refreshOwner;
     const confirmed = queue.confirmedEpisodes;
-    if (!owner || owner !== state.collectionRefreshContext || owner.progressRefresh || !confirmed?.size
+    if (!owner || owner !== state.collectionRefreshContext || !confirmed?.size
       || !isCollectionOperationContextCurrent(owner) || !hasCollection()) return;
     const { count, version, readSeq, publishedRead } = getCollectionWriteState(owner.subjectId, owner.accountVersion);
+    const snapshot = owner.progressRefresh;
+    // A simultaneous automatic mark may already have recorded this very
+    // map before the last manual transport incremented the write version.
+    if (snapshot && (snapshot.confirmed !== confirmed || snapshot.readSeq !== readSeq
+      || snapshot.publishedRead !== publishedRead || snapshot.version === version)) return;
     if (!count) owner.progressRefresh = { version, readSeq, publishedRead, confirmed, createdAt: Date.now() };
   }
 
@@ -609,6 +614,9 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     const manual = state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`);
     if (manual && state.autoEpisodeSyncing !== context) {
       manual.refreshOwner = context;
+      const automatic = state.autoEpisodeSyncing;
+      if (automatic && automatic.writing && automatic.applied && automatic === state.collectionRefreshContext
+        && isCollectionOperationContextCurrent(automatic)) manual.confirmedEpisodes ??= automatic.confirmedEpisodes;
       manual.confirmedEpisodes ??= new Map(getPendingEpisodeProgress(writes));
     }
     // Automatic retries run in a new request after the cooldown. A lost
@@ -638,6 +646,9 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         if (!current()) return false;
         throw error;
       }
+    }
+    if (manual && state.autoEpisodeSyncing === context && manual.confirmedEpisodes === state.autoEpisodeSyncing.confirmedEpisodes) {
+      manual.refreshOwner = context;
     }
     state.collectionRefreshContext = context;
     if (message) setBusy(message, context);

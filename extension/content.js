@@ -8867,9 +8867,14 @@
     // scheduling a GET but must retain earlier, still unreflected changes.
     const owner = queue.refreshOwner;
     const confirmed = queue.confirmedEpisodes;
-    if (!owner || owner !== state.collectionRefreshContext || owner.progressRefresh || !confirmed?.size
+    if (!owner || owner !== state.collectionRefreshContext || !confirmed?.size
       || !isCollectionOperationContextCurrent(owner) || !hasCollection()) return;
     const { count, version, readSeq, publishedRead } = getCollectionWriteState(owner.subjectId, owner.accountVersion);
+    const snapshot = owner.progressRefresh;
+    // A simultaneous automatic mark may already have recorded this very
+    // map before the last manual transport incremented the write version.
+    if (snapshot && (snapshot.confirmed !== confirmed || snapshot.readSeq !== readSeq
+      || snapshot.publishedRead !== publishedRead || snapshot.version === version)) return;
     if (!count) owner.progressRefresh = { version, readSeq, publishedRead, confirmed, createdAt: Date.now() };
   }
 
@@ -9094,6 +9099,9 @@
     const manual = state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`);
     if (manual && state.autoEpisodeSyncing !== context) {
       manual.refreshOwner = context;
+      const automatic = state.autoEpisodeSyncing;
+      if (automatic && automatic.writing && automatic.applied && automatic === state.collectionRefreshContext
+        && isCollectionOperationContextCurrent(automatic)) manual.confirmedEpisodes ??= automatic.confirmedEpisodes;
       manual.confirmedEpisodes ??= new Map(getPendingEpisodeProgress(writes));
     }
     // Automatic retries run in a new request after the cooldown. A lost
@@ -9123,6 +9131,9 @@
         if (!current()) return false;
         throw error;
       }
+    }
+    if (manual && state.autoEpisodeSyncing === context && manual.confirmedEpisodes === state.autoEpisodeSyncing.confirmedEpisodes) {
+      manual.refreshOwner = context;
     }
     state.collectionRefreshContext = context;
     if (message) setBusy(message, context);
@@ -9480,7 +9491,13 @@
     // only the confirmed IDs from an uninterrupted series on this page.
     const writes = getCollectionWriteState(context.subjectId, context.accountVersion);
     const previousRefresh = state.collectionRefreshContext?.progressRefresh;
-    const confirmed = new Map(getPendingEpisodeProgress(writes));
+    const manual = state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`);
+    // The automatic PATCH may overlap a click on a different episode.
+    // Either request can finish last and own the next refresh.
+    const confirmed = manual?.refreshOwner && manual.refreshOwner === state.collectionRefreshContext
+      && isCollectionOperationContextCurrent(manual.refreshOwner) && manual.confirmedEpisodes
+      || new Map(getPendingEpisodeProgress(writes));
+    context.confirmedEpisodes = confirmed;
 
     // Rebinding can start a new PATCH before the previous request settles.
     // Only the request that owns the slot may update the panel or release it.
@@ -9502,10 +9519,10 @@
         state.autoEpisodeSyncLastKey = "";
         // A rejected automatic mark changes the refresh owner too. Preserve
         // unrelated acknowledgements without extending their expiry.
-        if (previousRefresh && state.collectionRefreshContext === context && !writes.count) {
+        if (state.collectionRefreshContext === context && !writes.count) {
           if (writes.unverifiedEpisodes?.has(currentEpisode.id)) confirmed.delete(currentEpisode.id);
           const { version, readSeq, publishedRead } = writes;
-          if (confirmed.size) context.progressRefresh = { version, readSeq, publishedRead, confirmed, createdAt: previousRefresh.createdAt };
+          if (confirmed.size) context.progressRefresh = { version, readSeq, publishedRead, confirmed, createdAt: previousRefresh?.createdAt ?? Date.now() };
         }
         if (!canAutoMark()) return;
         handleAutoWatchSyncFailure(error, syncKey);
