@@ -5,7 +5,7 @@
   const updateStatusNode = document.getElementById("update-status");
   const checkUpdateButton = document.getElementById("check-update");
   const openUpdateButton = document.getElementById("open-update");
-  let updateSourceId = "";
+  let checkedUpdate;
   let updateCheckSeq = 0;
   let isCheckingUpdate = false;
   let isOpeningUpdatePage = false;
@@ -55,25 +55,28 @@
       if (checkSeq !== updateCheckSeq) return;
       isCheckingUpdate = false;
       syncUpdateButtons();
-      const update = result?.ok && !lastError ? result.update : null;
-      if (!update || (update.status !== "available" && update.status !== "current")) {
-        updateStatusNode.classList.add("error");
-        updateStatusNode.textContent = "暂时无法检查插件更新。";
-        openUpdateButton.textContent = "打开项目页";
-        updateSourceId = "";
-        return;
-      }
-      const sourceSuffix = update.source && update.source.id === "gitcode" ? "（来自 GitCode）" : "";
-      updateSourceId = update.source && update.source.id || "github";
-      if (update.status === "available") {
-        updateStatusNode.classList.add("available");
-        updateStatusNode.textContent = `发现新版本 v${update.remoteVersion}，当前为 v${update.currentVersion}${sourceSuffix}。`;
-        openUpdateButton.textContent = "下载新版";
-        return;
-      }
-      updateStatusNode.textContent = `当前 v${update.currentVersion}，已是最新版本${sourceSuffix}。`;
-      openUpdateButton.textContent = "打开项目页";
+      const update = result?.ok && !lastError ? result.update : undefined;
+      checkedUpdate = update?.status === "available" || update?.status === "current" ? update : undefined;
+      showCheckedUpdate();
     });
+  }
+
+  function showCheckedUpdate() {
+    updateStatusNode.classList.remove("available", "error");
+    const update = checkedUpdate;
+    openUpdateButton.textContent = update?.status === "available" ? "下载新版" : "打开项目页";
+    if (!update) {
+      updateStatusNode.classList.add("error");
+      updateStatusNode.textContent = "暂时无法检查插件更新。";
+      return;
+    }
+    const sourceSuffix = update.source?.id === "gitcode" ? "（来自 GitCode）" : "";
+    if (update.status === "available") {
+      updateStatusNode.classList.add("available");
+      updateStatusNode.textContent = `发现新版本 v${update.remoteVersion}，当前为 v${update.currentVersion}${sourceSuffix}。`;
+      return;
+    }
+    updateStatusNode.textContent = `当前 v${update.currentVersion}，已是最新版本${sourceSuffix}。`;
   }
 
   function openExtensionUpdatePage() {
@@ -81,11 +84,13 @@
     const checkSeq = updateCheckSeq;
     isOpeningUpdatePage = true;
     syncUpdateButtons();
-    sendUpdateMessage({ type: "biligumi-open-extension-update", sourceId: updateSourceId }, (result) => {
+    const sourceId = checkedUpdate ? checkedUpdate.source?.id || "github" : "";
+    sendUpdateMessage({ type: "biligumi-open-extension-update", sourceId }, (result) => {
       const lastError = chrome.runtime?.lastError;
       isOpeningUpdatePage = false;
       syncUpdateButtons();
-      if (checkSeq !== updateCheckSeq || (!lastError && result?.ok)) return;
+      if (checkSeq !== updateCheckSeq) return;
+      if (!lastError && result?.ok) return showCheckedUpdate();
       updateStatusNode.classList.remove("available");
       updateStatusNode.classList.add("error");
       updateStatusNode.textContent = "无法打开项目页，请稍后重试。";

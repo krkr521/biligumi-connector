@@ -82,6 +82,7 @@ test("options: losing the runtime cannot leave either button disabled", () => {
 
 test("options: project-page failure clears the available color while leaving the checked source retryable", () => {
   const { open, status, requests } = optionsFixture();
+  const checked = status.textContent;
   assert.equal(status.classList.has("available"), true);
   open.click();
   requests[1].reply({ ok: false });
@@ -89,6 +90,23 @@ test("options: project-page failure clears the available color while leaving the
   assert.equal(status.classList.has("error"), true);
   open.click();
   assert.equal(requests[2].message.sourceId, "gitcode");
+  requests[2].reply({ ok: true });
+  assert.equal(status.textContent, checked);
+  assert.equal(status.classList.has("available"), true);
+  assert.equal(status.classList.has("error"), false);
+});
+
+test("options: opening the project on retry does not turn a failed version check into success", () => {
+  const { open, check, status, requests } = optionsFixture();
+  check.click();
+  requests[1].reply({ ok: false });
+  open.click();
+  requests[2].reply({ ok: false });
+  assert.match(status.textContent, /无法打开项目页/);
+  open.click();
+  requests[3].reply({ ok: true });
+  assert.match(status.textContent, /无法检查/);
+  assert.equal(status.classList.has("error"), true);
 });
 
 test("content: rechecks preserve a verified update on worker or runtime failure", async () => {
