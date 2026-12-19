@@ -287,7 +287,7 @@ test("bootstrap re-reads an EP after URL cleanup or navigation before installing
       getPathToken: () => "", stripBiliPrefix: value => value,
     });
     runInSandbox([
-      "bootstrapConnector", "preloadBridgedInitialState", "getPageInitialState", "getStableBiliSubjectKey",
+      "bootstrapConnector", "preloadBridgedInitialState", "getPageInitialState", "getInitialBangumiIds", "getStableBiliSubjectKey",
       "getOfficialBangumiMediaIdFromDom", "isOfficialBangumiPage",
     ].map(name => extractFunction(contentSource, name, { async: name === "preloadBridgedInitialState" })).join("\n"), api);
     const reply = (episodeId, seasonId) => ({

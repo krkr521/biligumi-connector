@@ -18,6 +18,7 @@ const userscriptSource = readSource(USERSCRIPT_PATH);
 const extensionSource = readSource(EXTENSION_PATH);
 
 for (const name of [
+  "getInitialBangumiIds",
   "getStableBiliSubjectKey",
   "getOfficialBangumiBaseBindingKeys",
   "getDirectBindingKeysForCurrentPage",
@@ -89,6 +90,7 @@ const identitySandbox = {
 for (const name of [
   "getOfficialBangumiMediaIdFromDom",
   "getOfficialBangumiMediaTitleFromDom",
+  "getInitialBangumiIds",
   "getStableBiliSubjectKey",
   "getOfficialBangumiBaseBindingKeys",
   "getDirectBindingKeysForCurrentPage",

@@ -72,7 +72,7 @@ function createSandbox(source, extension) {
 }
 
 async function checkSeasonSwitch(source, label) {
-  for (const stage of ["delayed", "title-first", "same-title", "stale-at-timeout", "bound-at-timeout", "same-season-ep"]) {
+  for (const stage of ["delayed", "title-first", "same-title", "stale-at-timeout", "bound-at-timeout", "same-season-ep", "ep-first", "ep-at-timeout", "ep-to-same-ss"]) {
     const scope = createSandbox(source, label === "extension");
     const timers = new Map();
     const noop = () => {};
@@ -91,7 +91,7 @@ async function checkSeasonSwitch(source, label) {
       panelLoadProgress: { loadId: 1 }, finishPanelLoad: noop, refreshOpedSkipButton: noop,
       refreshDanmakuFavoriteButtons: noop, injectWhenReady: noop,
     });
-    const names = ["getPathToken", "stripBiliPrefix", "getOfficialBangumiMediaIdFromDom", "getStableBiliSubjectKey",
+    const names = ["getPathToken", "stripBiliPrefix", "getOfficialBangumiMediaIdFromDom", "getInitialBangumiIds", "getStableBiliSubjectKey",
       "getOfficialBangumiBaseBindingKeys", "getPageKey", "getCurrentRouteKey", "getCurrentRouteSelectionKey",
       "refreshPageContext", "refreshAfterRouteChange", "scheduleRouteRefresh"];
     runInSandbox(names.map(name => extractFunction(source, name)).join("\n"), scope);
@@ -99,14 +99,16 @@ async function checkSeasonSwitch(source, label) {
       scope.location.pathname = "/bangumi/play/" + token;
       scope.location.href = "https://www.bilibili.com" + scope.location.pathname;
     };
+    const fromEP = stage.startsWith("ep-");
+    if (fromEP) visit("ep5161246");
     scope.refreshPageContext();
     scope.state.subjectId = scope.getCurrentBinding();
     await scope.bindingsUpdateQueue;
-    assert.equal(scope.storage.bindings["bili:ss29308"], PARENT_SUBJECT);
-    const sameSeason = stage === "same-season-ep";
+    assert.equal(scope.storage.bindings["bili:ss29308"], fromEP ? undefined : PARENT_SUBJECT);
+    const sameSeason = stage === "same-season-ep" || stage === "ep-to-same-ss";
     const destination = stage === "bound-at-timeout" ? MINI_SUBJECT : null;
     if (destination) scope.storage.bindings["bili:ss99999"] = destination;
-    visit(sameSeason ? "ep5161246" : "ss99999");
+    visit(sameSeason ? (fromEP ? "ss29308" : "ep5161246") : "ss99999");
     scope.scheduleRouteRefresh(scope.state.rawTitle, scope.state.pageKey);
     const newTitle = "无关联的新作品";
     for (const [ms, run] of timers) {
@@ -237,7 +239,7 @@ function createOfficialAliasSandbox(source, label) {
     },
   });
   const names = [
-    "getPathToken", "stripBiliPrefix", "getOfficialBangumiMediaIdFromDom", "getStableBiliSubjectKey",
+    "getPathToken", "stripBiliPrefix", "getOfficialBangumiMediaIdFromDom", "getInitialBangumiIds", "getStableBiliSubjectKey",
     "getOfficialBangumiBaseBindingKeys", "getPageKey", "canReuseTitleBinding", "getTitleBindingSubjectIdsByToken",
   ];
   runInSandbox([...names.map((name) => extractFunction(source, name)),

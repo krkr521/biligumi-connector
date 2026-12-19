@@ -12882,11 +12882,16 @@
     return /\/bangumi\/play\//i.test(location.pathname);
   }
 
-  function getStableBiliSubjectKey() {
+  function getInitialBangumiIds() {
     const initial = getPageInitialState();
     const mediaInfo = initial.mediaInfo || initial.media_info || {};
     const seasonId = initial.season_id || mediaInfo.season_id || mediaInfo.seasonId || mediaInfo.season_id_str;
     const mediaId = initial.media_id || mediaInfo.media_id || mediaInfo.mediaId || mediaInfo.media_id_str;
+    return { seasonId, mediaId };
+  }
+
+  function getStableBiliSubjectKey() {
+    const { seasonId, mediaId } = getInitialBangumiIds();
     const pathSeason = getPathToken("ss");
     const pathMedia = getPathToken("md");
     if (pathSeason) return `bili:ss${stripBiliPrefix(pathSeason, "ss")}`;
@@ -12948,6 +12953,16 @@
       if (pathSeason && previous?.season !== pathSeason
         && state.routeSelectionKey?.toLowerCase() === `/bangumi/play/${pathSeason}`) {
         state.officialBangumiSeasonMedia = { season: pathSeason, mediaId };
+      } else if (!pathSeason && previous?.mediaId !== mediaId
+        && /^\/bangumi\/play\/ep\d+$/i.test(state.routeSelectionKey)
+        && state.routeSelectionKey === location.pathname.replace(/\/+$/, "")) {
+        // A direct EP visit has no prior SS route. A matching live link can
+        // identify its season for the next navigation, never for a binding.
+        const initial = getInitialBangumiIds();
+        const season = stripBiliPrefix(initial.seasonId || "", "ss");
+        if (/^[1-9]\d*$/.test(season) && stripBiliPrefix(initial.mediaId || "", "md") === mediaId) {
+          state.officialBangumiSeasonMedia = { season: `ss${season}`, mediaId };
+        }
       }
     }
     if (pathSeason) liveKeys.push(`bili:ss${stripBiliPrefix(pathSeason, "ss")}`);

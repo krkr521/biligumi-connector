@@ -40,6 +40,7 @@ const MIRRORED_FUNCTIONS = [
   "getBindingKeysForCurrentPage",
   "getDirectBindingKeysForCurrentPage",
   "getPageKey",
+  "getInitialBangumiIds",
   "getStableBiliSubjectKey",
   "getTitleBindingInfo",
   "doesCurrentTitleMatchSubjectEvidence",
