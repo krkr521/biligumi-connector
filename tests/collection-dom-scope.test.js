@@ -169,7 +169,7 @@ const functions = [
   "getVideoPartNodeTitle", "getCurrentVideoPartContext", "getLongVideoPartCacheKey", "getCollectionPartRows", "getQualifiedCollectionPartRows",
   "getCurrentCollectionLayoutContext", "getCurrentCollectionPartContext", "parseCollectionPartTitle",
   "parseBareCollectionEpisodeTitle", "parseChineseNumber", "parseCollectionFragment", "parseLongVideoPartTitle",
-  "normalizeTitleText", "isNonMainEpisodeTitle", "stripTrailingDurationText", "getCollectionLogicalEpisodeCount",
+  "normalizeTitleText", "isNonMainEpisodeTitle", "isOfficialBangumiExtraTitle", "stripTrailingDurationText", "getCollectionLogicalEpisodeCount",
   "isCollectionRangeMappingEligible", "isOrdinaryEpisodeCollectionForTotal", "isCurrentOrdinaryEpisodeCollection",
   "normalizeBindingEpisodeTotal", "getDeclaredTotalEpisodeCount", "getStoredSubjectDeclaredTotalEpisodeCount", "getCollectionMappingRules",
   "getCollectionMappingResolution", "getCollectionMappingRule", "getCollectionMappedEpisodeNo",
@@ -517,10 +517,12 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       const api = setup(source, linkedVideoPod(titles, links, index).document);
       assert.equal(api.detectCurrentEpisodeNo("动画合集"), index ? 2 : null);
     }
-    const player = playerPartList(titles, 1);
-    const official = setup(source, element("document", {}, [player.root]));
-    official.location = new URL("https://www.bilibili.com/bangumi/play/ep101");
-    assert.equal(official.getActiveEpisodeText(), titles[1]);
+    for (const title of [titles[1], "第2集 EDEN", "第2集 幕后的黑手"]) {
+      const player = playerPartList([titles[0], title], 1);
+      const official = setup(source, element("document", {}, [player.root]));
+      official.location = new URL("https://www.bilibili.com/bangumi/play/ep101");
+      assert.equal(official.getActiveEpisodeText(), title);
+    }
   });
 
   test(`${label}: a player P menu with explicit current BV ownership remains usable in UGC`, () => {
