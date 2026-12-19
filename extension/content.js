@@ -9473,13 +9473,6 @@
       if (!wantedDone.has(episodeId) && (isDone || uncertain)) toUndone.push(episodeId);
     }
 
-    if (!toDone.length && !toUndone.length) {
-      state.message = `章节进度已经是 ${count}/${episodes.length}。`;
-      state.error = "";
-      render();
-      return;
-    }
-
     // Each PATCH commits independently. Keep the first batch even if the
     // second fails, and leave unrelated automatic marks intact.
     const commit = (ids, type) => {
@@ -9515,10 +9508,30 @@
         return;
       }
     }
+    // A full reset includes partial episodes even when Bangumi already
+    // reports zero. Keep them until any required remote undo is confirmed.
+    let cleanupError = "";
+    const accountId = state.accountId;
+    if (count === 0 && accountId != null && accountId > 0 && queue.latest === context) {
+      try {
+        await clearCollectionSegmentProgressForSubject(context.subjectId, accountId,
+          () => active() && state.accountId === accountId && queue.latest === context);
+      } catch (_) {
+        cleanupError = "未能清除本地分段记录，请重新输入 0 重试。";
+      }
+      if (!active()) return;
+    }
+    if (!toDone.length && !toUndone.length) {
+      if (queue.latest !== context) return;
+      state.message = `章节进度已经是 ${count}/${episodes.length}。`;
+      state.error = cleanupError;
+      render();
+      return;
+    }
     if (state.busyOwner === context) {
       state.busy = false;
       state.busyOwner = null;
-      if (queue.latest === context) state.error = "";
+      if (queue.latest === context) state.error = cleanupError;
       if (state.message === message) {
         state.message = queue.latest !== context ? "" : state.collectionRefreshContext === context
           ? `章节进度已提交为 ${count}/${episodes.length}。` : "章节进度已提交。";
@@ -17098,6 +17111,20 @@
           delete progress[key];
           changed = true;
         }
+      }
+      return changed;
+    });
+  }
+
+  async function clearCollectionSegmentProgressForSubject(subjectId, accountId, isCurrent) {
+    await updateStoredCollectionSegmentProgress((progress) => {
+      if (!isCurrent()) return false;
+      let changed = false;
+      for (const key of Object.keys(progress)) {
+        const parts = key.split("|");
+        if (parts.length !== 5 || parts[2] !== String(subjectId) || parts[4] !== String(accountId)) continue;
+        delete progress[key];
+        changed = true;
       }
       return changed;
     });

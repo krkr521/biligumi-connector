@@ -159,6 +159,7 @@ for (const name of [
   "isAutoWatchLongVideoContextCurrent",
   "clearCurrentCollectionSegmentProgress",
   "clearCollectionSegmentProgressForRule",
+  "clearCollectionSegmentProgressForSubject",
 ]) {
   const userscriptBlock = extractFunction(userscriptSource, name, { async: true });
   const extensionBlock = extractFunction(extensionSource, name, { async: true });

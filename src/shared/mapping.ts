@@ -7,6 +7,7 @@ import type { CollectionPart, MappingDraft, MappingProposal, MappingRule } from 
 export type {
   RangeProposal,
   clearCurrentCollectionSegmentProgress,
+  clearCollectionSegmentProgressForSubject,
   isAutoWatchDirectBindingCurrent,
   isCurrentCollectionPartAutoMarkEligible,
   recordCurrentCollectionSegmentProgressIfNeeded,
@@ -337,6 +338,20 @@ declare const withBindingsLock: Platform["withBindingsLock"];
           delete progress[key];
           changed = true;
         }
+      }
+      return changed;
+    });
+  }
+
+  async function clearCollectionSegmentProgressForSubject(subjectId: number, accountId: number, isCurrent: () => boolean): Promise<void> {
+    await updateStoredCollectionSegmentProgress((progress) => {
+      if (!isCurrent()) return false;
+      let changed = false;
+      for (const key of Object.keys(progress)) {
+        const parts = key.split("|");
+        if (parts.length !== 5 || parts[2] !== String(subjectId) || parts[4] !== String(accountId)) continue;
+        delete progress[key];
+        changed = true;
       }
       return changed;
     });

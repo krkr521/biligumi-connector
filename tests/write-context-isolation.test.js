@@ -1223,6 +1223,50 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(scope.state.busy, false);
   });
 
+  test(label + ": an explicit zero resets only the signed-in user's fragments for this subject", async () => {
+    for (const mode of ["empty", "completed", "rejected", "storage failure", "changed page", "missing account", "nonzero"]) {
+      const record = { completed: [1], updatedAt: Date.now() };
+      const retained = {
+        "BV1|season:1:1-12|101|1|88": record,
+        "BV1|season:2:1-12|202|1|77": record,
+        "BV1|season:1:1-12|101|2": record,
+      };
+      const before = {
+        ...retained,
+        "BV1|season:1:1-12|101|1|77": record,
+        "BV2|season:3:1-12|101|2|77": record,
+      };
+      let stored = structuredClone(before);
+      const patches = [];
+      const scope = progressSandbox(source, extension, {
+        ...extractConstants(source, ["COLLECTION_SEGMENT_PROGRESS_MAX_AGE_MS", "COLLECTION_SEGMENT_PROGRESS_MAX_ENTRIES", "MAX_COLLECTION_SEGMENTS"]),
+        document: { querySelector: () => ({ value: mode === "nonzero" ? "1" : "0" }) },
+        readJsonValueFresh: async () => {
+          if (mode === "changed page") changeContext(scope, "route");
+          return structuredClone(stored);
+        },
+        writeJsonValueAsync: async (_key, value) => {
+          if (mode === "storage failure") throw new Error("offline");
+          stored = structuredClone(value);
+        },
+        bgmRequest: async (_path, { body }) => {
+          patches.push(body.type);
+          if (mode === "rejected") throw Object.assign(new Error("denied"), { status: 403 });
+        },
+      }, ["normalizeCollectionSegmentProgress", "updateStoredCollectionSegmentProgress", "clearCollectionSegmentProgressForSubject"]);
+      scope.state.accountId = mode === "missing account" ? null : 77;
+      if (mode !== "empty") scope.state.episodeCollections = [{ episode: scope.state.episodes[0], type: 2 }];
+      if (mode === "rejected") await assert.rejects(scope.api.saveProgressFromInput(), /denied/);
+      else await scope.api.saveProgressFromInput();
+      assert.deepEqual(stored, mode === "empty" || mode === "completed" ? retained : before, mode);
+      assert.deepEqual(patches, mode === "empty" || mode === "nonzero" ? [] : [0], mode);
+      if (mode === "storage failure") {
+        assert.match(scope.state.error, /本地分段/);
+        assert.equal(scope.api.getEpisodeCollectionType(1001), 0);
+      }
+    }
+  });
+
   test(label + ": a refresh overlapping IPC recovery cannot overwrite verified progress", async () => {
     const input = { value: "1" };
     const patch = deferred(), verification = deferred(), refresh = deferred();
