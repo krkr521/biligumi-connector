@@ -74,8 +74,11 @@
       watchClose(bridgeTab);
       if (bridgeTab && bridgeTab.ready && typeof bridgeTab.ready.then === "function") await bridgeTab.ready;
     } catch (_) {
-      await clearDeleteBridgeTask(nonce);
-      throw new Error("无法打开 Bangumi 登录页面，请允许打开新标签页后重试。");
+      // The open acknowledgement can fail after the page has claimed the
+      // task. Only a still-pending task proves there was no deletion.
+      const deleteLoginCancelled = await clearDeleteBridgeTask(nonce, "pending");
+      if (!deleteLoginCancelled) await clearDeleteBridgeTask(nonce);
+      throw Object.assign(new Error("无法打开 Bangumi 登录页面，请允许打开新标签页后重试。"), { deleteLoginCancelled });
     }
 
     let loginNoticeShown = false;
@@ -104,7 +107,9 @@
           // the task. Recheck the exact state before cancelling either wait.
           cancelled = await clearDeleteBridgeTask(nonce, current.status);
           if (cancelled) {
-            throw new Error("已关闭 Bangumi 登录页，已取消等待登录。可重新点击删除。");
+            // Only clearing this still-unclaimed task proves that the
+            // deletion never ran. A closed tab alone is not sufficient.
+            throw Object.assign(new Error("已关闭 Bangumi 登录页，已取消等待登录。可重新点击删除。"), { deleteLoginCancelled: true });
           }
         } else if (current.status === "awaiting-login" && !loginNoticeShown) {
           loginNoticeShown = true;

@@ -8891,10 +8891,15 @@
     }
     const context = captureCollectionOperationContext();
     const deleting = { ...context, deleting: true };
+    const subjectId = context.subjectId;
+    const writes = getCollectionWriteState(subjectId, context.accountVersion);
+    const previous = state.collectionRefreshContext?.progressRefresh;
+    const progress = previous && !writes.count && getPendingEpisodeProgress(writes) ? previous : undefined;
+    const version = writes.version;
+    let bridgeStarted = false;
     state.collectionEditContext = deleting;
     state.collectionRefreshContext = deleting;
     setBusy("正在删除 Bangumi 收藏记录...", deleting);
-    const subjectId = context.subjectId;
     try {
       // A failed refresh can release the busy indicator while an edit is still
       // optimistic. Let the edit settle before the delete takes effect.
@@ -8913,7 +8918,7 @@
       for (const scope of state.collectionWriteScopes.values()) {
         if (scope.origin.subjectId === subjectId && scope.origin.accountVersion === context.accountVersion) scope.closed = true;
       }
-      const writes = getCollectionWriteState(subjectId, context.accountVersion);
+      bridgeStarted = true;
       await trackCollectionWrite(requestBangumiFirstPartyDelete(subjectId, tokenUsername, context.token, context), subjectId, context.accountVersion);
       // Invalidate outstanding chapter writes even if this subject has already
       // been reopened or a replacement collection is created before they finish.
@@ -8921,8 +8926,18 @@
       writes.unverifiedEpisodes?.clear();
       state.manualProgressWrites?.delete(`${context.accountVersion}:${subjectId}`);
     } catch (error) {
-      if (isCollectionOperationContextCurrent(context)) throw error;
-      return;
+      if (!isCollectionOperationContextCurrent(context)) return;
+      // Account lookup is read-only. A cancelled bridge advances the
+      // version twice, on start and settlement. Recheck reads and expiry
+      // under a fresh owner so no old delayed callback can run again.
+      const notSent = !bridgeStarted || (error instanceof Error && "deleteLoginCancelled" in error && error.deleteLoginCancelled === true);
+      if (progress && notSent && !writes.count && writes.version === version + (bridgeStarted ? 2 : 0)
+        && state.collectionEditContext === deleting && state.collectionRefreshContext === deleting
+        && hasCollection()) {
+        const resumed = { ...context, progressRefresh: { ...progress, version: writes.version } };
+        if (getPendingEpisodeProgress(writes, resumed)) state.collectionRefreshContext = resumed;
+      }
+      throw error;
     } finally {
       // If navigation has started, its reset must see the deletion marker so
       // a previously saved rating cannot resurrect the collection on a 404.
@@ -9022,8 +9037,11 @@
       watchClose(bridgeTab);
       if (bridgeTab && bridgeTab.ready && typeof bridgeTab.ready.then === "function") await bridgeTab.ready;
     } catch (_) {
-      await clearDeleteBridgeTask(nonce);
-      throw new Error("无法打开 Bangumi 登录页面，请允许打开新标签页后重试。");
+      // The open acknowledgement can fail after the page has claimed the
+      // task. Only a still-pending task proves there was no deletion.
+      const deleteLoginCancelled = await clearDeleteBridgeTask(nonce, "pending");
+      if (!deleteLoginCancelled) await clearDeleteBridgeTask(nonce);
+      throw Object.assign(new Error("无法打开 Bangumi 登录页面，请允许打开新标签页后重试。"), { deleteLoginCancelled });
     }
 
     let loginNoticeShown = false;
@@ -9052,7 +9070,9 @@
           // the task. Recheck the exact state before cancelling either wait.
           cancelled = await clearDeleteBridgeTask(nonce, current.status);
           if (cancelled) {
-            throw new Error("已关闭 Bangumi 登录页，已取消等待登录。可重新点击删除。");
+            // Only clearing this still-unclaimed task proves that the
+            // deletion never ran. A closed tab alone is not sufficient.
+            throw Object.assign(new Error("已关闭 Bangumi 登录页，已取消等待登录。可重新点击删除。"), { deleteLoginCancelled: true });
           }
         } else if (current.status === "awaiting-login" && !loginNoticeShown) {
           loginNoticeShown = true;

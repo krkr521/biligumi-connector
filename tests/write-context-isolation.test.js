@@ -3335,6 +3335,108 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  for (const mode of ["pending", "awaiting-login", "undo", "automatic", "expired", "refresh", "read", "write", "route", "token",
+    "lookup", "blocked", "claimed", "uncertain", "success"]) {
+    test(label + ": deletion keeps only uninterrupted progress after a confirmed cancellation (" + mode + ")", async () => {
+      const start = 1000000, entered = deferred(), resume = deferred(), store = new Map(), patches = [];
+      const undo = mode === "undo", remote = new Set(undo ? [1001] : []);
+      let now = start, reads = 0, playing = mode === "automatic";
+      const input = { value: "1", focus: noop };
+      const scope = progressSandbox(source, extension, {
+        ...extractConstants(source, ["DELETE_BRIDGE_TTL_MS", "DELETE_BRIDGE_GRACE_MS", "DELETE_BRIDGE_PARAM", "BGM_WEB_BASE"]),
+        Date: { now: () => now }, document: { querySelector: () => input }, getRateLevel: () => "",
+        getCurrentNormalEpisode: () => playing ? scope.state.episodes[0] : null,
+        createDeleteBridgeNonce: () => "a".repeat(32),
+        readValueFresh: async () => scope.state.token, readJsonValue: key => store.get(key),
+        readJsonValueFresh: async (key, fallback) => store.get(key) ?? fallback,
+        writeJsonValueAsync: async (key, value) => store.set(key, value), deleteValueAsync: async key => store.delete(key),
+        GM_openInTab() {
+          const task = store.get(scope.STORAGE.deleteBridge);
+          entered.resolve();
+          if (mode === "blocked" || mode === "claimed") {
+            if (mode === "claimed") task.status = "processing";
+            return { ready: resume.promise.then(() => { throw new Error("open failed"); }) };
+          }
+          if (mode === "success" || mode === "uncertain") task.status = "success";
+          else if (mode !== "pending") task.status = "awaiting-login";
+          return { closed: true, ready: resume.promise };
+        },
+        confirmCollectionDeletedViaApi: async () => {
+          if (mode === "uncertain") throw new Error("unconfirmed deletion");
+          remote.clear();
+        },
+        bgmRequest: async (path, { method, body }) => {
+          if (path === "/v0/me") {
+            entered.resolve();
+            await resume.promise;
+            throw new Error("account lookup failed");
+          }
+          if (method !== "PATCH") return path.startsWith("/v0/subjects/") ? { id: 101 } : { type: 3, rate: 7 };
+          if (body.episode_id) {
+            patches.push([Array.from(body.episode_id), body.type]);
+            for (const id of body.episode_id) body.type === 2 ? remote.add(id) : remote.delete(id);
+          }
+          return scope.api.trackCollectionWrite(Promise.resolve(), 101, scope.state.accountVersion);
+        },
+        bgmRequestPagedData: async path => {
+          if (path.startsWith("/v0/episodes?")) return { data: scope.state.episodes };
+          reads++;
+          return { data: undo ? [{ episode: { id: 1001 }, type: 2 }] : [] };
+        },
+      }, ["rateSubject", "showCollectionDeleteConfirmation", "confirmDeleteCollection", "cancelCollectionDeleteConfirmation",
+        "deleteCollection", "getCurrentUsername", "requestBangumiFirstPartyDelete", "clearDeleteBridgeTask", "withDeleteBridgeIntent", "isActiveDeleteBridgeTask"], true);
+      const { api, state } = scope;
+      if (undo) api.applySingleEpisodeProgress(1001, 2);
+      if (playing) await api.checkAutoWatchProgress();
+      else if (mode === "pending" || undo) await api.toggleEpisode(1001, undo);
+      else await api.saveProgressFromInput();
+      playing = false;
+      assert.equal(state.collectionRefreshContext.progressRefresh.createdAt, start);
+      const old = state.collectionRefreshContext;
+      if (mode === "lookup") state.username = "";
+      now += 1000;
+      api.showCollectionDeleteConfirmation();
+      const deleting = api.confirmDeleteCollection().catch(api.showError);
+      await entered.promise;
+      // The panel disables refresh during deletion. Exercise the read
+      // sequence barrier separately with a private read during the wait.
+      const refresh = mode === "read" && api.loadSubjectBundleFresh(101, state.token);
+      if (mode === "write") await api.trackCollectionWrite(Promise.resolve(), 101, state.accountVersion);
+      if (mode === "route" || mode === "token") changeContext(scope, mode);
+      await new Promise(setImmediate);
+      if (mode === "expired") now = start + 300001;
+      resume.resolve();
+      await Promise.all([deleting, refresh]);
+      assert.notEqual(state.collectionRefreshContext, old, "old timers must stay retired");
+      if (["route", "token", "success", "uncertain", "claimed"].includes(mode)) {
+        assert.equal(state.collectionRefreshContext?.progressRefresh, undefined, mode);
+        if (mode === "success") assert.equal(state.collection, null);
+        if (mode === "uncertain") assert.match(state.error, /unconfirmed deletion/);
+        if (mode === "claimed") assert.equal(store.get(scope.STORAGE.deleteBridge).status, "processing");
+        return;
+      }
+      assert.match(state.error, mode === "lookup" ? /account lookup failed/ : mode === "blocked" ? /无法打开/ : /已关闭 Bangumi/);
+      assert.equal(store.has(scope.STORAGE.deleteBridge), false);
+      api.cancelCollectionDeleteConfirmation();
+      const before = reads;
+      for (const timer of scope.timers.splice(0)) await timer();
+      await new Promise(setImmediate);
+      assert.equal(reads, before, "no delayed read from the old mark");
+      if (mode === "refresh") await api.loadSubjectBundle();
+      await api.rateSubject(7);
+      if (["expired", "refresh", "read", "write"].includes(mode)) {
+        assert.equal(api.getEpisodeCollectionType(1001), 0, mode);
+        return;
+      }
+      assert.equal(api.getEpisodeCollectionType(1001), undo ? 0 : 2, mode);
+      assert.equal(state.collectionRefreshContext.progressRefresh.createdAt, start);
+      input.value = undo ? "1" : "0";
+      await api.saveProgressFromInput();
+      assert.deepEqual(patches.at(-1), [[1001], undo ? 2 : 0], mode);
+      assert.deepEqual([...remote], undo ? [1001] : [], mode);
+    });
+  }
+
   test(label + ": a delete cancelled before opening its tab leaves prior progress to verify", async () => {
     for (const stage of ["read", "write"]) {
       const scope = sandbox(source, extension, ["deleteCollection", "requestBangumiFirstPartyDelete"], {
