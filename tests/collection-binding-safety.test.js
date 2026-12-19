@@ -94,6 +94,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       getActiveVideoElement: () => null,
       getLongVideoBindReadinessForSubject: async () => ({ action: "bind" }),
       getBindingKeysForCurrentPage: () => [],
+      getCurrentBinding: () => null,
       getCollectionPartRows() {},
       getCurrentCollectionPartContext: () => {
         // Model the normal short-lived cache, including reused nodes whose text changes.
@@ -286,6 +287,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     Object.assign(api.state, { subjectId: 101, currentEpisodeNo: 3 });
     Object.assign(api, {
       getCollectionMappingRule: () => rule, getCollectionPartBindingKey: () => part,
+      getCurrentBinding: () => { api.state.bindings = storage.bindings; return storage.bindings[part]; },
       clearLongVideoEpisodeModeDecision: async () => assert.fail("the part remains bound"),
       clearCollectionSegmentProgressForRule: async () => {},
       refreshCurrentBindingIfChanged: () => false,
@@ -301,6 +303,37 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.deepEqual(storage.mappings, {});
     assert.equal(storage.bindings[part], 101);
     assert.match(api.state.message, /独立绑定/);
+  });
+
+  test(label + ": removing a range immediately restores an eligible archive binding, just like a reload", async () => {
+    const { api, storage, shown, activations } = sourceBindingHarness();
+    const bvid = "BVSAFETYSOURCE";
+    const rule = { id: "default:4", seasonKey: "default", sourceStart: 4, sourceEnd: 6, targetStart: 1,
+      subjectId: 200, segmentCount: 1, autoProgress: true, targetEpisodeZero: false };
+    storage.bindings[bvid] = 100;
+    storage.mappings[bvid] = [{ ...rule }];
+    Object.assign(api.state, { subjectId: 200, currentEpisodeNo: 1 });
+    Object.assign(api, {
+      getCurrentCollectionPartContext: () => ({ bvid, partNo: 4, episodeNo: 4, seasonKey: "default", groupStart: 1, groupEnd: 6 }),
+      getCollectionMappingRule: () => storage.mappings[bvid]?.[0] || null,
+      getDirectBindingKeysForCurrentPage: () => [bvid],
+      getStoredSubjectDeclaredTotalEpisodeCount: id => id === 100 ? 6 : 3,
+      normalizeBindingSubjects: value => value, canReuseOfficialDirectBinding: () => true, shouldRenderFullPanel: () => true,
+      showError: assert.fail, clearCollectionSegmentProgressForRule: async () => {},
+      clearLongVideoEpisodeModeDecision: async () => assert.fail("the archive still owns this video"),
+    });
+    install(source, ["unbindSubject", "removeCollectionMappingRule", "formatCollectionSourceRange", "getCurrentBinding",
+      "refreshCurrentBindingIfChanged", "getCollectionPartDirectBindingSubjectId", "getCurrentDirectBindingSubjectId",
+      "getCollectionLogicalEpisodeCount", "isOrdinaryEpisodeCollectionForTotal", "getCollectionPartBindingKey"], api);
+    const task = api.unbindSubject();
+    await shown.promise;
+    api.settleInlineConfirm(true);
+    await task;
+    assert.equal(api.state.subjectId, 100);
+    assert.equal(api.getCurrentBinding(), 100);
+    assert.deepEqual(activations, [["recognize", 100], ["load", 100]]);
+    assert.match(api.state.message, /整条视频/);
+    assert.deepEqual(storage.mappings, {});
   });
 
   test(label + ": unbinding compares the entire confirmed range under the lock before touching progress", async () => {

@@ -7157,13 +7157,11 @@
     if (!ok || !isCurrent()) return;
     let applied = false;
     let conflict = false;
-    let retainedPart = false;
     if (collectionRule) {
       const progressBvid = collectionContext.bvid;
-      await updateStoredCollectionMappings((mappings, bindings) => {
+      await updateStoredCollectionMappings((mappings) => {
         if (!isCurrent()) return false;
         applied = removeCollectionMappingRule(mappings, progressBvid, collectionRule);
-        retainedPart = Boolean(isolatedCollectionPartKey && bindings[isolatedCollectionPartKey]);
         return applied;
       });
       if (applied) await clearCollectionSegmentProgressForRule(progressBvid, collectionRule.id, collectionRule.subjectId);
@@ -7204,13 +7202,19 @@
       return;
     }
     if (!applied) return;
-    if (retainedPart || (longVideoBindingSource?.type === "part" && longVideoBindingSource.fallbackSubjectId)) {
+    // A range can hide either a manual P override or an ordinary whole-BV
+    // binding. Resolve the surviving source with the same checks as a reload.
+    const retained = !longVideoBindingSource && (collectionRule || hasIsolatedCollectionBinding) && getCurrentBinding();
+    if (retained || (longVideoBindingSource?.type === "part" && longVideoBindingSource.fallbackSubjectId)) {
       const changed = refreshCurrentBindingIfChanged();
       if (!changed) {
         resetAutoWatchObservationState();
         refreshCurrentEpisodeRecognitionState();
       }
-      state.message = retainedPart ? "已删除当前合集范围映射，保留当前分P的独立绑定。" : "已删除当前分P覆盖，恢复同一连续范围组的继承绑定。";
+      state.message = !retained ? "已删除当前分P覆盖，恢复同一连续范围组的继承绑定。"
+        : isolatedCollectionPartKey && state.bindings[isolatedCollectionPartKey] === retained
+          ? "已删除当前合集范围映射，保留当前分P的独立绑定。"
+          : "已解除当前覆盖，恢复整条视频的绑定。";
       state.error = "";
       render();
       return;
