@@ -18,7 +18,8 @@ const names = [
   "getCollectionInferenceAirDay", "getCollectionInferenceEpisodeEvidence",
   "inferCollectionRangeBindingStartFromEvidence", "loadCollectionInferenceChain", "inferCollectionRangeBindingStart",
   "getCollectionBindingStartOptions", "reviseCollectionRangeBindingProposal", "buildCollectionRangeBindingProposal",
-  "getCollectionSegmentCount", "getCollectionSegmentProgressKey", "clearCurrentCollectionSegmentProgress",
+  "getCollectionSegmentCount", "getCollectionSegmentProgressKey", "clearCurrentCollectionSegmentProgress", "clearCollectionSegmentProgressForSubject",
+  "normalizeCollectionSegmentProgress",
   "isAutoWatchDirectBindingCurrent", "recordCurrentCollectionSegmentProgressIfNeeded", "isCurrentCollectionPartAutoMarkEligible",
 ];
 
@@ -50,6 +51,7 @@ function setup(source, format = (episode, fragment) => `4.${episode}.${fragment}
   const progress = {};
   const api = {
     ...extractConstants(source, ["NON_MAIN_EPISODE_PATTERN", "NON_MAIN_KEYWORD_PATTERN", "MAX_COLLECTION_SEGMENTS", "MIN_COLLECTION_PARSED_PARTS"]),
+    ...extractConstants(source, ["COLLECTION_SEGMENT_PROGRESS_MAX_AGE_MS", "COLLECTION_SEGMENT_PROGRESS_MAX_ENTRIES"]),
     COLLECTION_PART_ROWS_CACHE_MS: 0, Date: FixedDate,
     state: { accountId: 100, collectionMappings: {} },
     getBvIdFromUrl: () => "BVTEST", getVideoPartListNodes: () => nodes,
@@ -64,7 +66,7 @@ function setup(source, format = (episode, fragment) => `4.${episode}.${fragment}
     isAutoWatchLongVideoContextCurrent: async () => true,
     isAutoWatchPageAllowed: async () => true,
     withBindingsLock: async (work) => work(),
-    readJsonValueFresh: async key => structuredClone(key === "bindings" ? api.state.bindings : api.state.collectionMappings),
+    readJsonValueFresh: async key => structuredClone(key === "progress" ? progress : key === "bindings" ? api.state.bindings : api.state.collectionMappings),
     updateStoredCollectionSegmentProgress: async (update) => update(progress),
     bgmRequest: async (path) => {
       assert.ok(Object.hasOwn(responses, path), path);
@@ -79,10 +81,10 @@ function setup(source, format = (episode, fragment) => `4.${episode}.${fragment}
 }
 
 function shareProgress(source, storage, ...tabs) {
-  const functions = ["withBindingsLock", "normalizeCollectionSegmentProgress", "updateStoredCollectionSegmentProgress"]
+  const functions = ["withBindingsLock", "updateStoredCollectionSegmentProgress"]
     .map(name => extractFunction(source, name, { async: name === "updateStoredCollectionSegmentProgress" })).join("\n");
   for (const api of tabs) {
-    Object.assign(api, extractConstants(source, ["COLLECTION_SEGMENT_PROGRESS_MAX_AGE_MS", "COLLECTION_SEGMENT_PROGRESS_MAX_ENTRIES"]), {
+    Object.assign(api, {
       navigator: {}, bindingsUpdateQueue: Promise.resolve(),
       readJsonValueFresh: async key => structuredClone(storage[key]),
       writeJsonValueAsync: async (key, value) => { storage[key] = structuredClone(value); },
@@ -139,8 +141,6 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         first.api.state.collectionMappings = structuredClone(storage.mappings);
         assert.equal(await first.api.recordCurrentCollectionSegmentProgressIfNeeded(undefined, operation), true,
           "the two tabs can still complete the new mapping together");
-        await first.api.clearCurrentCollectionSegmentProgress(operation.segmentProgressKey);
-        assert.deepEqual(storage.progress, before, "completion only clears the newly confirmed range");
       } else {
         assert.deepEqual(storage.progress, {}, "a whole episode has no fragment record");
       }
@@ -148,7 +148,13 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       assert.equal(await operation.revalidateBinding(), true);
       storage.mappings = {};
       assert.equal(await operation.revalidateBinding(), false, "no replay after an unbind during backoff");
-      assert.deepEqual(storage.progress, acknowledged, "rechecking the binding cannot recreate completed fragments");
+      assert.deepEqual(storage.progress, acknowledged, "rechecking the binding cannot modify completed fragments");
+      if (fragments === 2) {
+        storage.mappings = editedMappings;
+        await first.api.clearCurrentCollectionSegmentProgress(operation.segmentProgressKey);
+        assert.equal(await operation.revalidateBinding(), false, "completed fragments were already consumed");
+        assert.deepEqual(storage.progress, before, "rechecking cannot recreate the cleared range");
+      }
     });
   }
 
@@ -171,6 +177,42 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       }
       assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), true);
     }
+  });
+
+  test(label + ": a split awaiting retry cannot undo another tab's progress reset", async () => {
+    const first = setup(source), last = setup(source);
+    const storage = { mappings: {}, progress: {} };
+    const { rule } = await first.api.buildCollectionRangeBindingProposal(200);
+    first.api.putCollectionMappingRule(storage.mappings, rule);
+    shareProgress(source, storage, first.api, last.api);
+    first.move(31);
+    assert.equal(await first.api.recordCurrentCollectionSegmentProgressIfNeeded(), false);
+    const operation = {};
+    let cancelled = 0;
+    const options = { onBindingChange: () => cancelled++ };
+    assert.equal(await last.api.recordCurrentCollectionSegmentProgressIfNeeded(undefined, operation, options), true);
+    const clear = (subject, account) => first.api.clearCollectionSegmentProgressForSubject(subject, account, () => true);
+    await clear(201, 100);
+    await clear(200, 101);
+    assert.equal(await operation.revalidateBinding(), true, "unrelated resets allow the retry");
+    assert.equal(cancelled, 0);
+    const lock = Promise.withResolvers();
+    last.api.bindingsUpdateQueue = lock.promise;
+    const replay = operation.revalidateBinding();
+    await clear(200, 100);
+    assert.deepEqual(storage.progress, {});
+    lock.resolve();
+    assert.equal(await replay, false, "fresh progress must be checked under the lock");
+    assert.equal(cancelled, 1, "retire the old crossing without treating a reset as a network failure");
+    assert.equal(await last.api.recordCurrentCollectionSegmentProgressIfNeeded(), false, "still paused above threshold");
+    assert.deepEqual(storage.progress, {}, "a timer cannot recreate the cleared fragment");
+    first.api.state.autoWatchRecordedFragment = "";
+    assert.equal(await first.api.recordCurrentCollectionSegmentProgressIfNeeded(), false);
+    assert.equal(await operation.revalidateBinding(), false, "one replayed fragment does not restore the full split");
+    last.api.state.autoWatchRecordedFragment = "";
+    const fresh = {};
+    assert.equal(await last.api.recordCurrentCollectionSegmentProgressIfNeeded(undefined, fresh), true);
+    assert.equal(await fresh.revalidateBinding(), true, "rewatching both fragments earns a new mark");
   });
 
   test(label + ": a paused fragment cannot recreate another tab's cleared progress", async () => {
@@ -244,6 +286,8 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     first.move(31);
     assert.equal(await first.api.recordCurrentCollectionSegmentProgressIfNeeded(), false);
 
+    const operation = {};
+    assert.equal(await last.api.recordCurrentCollectionSegmentProgressIfNeeded(undefined, operation), true);
     first.append(format(16, 1));
     first.append(format(16, 2));
     first.move(31);
@@ -253,9 +297,11 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     const stored = storage.mappings.BVTEST[0];
     for (const change of [{ targetStart: 2 }, { targetEpisodeZero: true }, { segmentCount: 3 }, { autoProgress: false }]) {
       storage.mappings.BVTEST[0] = { ...stored, ...change };
+      assert.equal(await operation.revalidateBinding(), false, JSON.stringify(change));
       assert.equal(await last.api.recordCurrentCollectionSegmentProgressIfNeeded(), false, JSON.stringify(change));
     }
     storage.mappings.BVTEST[0] = stored;
+    assert.equal(await operation.revalidateBinding(), true, "a pure extension preserves a pending split");
     assert.equal(await last.api.recordCurrentCollectionSegmentProgressIfNeeded(), true, "the open tab still covers episode 14");
     last.api.state.collectionMappings = structuredClone(storage.mappings);
     assert.equal(await last.api.recordCurrentCollectionSegmentProgressIfNeeded(), true, "a reload finds the same fragment record");

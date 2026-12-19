@@ -17885,8 +17885,8 @@
     options = {},
   ) {
     const context = getCurrentCollectionPartContext();
-    // Only a rejected binding invalidates the crossing. Incomplete fragments
-    // can become ready when another tab records a different part.
+    // Incomplete fragments can become ready when another tab records a
+    // different part. A changed binding or a cleared completion is final.
     const guard = (read) => {
       const check = async () => {
         if (await read() && await isAutoWatchPageAllowed()) return true;
@@ -17962,7 +17962,22 @@
       if (operation) {
         const confirmed = (part) => !part?.pendingSplit && matchingSegmentCount(part) === count;
         operation.isSegmentCurrent = confirmed;
-        operation.revalidateBinding = async () => await withBindingsLock(stillMapped) && confirmed(getCurrentCollectionPartContext());
+        // Another tab can reset progress or consume this split during
+        // backoff without changing the mapping. Never replay the old mark
+        // from the in-memory copy or recreate a fragment during verification.
+        const stillComplete = async () => {
+          if (!await stillMapped()) return false;
+          const stored = await readJsonValueFresh(STORAGE.collectionSegmentProgress, {});
+          const completed = normalizeCollectionSegmentProgress(stored)[key]?.completed;
+          for (let part = 1; part <= count; part++) {
+            if (completed?.includes(part)) continue;
+            options.onBindingChange?.();
+            return false;
+          }
+          return true;
+        };
+        operation.revalidateBinding = async () => await withBindingsLock(count > 1 ? stillComplete : stillMapped)
+          && confirmed(getCurrentCollectionPartContext());
       }
       return true;
     };
