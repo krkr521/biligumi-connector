@@ -117,10 +117,10 @@ function partList(titles, activeIndex = 0, nestedActive = false) {
   return { root: element("multi-p", {}, [list]), list, rows };
 }
 
-function playerPartList(titles, activeIndex = -1, bvid = "") {
+function playerPartList(titles, activeIndex = -1, bvid = "", withCids = true) {
   const rows = titles.map((title, index) => element(
     `bpx-player-ctrl-eplist-multi-menu-item${index === activeIndex ? " bpx-state-multi-active-item" : ""}`,
-    { "data-cid": 39711540546 + index }, [], title,
+    withCids ? { "data-cid": 39711540546 + index } : {}, [], title,
   ));
   const list = element("bpx-player-ctrl-eplist-episodes-content", {}, rows);
   const root = element("bpx-player-ctrl-eplist-episodes", bvid ? { "data-bvid": bvid } : {}, [list]);
@@ -390,6 +390,52 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(nodes.length, 4);
     assert.ok(Array.from(nodes).every((node, index) => node === player.rows[index]));
     assert.equal(api.getCurrentCollectionPartContext().episodeNo, 3);
+  });
+
+  test(label + ": a previous BV's unowned P rows cannot redirect a new single-video binding", () => {
+    const titles = ["第一季 第1集", "第二季 第1集"];
+    for (const list of [playerPartList(titles, 1, "", false), playerPartList(titles, -1), partList(titles, 1)]) {
+      const api = setup(source, element("document", {}, [list.root]), { titles, urlPart: 2 });
+      loadParsingFixture(source, ["getCurrentLongVideoPartBindingKey", "getBindingKeysForCurrentPage",
+        "getDirectBindingKeysForCurrentPage"], api, []);
+      Object.assign(api, {
+        getOfficialBangumiSectionBindingKeys: () => [], getOfficialBangumiBaseBindingKeys: () => [],
+        getStableBiliSubjectKey: api.getBvIdFromUrl, getTitleBindingKey: () => "",
+      });
+      const original = api.location;
+      const partKey = "bili:" + CURRENT_BVID.toUpperCase() + ":p2";
+      assert.deepEqual(Array.from(api.getBindingKeysForCurrentPage()), [partKey]);
+      // The hosts discard an old page snapshot as soon as the new URL arrives.
+      api.location = new URL("https://www.bilibili.com/video/" + FIRST_BVID + "/");
+      api.getPageInitialState = () => ({});
+      assert.deepEqual(Array.from(api.getBindingKeysForCurrentPage()), [FIRST_BVID, api.location.pathname]);
+      assert.equal(api.getVideoPartListNodes().length, 0);
+      assert.equal(api.detectCurrentEpisodeNo("另一部动画 第3集"), 3);
+      api.location = original;
+      assert.deepEqual(Array.from(api.getBindingKeysForCurrentPage()), [partKey]);
+    }
+  });
+
+  test(label + ": new or recycled player rows can establish the next BV's P list without metadata", () => {
+    const titles = ["第一季 第1集", "第二季 第1集"];
+    for (const change of ["remount", "cid", "title", "owner"]) {
+      const old = playerPartList(titles, 1, "", change !== "title");
+      const api = setup(source, element("document", {}, [old.root]), { titles });
+      api.getPageInitialState = () => ({});
+      assert.equal(api.getCurrentVideoPartContext().seasonNo, 2);
+      api.location = new URL("https://www.bilibili.com/video/" + FIRST_BVID + "/");
+      assert.equal(api.getVideoPartListNodes().length, 0, change);
+      if (change === "remount") api.document = element("document", {}, [old.root, playerPartList(titles, 1).root]);
+      if (change === "owner") old.root.getAttribute = name => name === "data-bvid" ? FIRST_BVID : null;
+      if (change === "cid") old.rows.forEach((row, index) => {
+        row.getAttribute = name => name === "data-cid" ? String(101 + index) : null;
+      });
+      if (change === "title") old.rows.forEach((row, index) => {
+        row.children.push(element("title", { title: "S3E" + (index + 1) }, [], "S3E" + (index + 1)));
+      });
+      assert.equal(api.getVideoPartListNodes().length, 2, change);
+      assert.equal(api.getCurrentVideoPartContext().seasonNo, change === "title" ? 3 : 2, change);
+    }
   });
 
   test(`${label}: a player P menu with explicit current BV ownership remains usable in UGC`, () => {

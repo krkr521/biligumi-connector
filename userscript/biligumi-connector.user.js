@@ -16963,6 +16963,20 @@
       }
       return "";
     };
+    // SPA navigation can leave the old player's unlabelled menu mounted
+    // after the new BV and title arrive. Only remember rows actually used,
+    // and allow a recycled node to represent a different CID or title.
+    const rowOwners = getVideoPartListNodes.rowOwners ||= new WeakMap();
+    const rowIdentity = (node) => node.getAttribute?.("data-cid") || node.textContent?.trim() || "";
+    const rememberList = (nodes) => {
+      if (!bvid) return nodes;
+      for (const node of nodes) {
+        const identity = rowIdentity(node);
+        const previous = rowOwners.get(node);
+        if (previous?.bvid !== bvid || previous.identity !== identity) rowOwners.set(node, { bvid, identity });
+      }
+      return nodes;
+    };
     const validList = (nodes, containerSelector) => {
       if (nodes.length <= 1 || nodes.length > 500 || (pageCount && nodes.length > pageCount)) return false;
       if (containerSelector === ".video-pod__list" && nodes.some((node) => (
@@ -16978,7 +16992,10 @@
         });
       return nodes.every((node) => {
         const owner = ownerBvid(node);
-        return owner ? owner === bvid : !playerRequiresOwner;
+        if (owner) return owner === bvid;
+        if (playerRequiresOwner) return false;
+        const previous = rowOwners.get(node);
+        return !previous || previous.bvid === bvid || previous.identity !== rowIdentity(node);
       });
     };
     const activeSelectors = [
@@ -16992,7 +17009,7 @@
         if (!active) continue;
         const container = typeof active.closest === "function" ? active.closest(containerSelector) : active.parentElement;
         const nodes = container && container.children ? Array.from(container.children) : [];
-        if (validList(nodes, containerSelector)) return nodes;
+        if (validList(nodes, containerSelector)) return rememberList(nodes);
       }
     }
     const fallbackSelectors = [
@@ -17009,8 +17026,8 @@
       }
       const lists = Array.from(groups.values()).filter((nodes) => validList(nodes, containerSelector));
       const activeList = lists.find((nodes) => nodes.some(isActiveVideoPartNode));
-      if (activeList) return activeList;
-      if (lists.length === 1) return lists[0];
+      if (activeList) return rememberList(activeList);
+      if (lists.length === 1) return rememberList(lists[0]);
     }
     return [];
   }
