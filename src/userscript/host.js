@@ -114,7 +114,28 @@
   }
 
   function getPageInitialState() {
-    return window.__INITIAL_STATE__ || {};
+    const initial = window.__INITIAL_STATE__;
+    if (!initial || typeof initial !== "object") return {};
+    // SPA navigation can update the URL before replacing the page's data.
+    // Only reject an explicit conflict, as older pages omit some IDs.
+    const video = initial.videoData || initial.videoInfo || {};
+    const pathBvid = /^\/video\/(BV\w+)(?:\/|$)/i.exec(location.pathname)?.[1];
+    const bvid = video.bvid || initial.bvid;
+    if (pathBvid && bvid && String(bvid).toUpperCase() !== pathBvid.toUpperCase()) return {};
+    const route = /^\/(?:video|bangumi\/play)\/(av|ep|ss|md)0*([1-9]\d*)(?:\/|$)/i.exec(location.pathname);
+    if (route) {
+      const episode = initial.epInfo || initial.ep_info || initial.epInfoV2 || {};
+      const media = initial.mediaInfo || initial.media_info || {};
+      const id = {
+        av: video.aid || initial.aid,
+        ep: episode.id || episode.ep_id || episode.epId || initial.ep_id || initial.epId,
+        ss: initial.season_id || media.season_id || media.seasonId || media.season_id_str,
+        md: initial.media_id || media.media_id || media.mediaId || media.media_id_str,
+      }[route[1].toLowerCase()];
+      const value = /^(?:av|ep|ss|md)?0*([1-9]\d*)$/i.exec(String(id || ""))?.[1];
+      if (value && value !== route[2]) return {};
+    }
+    return initial;
   }
 
   function refreshPageInitialState() {

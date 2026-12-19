@@ -217,6 +217,10 @@
     const mediaInfo = initial.mediaInfo || initial.media_info || {};
     const epInfo = initial.epInfo || initial.ep_info || initial.epInfoV2 || {};
     const videoData = initial.videoData || initial.videoInfo || {};
+    // Validate legacy AV links here so aid never needs to cross the page-state bridge.
+    const pathAid = /^\/video\/av0*([1-9]\d*)(?:\/|$)/i.exec(location.pathname)?.[1];
+    const aid = /^(?:av)?0*([1-9]\d*)$/i.exec(String(videoData.aid || initial.aid || ""))?.[1];
+    if (pathAid && aid && pathAid !== aid) return { schemaVersion: 1, href: location.href };
     const declared = Number(videoData.videos);
     const pages = Array.isArray(videoData.pages) ? videoData.pages.length : 0;
     const ownerCandidates = [

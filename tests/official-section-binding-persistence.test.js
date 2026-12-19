@@ -101,6 +101,51 @@ function createSeasonSwitchSandbox(source, label) {
   return { scope, timers, visit };
 }
 
+require("node:test")("userscript: a new EP must not read a previous episode or overwrite its season while the DOM loads", async () => {
+  const source = readSource(USERSCRIPT_PATH);
+  const { scope, timers, visit } = createSeasonSwitchSandbox(source, "userscript");
+  scope.window.__INITIAL_STATE__ = {
+    season_id: 29308, media_id: 28224078, season_title: seriesTitle,
+    epInfo: { id: 5161246, title: "第47集" },
+  };
+  Object.assign(scope, {
+    getActiveEpisodeNodeText: () => "", getOfficialBangumiProgressEpisodeNo: () => null,
+    getCurrentPartNoFromUrl: () => null,
+  });
+  runInSandbox(["getPageInitialState", "refreshPageInitialState", "invalidatePageInitialState",
+    "getSeriesTitle", "getOfficialBangumiMediaTitleFromDom", "getActiveEpisodeText"]
+    .map(name => extractFunction(source, name)).join("\n"), scope);
+  visit("ep5161246");
+  scope.refreshPageContext();
+  scope.state.subjectId = scope.getCurrentBinding();
+  await scope.bindingsUpdateQueue;
+  assert.equal(scope.state.subjectId, PARENT_SUBJECT);
+  assert.equal(scope.getActiveEpisodeText(), "第47集");
+  const navigate = async token => {
+    visit(token);
+    scope.scheduleRouteRefresh(scope.state.rawTitle, scope.state.pageKey);
+    for (const run of timers.values()) {
+      run();
+      await Promise.resolve();
+      await scope.bindingsUpdateQueue;
+    }
+  };
+  await navigate("ss29308");
+  assert.equal(scope.state.subjectId, PARENT_SUBJECT, "the verified EP and SS share the same media");
+  assert.equal(scope.storage.bindings["bili:ss29308"], PARENT_SUBJECT);
+  scope.document = { querySelector: () => null, querySelectorAll: () => [] };
+  scope.title = "另一部动画";
+  await navigate("ep999999");
+  assert.equal(scope.state.subjectId, null);
+  assert.equal(scope.getActiveEpisodeText(), "");
+  assert.equal(scope.storage.bindings[scope.getTitleBindingKey()], undefined);
+  await scope.bindSubject(MINI_SUBJECT);
+  assert.equal(scope.storage.bindings["/bangumi/play/ep999999"], MINI_SUBJECT);
+  assert.equal(scope.storage.bindings["bili:ss29308"], PARENT_SUBJECT);
+  scope.window.__INITIAL_STATE__ = { epInfo: { id: 999999, title: "第2集" }, season_id: 88888 };
+  assert.equal(scope.getActiveEpisodeText(), "第2集", "the current episode is readable when it arrives");
+});
+
 async function checkSeasonSwitch(source, label) {
   for (const stage of ["delayed", "title-first", "same-title", "stale-at-timeout", "bound-at-timeout", "same-season-ep", "ep-first", "ep-at-timeout", "ep-to-same-ss"]) {
     const { scope, timers, visit } = createSeasonSwitchSandbox(source, label);

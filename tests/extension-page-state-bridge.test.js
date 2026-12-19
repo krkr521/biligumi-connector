@@ -6,7 +6,7 @@ const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 
-const { extractFunction, runInSandbox, EXTENSION_PATH } = require("./_source");
+const { extractFunction, runInSandbox, EXTENSION_PATH, USERSCRIPT_PATH, readSource } = require("./_source");
 
 const repoRoot = path.resolve(__dirname, "..");
 const backgroundPath = path.join(repoRoot, "extension", "background.js");
@@ -138,6 +138,60 @@ test("page counts cross the bridge as bounded numbers without exposing the page 
   assert.equal(content.toInitialStateCompat({ ...normalized, identity: { bvid: "BV1STALE" } }, href).videoData, undefined,
     "a stale BV's page count must not suppress the current video's multi-P list");
 });
+
+test("userscript ignores a conflicting page identity while preserving matching or unlabelled metadata", () => {
+  const location = new URL("https://www.bilibili.com/video/BV1CURRENT");
+  const initial = { bvid: "BV1CURRENT", media_info: { seasonId: 123, mediaId: 456 }, ep_info: { ep_id: 789 } };
+  const scope = { location, window: { __INITIAL_STATE__: initial } };
+  runInSandbox(extractFunction(readSource(USERSCRIPT_PATH), "getPageInitialState"), scope);
+  for (const [current, next] of [
+    ["/video/BV1CURRENT", "/video/BV1NEW"],
+    ["/bangumi/play/ep789", "/bangumi/play/ep790"],
+    ["/bangumi/play/ss123", "/bangumi/play/ss124"],
+    ["/bangumi/play/md456", "/bangumi/play/md457"],
+  ]) {
+    location.pathname = current;
+    assert.equal(scope.getPageInitialState(), initial, current);
+    location.pathname = next;
+    assert.equal(Object.keys(scope.getPageInitialState()).length, 0, next);
+  }
+  location.pathname = "/bangumi/play/ep790";
+  delete initial.ep_info;
+  assert.equal(scope.getPageInitialState(), initial);
+});
+
+for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
+  test(label + ": a legacy AV navigation rejects the old owner and duration without requiring an aid", () => {
+    const source = readSource(file);
+    const location = new URL("https://www.bilibili.com/video/av0001001/?p=1");
+    const initial = { videoData: { aid: 1001, bvid: "BV1VALID", owner: { mid: 42 }, duration: 7200 } };
+    const scope = {
+      URL, location, window: { __INITIAL_STATE__: initial },
+      getCurrentPartNoFromUrl: () => 1, getCurrentVideoPartContext: () => null,
+    };
+    const background = loadBackgroundApi({ location, __INITIAL_STATE__: initial }).api;
+    if (file === EXTENSION_PATH) {
+      runInSandbox(extractFunction(source, "toInitialStateCompat"), scope);
+      scope.getBridgedInitialState = () => {
+        const snapshot = background.collectBilibiliPublicPageState();
+        assert.equal(snapshot.identity?.aid, undefined, "keep the MAIN-world allowlist unchanged");
+        return scope.toInitialStateCompat(background.normalizeBilibiliPublicPageState(snapshot));
+      };
+    }
+    runInSandbox(["getPageInitialState", "getLongVideoDurationSeconds"]
+      .map(name => extractFunction(source, name)).join("\n"), scope);
+    assert.equal(scope.getLongVideoDurationSeconds(null), 7200);
+    location.pathname = "/video/av0001002";
+    assert.equal(scope.getLongVideoDurationSeconds(null), 0);
+    assert.equal(scope.getPageInitialState().videoData?.owner?.mid, undefined);
+    initial.videoData.aid = "0001002";
+    assert.equal(scope.getLongVideoDurationSeconds(null), 7200);
+    delete initial.videoData.aid;
+    assert.equal(scope.getLongVideoDurationSeconds(null), 7200);
+    initial.aid = 1001;
+    assert.equal(scope.getLongVideoDurationSeconds(null), 0);
+  });
+}
 
 test("page-state read is fixed to the validated top-level sender tab and MAIN world", async () => {
   let execution = null;
