@@ -94,6 +94,36 @@ test("a shortcut from a video stays on its source tab after focus moves", async 
   assert.deepEqual(worker.sentTargets, [pipTab.id, recentTab.id]);
 });
 
+test("a shortcut outside a video keeps a live PiP target if another video gains focus", async () => {
+  const command = extractFunction(readSource(EXTENSION_PATH), "executeExtensionOpedSkipCommand");
+  for (const mode of ["pip", "disabled", "left", "unready", "pending", "discarded", "none", "video source", "unknown source"]) {
+    const pip = { currentTime: 10, duration: 300, paused: true };
+    const main = { currentTime: 20, duration: 300 };
+    const page = runInSandbox(command, {
+      location: new URL(pipTab.url), state: {}, document: { pictureInPictureElement: pip },
+      getCurrentPartNoFromUrl: () => 1, shouldShowOpedSkipButton: () => mode !== "disabled",
+      getOpedSkipConfig: () => ({ seconds: 85 }), notifyExtensionPageState() {},
+      getActiveVideoElement: () => mode === "unready" ? main : page.document.pictureInPictureElement || main,
+      skipOpedForActiveVideo(video) { video.currentTime += 85; },
+    });
+    const worker = createBackground({
+      lastActiveBilibiliTabId: recentTab.id,
+      lastPiPTabId: mode === "none" ? null : pipTab.id,
+    }, (id, message) => id === pipTab.id ? page.executeExtensionOpedSkipCommand(message.selection) : { ok: true });
+    if (mode === "pending") worker.tabs[0].pendingUrl = recentTab.url;
+    if (mode === "discarded") worker.tabs[0].discarded = true;
+    const source = mode === "video source" ? recentTab : { id: 3, url: "https://example.org/" };
+    const pending = mode === "unknown source" ? worker.executeSkipCommand() : worker.command(source);
+    worker.tabs[1].active = true;
+    if (mode === "left" || mode === "none") page.document.pictureInPictureElement = null;
+    await pending;
+    const targets = ["left", "unready"].includes(mode) ? [1, 2] : ["pip", "disabled"].includes(mode) ? [1] : [2];
+    assert.deepEqual(worker.sentTargets, targets, mode);
+    assert.equal(pip.currentTime, mode === "pip" ? 95 : 10, mode);
+    assert.equal(main.currentTime, 20, "a stale PiP hint cannot select the ordinary player in the same tab");
+  }
+});
+
 test("a shortcut cannot follow a changed or closed source tab to another video", async () => {
   for (const change of [
     { url: pipTab.url + "?p=2" }, { url: recentTab.url }, { url: "https://example.org/" },

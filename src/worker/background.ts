@@ -57,7 +57,7 @@
     lastPiPAt?: number;
   };
   type SkipReply = { ok: boolean; handled?: boolean; reason?: string };
-  type SkipSelection = { path: string; part?: number };
+  type SkipSelection = { path: string; part?: number; pipOnly?: boolean };
   type TabMessage =
     | { type: typeof MSG_EXECUTE_SKIP; source: "command"; selection: SkipSelection }
     | { type: "biligumi-delete-bridge-closed"; tabId: number };
@@ -1013,7 +1013,7 @@
       if (current.path !== selection.path || current.part !== selection.part) return switching;
       return sendSkipMessage(origin.id, selection);
     }
-    const candidates = await getCandidateTabs();
+    const candidates = await getCandidateTabs(Boolean(origin?.url));
     for (const { id, selection } of candidates) {
       const response = await sendSkipMessage(id, selection);
       // Older open tabs can identify a player without setting handled.
@@ -1024,7 +1024,7 @@
     return { ok: false, reason: "no-bilibili-tab" };
   }
 
-  async function getCandidateTabs() {
+  async function getCandidateTabs(fromNonVideoTab: boolean) {
     await runtimeStateUpdateQueue.catch(() => {});
     const state = await getRuntimeState().catch(() => ({} as RuntimeState));
     const candidateIds: (number | undefined | null)[] = [];
@@ -1034,7 +1034,13 @@
       if (isBilibiliVideoUrl(tab.url)) candidateIds.push(tab.id);
     }
 
-    candidateIds.push(state.lastPiPTabId, state.lastActiveBilibiliTabId, state.lastBilibiliTabId);
+    // A video focused after keydown must not displace the PiP window.
+    // A persisted tab ID alone cannot confirm that PiP is still open.
+    const preferPiP = fromNonVideoTab && candidateIds.length > 0
+      && state.lastPiPTabId != null && !candidateIds.includes(state.lastPiPTabId);
+    if (preferPiP) candidateIds.unshift(state.lastPiPTabId);
+    else candidateIds.push(state.lastPiPTabId);
+    candidateIds.push(state.lastActiveBilibiliTabId, state.lastBilibiliTabId);
 
     const queriedTabs = await tabsQuery({ url: BILIBILI_URL_PATTERNS });
     queriedTabs
@@ -1048,7 +1054,13 @@
     const tabs = [];
     for (const id of uniqueIds) {
       const tab = await tabsGet(id);
-      if (tab && isBilibiliVideoUrl(tab.url)) tabs.push({ id, selection: getSkipSelection(tab.url) });
+      if (!tab || !isBilibiliVideoUrl(tab.url)) continue;
+      const selection = getSkipSelection(tab.url);
+      if (preferPiP && id === state.lastPiPTabId) {
+        if (tab.discarded || tab.pendingUrl) continue;
+        selection.pipOnly = true;
+      }
+      tabs.push({ id, selection });
     }
     return tabs;
   }

@@ -19101,6 +19101,9 @@
   }
 
   function executeExtensionOpedSkipCommand(selection) {
+    // If PiP closed during delivery, let the worker try the focused tab.
+    const pip = selection?.pipOnly ? document.pictureInPictureElement : null;
+    if (selection?.pipOnly && !pip) return { ok: false, reason: "no-video" };
     // The page can move to a new episode or part while the message is in transit.
     const changed = selection && (
       selection.path !== location.pathname.replace(/\/+$/, "")
@@ -19113,7 +19116,7 @@
     if (!shouldShowOpedSkipButton()) return { ok: false, handled: true, reason: "disabled" };
     const config = getOpedSkipConfig();
     const video = getActiveVideoElement(true);
-    if (!video) return { ok: false, reason: "no-video" };
+    if (!video || (pip && video !== pip)) return { ok: false, reason: "no-video" };
     const from = Number(video.currentTime) || 0;
     const duration = Number(video.duration);
     skipOpedForActiveVideo(video);
