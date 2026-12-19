@@ -617,7 +617,9 @@ declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").nor
 
   function getCurrentDirectBindingSubjectId() {
     const bindings: Record<string, number> = state.bindings && typeof state.bindings === "object" ? state.bindings : {};
-    for (const key of getDirectBindingKeysForCurrentPage()) {
+    const directKeys = getDirectBindingKeysForCurrentPage();
+    if (directKeys.some(key => bindings["unbound:" + key])) return null;
+    for (const key of directKeys) {
       const raw = bindings[key];
       const subjectId = typeof raw === "string" ? Number(raw) : raw;
       if (Number.isSafeInteger(subjectId) && subjectId > 0 && canReuseOfficialDirectBinding(subjectId, key, false)) return subjectId;

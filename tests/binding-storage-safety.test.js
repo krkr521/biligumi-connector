@@ -296,11 +296,12 @@ for (const [platform, file] of [["userscript", USERSCRIPT_PATH], ["extension", E
   test(platform + ": a manual unbind survives title reuse, pending migrations and a reload of just this video", async () => {
     for (const preview of [false, true]) {
       const api = fixture(file, [
-        "getCurrentBinding", "bindSubject", "unbindSubject", "ensureRouteContext",
+        "getCurrentBinding", "getCurrentDirectBindingSubjectId", "bindSubject", "unbindSubject", "ensureRouteContext",
         "getCrossOwnerTitleBinding", "getNonMainTitleBinding", "getUniqueTitleBindingByToken", "getTitleBindingSubjectIdsByToken",
       ]);
       const source = "title:222|series", key = api.STORAGE.bindings;
-      const direct = () => ["/video/" + api.state.pageKey, api.state.pageKey];
+      let slash = true;
+      const direct = () => ["/video/" + api.state.pageKey, ...(slash ? ["/video/" + api.state.pageKey + "/"] : []), api.state.pageKey];
       const title = () => preview ? "" : "title:123|series";
       const noop = () => {};
       Object.assign(api, {
@@ -322,9 +323,18 @@ for (const [platform, file] of [["userscript", USERSCRIPT_PATH], ["extension", E
       assert.equal(api.state.subjectId, 101);
       await api.bindingsUpdateQueue;
       assert.equal(JSON.parse(api.store[key]).BVtest, 101);
+      assert.equal(JSON.parse(api.store[key])["/video/BVtest/"], 101);
+      slash = false;
+      api.state.subjectId = api.getCurrentBinding();
       await api.unbindSubject();
       assert.equal(api.state.subjectId, null);
+      slash = true;
+      assert.equal(JSON.parse(api.store[key])["/video/BVtest/"], undefined);
       assert.equal(JSON.parse(api.store[key])[source], 101);
+      // Simulate an older installation which left a stale path alias behind.
+      api.store[key] = api.storageCache[key] = JSON.stringify({ ...JSON.parse(api.store[key]), "/video/BVtest/": 101 });
+      assert.equal(api.getCurrentBinding(), null);
+      assert.equal(api.getCurrentDirectBindingSubjectId(), null);
       // A queued migration in another tab still has a current route and valid source.
       await api.mergeBindingKeys(api.getBindingKeysForCurrentPage(), 101, source, api.captureRouteContext(), "series");
       api.state.bindings = {};

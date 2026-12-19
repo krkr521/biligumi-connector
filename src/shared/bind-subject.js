@@ -148,9 +148,15 @@
     const bindingKeys = collectionRule ? [] : longVideoBindingSource
       ? [longVideoBindingSource.key]
       : hasIsolatedCollectionBinding ? [isolatedCollectionPartKey] : getBindingKeysForCurrentPage();
+    const videoKey = bindingKeys.find(key => /^BV\w+$/i.test(key));
+    // The same archive can be visited with or without the trailing slash.
+    // Older bindings may contain the pathname from either visit.
+    const removalKeys = videoKey
+      ? [...new Set([...bindingKeys, "/video/" + videoKey, "/video/" + videoKey + "/"])]
+      : bindingKeys;
     // The confirmation describes both the key being removed and what will
     // take its place. Check both against the snapshot read under the lock.
-    const observedKeys = [...bindingKeys];
+    const observedKeys = [...removalKeys];
     if (longVideoBindingSource?.group) {
       observedKeys.push(longVideoBindingSource.group.key, getCurrentLongVideoPartBindingKey());
     }
@@ -191,7 +197,7 @@
           || observedKeys.some(key => bindings[key] !== expected.get(key)
             && (longVideoBindingSource || expected.get(key) || bindings[key] !== subjectId));
         if (conflict) return false;
-        for (const key of bindingKeys) {
+        for (const key of removalKeys) {
           if (Number(bindings[key]) !== subjectId) continue;
           delete bindings[key];
           applied = true;
@@ -199,7 +205,6 @@
         // A shared title can still resolve from another uploader, even before
         // this video's direct aliases finish migrating. Persist the opt-out
         // alongside the alias removal so a pending migration cannot undo it.
-        const videoKey = bindingKeys.find(key => /^BV\w+$/i.test(key));
         if (videoKey) {
           bindings["unbound:" + videoKey] = subjectId;
           applied = true;
