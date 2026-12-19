@@ -279,6 +279,30 @@ function ordinaryPlaybackWithControls(source) {
 }
 
 for (const [label, source] of [["userscript", userscriptSource], ["extension", extensionSource]]) {
+  test(label + ": a throttled sample can cross the watch threshold and episode end together", async () => {
+    for (const threshold of [50, 80, 90, 100]) {
+      const durations = [60, 1440, 1440, 1440, 1440, 1440, 60];
+      for (const end of [60, 7320]) {
+        for (const reason of ["play", "fast jump", "seek", "replacement", "blocked", "already watched"]) {
+          const { sandbox, writes, listeners } = createLongPlayback(threshold, source, durations);
+          const id = end === 60 ? 11 : 17;
+          let now = 100000;
+          sandbox.Date = { now: () => now };
+          const offset = 60 * (100 - threshold) / 100 + 4;
+          await playTo(sandbox, [end - offset]);
+          if (reason === "seek") listeners.seeking({ target: sandbox.video });
+          if (reason === "replacement") sandbox.video = { ...sandbox.video };
+          if (reason === "blocked") sandbox.state.autoWatchBlockedKey = "7:" + id + ":scope";
+          if (reason === "already watched") sandbox.getEpisodeCollectionType = n => n === id ? 2 : 0;
+          if (reason !== "fast jump") now += (offset + 1) * 1000;
+          const time = Math.min(end + 1, sandbox.video.duration);
+          await playTo(sandbox, [time, time]);
+          assert.deepEqual(writes, reason === "play" ? [id] : [], [threshold, end, reason].join(" "));
+        }
+      }
+    }
+  });
+
   for (const threshold of [90, 100]) {
     test(label + ": recover each earned episode after a 429 spanning a boundary at " + threshold + "%", async () => {
       const { sandbox, writes } = createLongPlayback(threshold, source, [1440, 120, 2760, 1440, 1440, 1440]);

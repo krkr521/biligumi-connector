@@ -173,9 +173,10 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
       && advance >= 0 && advance < AUTO_WATCH_LARGE_FORWARD_JUMP_SECONDS
       && advance <= Math.max(0, (now - previous.observedAt) / 1000) * 4 + 2;
     const pending = continuous ? previous.pending : new Map<string, PlayingEpisode>();
-    // At 100% the player already points at the next episode or the outro.
-    // Only the immediately preceding, unblocked sample can prove a crossing.
-    if (continuous && threshold === 100 && advance > 0 && previous.guess.episode
+    // A throttled timer can cross both the threshold and the episode end.
+    // Only credit the preceding episode if its last unblocked sample was
+    // below the threshold. A completed or cancelled mark must not requeue.
+    if (continuous && advance > 0 && previous.guess.episode && previous.guess.episodePercent < threshold
       && previous.guess.episode.id !== guess.episode?.id && previous.syncKey && previous.syncKey === state.autoWatchLastVideoKey
       && previous.syncKey !== state.autoWatchBlockedKey) {
       pending.set(previous.syncKey, previous.guess);
