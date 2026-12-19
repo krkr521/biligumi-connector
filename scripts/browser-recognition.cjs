@@ -9,6 +9,11 @@ function mockEpisodes() {
   globalThis.fetch = async (url, init) => {
     const response = await send(url, init);
     const path = new URL(url).pathname;
+    if (init?.method === "PATCH" && fixture.holdEpisode && path.endsWith("/episodes")) {
+      fixture.holdEpisode = false;
+      await new Promise(resolve => { fixture.releaseEpisode = resolve; });
+      delete fixture.releaseEpisode;
+    }
     if (init?.method === "PATCH" && fixture.failNextEpisode && path.endsWith("/episodes")) {
       fixture.failNextEpisode = false;
       const rejected = Response.json({ description: "temporary failure" }, { status: 503 });
@@ -27,7 +32,7 @@ function mockEpisodes() {
   };
 }
 
-module.exports = async function recognition({ page, io, isExt, log, panel, action, requests, readStorage, url, video, other, html, wait, loadMedia }) {
+module.exports = async function recognition({ page, io, isExt, log, panel, action, requests, readStorage, setStorage, url, video, other, html, wait, loadMedia }) {
   if (isExt) await io.evaluate(mockEpisodes);
   const player = page.locator("video");
   const current = (id) => panel.locator('.biligumi-episode.current[data-episode-id="' + id + '"]');
@@ -36,7 +41,7 @@ module.exports = async function recognition({ page, io, isExt, log, panel, actio
   const readBindings = async () => JSON.parse(await readStorage("biligumi.bindings"));
   const open = async ({ title = "测试动画 第1集", bindings = { [video]: 101 }, names = ["测试动画"],
     bvid = video, seconds = 360, long = false, official = false, auto = false, parts, partNo = parts?.length,
-    initialDuration = 1440, corrupt = false, pendingSeason = false, implicitPart = false, savedFragments } = {}) => {
+    initialDuration = 1440, corrupt = false, pendingSeason = false, implicitPart = false, savedFragments, paused = {} } = {}) => {
     await page.goto("about:blank");
     const key = "bvid:" + bvid.toUpperCase();
     const values = {
@@ -47,7 +52,7 @@ module.exports = async function recognition({ page, io, isExt, log, panel, actio
       "biligumi.longVideoEpisodeGuess": auto ? "1" : "0",
       "biligumi.longVideoEpisodeModes": JSON.stringify(auto || long === null ? {} : { [key]: long }),
       "biligumi.longVideoEpisodeVideoOffsets": JSON.stringify({ [key]: 0 }),
-      "biligumi.disabledAutoProgressVideos": JSON.stringify(pendingSeason ? { [key + ":p1"]: true } : {}),
+      "biligumi.disabledAutoProgressVideos": JSON.stringify(pendingSeason ? { [key + ":p1"]: true } : paused),
       "biligumi.collectionSegmentProgress": "{}",
       "biligumi.collectionMappings": JSON.stringify(parts ? { [bvid.toUpperCase()]: [{
         id: "paired", seasonKey: "season:1", sourceStart: 1, sourceEnd: 3, targetStart: 1,
@@ -315,6 +320,19 @@ module.exports = async function recognition({ page, io, isExt, log, panel, actio
   await panel.locator('[data-episode-id="1003"][data-done="1"]').waitFor();
   log("番剧标题和集数一致后只标记第三集", [[1003]], await writes());
 
+  // The paused EP and an unresolved EP both have no highlight. The
+  // resume button must become usable when the heading catches up.
+  await open({ official: "season", title: "测试动画 第1集", bindings: { "bili:md100": 101, "bili:ss42": 101 },
+    paused: { "bangumi:ep101": true, "bangumi:ep102": true } });
+  await panel.locator('[data-action="set-auto-progress-mode"][data-mode="auto"]:disabled').waitFor();
+  await page.locator("h1").evaluate(el => { el.textContent = document.title = "测试动画 第2集"; });
+  await tracking("auto").click();
+  await current(1002).waitFor();
+  await finishShortVideo();
+  await panel.locator('[data-episode-id="1002"][data-done="1"]').waitFor();
+  log("冲突解除后恢复第二集，不改动第一集的暂停设置", [[[1002]], { "bangumi:ep101": true }],
+    [await writes(), JSON.parse(await readStorage("biligumi.disabledAutoProgressVideos"))]);
+
   await open({ corrupt: true });
   await progress.waitFor();
   log("直接绑定可读取进度且不会覆盖损坏的条目缓存", ["{", []],
@@ -345,6 +363,25 @@ module.exports = async function recognition({ page, io, isExt, log, panel, actio
   await player.dispatchEvent("ended");
   await panel.locator('[data-episode-id="1002"][data-done="1"]').waitFor();
   log("片尾曲和下一集确认分段结束后只标记一次", [[[1002]], []], [await writes(), await fragments()]);
+
+  // Hold the reply after the server has received the request. Another
+  // tab resets progress and watches the first part again in the meantime.
+  const fragmentKey = video.toUpperCase() + "|paired|101|2|11";
+  await open({ title: "测试动画 第一季合集", bindings: {}, partNo: 4,
+    parts: ["S1E1 A 相遇", "S1E1 B 相遇", "S1E2 A 归来", "S1E2 B 归来", "S1E3 A 重生"],
+    savedFragments: { [fragmentKey]: { completed: [1], updatedAt: Date.now() } } });
+  await current(1002).waitFor();
+  await io.evaluate(() => { fixture.holdEpisode = true; });
+  await finishShortVideo();
+  const replyDeadline = Date.now() + 3000;
+  while (!(await io.evaluate(() => !!fixture.releaseEpisode)) && Date.now() < replyDeadline) await wait(25);
+  assert.deepEqual(await writes(), [[1002]]);
+  await setStorage("biligumi.collectionSegmentProgress", "{}");
+  const replayed = { completed: [1], updatedAt: Date.now() };
+  await setStorage("biligumi.collectionSegmentProgress", JSON.stringify({ [fragmentKey]: replayed }));
+  await io.evaluate(() => fixture.releaseEpisode());
+  await panel.locator('[data-episode-id="1002"][data-done="1"]').waitFor();
+  log("迟到的提交响应保留清零后重新看过的分段", [[[1002]], [replayed]], [await writes(), await fragments()]);
 
   await open({ title: "测试动画 第一季合集", bindings: {}, partNo: 3,
     parts: ["S1E1【A】Find a way", "S1E1【B】Make a wish", "S1E2 A New World", "S1E3 Next"] });
