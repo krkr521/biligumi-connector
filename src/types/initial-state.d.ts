@@ -31,6 +31,7 @@ interface InlineConfirmation {
 }
 
 interface LongVideoBindingPrompt {
+  saving?: boolean;
   subjectId: number;
   subjectName: string;
   partTitle: string;

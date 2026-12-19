@@ -5582,6 +5582,13 @@
         </div>
       `;
     }
+    if (pending.saving) {
+      return `
+        <div class="biligumi-row biligumi-long-video-bind-prompt" role="status">
+          <div class="biligumi-long-video-bind-prompt-text"><span class="biligumi-long-video-wait-indicator" aria-hidden="true"></span>正在保存视频处理方式…</div>
+        </div>
+      `;
+    }
     const isIdentify = pending.mode === "identify";
     const subjectText = pending.subjectName ? `${isIdentify ? "已绑定" : "准备绑定"}「${pending.subjectName}」。` : "";
     const partText = pending.partTitle ? `当前分P为「${pending.partTitle}」。` : "";
@@ -6665,6 +6672,7 @@
 
   function cancelLongVideoBindingPrompt() {
     const pending = state.longVideoBindingPrompt;
+    if (pending?.saving) return;
     if (pending && pending.mode === "identify") {
       state.longVideoIdentifyDismissedKey = getLongVideoIdentifyDismissKey();
     }
@@ -6902,6 +6910,7 @@
 
   function retryLongVideoBindingWait() {
     const pending = state.longVideoBindingPrompt;
+    if (pending?.saving) return;
     if (!pending && state.longVideoIdentifyDismissedKey && state.longVideoIdentifyDismissedKey === getLongVideoIdentifyDismissKey()) {
       state.longVideoIdentifyDismissedKey = "";
       checkAutoWatchProgress().catch(showError);
@@ -6922,7 +6931,7 @@
 
   async function resolveLongVideoBindingPrompt(enabled) {
     const pending = state.longVideoBindingPrompt;
-    if (!pending) return;
+    if (!pending || pending.saving) return;
     const isCurrentRequest = typeof pending.isCurrentRequest === "function" ? pending.isCurrentRequest : () => true;
     const isCurrent = () => isRouteContextCurrent(pending.bindingContext) && isCurrentRequest();
     if (!isCurrent()) {
@@ -6930,10 +6939,25 @@
       return;
     }
     stopLongVideoBindingWaitLoop();
-    await setLongVideoEpisodeModeDecision(Boolean(enabled)).catch((error) => {
-      if (state.longVideoBindingPrompt === pending && isCurrent()) throw error;
-    });
-    if (state.longVideoBindingPrompt !== pending || !isCurrent()) return;
+    pending.saving = true;
+    render();
+    try {
+      await setLongVideoEpisodeModeDecision(Boolean(enabled));
+    } catch (error) {
+      if (state.longVideoBindingPrompt !== pending) return;
+      if (!isCurrent()) {
+        clearLongVideoBindingPrompt({ render: true });
+        return;
+      }
+      pending.saving = false;
+      render();
+      throw error;
+    }
+    if (state.longVideoBindingPrompt !== pending) return;
+    if (!isCurrent()) {
+      clearLongVideoBindingPrompt({ render: true });
+      return;
+    }
     const subjectId = Number(pending.subjectId);
     const mode = pending.mode || "bind";
     state.longVideoBindingPrompt = null;
@@ -6947,6 +6971,7 @@
       checkAutoWatchProgress().catch(showError);
       return;
     }
+    render();
     await bindSubject(subjectId, pending.bindingContext, isCurrentRequest).catch((error) => {
       if (isCurrent()) throw error;
     });

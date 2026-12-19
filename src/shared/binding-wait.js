@@ -132,6 +132,7 @@
 
   function retryLongVideoBindingWait() {
     const pending = state.longVideoBindingPrompt;
+    if (pending?.saving) return;
     if (!pending && state.longVideoIdentifyDismissedKey && state.longVideoIdentifyDismissedKey === getLongVideoIdentifyDismissKey()) {
       state.longVideoIdentifyDismissedKey = "";
       checkAutoWatchProgress().catch(showError);
@@ -152,7 +153,7 @@
 
   async function resolveLongVideoBindingPrompt(enabled) {
     const pending = state.longVideoBindingPrompt;
-    if (!pending) return;
+    if (!pending || pending.saving) return;
     const isCurrentRequest = typeof pending.isCurrentRequest === "function" ? pending.isCurrentRequest : () => true;
     const isCurrent = () => isRouteContextCurrent(pending.bindingContext) && isCurrentRequest();
     if (!isCurrent()) {
@@ -160,10 +161,25 @@
       return;
     }
     stopLongVideoBindingWaitLoop();
-    await setLongVideoEpisodeModeDecision(Boolean(enabled)).catch((error) => {
-      if (state.longVideoBindingPrompt === pending && isCurrent()) throw error;
-    });
-    if (state.longVideoBindingPrompt !== pending || !isCurrent()) return;
+    pending.saving = true;
+    render();
+    try {
+      await setLongVideoEpisodeModeDecision(Boolean(enabled));
+    } catch (error) {
+      if (state.longVideoBindingPrompt !== pending) return;
+      if (!isCurrent()) {
+        clearLongVideoBindingPrompt({ render: true });
+        return;
+      }
+      pending.saving = false;
+      render();
+      throw error;
+    }
+    if (state.longVideoBindingPrompt !== pending) return;
+    if (!isCurrent()) {
+      clearLongVideoBindingPrompt({ render: true });
+      return;
+    }
     const subjectId = Number(pending.subjectId);
     const mode = pending.mode || "bind";
     state.longVideoBindingPrompt = null;
@@ -177,6 +193,7 @@
       checkAutoWatchProgress().catch(showError);
       return;
     }
+    render();
     await bindSubject(subjectId, pending.bindingContext, isCurrentRequest).catch((error) => {
       if (isCurrent()) throw error;
     });

@@ -34,6 +34,7 @@
 
   function cancelLongVideoBindingPrompt() {
     const pending = state.longVideoBindingPrompt;
+    if (pending?.saving) return;
     if (pending && pending.mode === "identify") {
       state.longVideoIdentifyDismissedKey = getLongVideoIdentifyDismissKey();
     }

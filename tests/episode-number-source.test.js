@@ -267,6 +267,40 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(api.state.longVideoBindingPrompt, null);
   });
 
+  test(label + ": a pending mode save accepts only the first choice and restores controls on failure", async () => {
+    for (const phase of ["prompt", "timeout"]) {
+      const { api, saves } = setupAutoIdentification(source);
+      const enabled = phase === "prompt";
+      runInSandbox(["cancelLongVideoBindingPrompt", "clearLongVideoBindingPrompt", "retryLongVideoBindingWait",
+        "renderLongVideoBindingPrompt", "resetLongVideoEpisodeGuess"].map(name => extractFunction(source, name)).join("\n"), api);
+      api.escapeHtml = String;
+      api.beginLongVideoBindingWait = () => assert.fail("a pending save cannot be restarted");
+      api.state.longVideoEpisodeGuessEnabled = false;
+      if (!enabled) api.getActiveVideoElement().duration = 0;
+      const pending = api.buildLongVideoBindingPromptState(111, api.captureRouteContext(), { mode: "identify", phase });
+      api.state.longVideoBindingPrompt = pending;
+      const first = api.resolveLongVideoBindingPrompt(enabled);
+      const duplicate = api.resolveLongVideoBindingPrompt(!enabled);
+      assert.equal(saves.length, 1, "conflicting clicks must not queue a second write");
+      api.cancelLongVideoBindingPrompt();
+      api.retryLongVideoBindingWait();
+      assert.equal(api.state.longVideoBindingPrompt, pending);
+      assert.equal(api.state.longVideoIdentifyDismissedKey, "");
+      assert.doesNotMatch(api.renderLongVideoBindingPrompt(), /data-action=/);
+      saves[0].reject(new Error("cannot save"));
+      await assert.rejects(first, /cannot save/);
+      await duplicate;
+      assert.match(api.renderLongVideoBindingPrompt(), /data-action="confirm-long-video-bind"/);
+      assert.equal(api.getLongVideoEpisodeModeDecision(), null);
+      const retry = api.resolveLongVideoBindingPrompt(enabled);
+      saves[1].resolve();
+      await retry;
+      assert.equal(api.state.longVideoBindingPrompt, null);
+      assert.equal(api.getLongVideoEpisodeModeDecision(), enabled);
+      assert.match(api.state.message, enabled ? /已启用/ : /按普通视频/);
+    }
+  });
+
   test(label + ": cancelling a metadata wait resumes safely for short and automatically identified videos", async () => {
     for (const duration of [1440, 8640]) {
       const { api, saves, marked, sample, flush } = setupAutoIdentification(source);

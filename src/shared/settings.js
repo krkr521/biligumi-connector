@@ -247,6 +247,13 @@
         </div>
       `;
     }
+    if (pending.saving) {
+      return `
+        <div class="biligumi-row biligumi-long-video-bind-prompt" role="status">
+          <div class="biligumi-long-video-bind-prompt-text"><span class="biligumi-long-video-wait-indicator" aria-hidden="true"></span>正在保存视频处理方式…</div>
+        </div>
+      `;
+    }
     const isIdentify = pending.mode === "identify";
     const subjectText = pending.subjectName ? `${isIdentify ? "已绑定" : "准备绑定"}「${pending.subjectName}」。` : "";
     const partText = pending.partTitle ? `当前分P为「${pending.partTitle}」。` : "";
