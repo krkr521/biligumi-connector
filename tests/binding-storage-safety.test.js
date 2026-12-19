@@ -108,18 +108,29 @@ for (const [platform, file] of [["userscript", USERSCRIPT_PATH], ["extension", E
     assert.equal(JSON.parse(api.store[key])[101], "damaged");
   });
 
-  test(platform + ": a movie probe must see valid main episodes before updating its cache", async () => {
+  function movieFixture() {
     const api = fixture(file, ["classifyAnimeMovieSubject", "isEpisodePage", "getCachedAnimeMovieClassification",
       "getLoadedAnimeMovieClassification", "getAnimeMoviePlatformDecision", "isSingleEpisodeAnimeMovie",
       "getEpisodeDisplayDurationSeconds", "parseEpisodeDurationText", "cacheAnimeMovieClassification",
-      "normalizeAnimeMovieClassifications", "resolveLongVideoBindingSubject", "updateLongVideoMap"]);
-    Object.assign(api, extractConstants(readSource(file), ["ANIME_MOVIE_MIN_EPISODE_DURATION_SECONDS",
+      "normalizeAnimeMovieClassifications", "resolveLongVideoBindingSubject", "updateLongVideoMap",
+      "readEpisodePages", "getNormalEpisodes", "getLongVideoBindReadiness", "getLongVideoDurationSeconds",
+      "getLongVideoBindReadinessForSubject", "classifyAnimeMovieSubjectWithTimeout"]);
+    Object.assign(api, extractConstants(readSource(file), ["LONG_VIDEO_MIN_DURATION_SECONDS", "ANIME_MOVIE_MIN_EPISODE_DURATION_SECONDS",
       "ANIME_MOVIE_CLASSIFICATION_CACHE_MAX_AGE_MS", "ANIME_MOVIE_CLASSIFICATION_CACHE_MAX_ENTRIES"]), {
-      animeMovieClassificationRequests: new Map(),
+      animeMovieClassificationRequests: new Map(), isOfficialBangumiPage: () => false,
+      getLongVideoEpisodeModeDecision: () => null, getActiveVideoElement: () => ({ duration: 9600 }),
     });
+    api.location.pathname = "/video/BVtest";
     Object.assign(api.state, { searchResults: [], animeMovieClassifications: {} });
+    return api;
+  }
+
+  test(platform + ": a movie probe must see valid main episodes before updating its cache", async () => {
+    const api = movieFixture();
     const movie = { id: 1001, type: 0, sort: 1, duration_seconds: 8500 };
     for (const invalid of [
+      { total: 0, data: [] },
+      { total: 1, data: [{ ...movie, duration_seconds: 0, duration: "" }] },
       { total: 1, data: [{ ...movie, type: 1 }] },
       { total: 1, data: [{ ...movie, duration_seconds: [8500] }] },
       { total: 1, data: [{ ...movie, duration_seconds: null, duration: ["02:20:00"] }] },
@@ -135,6 +146,42 @@ for (const [platform, file] of [["userscript", USERSCRIPT_PATH], ["extension", E
     api.bgmRequest = async () => ({ total: 1, data: [{ ...movie, duration_seconds: "8500" }] });
     assert.equal(await api.classifyAnimeMovieSubject(101), true, "retry a corrected episode list");
     assert.equal(api.state.animeMovieClassifications[101].isMovie, true);
+  });
+
+  test(platform + ": unknown loaded runtimes preserve movie evidence and normal binding choices without polling", async () => {
+    const api = movieFixture();
+    const key = api.STORAGE.animeMovieClassifications;
+    const subject = { id: 101, type: 2, platform: "WEB" };
+    Object.assign(api.state, { subjectId: 101, subject });
+    let probes = 0;
+    api.bgmRequest = async () => { probes++; return { total: 0, data: [] }; };
+    const readiness = () => api.getLongVideoBindReadinessForSubject(101, api.getActiveVideoElement());
+    for (const fields of [{ duration_seconds: 0, duration: "" }, { duration_seconds: [8500] }, { duration: ["02:20:00"] }]) {
+      const row = { id: 1001, type: 0, sort: 1, subject_id: 101, ...fields };
+      const page = await api.readEpisodePages(async () => ({ total: 1, data: [row] }),
+        { progress: false, subjectId: 101, limit: 200, mainOnly: true });
+      api.state.episodes = page.data;
+      api.state.longVideoEpisodeGuessEnabled = false;
+      assert.equal((await readiness()).action, "prompt");
+      api.state.longVideoEpisodeGuessEnabled = true;
+      assert.equal((await readiness()).action, "auto");
+      assert.equal(api.state.animeMovieClassifications[101], undefined);
+    }
+    const cache = { 101: { isMovie: true, checkedAt: Date.now() } };
+    api.store[key] = JSON.stringify(cache);
+    api.state.animeMovieClassifications = cache;
+    api.state.episodes = [{ id: 1001, type: 0, sort: 1, duration_seconds: 0, duration: "" }];
+    assert.equal((await readiness()).reason, "anime_movie");
+    assert.equal(await api.classifyAnimeMovieSubject(101), true);
+    assert.deepEqual(api.writes, []);
+    subject.platform = "TV";
+    assert.equal((await readiness()).action, "auto");
+    assert.equal(api.state.animeMovieClassifications[101].isMovie, false);
+    subject.platform = "Movie";
+    assert.equal(await api.classifyAnimeMovieSubject(101), true);
+    assert.equal((await readiness()).reason, "anime_movie");
+    assert.equal(api.state.animeMovieClassifications[101].isMovie, true);
+    assert.equal(probes, 0);
   });
 
   test(platform + ": a broken movie cache cannot block initial TV binding or change a known classification", async () => {

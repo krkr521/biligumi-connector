@@ -370,17 +370,22 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
     });
   }
 
-  function isSingleEpisodeAnimeMovie(episodes: Episode[]): boolean {
-    const normalEpisodes = Array.isArray(episodes) ? episodes : [];
-    return normalEpisodes.length === 1
-      && getEpisodeDisplayDurationSeconds(normalEpisodes[0]) > ANIME_MOVIE_MIN_EPISODE_DURATION_SECONDS;
+  function isSingleEpisodeAnimeMovie(episodes: Episode[]): boolean | null {
+    // Neither an empty list nor a missing runtime is evidence against a movie.
+    // Apply the same checks to the short probe and the loaded episode list.
+    if (!Array.isArray(episodes) || !episodes.length) return null;
+    if (episodes.length > 1) return false;
+    const { duration_seconds: seconds, duration } = episodes[0];
+    if ((seconds != null && typeof seconds !== "number" && typeof seconds !== "string")
+      || (duration != null && typeof duration !== "string")) return null;
+    const runtime = getEpisodeDisplayDurationSeconds(episodes[0]);
+    return runtime ? runtime > ANIME_MOVIE_MIN_EPISODE_DURATION_SECONDS : null;
   }
 
   function getLoadedAnimeMovieClassification(subjectId: number | null): boolean | null {
     const safeSubjectId = Number(subjectId);
     if (!Number.isFinite(safeSubjectId) || safeSubjectId <= 0 || Number(state.subjectId) !== safeSubjectId) return null;
-    const episodes = getNormalEpisodes();
-    return episodes.length ? isSingleEpisodeAnimeMovie(episodes) : null;
+    return isSingleEpisodeAnimeMovie(getNormalEpisodes());
   }
 
   function getAnimeMoviePlatformDecision(subject: MovieSubject | null): boolean | null {
@@ -415,33 +420,25 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
     const loaded = getLoadedAnimeMovieClassification(safeSubjectId);
     if (loaded !== null && loaded === cached) return Promise.resolve(loaded);
     if (loaded === null && cached !== null) return Promise.resolve(cached);
+    // Player updates can repeatedly revisit an episode with no usable
+    // runtime. Wait for a normal refresh instead of probing on each update.
+    if (loaded === null && Number(state.subjectId) === safeSubjectId && getNormalEpisodes().length) return Promise.resolve(false);
     const request = (async () => {
-      const episodes = loaded === null ? [] : getNormalEpisodes();
-      if (!episodes.length) {
-        let response;
-        try {
-          response = await bgmRequest(`/v0/episodes?subject_id=${safeSubjectId}&type=0&limit=2&offset=0`) as Partial<BgmPage<Episode>> | null;
-        } catch (_) {
-          return false;
-        }
-        const total = response?.total;
-        const data = response?.data;
-        if (!isEpisodePage(response, false, safeSubjectId) || typeof total !== "number"
-          || (response.offset != null && response.offset !== 0)
-          || !Array.isArray(data) || data.length !== Math.min(2, total)
-          || data.some((item) => item.type !== 0)
-          || new Set(data.map((item) => item.id)).size !== data.length) return false;
-        if (total === 1) {
-          // The short probe may only cache a decision about one main
-          // episode when its runtime is usable. Retry incomplete responses.
-          const { duration_seconds: seconds, duration } = data[0];
-          if ((seconds != null && typeof seconds !== "number" && typeof seconds !== "string")
-            || (duration != null && typeof duration !== "string")
-            || !getEpisodeDisplayDurationSeconds(data[0])) return false;
-        }
-        return remember(total === 1 && isSingleEpisodeAnimeMovie(data));
+      if (loaded !== null) return remember(loaded);
+      let response;
+      try {
+        response = await bgmRequest(`/v0/episodes?subject_id=${safeSubjectId}&type=0&limit=2&offset=0`) as Partial<BgmPage<Episode>> | null;
+      } catch (_) {
+        return false;
       }
-      return remember(isSingleEpisodeAnimeMovie(episodes));
+      const total = response?.total;
+      const data = response?.data;
+      if (!isEpisodePage(response, false, safeSubjectId, true) || typeof total !== "number"
+        || (response.offset != null && response.offset !== 0)
+        || !Array.isArray(data) || data.length !== Math.min(2, total)
+        || new Set(data.map((item) => item.id)).size !== data.length) return false;
+      const decision = isSingleEpisodeAnimeMovie(data);
+      return decision === null ? false : remember(decision);
     })().finally(() => animeMovieClassificationRequests.delete(requestKey));
     animeMovieClassificationRequests.set(requestKey, request);
     return request;
