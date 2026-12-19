@@ -494,7 +494,13 @@
     const href = location.href;
     const mediaIdentity = `${getOfficialBangumiMediaIdFromDom()}|${getSeriesTitle()}`;
     const cached = state.officialBangumiPlayingSection;
-    if (cached && (cached.href !== href || cached.mediaIdentity !== mediaIdentity)) state.officialBangumiPlayingSection = null;
+    if (cached && cached.mediaIdentity !== mediaIdentity) state.officialBangumiPlayingSection = null;
+    else if (cached && cached.href !== href) {
+      // A virtualized playing row may be offscreen during a tracking rewrite.
+      // Keep its EP and pause key together until the list confirms a change.
+      if (getRouteHrefWithoutTracking(cached.href) === getRouteHrefWithoutTracking(href)) cached.href = href;
+      else state.officialBangumiPlayingSection = null;
+    }
     const routeEpisodeId = location.pathname.match(/\/bangumi\/play\/ep(\d+)/i)?.[1] || "";
     const nodes = Array.from(document.querySelectorAll("[class*='SectionPanel_panel'] a[href*='/bangumi/play/ep']"));
     const sectionTitles = new Set();

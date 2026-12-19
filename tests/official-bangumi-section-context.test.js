@@ -19,6 +19,7 @@ const CONTEXT_FUNCTIONS = [
   "stripOfficialBangumiProgressSuffix",
   "getOfficialBangumiSectionTitle",
   "getOfficialBangumiPlayingSectionTitle",
+  "getRouteHrefWithoutTracking",
   "extractOfficialBangumiSectionTitleFromPageTitle",
   "normalizeOfficialBangumiSectionTitle",
   "isOfficialBangumiSectionContainedInSeries",

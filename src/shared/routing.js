@@ -101,6 +101,12 @@
     window.addEventListener("popstate", notify);
   }
 
+  function getRouteHrefWithoutTracking(href) {
+    const url = new URL(href);
+    for (const key of ["spm_id_from", "from_spmid", "spmid", "vd_source", "share_source", "share_medium"]) url.searchParams.delete(key);
+    return url.href;
+  }
+
   function scheduleRouteRefresh(previousRawTitle, previousPageKey = state.pageKey, previousHref = "") {
     // Search links may be rewritten only to add/remove tracking parameters.
     // Refresh the page-state snapshot without waiting for an unchanged H1.
@@ -116,16 +122,11 @@
     else if (!state.routeRefreshPending) state.routePanelDraft = capturePanelRouteDraft();
     // Only metadata rewrites can carry a live watch across the bridge.
     // Keep all other query parameters (including cid and t) significant.
-    const withoutTracking = href => {
-      const url = new URL(href);
-      for (const key of ["spm_id_from", "from_spmid", "spmid", "vd_source", "share_source", "share_medium"]) url.searchParams.delete(key);
-      return url.href;
-    };
     const owner = state.collectionRefreshContext;
     const restoringDanmaku = state.danmakuDraftRoute === routeRefreshSeq;
     const trackingOnly = unchangedTitle && previousHref && !state.unconfirmedVideoTitle
       && (state.autoWatchLastVideo || owner?.progressRefresh || restoringDanmaku)
-      && withoutTracking(previousHref) === withoutTracking(location.href);
+      && getRouteHrefWithoutTracking(previousHref) === getRouteHrefWithoutTracking(location.href);
     // Only the immediately preceding route can supply a confirmed watch or
     // undo. A second tracking rewrite can arrive while the bridge is pending.
     if (!trackingOnly) state.routeProgressOwner = null;

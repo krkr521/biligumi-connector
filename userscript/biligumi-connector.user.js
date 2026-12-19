@@ -3443,6 +3443,12 @@
     window.addEventListener("popstate", notify);
   }
 
+  function getRouteHrefWithoutTracking(href) {
+    const url = new URL(href);
+    for (const key of ["spm_id_from", "from_spmid", "spmid", "vd_source", "share_source", "share_medium"]) url.searchParams.delete(key);
+    return url.href;
+  }
+
   function scheduleRouteRefresh(previousRawTitle, previousPageKey = state.pageKey, previousHref = "") {
     // Search links may be rewritten only to add/remove tracking parameters.
     // Refresh the page-state snapshot without waiting for an unchanged H1.
@@ -3458,16 +3464,11 @@
     else if (!state.routeRefreshPending) state.routePanelDraft = capturePanelRouteDraft();
     // Only metadata rewrites can carry a live watch across the bridge.
     // Keep all other query parameters (including cid and t) significant.
-    const withoutTracking = href => {
-      const url = new URL(href);
-      for (const key of ["spm_id_from", "from_spmid", "spmid", "vd_source", "share_source", "share_medium"]) url.searchParams.delete(key);
-      return url.href;
-    };
     const owner = state.collectionRefreshContext;
     const restoringDanmaku = state.danmakuDraftRoute === routeRefreshSeq;
     const trackingOnly = unchangedTitle && previousHref && !state.unconfirmedVideoTitle
       && (state.autoWatchLastVideo || owner?.progressRefresh || restoringDanmaku)
-      && withoutTracking(previousHref) === withoutTracking(location.href);
+      && getRouteHrefWithoutTracking(previousHref) === getRouteHrefWithoutTracking(location.href);
     // Only the immediately preceding route can supply a confirmed watch or
     // undo. A second tracking rewrite can arrive while the bridge is pending.
     if (!trackingOnly) state.routeProgressOwner = null;
@@ -15477,7 +15478,13 @@
     const href = location.href;
     const mediaIdentity = `${getOfficialBangumiMediaIdFromDom()}|${getSeriesTitle()}`;
     const cached = state.officialBangumiPlayingSection;
-    if (cached && (cached.href !== href || cached.mediaIdentity !== mediaIdentity)) state.officialBangumiPlayingSection = null;
+    if (cached && cached.mediaIdentity !== mediaIdentity) state.officialBangumiPlayingSection = null;
+    else if (cached && cached.href !== href) {
+      // A virtualized playing row may be offscreen during a tracking rewrite.
+      // Keep its EP and pause key together until the list confirms a change.
+      if (getRouteHrefWithoutTracking(cached.href) === getRouteHrefWithoutTracking(href)) cached.href = href;
+      else state.officialBangumiPlayingSection = null;
+    }
     const routeEpisodeId = location.pathname.match(/\/bangumi\/play\/ep(\d+)/i)?.[1] || "";
     const nodes = Array.from(document.querySelectorAll("[class*='SectionPanel_panel'] a[href*='/bangumi/play/ep']"));
     const sectionTitles = new Set();

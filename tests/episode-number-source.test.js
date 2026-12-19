@@ -380,10 +380,10 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       Object.assign(api, {
         getCurrentRouteSelectionKey: () => route, location: { pathname: route, href: "https://www.bilibili.com" + route },
         getBvIdFromUrl: () => "", isVisible: () => true, isOfficialBangumiPage: () => true,
-        getSeriesTitle: () => "测试动画", getOfficialBangumiMediaIdFromDom: () => "28224078",
+        URL, getSeriesTitle: () => "测试动画", getOfficialBangumiMediaIdFromDom: () => "28224078",
         getActiveEpisodeText: () => links[0]?.textContent || "第1集", document: { querySelectorAll: () => links },
       });
-      runInSandbox(["getOfficialBangumiPlayingSectionTitle", "getOfficialBangumiPlayingEpisodeId",
+      runInSandbox(["getOfficialBangumiPlayingSectionTitle", "getOfficialBangumiPlayingEpisodeId", "getRouteHrefWithoutTracking",
         "getCurrentVideoProgressKey", "getLongVideoLegacyDecisionKey", "isCurrentVideoAutoProgressDisabled",
         "stripOfficialBangumiProgressSuffix"].map(name => extractFunction(source, name)).join("\n"), api);
       api.refreshEpisodeContextIfChanged(1);
@@ -398,6 +398,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       api.refreshEpisodeContextIfChanged(1);
       assert.equal(api.getCurrentVideoProgressKey(), "bangumi:ep307455");
       links = [];
+      api.location.href += "?share_source=copy_web&share_medium=android";
       api.refreshEpisodeContextIfChanged(1);
       await sample(79);
       await sample(81);

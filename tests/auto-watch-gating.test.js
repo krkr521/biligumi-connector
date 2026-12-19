@@ -298,7 +298,7 @@ function addTrackingNavigation(source, sandbox) {
   sandbox.document.addEventListener ??= noop;
   sandbox.document.getElementById = () => ({});
   runInSandbox(["getCurrentRouteSelectionKey", "getCurrentRouteKey", "getCurrentPartNoFromUrl", "observeRouteChanges",
-    "hookHistoryNavigation", "scheduleRouteRefresh", "refreshAfterRouteChange", "refreshCurrentEpisodeRecognitionState"]
+    "hookHistoryNavigation", "getRouteHrefWithoutTracking", "scheduleRouteRefresh", "refreshAfterRouteChange", "refreshCurrentEpisodeRecognitionState"]
     .map(name => extractFunction(source, name)).join("\n"), sandbox);
   Object.assign(state, {
     pageKey: sandbox.getPageKey(), routeSelectionKey: sandbox.getCurrentRouteSelectionKey(), rawTitle: sandbox.getPageTitle(),

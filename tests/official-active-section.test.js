@@ -5,7 +5,7 @@ const test = require("node:test");
 const { USERSCRIPT_PATH, EXTENSION_PATH, readSource, extractFunction, runInSandbox } = require("./_source");
 
 const functions = [
-  "getOfficialBangumiSectionTitle", "getOfficialBangumiPlayingSectionTitle",
+  "getOfficialBangumiSectionTitle", "getOfficialBangumiPlayingSectionTitle", "getRouteHrefWithoutTracking",
   "stripOfficialBangumiProgressSuffix", "extractOfficialBangumiSectionTitleFromPageTitle",
   "normalizeOfficialBangumiSectionTitle", "isOfficialBangumiSectionContainedInSeries",
   "getOfficialBangumiDistinctSectionTitle", "getOfficialBangumiContextTitle",
@@ -52,6 +52,7 @@ function makePanel(title, episodes, selectedTab = title) {
 
 function setup(source) {
   const api = {
+    URL,
     state: {},
     panels: [],
     mediaId: "28224078",
@@ -139,6 +140,34 @@ for (const [label, source] of sources) {
     api.visit("ep307455");
     assert.equal(api.getCurrentVideoProgressKey(), "bangumi:ep307455");
     assert.equal(api.isCurrentVideoAutoProgressDisabled(), false);
+  });
+
+  test(label + ": tracking cleanup cannot undo a paused, offscreen EP on SS or MD pages", () => {
+    for (const path of ["ss29308", "md28224078"]) {
+      const api = setupProgress(source);
+      api.visit(path);
+      const href = api.location.href;
+      api.panels = [makePanel("正片", [{ id: 307455, active: true, text: "第2集" }])];
+      api.state.disabledAutoProgressVideos = { [api.getCurrentVideoProgressKey()]: true };
+      api.panels = [];
+      for (const suffix of ["?spm_id_from=333.337.0.0", "?vd_source=test&from_spmid=2", ""]) {
+        api.location.href = href + suffix;
+        assert.equal(api.getCurrentVideoProgressKey(), "bangumi:ep307455");
+        assert.equal(api.isCurrentVideoAutoProgressDisabled(), true);
+        assert.equal(api.state.officialBangumiPlayingSection.href, api.location.href);
+      }
+      api.panels = [makePanel("正片", [{ id: 307454, active: true }])];
+      api.location.href = href + "?spmid=new";
+      assert.equal(api.isCurrentVideoAutoProgressDisabled(), false, "a new playing row still wins");
+      for (const suffix of ["?cid=456", "?t=15", "?ep_id=307454", "#other"]) {
+        api.location.href = href;
+        api.panels = [makePanel("正片", [{ id: 307455, active: true }])];
+        assert.equal(api.isCurrentVideoAutoProgressDisabled(), true);
+        api.panels = [];
+        api.location.href = href + suffix;
+        assert.equal(api.getCurrentVideoProgressKey(), "bangumi:ep307454", suffix);
+      }
+    }
   });
 
   test(label + ": playing a different EP without changing the SS URL refreshes tracking once per switch", () => {
