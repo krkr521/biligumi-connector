@@ -117,10 +117,10 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
     return { seasonNo, episodeStart: null, episodeEnd: null, rangeLabel: rangeLabelPrefix };
   }
 
-  function getVideoPartNodeBvid(node: Element): string {
+  function getVideoPartNodeBvid(node: Element, href?: string | null): string {
     if (!node || typeof node.getAttribute !== "function") return "";
     for (const name of ["data-key", "data-bvid", "href"]) {
-      const value = String(node.getAttribute(name) || "");
+      const value = String((name === "href" && href !== undefined ? href : node.getAttribute(name)) || "");
       const match = value.match(/^BV[\w]+$/i) || value.match(/\/video\/(BV[\w]+)(?:[/?#]|$)/i);
       if (match) return String(match[1] || match[0]).toUpperCase();
     }
@@ -145,8 +145,8 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
     // Rows share an ancestor chain, but can carry their own BV. Keep even
     // empty parent results local to this scan as the SPA reuses menus.
     const parentOwners = new Map<Element, string>();
-    const ownerBvid = (node: Element): string => {
-      let owner = getVideoPartNodeBvid(node);
+    const ownerBvid = (node: Element, href: string | null): string => {
+      let owner = getVideoPartNodeBvid(node, href);
       const parent = node.parentElement;
       if (owner || !parent) return owner;
       const cached = parentOwners.get(parent);
@@ -185,13 +185,33 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
           return (owner && owner !== bvid)
             || (typeof node.querySelector === "function" && node.querySelector(".single-p, .multi-p"));
         });
-      return nodes.every((node) => {
-        const owner = ownerBvid(node);
+      let positions: number[] | undefined;
+      const valid = nodes.every((node, index) => {
+        const href = node.getAttribute?.("href");
+        const match = href && href.match(/^[^#]*?[?&]p=([^&#]*)/);
+        if (match) {
+          const part = Number(match[1]);
+          if (!/^\d+$/.test(match[1]) || part < 1 || part > nodes.length) return false;
+          (positions ??= [])[index] = part;
+        }
+        const owner = ownerBvid(node, href);
         if (owner) return owner === bvid;
         if (playerRequiresOwner) return false;
         const previous = rowOwners.get(node);
         return !previous || previous.bvid === bvid || previous.identity !== rowIdentity(node);
       });
+      if (!valid || !positions) return valid;
+      // Linked menus can be reversed or show only a window of the archive.
+      // Reorder just this local array. Reject duplicate or missing P numbers.
+      const ordered: Element[] = [];
+      for (const [index, node] of nodes.entries()) {
+        // A bare archive link means P1. Unlinked rows retain their position.
+        const part = positions[index] ?? (node.getAttribute?.("href") ? 1 : index + 1);
+        if (ordered[part - 1]) return false;
+        ordered[part - 1] = node;
+      }
+      nodes.splice(0, nodes.length, ...ordered);
+      return true;
     };
     const activeSelectors = [
       [".multi-p .page-list .page-item.active, .multi-p .page-list .page-item.on", ".page-list"],

@@ -907,6 +907,31 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(urlApi.getCurrentVideoPartContext().title, "中间");
   });
 
+  test(label + ": a reversed linked menu follows the P numbers for recognition and binding", () => {
+    const titles = ["第3集", "第2集"];
+    for (const first of ["?p=1", ""]) {
+      for (const active of [-1, 0]) {
+        const fixture = linkedVideoPod([...titles].reverse(),
+          [`/video/${CURRENT_BVID}/?from=sidebar&p=2`, `/video/${CURRENT_BVID}/${first}`], active);
+        const api = setup(source, fixture.document, { titles, urlPart: 2 });
+        assert.equal(api.getCurrentVideoPartContext().title, titles[1]);
+        assert.equal(api.isVideoCollectionSelectionAheadOfRoute(), false);
+        assert.equal(api.detectCurrentEpisodeNo("动画 第1集"), 2);
+        assert.equal(api.getActiveEpisodeText(), titles[1]);
+        assert.equal(api.getVideoPartListNodes()[1], fixture.rows[0]);
+      }
+    }
+  });
+
+  test(label + ": a linked menu missing P2 cannot supply another episode in its place", () => {
+    for (const parts of [[3, 4], [1, 1], [1, 3]]) {
+      const fixture = linkedVideoPod(["第3集", "第4集"], parts.map(part => `/video/${CURRENT_BVID}/?p=${part}`), -1);
+      const api = setup(source, fixture.document, { titles: ["第1集", "第2集", "第3集", "第4集"], urlPart: 2 });
+      assert.equal(api.getCurrentVideoPartContext().title, "");
+      assert.equal(api.detectCurrentEpisodeNo("动画 第1集"), null);
+    }
+  });
+
   test(`${label}: href ownership rejects cross-BV video-pod rows even without data-key or page-state`, () => {
     const titles = Array.from({ length: 11 }, (_, index) => `『碧蓝之海 第三季』第${index + 1}话`);
     const hrefs = titles.map((_, index) => `/video/${index === 10 ? CURRENT_BVID : `BVUGCLINK${index + 1}`}/`);
