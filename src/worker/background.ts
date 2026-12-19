@@ -868,6 +868,7 @@
       || !isValidExtensionVersion(newVersion)
       || compareExtensionVersions(newVersion, oldVersion) <= 0
     ) return;
+    const createdAt = Date.now();
     const tabs = (await tabsQuery({ url: BILIBILI_URL_PATTERNS }))
       .filter((tab): tab is Tab & { id: number; url: string } => Number.isInteger(tab.id)
         && tab.id! > 0
@@ -877,7 +878,7 @@
         && isBilibiliVideoUrl(tab.url))
       .map((tab) => ({ id: tab.id, url: tab.url }));
     if (tabs.length) {
-      await setPendingUpdateTabs({ oldVersion, newVersion, createdAt: Date.now(), tabs });
+      await setPendingUpdateTabs({ oldVersion, newVersion, createdAt, tabs });
     } else {
       await clearPendingUpdateTabs();
     }
@@ -915,7 +916,20 @@
     // Consume before reload so overlapping activation and focus events cannot reload twice.
     const expectedUrl = tab.url;
     await removePendingUpdateTab(tabId);
-    // Storage callbacks can run after a navigation or another tab switch.
+    // A history change and a full navigation can produce the same tab events.
+    // Only reload a document that predates the upgrade. Read the isolated
+    // main frame once, after loading has finished, without touching page data.
+    try {
+      const [frame] = await chrome.scripting.executeScript({
+        target: { tabId, frameIds: [0] },
+        func: () => performance.timeOrigin,
+      });
+      const start = frame?.result;
+      if (typeof start !== "number" || !(start > 0 && start < state.createdAt)) return;
+    } catch (_) {
+      return;
+    }
+    // The tab can navigate or lose focus during the asynchronous checks.
     const current = await tabsGet(tabId);
     if (!current || current.url !== expectedUrl || current.pendingUrl || current.status !== "complete" || current.discarded) return;
     if (!current.active) {
@@ -963,7 +977,9 @@
   });
 
   chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-    if (changeInfo.status === "loading" || changeInfo.discarded || tab.discarded) {
+    // Chrome also reports loading + url on pushState and replaceState.
+    const reload = changeInfo.status === "loading" && (!isBilibiliVideoUrl(changeInfo.url) || tab.pendingUrl);
+    if (reload || changeInfo.discarded || tab.discarded) {
       queuePendingUpdateTask(() => removePendingUpdateTab(tabId)).catch(() => {});
     }
     if (changeInfo.discarded || tab.discarded) return;

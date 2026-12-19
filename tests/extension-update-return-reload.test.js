@@ -55,6 +55,14 @@ function createWorker({
         onStartup: event("startup"),
         getManifest: () => ({ version }),
       },
+      scripting: {
+        async executeScript({ target, func }) {
+          const timeOrigin = tabMap.get(target.tabId).timeOrigin ?? now - 5000;
+          if (timeOrigin === "blocked") throw new Error("No site access");
+          const result = vm.runInNewContext(`(${func})()`, { performance: { timeOrigin } });
+          return [{ result }];
+        },
+      },
       commands: { onCommand: event("command") },
       storage: { local: area, session: session ? area : undefined },
       tabs: {
@@ -190,6 +198,31 @@ test("SPA URL changes retain the marker, while natural reloads and tab closure c
   worker.emit.removed(2);
   await worker.wait();
   assert.equal(worker.store[pendingKey], undefined);
+});
+
+test("Chrome reports loading with a new URL for both history updates and full navigations", async () => {
+  for (const kind of ["replaceState", "pushState", "navigation", "blocked", "invalid"]) {
+    const tab = { id: 1, windowId: 10, url: videoA, active: false, status: "complete" };
+    const worker = createWorker({ tabs: [tab] });
+    worker.emit.installed({ reason: "update", previousVersion: "0.3.26" });
+    await worker.wait();
+    const { createdAt } = worker.store[pendingKey];
+    worker.setNow(createdAt + 1000);
+    tab.url = kind === "replaceState" ? videoA + "?spm_id_from=333.123" : videoB;
+    worker.emit.updated(1, { status: "loading", url: tab.url }, { ...tab, status: "loading" });
+    if (kind === "navigation") tab.timeOrigin = createdAt + 500;
+    if (kind === "blocked") tab.timeOrigin = "blocked";
+    if (kind === "invalid") tab.timeOrigin = 0;
+    worker.emit.updated(1, { status: "complete" }, tab);
+    await worker.wait();
+    assert.deepEqual(worker.reloaded, [], "background tab");
+    tab.active = true;
+    worker.emit.activated({ tabId: 1, windowId: 10 });
+    worker.emit.focused(10);
+    await worker.wait();
+    assert.deepEqual(worker.reloaded, kind.endsWith("State") ? [1] : [], kind);
+    assert.equal(worker.store[pendingKey], undefined, kind);
+  }
 });
 
 test("browser restart, expiry, and version mismatch fail closed", async () => {
