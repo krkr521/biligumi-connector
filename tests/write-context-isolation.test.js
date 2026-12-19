@@ -2421,6 +2421,52 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     });
   }
 
+  test(label + ": a fresh episode starts its own expiry even when the manual queue finishes late", async () => {
+    for (const mode of ["rating", "failed rating", "failed third click", "rejected only"]) {
+      const start = 1000000, gate = deferred(), remote = new Set();
+      let now = start;
+      const scope = progressSandbox(source, extension, {
+        Date: { now: () => now }, document: { querySelector: () => ({ value: "0" }) }, getRateLevel: () => "",
+        bgmRequest: async (path, { method, body }) => {
+          if (method !== "PATCH") return path.startsWith("/v0/subjects/") ? { id: 101 } : { type: 3, rate: 7 };
+          const write = async () => {
+            if (body.rate === 6) {
+              await gate.promise;
+              if (mode === "failed rating") throw new Error("rating rejected");
+            }
+            if (!body.episode_id) return;
+            if (body.episode_id[0] === 1003) throw new Error("episode rejected");
+            for (const id of body.episode_id) body.type === 2 ? remote.add(id) : remote.delete(id);
+          };
+          return scope.api.trackCollectionWrite(write(), 101, scope.state.accountVersion);
+        },
+        bgmRequestPagedData: async path => {
+          if (path.startsWith("/v0/episodes?")) return { data: scope.state.episodes };
+          if (now === start) return { data: [] };
+          await gate.promise;
+          return { data: [{ episode: { id: 1001 }, type: 2 }] };
+        },
+      }, ["rateSubject"], true);
+      scope.state.episodes.push({ id: 1003, type: 0, sort: 3 });
+      await scope.api.toggleEpisode(1001, false);
+      now = start + 299000;
+      const rating = mode.endsWith("rating") ? scope.api.rateSubject(6) : null;
+      const second = mode === "rejected only" ? null : scope.api.toggleEpisode(1002, false);
+      await new Promise(setImmediate);
+      now = start + 299500;
+      if (!rating) await assert.rejects(scope.api.toggleEpisode(1003, false), /episode rejected/);
+      now = start + 301000;
+      gate.resolve();
+      await Promise.all([rating, second]);
+      const savedAt = scope.state.collectionRefreshContext.progressRefresh.createdAt;
+      await scope.api.rateSubject(7);
+      assert.equal(scope.api.getEpisodeCollectionType(1002), second ? 2 : 0, mode);
+      assert.equal(savedAt, second ? start + 299000 : start, mode);
+      await scope.api.saveProgressFromInput();
+      assert.equal(remote.size, 0, mode);
+    }
+  });
+
   test(label + ": a slow rating cannot invalidate the delayed batch or automatic progress read", async () => {
     for (const action of ["batch", "auto"]) {
       const rating = deferred(), patches = [], input = { value: "2" };
