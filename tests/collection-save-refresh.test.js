@@ -173,23 +173,29 @@ for (const [label, sourcePath] of [["userscript", USERSCRIPT_PATH], ["extension"
   });
 
   test(label + ": restoring the original tag text after a shortcut preserves the saved compound label", async () => {
-    for (const action of ["rate", "shortcut", "manual split"]) {
-      const original = ["A,B", "旧标签"];
-      const expected = action === "manual split" ? ["A", "B", "旧标签"]
-        : action === "shortcut" ? [...original, "配乐"] : ["后台更新"];
+    const original = ["A,B", "旧标签"];
+    for (const [text, shortcut, edited] of [
+      ["A,B 旧标签", false],
+      ["A,B 旧标签 ", false],
+      ["旧标签 A,B", false],
+      ["A,B 旧标签", true, [...original, "配乐"]],
+      ["A,B 旧标签 ", true, [...original, "配乐"]],
+      ["A，B 旧标签", false, ["A", "B", "旧标签"]],
+    ]) {
+      const expected = edited || ["后台更新"];
       const harness = createHarness(sourcePath, { collection: () => ({ ...oldFields, tags: expected, rate: 9 }) });
       const { state, scope, controls, calls } = harness;
-      state.collection = { ...oldFields, tags: original };
+      state.collection = { type: 3, rate: 8, tags: original };
       openRenderedEditor(sourcePath, harness);
-      const initial = controls.tags.value;
       controls.tags.value = "";
       scope.addEditorTag("动画");
-      controls.tags.value = action === "manual split" ? "A，B 旧标签" : initial;
-      if (action === "shortcut") scope.addEditorTag("配乐");
-      if (action === "rate") state.collection = { ...oldFields, tags: expected };
+      controls.tags.value = text;
+      if (shortcut) scope.addEditorTag("配乐");
+      if (!edited) state.collection = { ...oldFields, tags: expected };
       controls.rate.value = "9";
-      await scope.api.saveCollectionEditor();
-      assert.deepEqual(plain(calls[0].options.body), action === "rate" ? { rate: 9 } : { rate: 9, tags: expected }, action);
+      await Promise.all([scope.api.saveCollectionEditor(), scope.api.saveCollectionEditor()]);
+      const writes = calls.filter(call => call.options.method).map(call => call.options.body);
+      assert.deepEqual(plain(writes), [edited ? { rate: 9, tags: edited } : { rate: 9 }], text);
       assert.deepEqual(plain(state.collection.tags), expected);
     }
   });

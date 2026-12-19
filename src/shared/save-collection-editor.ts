@@ -34,7 +34,7 @@ declare const parseTags: typeof import("./input").parseTags;
     const payload: CollectionPatch = {
       type: Number(typeInput && typeInput.value) || getCollectionType(),
       rate: Math.max(0, Math.min(10, Math.round(Number(rateInput && rateInput.value) || 0))),
-      tags: parseTags(tagsInput && tagsInput.value, editorContext.selectedTags || editorContext.initialCollection?.tags),
+      tags: parseTags(tagsInput && tagsInput.value, editorContext.initialCollection?.tags, editorContext.selectedTags),
       comment,
       private: Boolean(privateInput && privateInput.checked),
     };

@@ -137,8 +137,9 @@ export type {
     return match ? cleanOwnerName(match[1]) : "";
   }
 
-  function parseTags(value: unknown, knownTags?: readonly string[]): string[] {
+  function parseTags(value: unknown, savedTags?: readonly string[], selectedTags?: readonly string[]): string[] {
     const text = String(value || "");
+    const knownTags = selectedTags || savedTags;
     // The single-line input strips newlines. Initial HTML also replaces NUL.
     // Keep the exact saved or clicked labels while their display is unchanged.
     if (Array.isArray(knownTags) && knownTags.every(tag => typeof tag === "string")) {
@@ -148,9 +149,14 @@ export type {
       }
     }
     const separator = /[\s,，;；]/;
-    const labels: string[] = Array.isArray(knownTags) ? knownTags
+    // A shortcut can temporarily remove a saved label. Keep its boundaries
+    // if the user types it back in a different position or with extra spacing.
+    const labels: string[] = [
+      ...(Array.isArray(savedTags) ? savedTags : []),
+      ...(Array.isArray(selectedTags) ? selectedTags : []),
+    ]
       .filter(tag => typeof tag === "string" && separator.test(tag))
-      .sort((a, b) => b.length - a.length) : [];
+      .sort((a, b) => b.length - a.length);
     const tags = new Set<string>();
     const words = /[^\s,，;；]+|./gs;
     let word;

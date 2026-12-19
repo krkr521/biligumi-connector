@@ -259,7 +259,7 @@
     const editor = state.collectionEditorContext;
     const saved = editor?.initialCollection?.tags;
     const restored = input.value === input.defaultValue?.replace(/[\r\n]/g, "");
-    const tags = parseTags(input.value, restored ? saved : editor?.selectedTags || saved);
+    const tags = parseTags(input.value, saved, restored ? undefined : editor?.selectedTags);
     if (tags.includes(tag) || tags.length >= 10) return;
     tags.push(tag);
     if (editor) editor.selectedTags = tags;

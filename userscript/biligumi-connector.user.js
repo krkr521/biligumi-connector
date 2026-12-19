@@ -6732,7 +6732,7 @@
     const editor = state.collectionEditorContext;
     const saved = editor?.initialCollection?.tags;
     const restored = input.value === input.defaultValue?.replace(/[\r\n]/g, "");
-    const tags = parseTags(input.value, restored ? saved : editor?.selectedTags || saved);
+    const tags = parseTags(input.value, saved, restored ? undefined : editor?.selectedTags);
     if (tags.includes(tag) || tags.length >= 10) return;
     tags.push(tag);
     if (editor) editor.selectedTags = tags;
@@ -12526,7 +12526,7 @@
     const payload = {
       type: Number(typeInput && typeInput.value) || getCollectionType(),
       rate: Math.max(0, Math.min(10, Math.round(Number(rateInput && rateInput.value) || 0))),
-      tags: parseTags(tagsInput && tagsInput.value, editorContext.selectedTags || editorContext.initialCollection?.tags),
+      tags: parseTags(tagsInput && tagsInput.value, editorContext.initialCollection?.tags, editorContext.selectedTags),
       comment,
       private: Boolean(privateInput && privateInput.checked),
     };
@@ -19459,8 +19459,9 @@
     return match ? cleanOwnerName(match[1]) : "";
   }
 
-  function parseTags(value, knownTags) {
+  function parseTags(value, savedTags, selectedTags) {
     const text = String(value || "");
+    const knownTags = selectedTags || savedTags;
     // The single-line input strips newlines. Initial HTML also replaces NUL.
     // Keep the exact saved or clicked labels while their display is unchanged.
     if (Array.isArray(knownTags) && knownTags.every(tag => typeof tag === "string")) {
@@ -19470,9 +19471,14 @@
       }
     }
     const separator = /[\s,，;；]/;
-    const labels = Array.isArray(knownTags) ? knownTags
+    // A shortcut can temporarily remove a saved label. Keep its boundaries
+    // if the user types it back in a different position or with extra spacing.
+    const labels = [
+      ...(Array.isArray(savedTags) ? savedTags : []),
+      ...(Array.isArray(selectedTags) ? selectedTags : []),
+    ]
       .filter(tag => typeof tag === "string" && separator.test(tag))
-      .sort((a, b) => b.length - a.length) : [];
+      .sort((a, b) => b.length - a.length);
     const tags = new Set();
     const words = /[^\s,，;；]+|./gs;
     let word;
