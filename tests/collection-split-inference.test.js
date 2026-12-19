@@ -242,6 +242,40 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(await fresh.revalidateBinding(), true, "rewatching both fragments earns a new mark");
   });
 
+  test(label + ": a delayed reply only consumes the fragments used by that request", async () => {
+    for (const mode of ["unchanged", "first", "last", "both"]) {
+      const watching = setup(source), other = setup(source);
+      const storage = { mappings: {}, progress: {} };
+      const { rule } = await watching.api.buildCollectionRangeBindingProposal(200);
+      watching.api.putCollectionMappingRule(storage.mappings, rule);
+      shareProgress(source, storage, watching.api, other.api);
+      const record = (tab, part, operation) => {
+        tab.move(part);
+        return tab.api.recordCurrentCollectionSegmentProgressIfNeeded(undefined, operation);
+      };
+      assert.equal(await record(watching, 31), false);
+      const request = {};
+      assert.equal(await record(watching, 32, request), true);
+      assert.equal(await request.revalidateBinding(), true);
+      const lock = Promise.withResolvers();
+      watching.api.bindingsUpdateQueue = lock.promise;
+      const cleanup = watching.api.clearCurrentCollectionSegmentProgress(request.segmentProgressKey, request.segmentProgressSnapshot);
+      if (mode !== "unchanged") {
+        await other.api.clearCollectionSegmentProgressForSubject(200, 100, () => true);
+        // A different partial record can have the same timestamp. A new
+        // complete watch can have the same parts but a later timestamp.
+        if (mode === "both") other.api.Date.now = () => watching.api.Date.now() + 1000;
+        assert.equal(await record(other, mode === "last" ? 32 : 31), false);
+        if (mode === "both") assert.equal(await record(other, 32), true);
+      }
+      const expected = mode === "unchanged" ? {} : structuredClone(storage.progress);
+      lock.resolve();
+      await cleanup;
+      assert.deepEqual(storage.progress, expected, mode);
+      assert.equal(await request.revalidateBinding(), false, "the old request cannot use a replacement record");
+    }
+  });
+
   test(label + ": a paused .1 cannot bypass a reset when a late row confirms a whole episode", async () => {
     for (const phase of ["before", "under lock", "retry"]) {
       const { api, storage, cross, confirm, reset } = pendingLonePart(source);

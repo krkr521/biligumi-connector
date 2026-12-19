@@ -16,6 +16,7 @@ export type {
 type SourceSuggestion = { sourceStart: number; reason: string };
 export type AutoWatchMapping = {
   segmentProgressKey?: string;
+  segmentProgressSnapshot?: string;
   isSegmentCurrent?: (live: CollectionPart | null) => boolean;
   revalidateBinding?: () => Promise<boolean>;
 };
@@ -491,10 +492,13 @@ declare const withBindingsLock: Platform["withBindingsLock"];
     };
     // A saved count is a minimum while the next row is missing. Keep the
     // watched fragments, but require a confirmed end up to dispatch and retry.
-    const confirmEnd = ({ live, count }: NonNullable<ReturnType<typeof currentSegment>>, ownsProgress = false) => {
+    const confirmEnd = ({ live, count }: NonNullable<ReturnType<typeof currentSegment>>, snapshot?: string) => {
       if (live.pendingSplit) return false;
       if (operation) {
-        if (ownsProgress) operation.segmentProgressKey = key;
+        if (snapshot) {
+          operation.segmentProgressKey = key;
+          operation.segmentProgressSnapshot = snapshot;
+        }
         const confirmed = (part: CollectionPart | null) => !part?.pendingSplit && matchingSegmentCount(part) === count;
         operation.isSegmentCurrent = confirmed;
         // Another tab can reset progress or consume this split during
@@ -503,15 +507,11 @@ declare const withBindingsLock: Platform["withBindingsLock"];
         const stillComplete = async () => {
           if (!await stillMapped()) return false;
           const stored = await readJsonValueFresh(STORAGE.collectionSegmentProgress, {});
-          const completed = normalizeCollectionSegmentProgress(stored)[key]?.completed;
-          for (let part = 1; part <= count; part++) {
-            if (completed?.includes(part)) continue;
-            options.onBindingChange?.();
-            return false;
-          }
-          return true;
+          if (JSON.stringify(normalizeCollectionSegmentProgress(stored)[key]) === snapshot) return true;
+          options.onBindingChange?.();
+          return false;
         };
-        operation.revalidateBinding = async () => await withBindingsLock(ownsProgress ? stillComplete : stillMapped)
+        operation.revalidateBinding = async () => await withBindingsLock(snapshot ? stillComplete : stillMapped)
           && confirmed(getCurrentCollectionPartContext());
       }
       return true;
@@ -528,6 +528,7 @@ declare const withBindingsLock: Platform["withBindingsLock"];
     }
     if (!key) return false;
     let completedPrefix: number | "whole" | undefined;
+    let snapshot: string | undefined;
     await updateStoredCollectionSegmentProgress((progress) => {
       const current = currentSegment();
       if (!current) return false;
@@ -537,14 +538,19 @@ declare const withBindingsLock: Platform["withBindingsLock"];
       if (alreadyRecorded() && !previous.includes(fragmentIndex)) return false;
       if (current.count === 1) {
         completedPrefix = alreadyRecorded() ? 1 : "whole";
+        if (completedPrefix === 1) snapshot = JSON.stringify(progress[key]);
         return false;
       }
       const completed = Array.from(new Set(previous.concat(fragmentIndex))).sort((left, right) => left - right);
-      progress[key] = { completed, updatedAt: Date.now() };
+      const changed = completed.length !== previous.length;
+      // Repeated samples reuse the original timestamp. The normalized
+      // record identifies the exact set of fragments used by this watch.
+      if (changed) progress[key] = { completed, updatedAt: Date.now() };
+      snapshot = JSON.stringify(progress[key]);
       // The next row can also arrive during the asynchronous save.
       completedPrefix = 0;
       while (completedPrefix < current.count && completed.includes(completedPrefix + 1)) completedPrefix++;
-      return completed.length !== previous.length;
+      return changed;
     }, stillMapped);
     if (completedPrefix === undefined) return false;
     const current = currentSegment();
@@ -552,15 +558,17 @@ declare const withBindingsLock: Platform["withBindingsLock"];
     // No fragment was persisted while the lone .1 looked complete.
     if (completedPrefix === "whole") return !options.fragmentsOnly && current.count === 1 && confirmEnd(current);
     state.autoWatchRecordedFragment = fragment;
-    return completedPrefix >= current.count && confirmEnd(current, true);
+    return completedPrefix >= current.count && confirmEnd(current, snapshot);
   }
 
-  async function clearCurrentCollectionSegmentProgress(key: string | undefined): Promise<void> {
+  async function clearCurrentCollectionSegmentProgress(key: string | undefined, snapshot?: string): Promise<void> {
     // The player may have moved on by the time the PATCH is acknowledged.
     // Only a watch that used stored progress owns a fragment record.
     if (!key) return;
     await updateStoredCollectionSegmentProgress((progress) => {
       if (!Object.prototype.hasOwnProperty.call(progress, key)) return false;
+      // A reset and a new watch can reuse this key while the PATCH is in flight.
+      if (snapshot && JSON.stringify(progress[key]) !== snapshot) return false;
       delete progress[key];
       return true;
     });

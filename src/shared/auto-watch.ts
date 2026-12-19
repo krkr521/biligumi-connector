@@ -450,7 +450,7 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
       clearAutoWatchFailureRecord(syncKey);
       let cleanupError = "";
       try {
-        await clearCurrentCollectionSegmentProgress(context.segmentProgressKey);
+        await clearCurrentCollectionSegmentProgress(context.segmentProgressKey, context.segmentProgressSnapshot);
       } catch (_) {
         // The episode has already been committed. A local cleanup error must
         // never schedule a second PATCH or trip the network circuit breaker.
