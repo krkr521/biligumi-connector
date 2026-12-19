@@ -175,6 +175,7 @@ declare const isCurrentEpisodeNumber: typeof import("./episodes").isCurrentEpiso
     }
     const lastTime = state.autoWatchLastVideoKey === syncKey ? Number(state.autoWatchLastVideoTime) : 0;
     const lastObservedAt = state.autoWatchLastVideoKey === syncKey ? Number(state.autoWatchLastObservedAt) : 0;
+    if (state.autoWatchRecordedFragment && watchedPercent < getAutoWatchThreshold()) state.autoWatchRecordedFragment = "";
     const firstObservationAtOrPastThreshold = !lastTime && watchedPercent >= getAutoWatchThreshold();
     // Explicit seeks are blocked in handleAutoWatchSeekEnd even below threshold.
     // Here only treat large currentTime gaps as jumps when wall-clock time cannot
@@ -213,6 +214,7 @@ declare const isCurrentEpisodeNumber: typeof import("./episodes").isCurrentEpiso
     state.autoWatchSeekVideo = null;
     state.autoWatchSeekStartTime = null;
     state.autoWatchBlockedKey = "";
+    state.autoWatchRecordedFragment = "";
   }
 
   function getCurrentNormalEpisode(episodes = getNormalEpisodes()): Episode | null {

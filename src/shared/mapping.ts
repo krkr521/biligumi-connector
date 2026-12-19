@@ -1,6 +1,6 @@
 import type { Platform } from "../types/platform";
 import type { BgmPage, CollectionState } from "../types/collection";
-import type { Episode, EpisodeListState, LongVideoGuess } from "../types/episodes";
+import type { AutoWatchObservation, Episode, EpisodeListState, LongVideoGuess } from "../types/episodes";
 import type { InferenceSubject } from "../types/inference";
 import type { CollectionPart, MappingDraft, MappingProposal, MappingRule } from "../types/mapping";
 
@@ -31,7 +31,7 @@ type GroupProposal = RangeGroup & {
   alreadyBound: boolean;
 };
 
-declare const state: Pick<CollectionState, "accountId" | "subjectId"> & Pick<EpisodeListState, "currentEpisodeNo" | "currentEpisodeNumberSource"> & {
+declare const state: Pick<CollectionState, "accountId" | "subjectId"> & Pick<EpisodeListState, "currentEpisodeNo" | "currentEpisodeNumberSource"> & Pick<AutoWatchObservation, "autoWatchRecordedFragment"> & {
   subject: InferenceSubject | null;
   longVideoEpisodeGuess: LongVideoGuess | null;
 };
@@ -436,10 +436,14 @@ declare const withBindingsLock: Platform["withBindingsLock"];
       return !!currentRule?.autoProgress && getCollectionSegmentProgressKey(live, currentRule) === key
         && getCollectionSegmentCount(live, currentRule) === segmentCount;
     };
-    let complete = false;
+    const fragment = key + "|" + fragmentIndex;
+    let complete: boolean | undefined;
     await updateStoredCollectionSegmentProgress((progress) => {
       if (!stillCurrent()) return false;
       const previous = progress[key] && Array.isArray(progress[key].completed) ? progress[key].completed : [];
+      // An ended player is sampled every five seconds. If another tab
+      // cleared this crossing, only fresh playback may contribute it again.
+      if (state.autoWatchRecordedFragment === fragment && !previous.includes(fragmentIndex)) return false;
       const completed = Array.from(new Set(previous.concat(fragmentIndex))).sort((left, right) => left - right);
       progress[key] = { completed, updatedAt: Date.now() };
       complete = true;
@@ -451,7 +455,9 @@ declare const withBindingsLock: Platform["withBindingsLock"];
       }
       return completed.length !== previous.length;
     }, stillMapped);
-    if (!complete || !stillCurrent()) return false;
+    if (complete === undefined || !stillCurrent()) return false;
+    state.autoWatchRecordedFragment = fragment;
+    if (!complete) return false;
     if (operation) operation.segmentProgressKey = key;
     return true;
   }

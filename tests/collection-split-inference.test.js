@@ -173,6 +173,37 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a paused fragment cannot recreate another tab's cleared progress", async () => {
+    const first = setup(source);
+    const last = setup(source);
+    const storage = { mappings: {}, progress: {} };
+    const { rule } = await first.api.buildCollectionRangeBindingProposal(200);
+    first.api.putCollectionMappingRule(storage.mappings, rule);
+    shareProgress(source, storage, first.api, last.api);
+    first.move(31);
+    const cross = tab => {
+      tab.api.getAutoWatchThreshold = () => 80;
+      tab.api.AUTO_WATCH_LARGE_FORWARD_JUMP_SECONDS = 300;
+      runInSandbox(extractFunction(source, "updateAutoWatchJumpState"), tab.api);
+      for (const time of [10, 85]) tab.api.updateAutoWatchJumpState({ currentTime: time }, "200:3:owner", time);
+    };
+    cross(first);
+    cross(last);
+    const operation = {};
+    assert.equal(await first.api.recordCurrentCollectionSegmentProgressIfNeeded(), false);
+    assert.equal(await last.api.recordCurrentCollectionSegmentProgressIfNeeded(undefined, operation), true);
+    assert.equal(await last.api.recordCurrentCollectionSegmentProgressIfNeeded(), true, "a pending retry can still see all parts");
+    await last.api.clearCurrentCollectionSegmentProgress(operation.segmentProgressKey);
+    assert.equal(await first.api.recordCurrentCollectionSegmentProgressIfNeeded(), false);
+    assert.deepEqual(storage.progress, {}, "a timer on the ended first part must not put it back");
+    cross(last);
+    assert.equal(await last.api.recordCurrentCollectionSegmentProgressIfNeeded(), false, "only the last part was rewatched");
+    assert.equal(await first.api.recordCurrentCollectionSegmentProgressIfNeeded(), false, "another timer is still stale");
+    assert.deepEqual(storage.progress[operation.segmentProgressKey].completed, [2]);
+    cross(first);
+    assert.equal(await first.api.recordCurrentCollectionSegmentProgressIfNeeded(), true, "both parts were rewatched");
+  });
+
   test(label + ": a new range supersedes an open tab's ordinary archive only on covered parts", async () => {
     const { api } = setup(source);
     const nodes = Array.from({ length: 15 }, (_, index) => ({ title: String(index + 1) }));

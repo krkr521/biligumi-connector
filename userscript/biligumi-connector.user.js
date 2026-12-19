@@ -462,6 +462,7 @@
     autoWatchSeekVideo: null,
     autoWatchSeekStartTime: null,
     autoWatchBlockedKey: "",
+    autoWatchRecordedFragment: "",
     autoWatchAuthBlocked: false,
     autoWatchRateLimitRetryAt: 0,
     autoWatchFailures: {},
@@ -11334,6 +11335,7 @@
     }
     const lastTime = state.autoWatchLastVideoKey === syncKey ? Number(state.autoWatchLastVideoTime) : 0;
     const lastObservedAt = state.autoWatchLastVideoKey === syncKey ? Number(state.autoWatchLastObservedAt) : 0;
+    if (state.autoWatchRecordedFragment && watchedPercent < getAutoWatchThreshold()) state.autoWatchRecordedFragment = "";
     const firstObservationAtOrPastThreshold = !lastTime && watchedPercent >= getAutoWatchThreshold();
     // Explicit seeks are blocked in handleAutoWatchSeekEnd even below threshold.
     // Here only treat large currentTime gaps as jumps when wall-clock time cannot
@@ -11372,6 +11374,7 @@
     state.autoWatchSeekVideo = null;
     state.autoWatchSeekStartTime = null;
     state.autoWatchBlockedKey = "";
+    state.autoWatchRecordedFragment = "";
   }
 
   function getCurrentNormalEpisode(episodes = getNormalEpisodes()) {
@@ -17536,10 +17539,14 @@
       return !!currentRule?.autoProgress && getCollectionSegmentProgressKey(live, currentRule) === key
         && getCollectionSegmentCount(live, currentRule) === segmentCount;
     };
-    let complete = false;
+    const fragment = key + "|" + fragmentIndex;
+    let complete;
     await updateStoredCollectionSegmentProgress((progress) => {
       if (!stillCurrent()) return false;
       const previous = progress[key] && Array.isArray(progress[key].completed) ? progress[key].completed : [];
+      // An ended player is sampled every five seconds. If another tab
+      // cleared this crossing, only fresh playback may contribute it again.
+      if (state.autoWatchRecordedFragment === fragment && !previous.includes(fragmentIndex)) return false;
       const completed = Array.from(new Set(previous.concat(fragmentIndex))).sort((left, right) => left - right);
       progress[key] = { completed, updatedAt: Date.now() };
       complete = true;
@@ -17551,7 +17558,9 @@
       }
       return completed.length !== previous.length;
     }, stillMapped);
-    if (!complete || !stillCurrent()) return false;
+    if (complete === undefined || !stillCurrent()) return false;
+    state.autoWatchRecordedFragment = fragment;
+    if (!complete) return false;
     if (operation) operation.segmentProgressKey = key;
     return true;
   }
