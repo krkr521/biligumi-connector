@@ -201,8 +201,14 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
     // and allow a recycled node to represent a different CID or title.
     const rowOwners = getVideoPartListNodes.rowOwners ||= new WeakMap();
     const rowIdentity = (node: Element, text = node.textContent?.trim()) => node.getAttribute?.("data-cid") || text || "";
-    const rememberList = (nodes: Element[]) => {
+    const rememberList = (nodes: Element[], checkSelection = false) => {
       if (!bvid) return nodes;
+      // A P switch can briefly highlight two rows. Without a URL P,
+      // taking the first one would redirect playback to a different episode.
+      // A row and its own active child still represent a single selection.
+      if (checkSelection && nodes.filter(isActiveVideoPartNode).length > 1 && !getCurrentPartNoFromUrl()) {
+        return Object.assign([], { pendingCount: Math.max(pageCount, nodes.length) });
+      }
       let partial = pageCount > nodes.length;
       for (const node of nodes) {
         const text = node.textContent?.trim();
@@ -281,13 +287,14 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
     // Check each distinct sidebar before consulting the player's old menu.
     for (const [selector, containerSelector] of activeSelectors) {
       const checked = new Set<Element>();
-      for (const active of document.querySelectorAll(selector)) {
+      const markers = document.querySelectorAll(selector);
+      for (const active of markers) {
         const container = typeof active.closest === "function" ? active.closest(containerSelector) : active.parentElement;
         if (!container?.children) continue;
         if (!checked.has(container)) {
           checked.add(container);
           const nodes = Array.from(container.children);
-          if (validList(nodes, containerSelector)) return rememberList(nodes);
+          if (validList(nodes, containerSelector)) return rememberList(nodes, markers.length > 1);
         }
         // A foreign sibling can reject the entire UGC list before the
         // active row is visited. Its conflicting IDs still rule out fallback.
@@ -312,7 +319,7 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
       }
       const lists = Array.from(groups.values()).filter((nodes) => validList(nodes, containerSelector));
       const activeList = lists.find((nodes) => nodes.some(isActiveVideoPartNode));
-      if (activeList) return rememberList(activeList);
+      if (activeList) return rememberList(activeList, true);
       if (lists.length === 1) return rememberList(lists[0]);
     }
     return pendingCount ? pendingRows() : [];

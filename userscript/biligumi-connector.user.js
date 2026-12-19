@@ -16260,7 +16260,7 @@
     const parts = getVideoPartListNodes();
     if (urlPart && parts.length && urlPart > parts.length) return true;
     const activeParts = parts.map((node, index) => isActiveVideoPartNode(node) ? index + 1 : 0).filter(Boolean);
-    return activeParts.length === 1 && activeParts[0] !== (urlPart || 1);
+    return activeParts.length > 0 && !activeParts.includes(urlPart || 1);
   }
 
   function resetSubjectSessionState(nextSubjectId) {
@@ -18075,8 +18075,14 @@
     // and allow a recycled node to represent a different CID or title.
     const rowOwners = getVideoPartListNodes.rowOwners ||= new WeakMap();
     const rowIdentity = (node, text = node.textContent?.trim()) => node.getAttribute?.("data-cid") || text || "";
-    const rememberList = (nodes) => {
+    const rememberList = (nodes, checkSelection = false) => {
       if (!bvid) return nodes;
+      // A P switch can briefly highlight two rows. Without a URL P,
+      // taking the first one would redirect playback to a different episode.
+      // A row and its own active child still represent a single selection.
+      if (checkSelection && nodes.filter(isActiveVideoPartNode).length > 1 && !getCurrentPartNoFromUrl()) {
+        return Object.assign([], { pendingCount: Math.max(pageCount, nodes.length) });
+      }
       let partial = pageCount > nodes.length;
       for (const node of nodes) {
         const text = node.textContent?.trim();
@@ -18155,13 +18161,14 @@
     // Check each distinct sidebar before consulting the player's old menu.
     for (const [selector, containerSelector] of activeSelectors) {
       const checked = new Set();
-      for (const active of document.querySelectorAll(selector)) {
+      const markers = document.querySelectorAll(selector);
+      for (const active of markers) {
         const container = typeof active.closest === "function" ? active.closest(containerSelector) : active.parentElement;
         if (!container?.children) continue;
         if (!checked.has(container)) {
           checked.add(container);
           const nodes = Array.from(container.children);
-          if (validList(nodes, containerSelector)) return rememberList(nodes);
+          if (validList(nodes, containerSelector)) return rememberList(nodes, markers.length > 1);
         }
         // A foreign sibling can reject the entire UGC list before the
         // active row is visited. Its conflicting IDs still rule out fallback.
@@ -18186,7 +18193,7 @@
       }
       const lists = Array.from(groups.values()).filter((nodes) => validList(nodes, containerSelector));
       const activeList = lists.find((nodes) => nodes.some(isActiveVideoPartNode));
-      if (activeList) return rememberList(activeList);
+      if (activeList) return rememberList(activeList, true);
       if (lists.length === 1) return rememberList(lists[0]);
     }
     return pendingCount ? pendingRows() : [];

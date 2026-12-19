@@ -662,6 +662,31 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": overlapping active parts cannot change an implicit selection to the first matching row", () => {
+    const titles = ["第1集", "第2集", "第3集"];
+    const pod = linkedVideoPod(titles, titles.map((_, i) => "/video/" + CURRENT_BVID + "/?p=" + (i + 1)), 2);
+    for (const menu of [partList(titles, 2), playerPartList(titles, 2), pod]) {
+      const doc = menu.document || element("document", {}, [menu.root]);
+      const api = setup(source, doc, { titles });
+      assert.equal(api.detectCurrentEpisodeNo("测试动画 第1集"), 3);
+      const mark = menu === pod ? menu.rows[1].children[0] : menu.rows[1];
+      const old = mark.className;
+      mark.className += old.includes("bpx-") ? " bpx-state-multi-active-item" : " active";
+      assert.equal(api.detectCurrentEpisodeNo("测试动画 第1集"), null, "no URL P can break the tie");
+      assert.equal(api.getCurrentVideoPartContext().title, "");
+      const explicit = setup(source, doc, { titles, urlPart: 3 });
+      assert.equal(explicit.detectCurrentEpisodeNo("测试动画 第1集"), 3);
+      assert.equal(explicit.isVideoCollectionSelectionAheadOfRoute(), false);
+      const neither = setup(source, doc, { titles, urlPart: 1 });
+      assert.equal(neither.isVideoCollectionSelectionAheadOfRoute(), true, "both markers contradict the URL");
+      mark.className = old;
+      assert.equal(api.detectCurrentEpisodeNo("测试动画 第1集"), 3, "the original part can be recognized again");
+    }
+    pod.rows[2].className += " active";
+    const same = setup(source, pod.document, { titles });
+    assert.equal(same.detectCurrentEpisodeNo("测试动画 第1集"), 3, "two markers on one P still agree");
+  });
+
   test(label + ": an ordinary multi-P title can veto the archive's stale episode without guessing from P order", () => {
     for (const [selected, expected] of [["第2集 预告", null], ["花絮", null], ["第2-3集", null],
       ["S1 2-4", null], ["第5集", 5], ["EP03", 3], ["无集号的副标题", 1],

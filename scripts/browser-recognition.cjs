@@ -36,7 +36,7 @@ module.exports = async function recognition({ page, io, isExt, log, panel, actio
   const readBindings = async () => JSON.parse(await readStorage("biligumi.bindings"));
   const open = async ({ title = "测试动画 第1集", bindings = { [video]: 101 }, names = ["测试动画"],
     bvid = video, seconds = 360, long = false, official = false, auto = false, parts, partNo = parts?.length,
-    initialDuration = 1440, corrupt = false, pendingSeason = false } = {}) => {
+    initialDuration = 1440, corrupt = false, pendingSeason = false, implicitPart = false } = {}) => {
     await page.goto("about:blank");
     const key = "bvid:" + bvid.toUpperCase();
     const values = {
@@ -74,7 +74,7 @@ module.exports = async function recognition({ page, io, isExt, log, panel, actio
     } else {
       body = body.replace("<script>", "<script>Object.assign(fixture.store," + JSON.stringify(values) + ");(" + mockEpisodes + ")();");
     }
-    const target = official ? new URL("/bangumi/play/ep123", url).href : url.replace(video, bvid) + (parts ? "?p=" + partNo : "");
+    const target = official ? new URL("/bangumi/play/ep123", url).href : url.replace(video, bvid) + (parts && !implicitPart ? "?p=" + partNo : "");
     await page.route(target, route => route.fulfill({ contentType: "text/html; charset=utf-8", body }), { times: 1 });
     await page.goto(target);
     await panel.waitFor();
@@ -193,6 +193,20 @@ module.exports = async function recognition({ page, io, isExt, log, panel, actio
   await finishShortVideo();
   await panel.locator(".biligumi-episode.done").first().waitFor();
   log("倒序链接列表仍按地址中的 P2 标记第二集", [[1002]], await writes());
+
+  // A player can highlight another row before removing the old marker.
+  // With no P in the URL, the first matching row cannot break that tie.
+  await open({ parts: ["第1集", "第2集", "第3集"], implicitPart: true });
+  await current(1003).waitFor();
+  const earlierPart = page.locator(".multi-p .page-item").nth(1);
+  await earlierPart.evaluate(row => row.classList.add("active"));
+  await finishShortVideo();
+  log("两个分 P 同时选中时暂缓标记", [0, []],
+    [await panel.locator(".biligumi-episode.current").count(), await writes()]);
+  await earlierPart.evaluate(row => row.classList.remove("active"));
+  await finishShortVideo();
+  await panel.locator('[data-episode-id="1003"][data-done="1"]').waitFor();
+  log("选中项恢复后只标记第三集", [[1003]], await writes());
 
   for (const seconds of [80, 360]) {
     await open({ long: true, seconds });

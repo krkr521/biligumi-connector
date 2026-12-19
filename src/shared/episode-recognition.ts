@@ -112,7 +112,7 @@ declare const showError: typeof import("./relay").showError;
     const parts = getVideoPartListNodes();
     if (urlPart && parts.length && urlPart > parts.length) return true;
     const activeParts = parts.map((node, index) => isActiveVideoPartNode(node) ? index + 1 : 0).filter(Boolean);
-    return activeParts.length === 1 && activeParts[0] !== (urlPart || 1);
+    return activeParts.length > 0 && !activeParts.includes(urlPart || 1);
   }
 
   function resetSubjectSessionState(nextSubjectId: number | null): void {
