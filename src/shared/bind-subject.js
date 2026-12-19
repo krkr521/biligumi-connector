@@ -103,8 +103,10 @@
     const searchSeq = subjectSearchSeq;
     const bindSeq = subjectBindRequestSeq;
     const token = state.token;
+    const accountVersion = state.accountVersion;
     const stillBound = () => isRouteContextCurrent(boundRoute) && Number(state.subjectId) === subjectId
-      && searchSeq === subjectSearchSeq && bindSeq === subjectBindRequestSeq && token === state.token;
+      && searchSeq === subjectSearchSeq && bindSeq === subjectBindRequestSeq
+      && token === state.token && accountVersion === state.accountVersion;
     state.subject = subject;
     state.subjectImageRelayBase = "";
     refreshCurrentEpisodeRecognitionState();

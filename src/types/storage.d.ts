@@ -6,7 +6,7 @@ export type { PageContext, PageContext as RouteContext } from "./collection";
 export type IsCurrentRequest = () => boolean;
 export type BindingMode = "bind" | "identify";
 export type BindingPrompt = { phase: "prompt"; durationSeconds: number; isCurrentRequest: IsCurrentRequest };
-export type BindingRequestState = Pick<CollectionState, "token" | "subjectId" | "message" | "error"> & {
+export type BindingRequestState = Pick<CollectionState, "token" | "accountVersion" | "subjectId" | "message" | "error"> & {
   searchResults: InferenceSubject[];
 };
 

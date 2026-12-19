@@ -6359,12 +6359,14 @@
       href: location.href,
       subjectId: state.subjectId,
       token: state.token,
+      accountVersion: state.accountVersion,
     };
     const isRequestActive = () => searchId === subjectSearchSeq
       && origin.pageKey === state.pageKey
       && origin.routeSeq === routeRefreshSeq
       && origin.href === location.href
-      && origin.token === state.token;
+      && origin.token === state.token
+      && origin.accountVersion === state.accountVersion;
     const isCurrent = () => isRequestActive() && origin.subjectId === state.subjectId;
     clearLongVideoBindingPrompt();
     const keyword = options.keyword ?? getSearchKeywordFromInput({ allowFallback: options.allowFallback !== false });
@@ -6531,8 +6533,9 @@
     const bindRequestSeq = ++subjectBindRequestSeq;
     const searchSeq = subjectSearchSeq;
     const tokenSnapshot = state.token;
+    const accountVersion = state.accountVersion;
     isCurrentRequest = () => callerIsCurrent() && bindRequestSeq === subjectBindRequestSeq
-      && searchSeq === subjectSearchSeq && tokenSnapshot === state.token;
+      && searchSeq === subjectSearchSeq && tokenSnapshot === state.token && accountVersion === state.accountVersion;
     const reportError = (error) => {
       if (isRouteContextCurrent(routeContext) && isCurrentRequest()) throw error;
     };
@@ -7110,8 +7113,10 @@
     const searchSeq = subjectSearchSeq;
     const bindSeq = subjectBindRequestSeq;
     const token = state.token;
+    const accountVersion = state.accountVersion;
     const stillBound = () => isRouteContextCurrent(boundRoute) && Number(state.subjectId) === subjectId
-      && searchSeq === subjectSearchSeq && bindSeq === subjectBindRequestSeq && token === state.token;
+      && searchSeq === subjectSearchSeq && bindSeq === subjectBindRequestSeq
+      && token === state.token && accountVersion === state.accountVersion;
     state.subject = subject;
     state.subjectImageRelayBase = "";
     refreshCurrentEpisodeRecognitionState();

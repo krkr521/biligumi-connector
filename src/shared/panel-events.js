@@ -275,12 +275,14 @@
       href: location.href,
       subjectId: state.subjectId,
       token: state.token,
+      accountVersion: state.accountVersion,
     };
     const isRequestActive = () => searchId === subjectSearchSeq
       && origin.pageKey === state.pageKey
       && origin.routeSeq === routeRefreshSeq
       && origin.href === location.href
-      && origin.token === state.token;
+      && origin.token === state.token
+      && origin.accountVersion === state.accountVersion;
     const isCurrent = () => isRequestActive() && origin.subjectId === state.subjectId;
     clearLongVideoBindingPrompt();
     const keyword = options.keyword ?? getSearchKeywordFromInput({ allowFallback: options.allowFallback !== false });

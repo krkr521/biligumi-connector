@@ -46,8 +46,9 @@ declare const showError: typeof import("./relay").showError;
     const bindRequestSeq = ++subjectBindRequestSeq;
     const searchSeq = subjectSearchSeq;
     const tokenSnapshot = state.token;
+    const accountVersion = state.accountVersion;
     isCurrentRequest = () => callerIsCurrent() && bindRequestSeq === subjectBindRequestSeq
-      && searchSeq === subjectSearchSeq && tokenSnapshot === state.token;
+      && searchSeq === subjectSearchSeq && tokenSnapshot === state.token && accountVersion === state.accountVersion;
     const reportError = (error: unknown): void => {
       if (isRouteContextCurrent(routeContext) && isCurrentRequest()) throw error;
     };

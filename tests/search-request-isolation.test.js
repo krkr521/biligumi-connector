@@ -15,7 +15,7 @@ function load(file) {
   const sandbox = {
     subjectSearchSeq: 0, subjectBindRequestSeq: 0, routeRefreshSeq: 1, keyword: "A", renders: 0,
     location: { href: "https://www.bilibili.com/video/BV1A" },
-    state: { pageKey: "A", subjectId: 101, token: "token-a", searchResults: [], busy: false, error: "" },
+    state: { pageKey: "A", subjectId: 101, token: "token-a", accountVersion: 1, searchResults: [], busy: false, error: "" },
     clearLongVideoBindingPrompt() {},
     getSearchKeywordFromInput: () => sandbox.keyword,
     parseBangumiSubjectId: (value) => value === "123" ? 123 : null,
@@ -266,6 +266,7 @@ test("search request isolation through lookup, prompts and real binding storage"
       (a) => { a.location.href += "?p=2"; },
       (a) => { a.state.subjectId = 202; },
       (a) => { a.state.token = "token-b"; },
+      (a) => { a.state.accountVersion += 2; }, // A → B → A, same token again
       (a) => a.clearSearchResults(),
     ]) {
       const { api, requests } = load(file);
@@ -425,7 +426,7 @@ test("search request isolation through lookup, prompts and real binding storage"
     // A cancellation guard only in requestBindSubject cannot protect its nested
     // proposal awaits or a lock held by another tab.
     for (const stage of ["collection-proposal", "range-proposal", "lock", ...(file === EXTENSION_PATH ? ["storage-read"] : [])]) {
-      for (const cancellation of ["success", "search", "clear", "token", "route"]) {
+      for (const cancellation of ["success", "search", "clear", "token", "account-restored", "route"]) {
         const { api: direct, requests: directRequests, entered, gate, storage, writes, bindingKey } = loadBindingSearch(file, stage);
         direct.keyword = "123";
         const oldDirect = direct.searchSubjects().catch(direct.showError);
@@ -434,6 +435,7 @@ test("search request isolation through lookup, prompts and real binding storage"
         if (cancellation === "search") await supersedeDirectSearch(direct, directRequests, "search");
         if (cancellation === "clear") direct.clearSearchResults();
         if (cancellation === "token") direct.state.token = "token-b";
+        if (cancellation === "account-restored") direct.state.accountVersion += 2;
         if (cancellation === "route") {
           direct.routeRefreshSeq += 1;
           direct.location.href += "?p=2";
@@ -520,13 +522,14 @@ test("search request isolation through lookup, prompts and real binding storage"
     assert.equal(waiting.api.state.searchResults[0].id, 202);
     assert.equal(waiting.api.state.error, "", "a cancelled wait poll cannot surface its late failure");
 
-    for (const cancellation of ["token", "clear"]) {
+    for (const cancellation of ["token", "account-restored", "clear"]) {
       const harness = loadBindingSearch(file, "collection-proposal");
       const { api: direct, entered, gate, storage, bindingKey } = harness;
       direct.state.searchResults = [{ id: 123, name: "clicked candidate" }];
       const click = direct.requestBindSubject(123).catch(direct.showError);
       await entered.promise;
       if (cancellation === "token") direct.state.token = "token-b";
+      else if (cancellation === "account-restored") direct.state.accountVersion += 2;
       else direct.clearSearchResults();
       gate.resolve();
       await click;
@@ -565,15 +568,20 @@ test("search request isolation through lookup, prompts and real binding storage"
     assert.equal(sameSubject.api.state.subject.id, 101);
     assert.equal(sameSubject.api.state.subject.name, "same subject refreshed");
 
-    {
+    for (const restoredAccount of [false, true]) {
       const { api: direct, bundleGate, bundleEntered } = loadSharedBundleSearch(file);
       direct.keyword = "123";
       const binding = direct.searchSubjects().catch(direct.showError);
       await bundleEntered.promise;
+      if (restoredAccount) {
+        direct.state.accountVersion += 2;
+        direct.state.busy = false;
+      }
       bundleGate.reject(new Error("new subject failed"));
       await binding;
       assert.equal(direct.state.subjectId, 123);
-      assert.equal(direct.state.error, "new subject failed", "rebinding must not suppress the new subject's own error");
+      assert.equal(direct.state.error, restoredAccount ? "" : "new subject failed",
+        "rebinding can only surface errors from the current account session");
       assert.equal(direct.state.busy, false);
     }
 
