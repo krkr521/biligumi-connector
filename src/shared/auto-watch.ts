@@ -1,6 +1,7 @@
 import type { Platform } from "../types/platform";
 import type { CollectionOperationContext, CollectionState, ManualProgressQueue } from "../types/collection";
 import type { AutoWatchObservation, AutoWatchSample, LongVideoGuess, PlayingEpisode } from "../types/episodes";
+import type { AutoWatchMapping } from "./mapping";
 
 export type {
   AutoWatchFailure,
@@ -11,13 +12,11 @@ export type {
 };
 
 type AutoWatchFailure = { count: number; retryAt: number; circuitOpen: boolean };
-type AutoEpisodeOperation = CollectionOperationContext & Pick<ManualProgressQueue, "confirmedEpisodes" | "verifiedEarlier"> & {
+type AutoEpisodeOperation = CollectionOperationContext & AutoWatchMapping & Pick<ManualProgressQueue, "confirmedEpisodes" | "verifiedEarlier"> & {
   writing?: boolean;
   failureCancelled?: boolean;
   trackingReady?: Promise<void>;
   applied?: Promise<void>;
-  segmentProgressKey?: string;
-  revalidateBinding?: () => Promise<boolean>;
 };
 
 export type AutoWatchSync = {
@@ -354,7 +353,7 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
       && (!boundary || (state.autoWatchBoundary?.pending === boundary.pending && boundary.pending.get(syncKey) === longVideoGuess
         && video.isConnected !== false && !video.seeking && getActiveVideoElement() === video && scopeKey === boundary.scopeKey))
       && (longVideoGuess?.active || getCurrentNormalEpisode()?.id === currentEpisode.id)
-      && isCurrentCollectionPartAutoMarkEligible(longVideoGuess);
+      && isCurrentCollectionPartAutoMarkEligible(longVideoGuess, context.isSegmentCurrent);
     const syncBlocked = () => {
       const failure = getAutoWatchFailureRecord(syncKey);
       const now = Date.now();
@@ -473,6 +472,7 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
       releaseProgress();
       delete context.applied;
       delete context.revalidateBinding;
+      delete context.isSegmentCurrent;
       if (state.autoEpisodeSyncing === context) state.autoEpisodeSyncing = false;
     }
   }

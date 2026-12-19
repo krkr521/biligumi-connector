@@ -14,6 +14,11 @@ export type {
 };
 
 type SourceSuggestion = { sourceStart: number; reason: string };
+export type AutoWatchMapping = {
+  segmentProgressKey?: string;
+  isSegmentCurrent?: (live: CollectionPart | null) => boolean;
+  revalidateBinding?: () => Promise<boolean>;
+};
 type EpisodeInfo = { episodeCount: number; hasEpisodeZero: boolean };
 type RangeProposal = MappingProposal & EpisodeInfo & {
   context: CollectionPart;
@@ -300,8 +305,9 @@ declare const withBindingsLock: Platform["withBindingsLock"];
     return `Bangumi 第${formatEpisodeSort(targetStart)}-${formatEpisodeSort(targetEnd)}集`;
   }
 
-  function isCurrentCollectionPartAutoMarkEligible(longVideoGuess?: LongVideoGuess | null): boolean {
+  function isCurrentCollectionPartAutoMarkEligible(longVideoGuess?: LongVideoGuess | null, isSegmentCurrent?: AutoWatchMapping["isSegmentCurrent"]): boolean {
     const collectionContext = getCurrentCollectionPartContext();
+    if (isSegmentCurrent && !isSegmentCurrent(collectionContext)) return false;
     if (collectionContext && isCurrentOrdinaryEpisodeCollection(collectionContext)) return true;
     const layout = getCurrentCollectionLayoutContext();
     if (layout && layout.currentKind === "unmapped") return false;
@@ -394,7 +400,7 @@ declare const withBindingsLock: Platform["withBindingsLock"];
 
   async function recordCurrentCollectionSegmentProgressIfNeeded(
     canRecord?: () => boolean,
-    operation?: { segmentProgressKey?: string; revalidateBinding?: () => Promise<boolean> },
+    operation?: AutoWatchMapping,
     options: { fragmentsOnly?: boolean; onBindingChange?: () => void } = {},
   ): Promise<boolean> {
     const context = getCurrentCollectionPartContext();
@@ -441,41 +447,68 @@ declare const withBindingsLock: Platform["withBindingsLock"];
         && sameCollectionMappingRule({ ...rule, sourceEnd: stored.sourceEnd }, stored);
     });
     const segmentCount = rule ? getCollectionSegmentCount(context, rule) : 1;
-    if (!rule || segmentCount <= 1) return !options.fragmentsOnly && withBindingsLock(stillMapped);
+    if (!rule || (segmentCount <= 1 && context.fragmentCount <= 1)) return !options.fragmentsOnly && withBindingsLock(stillMapped);
     const fragmentIndex = Math.max(1, Number(context.fragmentIndex) || 1);
     const key = getCollectionSegmentProgressKey(context, rule);
-    if (!key) return false;
-    const stillCurrent = () => {
-      if (canRecord && !canRecord()) return false;
-      const live = getCurrentCollectionPartContext();
-      if (!live || live.fragmentSequenceValid === false || live.seasonKey !== context.seasonKey
-        || live.episodeNo !== context.episodeNo || live.partNo !== context.partNo || live.fragmentIndex !== context.fragmentIndex) return false;
+    const matchingSegmentCount = (live: CollectionPart | null) => {
+      if (!live || live.fragmentSequenceValid === false || live.bvid !== context.bvid || live.seasonKey !== context.seasonKey
+        || live.episodeNo !== context.episodeNo || live.partNo !== context.partNo || live.fragmentIndex !== context.fragmentIndex) return 0;
       const currentRule = getCollectionMappingRule(live);
-      return !!currentRule?.autoProgress && getCollectionSegmentProgressKey(live, currentRule) === key
-        && getCollectionSegmentCount(live, currentRule) === segmentCount;
+      if (!currentRule?.autoProgress || getCollectionSegmentProgressKey(live, currentRule) !== key) return 0;
+      return getCollectionSegmentCount(live, currentRule);
     };
+    const currentSegment = () => {
+      if (canRecord && !canRecord()) return null;
+      const live = getCurrentCollectionPartContext();
+      const count = matchingSegmentCount(live);
+      // More rows can arrive while waiting for storage without changing
+      // which fragment the player just finished.
+      return live && count >= segmentCount ? { live, count } : null;
+    };
+    // A saved count is a minimum while the next row is missing. Keep the
+    // watched fragments, but require a confirmed end up to dispatch and retry.
+    const confirmEnd = (current: NonNullable<ReturnType<typeof currentSegment>>, count: number) => {
+      if (current.live.pendingSplit || current.count !== count) return false;
+      if (operation) {
+        const confirmed = (part: CollectionPart | null) => !part?.pendingSplit && matchingSegmentCount(part) === count;
+        operation.isSegmentCurrent = confirmed;
+        operation.revalidateBinding = async () => await withBindingsLock(stillMapped) && confirmed(getCurrentCollectionPartContext());
+      }
+      return true;
+    };
+    // A lone ".1" may acquire a sibling while waiting for the binding lock.
+    if (segmentCount <= 1) {
+      if (options.fragmentsOnly || !await withBindingsLock(stillMapped)) return false;
+      const current = currentSegment();
+      if (!current) return false;
+      if (current.count === 1) return confirmEnd(current, 1);
+    }
+    if (!key) return false;
     const fragment = key + "|" + fragmentIndex;
-    let complete: boolean | undefined;
+    let completedCount: number | undefined;
     await updateStoredCollectionSegmentProgress((progress) => {
-      if (!stillCurrent()) return false;
+      const current = currentSegment();
+      if (!current || current.count <= 1) return false;
       const previous = progress[key] && Array.isArray(progress[key].completed) ? progress[key].completed : [];
       // An ended player is sampled every five seconds. If another tab
       // cleared this crossing, only fresh playback may contribute it again.
       if (state.autoWatchRecordedFragment === fragment && !previous.includes(fragmentIndex)) return false;
       const completed = Array.from(new Set(previous.concat(fragmentIndex))).sort((left, right) => left - right);
       progress[key] = { completed, updatedAt: Date.now() };
-      complete = true;
-      for (let part = 1; part <= segmentCount; part += 1) {
+      completedCount = current.count;
+      for (let part = 1; part <= current.count; part += 1) {
         if (!completed.includes(part)) {
-          complete = false;
+          completedCount = 0;
           break;
         }
       }
       return completed.length !== previous.length;
     }, stillMapped);
-    if (complete === undefined || !stillCurrent()) return false;
+    if (completedCount === undefined) return false;
+    const current = currentSegment();
+    if (!current) return false;
     state.autoWatchRecordedFragment = fragment;
-    if (!complete) return false;
+    if (!completedCount || !confirmEnd(current, completedCount)) return false;
     if (operation) operation.segmentProgressKey = key;
     return true;
   }

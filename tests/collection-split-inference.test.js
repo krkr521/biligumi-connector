@@ -747,27 +747,115 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
-  test(label + ": a partial menu cannot lower a saved three-fragment requirement", async () => {
-    for (const next of ["2.3", "3.1"]) {
-      const { api } = setup(source);
+  test(label + ": a partial menu cannot confirm the last split even when the saved count is reached", async () => {
+    for (const count of [2, 3]) for (const next of ["2.3", "3.1"]) {
+      const { api, progress } = setup(source);
       const nodes = ["1.1", "1.2", "2.1", "2.2"].map(title => ({ title }));
       let partNo = 1;
       api.getVideoPartListNodes = () => nodes;
       api.getCurrentVideoPartContext = () => ({ bvid: "BVTEST", partCount: 6, partNo, title: nodes[partNo - 1].title });
       api.putCollectionMappingRule(api.state.collectionMappings, {
-        seasonKey: "default", sourceStart: 1, sourceEnd: 3, targetStart: 1, subjectId: 200, segmentCount: 3,
+        seasonKey: "default", sourceStart: 1, sourceEnd: 3, targetStart: 1, subjectId: 200, segmentCount: count,
       });
       assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), false);
       partNo = 2;
       assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), true, "episode 1 has a known end");
       for (partNo of [3, 4]) assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), false);
+      const context = api.getCurrentCollectionPartContext();
+      const key = api.getCollectionSegmentProgressKey(context, api.getCollectionMappingRule(context));
+      assert.deepEqual(Array.from(progress[key].completed), [1, 2]);
       nodes.push({ title: next });
       assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), next === "3.1");
       if (next === "2.3") {
         partNo = 5;
-        assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), true, "all three fragments are recorded");
+        assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), false, "a fourth fragment is still possible");
+        assert.deepEqual(Array.from(progress[key].completed), [1, 2, 3]);
+        nodes.push({ title: "3.1" });
+        assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), true, "all three fragments are confirmed");
+        nodes[5].title = "2.4";
+        assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), false);
+        partNo = 6;
+        assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), true, "the menu ends at the fourth fragment");
       }
     }
+  });
+
+  test(label + ": closing a split must survive a menu change during storage and before a write or retry", async () => {
+    const { api, progress } = setup(source);
+    const nodes = ["1.1", "1.2", "2.1", "2.2", "3.1"].map(title => ({ title }));
+    let partNo = 3;
+    api.getVideoPartListNodes = () => nodes;
+    api.getCurrentVideoPartContext = () => ({ bvid: "BVTEST", partCount: 6, partNo, title: nodes[partNo - 1].title });
+    api.putCollectionMappingRule(api.state.collectionMappings, {
+      seasonKey: "default", sourceStart: 1, sourceEnd: 3, targetStart: 1, subjectId: 200, segmentCount: 2,
+    });
+    assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), false);
+    partNo = 4;
+    const update = api.updateStoredCollectionSegmentProgress;
+    api.updateStoredCollectionSegmentProgress = async mutate => {
+      await update(mutate);
+      nodes.pop();
+    };
+    assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), false, "the following row disappeared during storage");
+    assert.deepEqual(Array.from(Object.values(progress)[0].completed), [1, 2]);
+    api.updateStoredCollectionSegmentProgress = update;
+    nodes.push({ title: "3.1" });
+    const operation = {};
+    assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(undefined, operation), true, "resume without replaying either fragment");
+    const canDispatch = () => api.isCurrentCollectionPartAutoMarkEligible(null, operation.isSegmentCurrent);
+    assert.equal(canDispatch(), true);
+    assert.equal(await operation.revalidateBinding(), true);
+    nodes.pop();
+    assert.equal(canDispatch(), false);
+    assert.equal(await operation.revalidateBinding(), false, "unknown end");
+    for (const title of ["2.3", "2.4"]) nodes.push({ title });
+    assert.equal(canDispatch(), false);
+    assert.equal(await operation.revalidateBinding(), false, "more fragments appeared");
+    assert.deepEqual(Array.from(progress[operation.segmentProgressKey].completed), [1, 2]);
+  });
+
+  test(label + ": a lone .1 loses whole-episode status when another fragment loads during the binding check", async () => {
+    const { api, progress } = setup(source);
+    const nodes = ["1.1", "1.2", "2.1", "3.1", "3.2"].map(title => ({ title }));
+    api.getVideoPartListNodes = () => nodes;
+    api.getCurrentVideoPartContext = () => ({ bvid: "BVTEST", partCount: 6, partNo: 3, title: "2.1" });
+    api.putCollectionMappingRule(api.state.collectionMappings, {
+      seasonKey: "default", sourceStart: 1, sourceEnd: 3, targetStart: 1, subjectId: 200, segmentCount: 2,
+    });
+    const operation = {};
+    assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(undefined, operation), true, "the next row belongs to episode 3");
+    assert.equal(operation.segmentProgressKey, undefined, "a whole episode owns no fragment history");
+    const gate = Promise.withResolvers();
+    api.withBindingsLock = work => gate.promise.then(work);
+    const pending = api.recordCurrentCollectionSegmentProgressIfNeeded(undefined, {});
+    nodes.splice(3, 0, { title: "2.2" });
+    gate.resolve();
+    assert.equal(await pending, false, "the initial mapping check waited for the lock");
+    assert.equal(api.isCurrentCollectionPartAutoMarkEligible(null, operation.isSegmentCurrent), false);
+    assert.equal(await operation.revalidateBinding(), false, "the stale whole-episode claim cannot be retried");
+    assert.deepEqual(Array.from(Object.values(progress)[0].completed), [1]);
+  });
+
+  test(label + ": a longer split found under the lock keeps the watched prefix but cannot mark it complete", async () => {
+    const { api, progress } = setup(source);
+    const nodes = ["1.1", "1.2", "2.1", "2.2"].map(title => ({ title }));
+    let partNo = 3;
+    api.getVideoPartListNodes = () => nodes;
+    api.getCurrentVideoPartContext = () => ({ bvid: "BVTEST", partCount: 6, partNo, title: nodes[partNo - 1].title });
+    api.putCollectionMappingRule(api.state.collectionMappings, {
+      seasonKey: "default", sourceStart: 1, sourceEnd: 3, targetStart: 1, subjectId: 200, segmentCount: 2,
+    });
+    assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), false);
+    partNo = 4;
+    const gate = Promise.withResolvers();
+    api.updateStoredCollectionSegmentProgress = async mutate => { await gate.promise; return mutate(progress); };
+    const pending = api.recordCurrentCollectionSegmentProgressIfNeeded();
+    nodes.push({ title: "2.3" }, { title: "3.1" });
+    gate.resolve();
+    assert.equal(await pending, false);
+    assert.deepEqual(Array.from(Object.values(progress)[0].completed), [1, 2], "the second fragment keeps its identity");
+    partNo = 5;
+    assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), true);
   });
 
   test(label + ": an unfinished seasonless tail respects earlier splits until the next episode arrives", async () => {
