@@ -4,7 +4,7 @@ import type { StandaloneCache } from "../shared/inference";
 import type { LongVideoState } from "../shared/long-video";
 import type { RangeProposal } from "../shared/mapping";
 import type { RelayPrompt, RelayRetryNotice } from "../shared/relay";
-import type { CollectionState } from "./collection";
+import type { CollectionState, RelayScope } from "./collection";
 import type { AutoWatchObservation, EpisodeListState } from "./episodes";
 import type { InferenceSubject } from "./inference";
 import type { BindingMode, BindingRequestState, BindingStore, IsCurrentRequest, RouteContext } from "./storage";
@@ -58,7 +58,7 @@ export type ConnectorState = CollectionState & EpisodeListState & BindingStore &
     previewCharacterError: string;
     previewImageRelayBase: string;
     previewCharacterKey: string;
-    previewCharacterBusy: boolean;
+    previewCharacterBusy: false | RelayScope;
     previewCharacterFailedKey: string;
     nonMainPreviewEnabled: boolean;
     nonMainResults: InferenceSubject[];

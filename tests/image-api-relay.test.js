@@ -257,6 +257,41 @@ for (const [label, source] of sources) {
     });
   }
 
+  test(`${label}: same-title navigation retires an older preview including its catch and finally handlers`, async () => {
+    for (const outcome of ["late-success", "late-error", "error-during-next"]) {
+      const api = setup(source);
+      api.state.subjectId = null;
+      const first = Promise.withResolvers(), next = Promise.withResolvers();
+      let calls = 0;
+      api.bgmRequest = async () => ({ data: [{ id: ++calls === 1 ? 101 : 202 }] });
+      api.loadSubjectCharacters = id => id === 101 ? first.promise : next.promise;
+      api.ensureOfficialCharacterStripPreview();
+      await new Promise(setImmediate);
+      const oldScope = api.state.previewCharacterBusy;
+      api.routeRefreshSeq++;
+      Object.assign(api.state, { previewCharacterBusy: false, previewCharacterKey: "", previewCharacterFailedKey: "" });
+      api.ensureOfficialCharacterStripPreview();
+      await new Promise(setImmediate);
+      assert.equal(oldScope.canContinue(), false);
+      if (outcome === "error-during-next") {
+        first.reject(new Error("old"));
+        await new Promise(setImmediate);
+        assert.ok(api.state.previewCharacterBusy);
+        api.ensureOfficialCharacterStripPreview();
+        assert.equal(calls, 2);
+      }
+      next.resolve({ characters: [{ name: "current" }], error: "" });
+      await new Promise(setImmediate);
+      if (outcome === "late-success") first.resolve({ characters: [{ name: "old" }], error: "" });
+      if (outcome === "late-error") first.reject(new Error("old"));
+      await new Promise(setImmediate);
+      assert.equal(api.state.previewSubject.id, 202);
+      assert.equal(api.state.previewCharacters[0].name, "current");
+      assert.equal(api.state.previewCharacterBusy, false);
+      assert.equal(api.state.previewCharacterFailedKey, "");
+    }
+  });
+
   test(`${label}: unbound official preview shares the search and role image relay scope`, async () => {
     const api = setup(source);
     api.state.subjectId = null;

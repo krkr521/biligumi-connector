@@ -4371,9 +4371,16 @@
     if (state.previewSubject && state.previewCharacterKey === key) return;
     if (state.previewCharacterFailedKey === key) return;
 
-    state.previewCharacterBusy = true;
-    state.previewCharacterKey = key;
+    // Different EP pages can have the same normalized title. Only this
+    // request may populate the preview or release its loading indicator.
+    const route = routeRefreshSeq;
     const relayScope = createBgmApiRelayScope();
+    state.previewCharacterBusy = relayScope;
+    state.previewCharacterKey = key;
+    const isCurrent = () => state.previewCharacterBusy === relayScope && state.previewCharacterKey === key
+      && route === routeRefreshSeq && !state.subjectId && state.characterStripEnabled && isOfficialBangumiPage()
+      && normalizeBindingToken(getOfficialBangumiCharacterKeyword()) === key;
+    relayScope.canContinue = isCurrent;
     bgmRequest("/v0/search/subjects?limit=1", {
       method: "POST",
       body: { keyword, sort: "match", filter: { type: [2] } },
@@ -4381,13 +4388,14 @@
       relayScope,
     })
       .then(async (response) => {
+        if (!isCurrent()) return;
         const subject = response && Array.isArray(response.data) ? response.data[0] : null;
-        if (!subject || !subject.id || state.subjectId || state.previewCharacterKey !== key) {
-          if (!subject || !subject.id) state.previewCharacterFailedKey = key;
+        if (!subject || !Number.isSafeInteger(subject.id) || subject.id <= 0) {
+          state.previewCharacterFailedKey = key;
           return;
         }
         const charactersResult = await loadSubjectCharacters(subject.id, relayScope);
-        if (state.subjectId || state.previewCharacterKey !== key) return;
+        if (!isCurrent()) return;
         state.previewSubject = subject;
         state.previewImageRelayBase = relayScope.imageRelayBase || "";
         state.previewCharacters = charactersResult.characters;
@@ -4395,7 +4403,7 @@
         if (!charactersResult.characters.length && charactersResult.error) state.previewCharacterFailedKey = key;
       })
       .catch((error) => {
-        if (state.previewCharacterKey !== key) return;
+        if (!isCurrent()) return;
         state.previewSubject = null;
         state.previewImageRelayBase = "";
         state.previewCharacters = [];
@@ -4403,7 +4411,8 @@
         state.previewCharacterFailedKey = key;
       })
       .finally(() => {
-        if (state.previewCharacterKey === key) state.previewCharacterBusy = false;
+        if (state.previewCharacterBusy !== relayScope) return;
+        state.previewCharacterBusy = false;
         syncCharacterStrip();
       });
   }
