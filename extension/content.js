@@ -6392,7 +6392,9 @@
     const input = document.querySelector(`#${SETTINGS_ID} [data-role='edit-tags']`);
     if (!input || !tag) return;
     const editor = state.collectionEditorContext;
-    const tags = parseTags(input.value, editor?.selectedTags || editor?.initialCollection?.tags);
+    const saved = editor?.initialCollection?.tags;
+    const restored = input.value === input.defaultValue?.replace(/[\r\n]/g, "");
+    const tags = parseTags(input.value, restored ? saved : editor?.selectedTags || saved);
     if (tags.includes(tag) || tags.length >= 10) return;
     tags.push(tag);
     if (editor) editor.selectedTags = tags;
@@ -11722,10 +11724,13 @@
       throw new Error("收藏记录已变化，请刷新后重新编辑。");
     }
     if (initial?.type) {
+      // Compare the actual form defaults before interpreting shortcut labels.
+      // Single-line inputs strip line breaks that remain in the HTML attribute.
+      if (tagsInput && tagsInput.value === tagsInput.defaultValue?.replace(/[\r\n]/g, "")) delete payload.tags;
       const displayed = {
         ...initial,
         tags: parseTags(Array.isArray(initial.tags) ? initial.tags.join(" ") : "", initial.tags),
-        comment: String(initial.comment || "").replace(/\r\n?/g, "\n"),
+        comment: commentInput?.defaultValue ?? String(initial.comment || "").replace(/\r\n?/g, "\n"),
       };
       for (const key of Object.keys(payload)) {
         if (collectionMatchesPatch(displayed, { [key]: payload[key] }, "editor")) delete payload[key];
@@ -18281,6 +18286,14 @@
 
   function parseTags(value, knownTags) {
     const text = String(value || "");
+    // The single-line input strips newlines. Initial HTML also replaces NUL.
+    // Keep the exact saved or clicked labels while their display is unchanged.
+    if (Array.isArray(knownTags) && knownTags.every(tag => typeof tag === "string")) {
+      const displayed = knownTags.join(" ").replace(/[\r\n]/g, "");
+      if (text === displayed || text === displayed.replace(/\0/g, "\uFFFD")) {
+        return Array.from(new Set(knownTags.filter(Boolean)));
+      }
+    }
     const separator = /[\s,，;；]/;
     const labels = Array.isArray(knownTags) ? knownTags
       .filter(tag => typeof tag === "string" && separator.test(tag))

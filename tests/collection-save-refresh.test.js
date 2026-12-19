@@ -104,10 +104,18 @@ function openRenderedEditor(sourcePath, { scope, state, controls }) {
     controls.type.value = String(state.collection.type);
     controls.private.checked = Boolean(state.collection.private);
     controls.rate.value = /data-role="edit-rate" value="(\d+)"/.exec(html)[1];
-    controls.tags.value = /data-role="edit-tags" value="([^"]*)"/.exec(html)[1];
+    const decode = text => text.replace(/\r\n?/g, "\n").replace(/\0/g, "\uFFFD")
+      .replaceAll("&quot;", '"').replaceAll("&#039;", "'").replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&amp;", "&");
+    // A text input retains newlines in its default attribute but strips them
+    // from the live value. A textarea consumes one LF after its start tag.
+    controls.tags.defaultValue = decode(/data-role="edit-tags" value="([^"]*)"/.exec(html)[1]);
+    let liveTags;
+    Object.defineProperty(controls.tags, "value", {
+      configurable: true, get: () => liveTags, set: text => { liveTags = text.replace(/[\r\n]/g, ""); },
+    });
+    controls.tags.value = controls.tags.defaultValue;
     const comment = /data-role="edit-comment"[^>]*>([^<]*)</.exec(html)[1];
-    // HTML normalizes newlines and consumes a single LF after the textarea start tag.
-    controls.comment.value = comment.replace(/\r\n?/g, "\n").replace(/^\n/, "");
+    controls.comment.value = controls.comment.defaultValue = decode(comment).replace(/^\n/, "");
   };
   scope.api.openCollectionEditor();
 }
@@ -163,9 +171,49 @@ for (const [label, sourcePath] of [["userscript", USERSCRIPT_PATH], ["extension"
     }
   });
 
+  test(label + ": restoring the original tag text after a shortcut preserves the saved compound label", async () => {
+    for (const action of ["rate", "shortcut", "manual split"]) {
+      const original = ["A,B", "旧标签"];
+      const expected = action === "manual split" ? ["A", "B", "旧标签"]
+        : action === "shortcut" ? [...original, "配乐"] : ["后台更新"];
+      const harness = createHarness(sourcePath, { collection: () => ({ ...oldFields, tags: expected, rate: 9 }) });
+      const { state, scope, controls, calls } = harness;
+      state.collection = { ...oldFields, tags: original };
+      openRenderedEditor(sourcePath, harness);
+      const initial = controls.tags.value;
+      controls.tags.value = "";
+      scope.addEditorTag("动画");
+      controls.tags.value = action === "manual split" ? "A，B 旧标签" : initial;
+      if (action === "shortcut") scope.addEditorTag("配乐");
+      if (action === "rate") state.collection = { ...oldFields, tags: expected };
+      controls.rate.value = "9";
+      await scope.api.saveCollectionEditor();
+      assert.deepEqual(plain(calls[0].options.body), action === "rate" ? { rate: 9 } : { rate: 9, tags: expected }, action);
+      assert.deepEqual(plain(state.collection.tags), expected);
+    }
+  });
+
+  test(label + ": browser-normalized labels and comments stay out of unrelated rating edits", async () => {
+    for (const original of [
+      { tags: ["动画\r\n配乐", "旧标签"], comment: "\r\n<&>\"' &amp;" },
+      { tags: ["A\nB", "C\rD", "City，Pop"], comment: "普通评论" },
+      { tags: ["A\0B", "AT&T"], comment: "原稿\0正文" },
+    ]) {
+      const harness = createHarness(sourcePath, { collection: () => ({ ...oldFields, ...original, rate: 9 }) });
+      const { state, scope, controls, calls } = harness;
+      state.collection = { ...oldFields, ...original };
+      openRenderedEditor(sourcePath, harness);
+      controls.rate.value = "9";
+      await scope.api.saveCollectionEditor();
+      assert.deepEqual(plain(calls[0].options.body), { rate: 9 });
+      assert.equal(state.pendingCollection, null);
+    }
+  });
+
   test(label + ": adding a tag keeps existing and selected compound labels intact", async () => {
     for (const [before, added] of [
       [["A,B", "已看"], "Other"],
+      [["动画\r\n配乐", "旧标签"], "Other"],
       [["旧标签"], "A,B"],
       [["A,B", "City；Pop"], "Love,Live!"],
       [["，前缀", "结尾;"], "A,B"],

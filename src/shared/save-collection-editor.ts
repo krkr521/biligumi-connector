@@ -45,10 +45,13 @@ declare const parseTags: typeof import("./input").parseTags;
       throw new Error("收藏记录已变化，请刷新后重新编辑。");
     }
     if (initial?.type) {
+      // Compare the actual form defaults before interpreting shortcut labels.
+      // Single-line inputs strip line breaks that remain in the HTML attribute.
+      if (tagsInput && tagsInput.value === tagsInput.defaultValue?.replace(/[\r\n]/g, "")) delete payload.tags;
       const displayed = {
         ...initial,
         tags: parseTags(Array.isArray(initial.tags) ? initial.tags.join(" ") : "", initial.tags),
-        comment: String(initial.comment || "").replace(/\r\n?/g, "\n"),
+        comment: commentInput?.defaultValue ?? String(initial.comment || "").replace(/\r\n?/g, "\n"),
       };
       for (const key of Object.keys(payload) as (keyof CollectionPatch)[]) {
         if (collectionMatchesPatch(displayed, { [key]: payload[key] }, "editor")) delete payload[key];

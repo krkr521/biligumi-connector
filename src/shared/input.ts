@@ -139,6 +139,14 @@ export type {
 
   function parseTags(value: unknown, knownTags?: readonly string[]): string[] {
     const text = String(value || "");
+    // The single-line input strips newlines. Initial HTML also replaces NUL.
+    // Keep the exact saved or clicked labels while their display is unchanged.
+    if (Array.isArray(knownTags) && knownTags.every(tag => typeof tag === "string")) {
+      const displayed = knownTags.join(" ").replace(/[\r\n]/g, "");
+      if (text === displayed || text === displayed.replace(/\0/g, "\uFFFD")) {
+        return Array.from(new Set(knownTags.filter(Boolean)));
+      }
+    }
     const separator = /[\s,，;；]/;
     const labels: string[] = Array.isArray(knownTags) ? knownTags
       .filter(tag => typeof tag === "string" && separator.test(tag))

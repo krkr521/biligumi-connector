@@ -255,7 +255,9 @@
     const input = document.querySelector(`#${SETTINGS_ID} [data-role='edit-tags']`);
     if (!input || !tag) return;
     const editor = state.collectionEditorContext;
-    const tags = parseTags(input.value, editor?.selectedTags || editor?.initialCollection?.tags);
+    const saved = editor?.initialCollection?.tags;
+    const restored = input.value === input.defaultValue?.replace(/[\r\n]/g, "");
+    const tags = parseTags(input.value, restored ? saved : editor?.selectedTags || saved);
     if (tags.includes(tag) || tags.length >= 10) return;
     tags.push(tag);
     if (editor) editor.selectedTags = tags;
