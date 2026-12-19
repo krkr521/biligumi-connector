@@ -491,11 +491,17 @@ for (const [label, source] of [["userscript", userscriptSource], ["extension", e
       if (change === "subject") sandbox.getCurrentBinding = () => 8;
       if (change === "episode") sandbox.refreshPageContext = () => { sandbox.state.currentEpisodeNo = 2; };
       if (change === "video") sandbox.video = { ...sandbox.video };
-      if (change === "part title") sandbox.getLongVideoPartCacheKey = () => "corrected";
+      const refreshes = [];
+      if (change === "part title") {
+        sandbox.getLongVideoPartCacheKey = () => "corrected";
+        sandbox.episodeContextRefreshSeq = 2;
+        sandbox.refreshEpisodeContextIfChanged = seq => refreshes.push(seq);
+      }
       bridge.resolve();
       await new Promise(setImmediate);
       await playTo(sandbox, [81, 82]);
       assert.equal(sandbox.patchCalls, 0, change);
+      if (change === "part title") assert.deepEqual(refreshes, [2]);
     }
   });
 

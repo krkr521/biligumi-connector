@@ -225,6 +225,29 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a late part rechecks its binding even while tracking is paused or in compilation mode", async () => {
+    for (const mode of ["paused part", "paused archive", "compilation", "excluded"]) {
+      const { api, sample, marked } = setupAutoIdentification(source);
+      const { state } = api;
+      state.routeSelectionKey = "/VIDEO/BVTEST:p2";
+      api.getCurrentRouteSelectionKey = () => state.routeSelectionKey;
+      api.getActiveVideoElement().duration = mode === "compilation" ? 8640 : 100;
+      state.longVideoEpisodeModes = { "bvid:BVTEST": mode === "compilation" };
+      api.part = { bvid: "BVTEST", partNo: 2, partCount: 2, title: mode === "excluded" ? "花絮" : "" };
+      api.rawTitle = "测试动画 第1集";
+      api.isCurrentVideoAutoProgressDisabled = () => mode === "paused archive" || (mode === "paused part" && api.part.seasonNo === 2);
+      state.currentEpisodeNo = api.isCurrentVideoAutoProgressDisabled() ? null : api.detectCurrentEpisodeNo(api.rawTitle);
+      const reads = [];
+      api.refreshCurrentBindingIfChanged = () => { reads.push(api.part.title); return false; };
+      await sample(5);
+      api.part = { ...api.part, title: "S2E1", seasonNo: 2 };
+      await sample(6);
+      await sample(7);
+      assert.deepEqual(reads, ["S2E1"], mode);
+      assert.deepEqual(marked, []);
+    }
+  });
+
   test(label + ": a corrected ordinary P cannot transfer the previous episode's watch interval", async () => {
     for (const title of ["花絮", "第2集", "第1集"]) {
       const { api, marked, sample } = setupAutoIdentification(source);

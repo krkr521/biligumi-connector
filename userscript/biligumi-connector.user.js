@@ -10014,7 +10014,7 @@
     // A direct BV binding may load before Bilibili replaces the old heading
     // and player. Never transfer that player's threshold to the new subject.
     if (state.routeRefreshPending || state.unconfirmedVideoTitle || isVideoCollectionSelectionAheadOfRoute()
-      || !isSupportedWatchPage() || isCurrentVideoAutoProgressDisabled()) {
+      || !isSupportedWatchPage()) {
       state.autoWatchBoundary = null;
       return;
     }
@@ -10022,6 +10022,20 @@
     // navigation. Never capture the new href with the old episode.
     if (state.routeSelectionKey && state.routeSelectionKey !== getCurrentRouteSelectionKey()) {
       resetAutoWatchObservationState();
+      return;
+    }
+    // A late menu can select a different subject, including one with its
+    // own pause or compilation setting. Resolve it before applying either.
+    const partKey = getLongVideoPartCacheKey();
+    const previousPartKey = state.currentEpisodePartKey;
+    if (previousPartKey || /^\/video\/BV/i.test(state.routeSelectionKey)) state.currentEpisodePartKey = partKey;
+    if (previousPartKey && previousPartKey !== partKey) {
+      resetAutoWatchObservationState();
+      refreshEpisodeContextIfChanged(episodeContextRefreshSeq);
+      return;
+    }
+    if (isCurrentVideoAutoProgressDisabled()) {
+      state.autoWatchBoundary = null;
       return;
     }
     // The official sidebar can keep the main series' ordinal visible on a
@@ -10062,15 +10076,6 @@
     const longVideoModeEnabled = getLongVideoEpisodeModeDecision() === true;
     if (!video) {
       if (state.autoWatchBoundary?.video.isConnected === false) state.autoWatchBoundary = null;
-      return;
-    }
-    // Recheck even if an absent menu previously left no episode to sample.
-    // A corrected selection starts a new interval, never the old crossing.
-    const partKey = getLongVideoPartCacheKey(longVideoGuess?.segment?.part ?? undefined);
-    if (!longVideoGuess?.active && state.currentEpisodePartKey && state.currentEpisodePartKey !== partKey) {
-      resetAutoWatchObservationState();
-      state.currentEpisodePartKey = "";
-      refreshEpisodeContextIfChanged(episodeContextRefreshSeq);
       return;
     }
     if (!state.token || !state.subjectId || !hasCollection() || state.collectionEditContext?.deleting
