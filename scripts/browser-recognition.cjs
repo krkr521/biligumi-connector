@@ -36,7 +36,7 @@ module.exports = async function recognition({ page, io, isExt, log, panel, actio
   const readBindings = async () => JSON.parse(await readStorage("biligumi.bindings"));
   const open = async ({ title = "测试动画 第1集", bindings = { [video]: 101 }, names = ["测试动画"],
     bvid = video, seconds = 360, long = false, official = false, auto = false, parts, partNo = parts?.length,
-    initialDuration = 1440, corrupt = false } = {}) => {
+    initialDuration = 1440, corrupt = false, pendingSeason = false } = {}) => {
     await page.goto("about:blank");
     const key = "bvid:" + bvid.toUpperCase();
     const values = {
@@ -47,6 +47,7 @@ module.exports = async function recognition({ page, io, isExt, log, panel, actio
       "biligumi.longVideoEpisodeGuess": auto ? "1" : "0",
       "biligumi.longVideoEpisodeModes": JSON.stringify(auto || long === null ? {} : { [key]: long }),
       "biligumi.longVideoEpisodeVideoOffsets": JSON.stringify({ [key]: 0 }),
+      "biligumi.disabledAutoProgressVideos": JSON.stringify(pendingSeason ? { [key + ":p1"]: true } : {}),
       "biligumi.collectionSegmentProgress": "{}",
       "biligumi.collectionMappings": JSON.stringify(parts ? { [bvid.toUpperCase()]: [{
         id: "paired", seasonKey: "season:1", sourceStart: 1, sourceEnd: 3, targetStart: 1,
@@ -54,6 +55,7 @@ module.exports = async function recognition({ page, io, isExt, log, panel, actio
       }] } : {}),
     };
     let body = html(isExt, bvid).replaceAll("测试动画 第1集", title).replace('"duration":1440', '"duration":' + initialDuration);
+    if (pendingSeason) body = body.replace('"videoData":', '"videoInfo":').replace('"videos":1', '"videos":2');
     if (!auto && !parts && long !== null) body = body.replace("</video>",
       '</video><div class="bpx-player-control-wrap"><span class="bpx-player-ctrl-time">00:00 / 02:24:00</span></div>');
     if (parts) {
@@ -152,6 +154,27 @@ module.exports = async function recognition({ page, io, isExt, log, panel, actio
     await progress.waitFor();
     log(marker + " 的 01 和 02 复用同一个标题绑定", 101, (await readBindings())[other]);
   }
+
+  // The direct BV is readable before its first part identifies a different
+  // season. Even a saved compilation mode must not credit that provisional ID.
+  const partKey = "bili:" + video.toUpperCase() + ":p1";
+  await open({ pendingSeason: true, long: true, bindings: { [video]: 101, [partKey]: 202 } });
+  await progress.waitFor();
+  await load(8640, 0);
+  await seek(200, 400, 600, 800, 1000, 1200, 1439.5);
+  await player.evaluate(el => el.play());
+  await page.waitForFunction(() => document.querySelector("video").currentTime >= 1440.1);
+  await player.evaluate(el => el.pause());
+  await wait(5200); // Let the last scheduled episode refresh pass before mounting the menu.
+  log("分 P 列表未就绪时不使用整条 BV 的旧时间线", [0, []],
+    [await panel.locator(".biligumi-episode.current").count(), await writes()]);
+  await page.evaluate(() => document.querySelector("aside").insertAdjacentHTML("beforeend",
+    '<div class="multi-p"><div class="page-list"><div class="page-item active">S1E1</div><div class="page-item">S2E1</div></div></div>'));
+  await player.evaluate(el => el.play());
+  await panel.locator('[data-episode-id="2001"]').waitFor();
+  await player.evaluate(el => el.pause());
+  log("分 P 列表迟到后载入独立绑定并保留该 P 的暂停", [1, [], 202],
+    [await panel.locator('[data-mode="paused"].active').count(), await writes(), (await readBindings())[partKey]]);
 
   for (const seconds of [80, 360]) {
     await open({ long: true, seconds });
