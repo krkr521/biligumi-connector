@@ -27,6 +27,7 @@ declare const window: Window & { __biligumiAutoWatchEventsBound?: boolean };
 declare const state: AutoWatchObservation & AutoWatchSync & Pick<CollectionState,
   "token" | "busy" | "collectionRefreshContext" | "collectionEditContext" | "accountVersion" | "manualProgressWrites"> & {
   routeSelectionKey: string;
+  unconfirmedVideoTitle: string;
   rawTitle: string;
   currentEpisodePartKey?: string;
   autoWatchAuthBlocked: boolean;
@@ -210,7 +211,10 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
   }
 
   async function checkAutoWatchProgress(): Promise<void> {
-    if (state.routeRefreshPending || isVideoCollectionSelectionAheadOfRoute() || !isSupportedWatchPage() || isCurrentVideoAutoProgressDisabled()) {
+    // A direct BV binding may load before Bilibili replaces the old heading
+    // and player. Never transfer that player's threshold to the new subject.
+    if (state.routeRefreshPending || state.unconfirmedVideoTitle || isVideoCollectionSelectionAheadOfRoute()
+      || !isSupportedWatchPage() || isCurrentVideoAutoProgressDisabled()) {
       state.autoWatchBoundary = null;
       return;
     }
@@ -307,7 +311,7 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
       return;
     }
     const canAutoMark = () => generation === state.autoWatchGeneration && !isCurrentVideoAutoProgressDisabled()
-      && !state.routeRefreshPending && !isVideoCollectionSelectionAheadOfRoute() && !isOfficialExtra()
+      && !state.routeRefreshPending && !state.unconfirmedVideoTitle && !isVideoCollectionSelectionAheadOfRoute() && !isOfficialExtra()
       && isCollectionOperationContextCurrent(context) && hasCollection() && !state.collectionEditContext?.deleting
       && partKey === getLongVideoPartCacheKey()
       && (!boundary || (state.autoWatchBoundary?.pending === boundary.pending && boundary.pending.get(syncKey) === longVideoGuess

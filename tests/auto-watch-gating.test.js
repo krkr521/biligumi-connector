@@ -499,6 +499,22 @@ for (const [label, source] of [["userscript", userscriptSource], ["extension", e
     assert.deepEqual(writes, [11, 12]);
   });
 
+  test(label + ": a direct binding cannot inherit the previous video's threshold while waiting for the title", async () => {
+    const sandbox = createSandbox(source);
+    sandbox.video.duration = 100;
+    sandbox.state.unconfirmedVideoTitle = "previous";
+    await playTo(sandbox, [49, 51]);
+    assert.equal(sandbox.patchCalls, 0);
+    assert.equal(sandbox.segmentRecordCalls, 0);
+    assert.equal(sandbox.state.autoWatchLastVideoKey, "");
+    sandbox.state.unconfirmedVideoTitle = "";
+    sandbox.currentEpisode = { id: 12, sort: 2 };
+    await playTo(sandbox, [51]);
+    assert.equal(sandbox.patchCalls, 0, "no threshold earned before the new player was observed");
+    await playTo(sandbox, [47, 51]);
+    assert.equal(sandbox.patchCalls, 1);
+  });
+
   test(label + ": a new URL cannot earn a watch before the panel observes the selection", async () => {
     for (const [from, to] of [
       ["/video/BV1TEST", "/video/BV1NEXT"], ["/video/BV1TEST", "/video/BV1TEST?p=2"],

@@ -6,7 +6,7 @@
       }
       return true;
     }
-    if (!state.subjectId) return false;
+    if (!state.subjectId || state.unconfirmedVideoTitle) return false;
     if (!state.subject || !getNormalEpisodes().length) return false;
     const key = getLongVideoIdentifyDismissKey();
     const pending = longVideoAutoAcceptInFlight;

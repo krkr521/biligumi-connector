@@ -136,6 +136,22 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
     assert.equal(currentSort(api, "Season IV EP12 - 1080P"), 12);
   });
+  test(label + ": an unconfirmed heading cannot highlight a stale episode or enable long-video mode", async () => {
+    const { api, saves, sample, flush } = setupAutoIdentification(source);
+    api.state.unconfirmedVideoTitle = "测试动画第1集";
+    assert.equal(currentSort(api, "测试动画 第1集"), null);
+    await sample(120);
+    await flush();
+    assert.equal(saves.length, 0, "do not classify the new archive from the previous player's duration");
+    api.state.unconfirmedVideoTitle = "";
+    assert.equal(currentSort(api, "另一部动画 第2集"), 2);
+    await sample(120);
+    await flush();
+    assert.equal(saves.length, 1);
+    saves[0].resolve();
+    await flush();
+  });
+
   test(label + ": movie lookup completion uses current duration, player and identification settings", async () => {
     for (const [change, expected] of [
       ["short", "short_duration"], ["replacement", "short_duration"], ["removed", "duration_unknown"],

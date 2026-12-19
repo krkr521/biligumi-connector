@@ -6832,7 +6832,7 @@
       }
       return true;
     }
-    if (!state.subjectId) return false;
+    if (!state.subjectId || state.unconfirmedVideoTitle) return false;
     if (!state.subject || !getNormalEpisodes().length) return false;
     const key = getLongVideoIdentifyDismissKey();
     const pending = longVideoAutoAcceptInFlight;
@@ -9487,7 +9487,10 @@
   }
 
   async function checkAutoWatchProgress() {
-    if (state.routeRefreshPending || isVideoCollectionSelectionAheadOfRoute() || !isSupportedWatchPage() || isCurrentVideoAutoProgressDisabled()) {
+    // A direct BV binding may load before Bilibili replaces the old heading
+    // and player. Never transfer that player's threshold to the new subject.
+    if (state.routeRefreshPending || state.unconfirmedVideoTitle || isVideoCollectionSelectionAheadOfRoute()
+      || !isSupportedWatchPage() || isCurrentVideoAutoProgressDisabled()) {
       state.autoWatchBoundary = null;
       return;
     }
@@ -9584,7 +9587,7 @@
       return;
     }
     const canAutoMark = () => generation === state.autoWatchGeneration && !isCurrentVideoAutoProgressDisabled()
-      && !state.routeRefreshPending && !isVideoCollectionSelectionAheadOfRoute() && !isOfficialExtra()
+      && !state.routeRefreshPending && !state.unconfirmedVideoTitle && !isVideoCollectionSelectionAheadOfRoute() && !isOfficialExtra()
       && isCollectionOperationContextCurrent(context) && hasCollection() && !state.collectionEditContext?.deleting
       && partKey === getLongVideoPartCacheKey()
       && (!boundary || (state.autoWatchBoundary?.pending === boundary.pending && boundary.pending.get(syncKey) === longVideoGuess
@@ -14719,6 +14722,7 @@
   }
 
   function detectCurrentEpisodeNo(rawTitle) {
+    if (typeof state !== "undefined" && state.unconfirmedVideoTitle) return null;
     const routeKey = typeof state !== "undefined" ? state.routeSelectionKey : "";
     if (typeof state !== "undefined" && state.officialEpisodeOrdinal && state.officialEpisodeOrdinal.routeKey !== routeKey) {
       delete state.officialEpisodeOrdinal;
@@ -16035,7 +16039,7 @@
   function getStandaloneEpisodeInferenceContext(rawTitle = getPageTitle()) {
     const bvid = getBvIdFromUrl();
     const subjectId = Number(state.subjectId);
-    if (!bvid || !subjectId || Number(state.subject?.id) !== subjectId
+    if (state.unconfirmedVideoTitle || !bvid || !subjectId || Number(state.subject?.id) !== subjectId
       || isOfficialBangumiPage() || isCurrentVideoAutoProgressDisabled()
       || getLongVideoEpisodeModeDecision() === true || state.longVideoEpisodeGuess?.active
       || hasEpisodeRangeMarker(rawTitle) || isNonMainEpisodeTitle(rawTitle)
@@ -17468,7 +17472,7 @@
   }
 
   function refreshLongVideoEpisodeGuess(video) {
-    if (isCurrentVideoAutoProgressDisabled()) {
+    if (state.unconfirmedVideoTitle || isCurrentVideoAutoProgressDisabled()) {
       if (state.longVideoEpisodeGuess) resetLongVideoEpisodeGuess(true);
       return null;
     }

@@ -24,6 +24,7 @@ type EpisodeNumberSource = Exclude<EpisodeListState["currentEpisodeNumberSource"
 
 declare const state: Pick<EpisodeListState, "currentEpisodeNumberSource" | "currentEpisodePartKey" | "officialEpisodeOrdinal"> & {
   routeSelectionKey: string;
+  unconfirmedVideoTitle: string;
   rawTitle: string;
   pageTitle: string;
   subjectId: number | null;
@@ -547,6 +548,7 @@ declare const refreshEpisodeContextIfChanged: typeof import("./episode-recogniti
   }
 
   function detectCurrentEpisodeNo(rawTitle: string): number | null {
+    if (typeof state !== "undefined" && state.unconfirmedVideoTitle) return null;
     const routeKey = typeof state !== "undefined" ? state.routeSelectionKey : "";
     if (typeof state !== "undefined" && state.officialEpisodeOrdinal && state.officialEpisodeOrdinal.routeKey !== routeKey) {
       delete state.officialEpisodeOrdinal;

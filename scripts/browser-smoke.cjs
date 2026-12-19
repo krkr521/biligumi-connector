@@ -208,7 +208,7 @@ function mock({ isExt, store, scenario }) {
         return answer({ description: "read failed" }, 403);
       if (p.endsWith("/collections/202") && method === "GET")
         return answer({ type: 3, rate: log.rate, tags: ["tag-B"], comment: "B 的原评论", private: false });
-      if (p === "/v0/users/-/collections/202/episodes") return answer(list([]));
+      if (method === "GET" && p === "/v0/users/-/collections/202/episodes") return answer(list([]));
       if (method === "PATCH") {
         if (log.scenario === "edit-offline") throw new TypeError("fixture offline");
         if (body.rate === 6 && !log.rejectedOnce) {

@@ -16,6 +16,7 @@ function mockEpisodes() {
       return rejected;
     }
     if (init?.method && init.method !== "GET") return response;
+    if (path === "/v0/episodes" && new URL(url).searchParams.get("subject_id") !== "101") return response;
     if (path !== "/v0/episodes" && path !== "/v0/users/-/collections/101/episodes") return response;
     const data = path === "/v0/episodes" ? Array.from({ length: 6 }, (_, index) => ({
       id: 1001 + index, type: 0, sort: index + 1, duration_seconds: 1440, airdate: "2026-01-01",
@@ -99,6 +100,9 @@ module.exports = async function recognition({ page, io, isExt, log, panel, actio
   };
   const finishShortVideo = async () => {
     await load(3, 0.1);
+    await playToEnd();
+  };
+  const playToEnd = async () => {
     await player.evaluate(async el => {
       const ended = new Promise(resolve => el.addEventListener("ended", resolve, { once: true }));
       await el.play();
@@ -106,16 +110,35 @@ module.exports = async function recognition({ page, io, isExt, log, panel, actio
     });
   };
 
+  // The new BV already has a direct binding, but its H1 and player are
+  // still those of the previous BV when the forced refresh fires.
+  await open({ bindings: { [video]: 101, [other]: 202 }, auto: true, initialDuration: 5 });
+  await current(1001).waitFor();
+  await load(5, 3.5);
+  await page.evaluate(bvid => history.pushState({}, "", "/video/" + bvid + "/"), other);
+  await panel.locator('[data-episode-id="2001"]').waitFor({ timeout: 12000 });
+  await playToEnd();
+  log("切换视频时旧播放器跨过阈值不高亮或标记新条目", [0, []],
+    [await panel.locator(".biligumi-episode.current").count(), await writes()]);
+  await page.evaluate(bvid => {
+    const title = "另一部动画 第2集";
+    document.querySelector("h1").firstChild.nodeValue = title;
+    document.title = title + "_哔哩哔哩_bilibili";
+    document.querySelector(".video-pod").firstChild.nodeValue = title;
+    Object.assign(window.__INITIAL_STATE__.videoData, { bvid, title, duration: 3 });
+    window.__INITIAL_STATE__.bvid = bvid;
+  }, other);
+  await current(2003).waitFor();
+  await finishShortVideo();
+  await panel.locator('[data-episode-id="2003"][data-done="1"]').waitFor();
+  log("新标题到达后只标记新视频的第 2 集", [[2003]], await writes());
+
   const binding = { "title:123456|exampleanimepart2": 101 };
   await open({ title: "【第二季】Example Anime Part-2 第1集", bindings: binding,
     names: ["Example Anime Season 1 Part 2", "Example Anime Part-2"] });
   await panel.getByText(/季度或篇章/).first().waitFor();
   await load(2, 0);
-  await player.evaluate(async el => {
-    const ended = new Promise(resolve => el.addEventListener("ended", resolve, { once: true }));
-    await el.play();
-    await ended;
-  });
+  await playToEnd();
   log("第二季不会继承第一季的 Part-2 别名、迁移 BV 或写进度", [binding, [], false],
     [await readBindings(), await writes(), (await requests()).some(row => row.p === "/v0/subjects/101")]);
 

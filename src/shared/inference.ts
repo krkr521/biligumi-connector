@@ -71,6 +71,7 @@ type StandaloneCache = {
 
 declare const state: Pick<EpisodeListState, "currentEpisodeNo" | "currentEpisodeNumberSource"> & {
   pageKey: string;
+  unconfirmedVideoTitle: string;
   token: string;
   subjectId: number | null;
   subject: InferenceSubject | null;
@@ -382,7 +383,7 @@ declare const detectEpisodeNo: typeof import("./titles").detectEpisodeNo;
   function getStandaloneEpisodeInferenceContext(rawTitle = getPageTitle()): StandaloneContext | null {
     const bvid = getBvIdFromUrl();
     const subjectId = Number(state.subjectId);
-    if (!bvid || !subjectId || Number(state.subject?.id) !== subjectId
+    if (state.unconfirmedVideoTitle || !bvid || !subjectId || Number(state.subject?.id) !== subjectId
       || isOfficialBangumiPage() || isCurrentVideoAutoProgressDisabled()
       || getLongVideoEpisodeModeDecision() === true || state.longVideoEpisodeGuess?.active
       || hasEpisodeRangeMarker(rawTitle) || isNonMainEpisodeTitle(rawTitle)

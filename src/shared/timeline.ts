@@ -17,6 +17,7 @@ type DurationRange = { minSeconds: number; maxSeconds: number };
 
 declare const state: EpisodeListState & {
   pageKey: string;
+  unconfirmedVideoTitle: string;
   rawTitle: string;
   subjectId: number | null;
   longVideoDetectionKeyMemo: { cheapKey: string; fullKey: string; stamp: number } | null;
@@ -169,7 +170,7 @@ declare const getOfficialBangumiProgressEpisodeNo: typeof import("./episodes").g
   }
 
   function refreshLongVideoEpisodeGuess(video: HTMLVideoElement | null): LongVideoGuess | null {
-    if (isCurrentVideoAutoProgressDisabled()) {
+    if (state.unconfirmedVideoTitle || isCurrentVideoAutoProgressDisabled()) {
       if (state.longVideoEpisodeGuess) resetLongVideoEpisodeGuess(true);
       return null;
     }
