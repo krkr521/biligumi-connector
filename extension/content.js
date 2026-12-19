@@ -6646,9 +6646,27 @@
     if (event.stopImmediatePropagation) event.stopImmediatePropagation();
   }
 
+  function handleUpdateRequest(request) {
+    const settings = document.getElementById(SETTINGS_ID)?.querySelector(".biligumi-update-meta");
+    const host = settings || document.getElementById(PANEL_ID)?.querySelector(".biligumi-update-banner");
+    if (!host) return request.catch(showError);
+    // Keep a late failure attached to its original dialog and attempt.
+    host.querySelector("[data-role='update-error']")?.remove();
+    const warning = document.createElement("div");
+    warning.dataset.role = "update-error";
+    warning.className = settings ? "biligumi-update-status warning" : "biligumi-notice error";
+    warning.setAttribute("role", "alert");
+    warning.hidden = true;
+    host.appendChild(warning);
+    request.then(() => warning.remove(), (error) => {
+      warning.textContent = error?.message || String(error);
+      warning.hidden = false;
+    });
+  }
+
   function handlePlatformAction(action) {
-    if (action === "check-extension-update") checkExtensionUpdate({ force: true }).catch(() => {});
-    if (action === "open-extension-update") openExtensionUpdatePage().catch(showError);
+    if (action === "check-extension-update") handleUpdateRequest(checkExtensionUpdate({ force: true }));
+    if (action === "open-extension-update" && !extensionUpdateOpening) handleUpdateRequest(openExtensionUpdatePage());
     if (action === "dismiss-extension-update") dismissExtensionUpdateNotice().catch(showError);
   }
 

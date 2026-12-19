@@ -6657,10 +6657,28 @@
     if (event.stopImmediatePropagation) event.stopImmediatePropagation();
   }
 
+  function handleUpdateRequest(request) {
+    const settings = document.getElementById(SETTINGS_ID)?.querySelector(".biligumi-update-meta");
+    const host = settings || document.getElementById(PANEL_ID)?.querySelector(".biligumi-update-banner");
+    if (!host) return request.catch(showError);
+    // Keep a late failure attached to its original dialog and attempt.
+    host.querySelector("[data-role='update-error']")?.remove();
+    const warning = document.createElement("div");
+    warning.dataset.role = "update-error";
+    warning.className = settings ? "biligumi-update-status warning" : "biligumi-notice error";
+    warning.setAttribute("role", "alert");
+    warning.hidden = true;
+    host.appendChild(warning);
+    request.then(() => warning.remove(), (error) => {
+      warning.textContent = error?.message || String(error);
+      warning.hidden = false;
+    });
+  }
+
   function handlePlatformAction(action) {
-    if (action === "check-script-update") checkScriptUpdate({ force: true }).catch(() => {});
-    if (action === "open-script-update") openLatestUserscript().catch(showError);
-    if (action === "open-script-update-gitcode") openLatestUserscript("gitcode").catch(showError);
+    if (action === "check-script-update") handleUpdateRequest(checkScriptUpdate({ force: true }));
+    if (action === "open-script-update" && !scriptUpdateOpening) handleUpdateRequest(openLatestUserscript());
+    if (action === "open-script-update-gitcode" && !scriptUpdateOpening) handleUpdateRequest(openLatestUserscript("gitcode"));
     if (action === "dismiss-script-update") dismissScriptUpdateNotice();
     if (action === "reset-oped-skip-hotkey") resetOpedSkipHotkeyInput();
     if (action === "clear-oped-skip-hotkey") clearOpedSkipHotkeyInput();

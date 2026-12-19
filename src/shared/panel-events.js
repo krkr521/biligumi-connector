@@ -146,6 +146,24 @@
     if (event.stopImmediatePropagation) event.stopImmediatePropagation();
   }
 
+  function handleUpdateRequest(request) {
+    const settings = document.getElementById(SETTINGS_ID)?.querySelector(".biligumi-update-meta");
+    const host = settings || document.getElementById(PANEL_ID)?.querySelector(".biligumi-update-banner");
+    if (!host) return request.catch(showError);
+    // Keep a late failure attached to its original dialog and attempt.
+    host.querySelector("[data-role='update-error']")?.remove();
+    const warning = document.createElement("div");
+    warning.dataset.role = "update-error";
+    warning.className = settings ? "biligumi-update-status warning" : "biligumi-notice error";
+    warning.setAttribute("role", "alert");
+    warning.hidden = true;
+    host.appendChild(warning);
+    request.then(() => warning.remove(), (error) => {
+      warning.textContent = error?.message || String(error);
+      warning.hidden = false;
+    });
+  }
+
   // @platform handle-panel-click.js
 
   function handlePanelKeydown(event) {

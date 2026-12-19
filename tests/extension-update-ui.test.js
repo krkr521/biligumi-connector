@@ -3,7 +3,7 @@
 const assert = require("node:assert/strict");
 const path = require("node:path");
 const test = require("node:test");
-const { EXTENSION_PATH, repoRoot, readSource, extractFunction, runInSandbox } = require("./_source");
+const { EXTENSION_PATH, USERSCRIPT_PATH, repoRoot, readSource, extractFunction, runInSandbox } = require("./_source");
 
 const optionsSource = readSource(path.join(repoRoot, "extension/options.js"));
 const available = { ok: true, update: { status: "available", currentVersion: "1", remoteVersion: "2", source: { id: "gitcode" } } };
@@ -108,6 +108,57 @@ test("options: opening the project on retry does not turn a failed version check
   assert.match(status.textContent, /无法检查/);
   assert.equal(status.classList.has("error"), true);
 });
+
+for (const [file, action] of [[EXTENSION_PATH, "open-extension-update"], [USERSCRIPT_PATH, "open-script-update-gitcode"]]) {
+  test(action + ": failures stay beside the update controls and clear on retry", async () => {
+    const source = readSource(file);
+    let pending = Promise.withResolvers(), notice;
+    const panelErrors = [];
+    const meta = { querySelector: () => notice, appendChild: node => { notice = node; } };
+    const settings = { querySelector: () => meta };
+    const api = runInSandbox(["handleUpdateRequest", "handlePlatformAction"]
+      .map(name => extractFunction(source, name)).join("\n"), {
+      SETTINGS_ID: "settings", PANEL_ID: "panel", extensionUpdateOpening: false, scriptUpdateOpening: false,
+      document: {
+        getElementById: () => settings,
+        createElement: () => ({ dataset: {}, setAttribute() {}, remove() { if (notice === this) notice = null; } }),
+      },
+      openLatestUserscript: () => pending.promise, openExtensionUpdatePage: () => pending.promise,
+      showError: error => panelErrors.push(error.message),
+    });
+    api.handlePlatformAction(action);
+    pending.reject(new Error("更新源连接失败"));
+    await new Promise(setImmediate);
+    assert.deepEqual(panelErrors, [], "an update must not interrupt the panel's foreground operation");
+    assert.equal(notice.textContent, "更新源连接失败");
+    assert.equal(notice.hidden, false);
+    pending = Promise.withResolvers();
+    api.handlePlatformAction(action);
+    pending.resolve();
+    await new Promise(setImmediate);
+    assert.equal(notice, null);
+
+    pending = Promise.withResolvers();
+    api.handlePlatformAction(action);
+    // Closing settings removes the original notification with the dialog.
+    notice.remove();
+    pending.reject(new Error("上次打开失败"));
+    await new Promise(setImmediate);
+    assert.equal(notice, null, "a late failure must not reappear in a reopened dialog");
+    assert.deepEqual(panelErrors, []);
+
+    api.document.getElementById = id => id === "panel" ? settings : null;
+    pending = Promise.withResolvers();
+    api.handlePlatformAction(action);
+    const original = notice;
+    api.extensionUpdateOpening = api.scriptUpdateOpening = true;
+    api.handlePlatformAction(action);
+    assert.equal(notice, original, "a double-click on the banner must not supersede the pending attempt");
+    pending.reject(new Error("项目页打开失败"));
+    await new Promise(setImmediate);
+    assert.equal(notice.textContent, "项目页打开失败");
+  });
+}
 
 test("content: rechecks preserve a verified update on worker or runtime failure", async () => {
   const source = readSource(EXTENSION_PATH);

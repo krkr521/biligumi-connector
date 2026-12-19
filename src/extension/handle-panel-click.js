@@ -1,5 +1,5 @@
   function handlePlatformAction(action) {
-    if (action === "check-extension-update") checkExtensionUpdate({ force: true }).catch(() => {});
-    if (action === "open-extension-update") openExtensionUpdatePage().catch(showError);
+    if (action === "check-extension-update") handleUpdateRequest(checkExtensionUpdate({ force: true }));
+    if (action === "open-extension-update" && !extensionUpdateOpening) handleUpdateRequest(openExtensionUpdatePage());
     if (action === "dismiss-extension-update") dismissExtensionUpdateNotice().catch(showError);
   }
