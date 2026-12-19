@@ -57,12 +57,21 @@
         }
       };
       checkLongVideoRange();
-      const useLongVideoRangeGroup = Boolean(
-        longVideoRangeProposal
-        && (longVideoRangeProposal.alreadyBound
-          || await requestInlineConfirm({ message: formatLongVideoRangeGroupBindingPrompt(longVideoRangeProposal, subjectId), isCurrent }))
-      );
+      const useLongVideoRangeGroup = longVideoRangeProposal
+        ? longVideoRangeProposal.alreadyBound || await requestInlineConfirm({
+          message: formatLongVideoRangeGroupBindingPrompt(longVideoRangeProposal, subjectId), isCurrent, requireExplicitChoice: true,
+        })
+        : false;
       if (!isCurrent()) return;
+      // Only a deliberate decline selects the current part instead of the group.
+      if (useLongVideoRangeGroup === null) {
+        if (state.busy && !state.busyOwner) {
+          state.busy = false;
+          state.message = "已取消绑定。";
+          render();
+        }
+        return;
+      }
       await updateBindings((bindings, mappings) => {
         if (!isCurrent()) return false;
         checkLongVideoRange();

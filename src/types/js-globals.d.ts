@@ -128,7 +128,7 @@ declare global {
   function searchSubjects(options: { relayScope: RelayScope; keyword?: string }): Promise<void>;
   function setBusy(message: string, owner?: object): void;
   function setCollectionEditorSaving(context: CollectionEditorContext, saving: boolean): void;
-  function settleInlineConfirm(confirmed: boolean): void;
+  function settleInlineConfirm(confirmed: boolean | null): void;
   function shouldAutoShowOfficialBangumiPanel(): boolean;
   function shouldRenderFullPanel(whitelist?: string[]): boolean;
   function isAutoWatchPageAllowed(): Promise<boolean>;

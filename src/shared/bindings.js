@@ -68,11 +68,13 @@
   }
 
   function requestInlineConfirm(options = {}) {
-    settleInlineConfirm(false);
     const context = options.context === "settings" ? "settings" : "panel";
     if (context === "settings" && !document.getElementById(SETTINGS_ID)) {
       return Promise.resolve(false);
     }
+    // Replacing a prompt is not a click on its secondary action. Ordinary
+    // yes/no confirmations still treat an interrupted choice as a decline.
+    settleInlineConfirm(null);
     return new Promise((resolve) => {
       state.inlineConfirm = {
         message: String(options.message || ""),
@@ -83,7 +85,7 @@
         isCurrent: typeof options.isCurrent === "function" ? options.isCurrent : null,
         context,
         returnFocus: context === "settings" ? document.activeElement : null,
-        resolve,
+        resolve: choice => resolve(options.requireExplicitChoice ? choice : Boolean(choice)),
       };
       if (state.inlineConfirm.context === "settings") {
         mountSettingsInlineConfirm();
@@ -118,7 +120,7 @@
     } else {
       render();
     }
-    pending.resolve(Boolean(accepted));
+    pending.resolve(accepted);
   }
 
   function focusInlineConfirmButton() {

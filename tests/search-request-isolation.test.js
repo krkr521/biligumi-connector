@@ -207,6 +207,76 @@ function installPanelClick(file, api) {
 }
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
+  for (const action of ["Escape", "close", "reset", "part", "group"]) {
+    test(label + ": only a deliberate long-video range choice may bind after " + action, async () => {
+      const { api, storage, writes, requests } = loadBindingSearch(file);
+      const click = installPanelClick(file, api);
+      const source = readSource(file);
+      const part = { bvid: "BV1A", partNo: 1, partCount: 2, seasonNo: 1, title: "第1季 1-6" };
+      const group = { key: "group", sourceSignature: "parts", seasonNo: 1, partCount: 2, groupStart: 1, groupEnd: 12 };
+      const listeners = {};
+      const wrapper = {
+        contains: node => node === wrapper,
+        addEventListener(type, handler) { listeners[type] = handler; },
+        querySelector: selector => selector === ".biligumi-settings-dialog" ? {} : null,
+      };
+      const panel = { contains: node => node !== wrapper };
+      api.document.getElementById = id => id === "panel" ? panel : id === "settings" && api.state.settingsOpen ? wrapper : null;
+      storage.bindings = {};
+      Object.assign(api.state, { subjectId: null, subject: null, searchResults: [{ id: 123, name: "series" }] });
+      Object.assign(api, {
+        getCurrentVideoPartContext: () => part, isVideoCollectionSelectionAheadOfRoute: () => false,
+        getCurrentLongVideoRangeGroupContext: () => group,
+        getSubjectDeclaredTotalEpisodeCountForMapping: async () => 12, getSubjectMainEpisodeCountForMapping: async () => 12,
+        focusInlineConfirmButton() {}, canUsePlaybackSettings: () => true, renderSettingsDialog: () => "",
+        mountModal() { api.bindModalEvents(wrapper); }, removeModal() {}, mountSettingsInlineConfirm() {}, removeSettingsInlineConfirm() {},
+        syncSettingsUpdateUi() {}, syncSettingsExtensionUpdateUi() {}, checkScriptUpdate: async () => {}, checkExtensionUpdate: async () => {},
+        bindPlatformHotkeyInput() {}, bindSettingsAutoSave() {}, trapSettingsInlineConfirmFocus: () => false,
+        settingsDialogSnapshots: new WeakMap(),
+        queueApplySettingsFromDialog() { return api.settingsPersistQueue = Promise.resolve(true); },
+      });
+      const names = ["getBindingKeysForCurrentPage", "getCurrentLongVideoPartBindingKey", "buildLongVideoRangeGroupBindingProposal",
+        "formatLongVideoRangeGroupBindingPrompt", "applyLongVideoRangeGroupBinding", "requestInlineConfirm", "settleInlineConfirm",
+        "openSettings", "closeSettings", "isSettingsDialogOpen", "resetSettingsToDefaults", "handlePanelKeydown",
+        "bindModalEvents", "handleModalPointerDown", "handleModalPointerUp"];
+      runInSandbox(names.map(name => extractFunction(source, name, { async: source.includes("  async function " + name + "(") })).join("\n"), api);
+      if (action === "reset") {
+        api.keyword = "123";
+        click("search");
+        requests[0].resolve({ id: 123, name: "series" });
+      } else click("bind", "123");
+      await new Promise(setImmediate);
+      const prompt = api.state.inlineConfirm;
+      assert.match(prompt.message, /取消只会绑定当前分P/);
+      if (action === "part" || action === "group") {
+        click(action === "part" ? "inline-confirm-cancel" : "inline-confirm-accept");
+        await new Promise(setImmediate);
+        assert.deepEqual(storage.bindings, { [action === "part" ? "bili:BV1A:p1" : group.key]: 123 });
+        return;
+      }
+      click("settings");
+      assert.equal(api.state.inlineConfirm, prompt);
+      if (action === "Escape") {
+        const event = { key: "Escape", target: wrapper, isTrusted: true, preventDefault() {}, stopPropagation() { this.stopped = true; } };
+        api.handlePanelKeydown(event);
+        if (!event.stopped) listeners.keydown(event);
+      } else if (action === "reset") {
+        const reset = api.resetSettingsToDefaults();
+        assert.equal(api.state.inlineConfirm.context, "settings");
+        api.settleInlineConfirm(false);
+        await reset;
+      } else await api.closeSettings();
+      await new Promise(setImmediate);
+      assert.deepEqual(writes, []);
+      assert.equal(api.state.subjectId, null);
+      assert.equal(api.state.busy, false);
+      if (action !== "reset") {
+        assert.equal(api.state.settingsOpen, false);
+        assert.equal(api.state.inlineConfirm, prompt);
+      }
+    });
+  }
+
   test(label + ": choosing another candidate retires the old duration prompt while checking the new one", async () => {
     const harness = loadInteractiveBindingSearch(file);
     const { api, readinessRequests, writes } = harness;

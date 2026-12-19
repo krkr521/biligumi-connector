@@ -27,7 +27,7 @@ interface InlineConfirmation {
   isCurrent: IsCurrentRequest | null;
   context: "settings" | "panel";
   returnFocus: Element | null;
-  resolve(accepted: boolean): void;
+  resolve(accepted: boolean | null): void;
 }
 
 interface LongVideoBindingPrompt {

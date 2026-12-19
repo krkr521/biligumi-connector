@@ -7287,11 +7287,13 @@
   }
 
   function requestInlineConfirm(options = {}) {
-    settleInlineConfirm(false);
     const context = options.context === "settings" ? "settings" : "panel";
     if (context === "settings" && !document.getElementById(SETTINGS_ID)) {
       return Promise.resolve(false);
     }
+    // Replacing a prompt is not a click on its secondary action. Ordinary
+    // yes/no confirmations still treat an interrupted choice as a decline.
+    settleInlineConfirm(null);
     return new Promise((resolve) => {
       state.inlineConfirm = {
         message: String(options.message || ""),
@@ -7302,7 +7304,7 @@
         isCurrent: typeof options.isCurrent === "function" ? options.isCurrent : null,
         context,
         returnFocus: context === "settings" ? document.activeElement : null,
-        resolve,
+        resolve: choice => resolve(options.requireExplicitChoice ? choice : Boolean(choice)),
       };
       if (state.inlineConfirm.context === "settings") {
         mountSettingsInlineConfirm();
@@ -7337,7 +7339,7 @@
     } else {
       render();
     }
-    pending.resolve(Boolean(accepted));
+    pending.resolve(accepted);
   }
 
   function focusInlineConfirmButton() {
@@ -7662,12 +7664,21 @@
         }
       };
       checkLongVideoRange();
-      const useLongVideoRangeGroup = Boolean(
-        longVideoRangeProposal
-        && (longVideoRangeProposal.alreadyBound
-          || await requestInlineConfirm({ message: formatLongVideoRangeGroupBindingPrompt(longVideoRangeProposal, subjectId), isCurrent }))
-      );
+      const useLongVideoRangeGroup = longVideoRangeProposal
+        ? longVideoRangeProposal.alreadyBound || await requestInlineConfirm({
+          message: formatLongVideoRangeGroupBindingPrompt(longVideoRangeProposal, subjectId), isCurrent, requireExplicitChoice: true,
+        })
+        : false;
       if (!isCurrent()) return;
+      // Only a deliberate decline selects the current part instead of the group.
+      if (useLongVideoRangeGroup === null) {
+        if (state.busy && !state.busyOwner) {
+          state.busy = false;
+          state.message = "已取消绑定。";
+          render();
+        }
+        return;
+      }
       await updateBindings((bindings, mappings) => {
         if (!isCurrent()) return false;
         checkLongVideoRange();
@@ -11661,7 +11672,7 @@
   async function closeSettings({ discard = false } = {}) {
     const root = document.getElementById(SETTINGS_ID);
     if (!isSettingsDialogOpen(root)) return;
-    settleInlineConfirm(false);
+    if (state.inlineConfirm?.context === "settings") settleInlineConfirm(false);
     if (!discard) {
       const saving = queueApplySettingsFromDialog({ closing: true });
       // A new edit during the write belongs to the still-open form.

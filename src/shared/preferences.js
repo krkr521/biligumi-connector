@@ -3,7 +3,7 @@
   async function closeSettings({ discard = false } = {}) {
     const root = document.getElementById(SETTINGS_ID);
     if (!isSettingsDialogOpen(root)) return;
-    settleInlineConfirm(false);
+    if (state.inlineConfirm?.context === "settings") settleInlineConfirm(false);
     if (!discard) {
       const saving = queueApplySettingsFromDialog({ closing: true });
       // A new edit during the write belongs to the still-open form.
