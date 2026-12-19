@@ -891,18 +891,21 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       }
     });
 
-    test(label + ": a lone active P1 link on a multi-P " + (legacy ? "AV" : "BV") + " takes precedence over the old player", () => {
+    test(label + ": a lone active part on a multi-P " + (legacy ? "AV" : "BV") + " takes precedence over the old player", () => {
       const titles = ["第1集", "第2集", "第3集"];
       const links = titles.map((_, i) => "/video/" + CURRENT_BVID + "/?p=0" + (i + 1));
       const direct = linkedVideoPod(titles.slice(0, 1), links.slice(0, 1), 0);
       const anchor = element("simple-base-item normal active", { href: links[0] }, [], titles[0]);
       anchor.tagName = "A";
       const nested = element("video-pod__list", {}, [element("video-pod__item", {}, [anchor])]);
+      const first = "/video/" + CURRENT_BVID + "/";
+      const barePart = partList(titles.slice(0, 1), 0, true, [first]);
+      const unlinkedPart = partList(titles.slice(0, 1));
       for (const urlPart of [1, 2]) {
         const api = legacy ? legacyPartFixture(titles, urlPart - 1, "", urlPart).api
           : setup(source, direct.document, { titles, urlPart });
         const old = playerPartList(["第3集", "第2集", "第1集"], urlPart - 1);
-        for (const sidebar of [direct.document, nested]) {
+        for (const sidebar of [direct.document, nested, barePart.root, unlinkedPart.root]) {
           api.document = element("document", {}, [sidebar, old.root]);
           assert.equal(api.detectCurrentEpisodeNo("测试动画 第1集"), null, "P" + urlPart + " cannot use the previous menu");
         }
@@ -915,7 +918,9 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         heading.links[0]["data-key"] = CURRENT_BVID;
         heading.rows[0].children[0].className += " head";
         const bare = linkedVideoPod(["作品"], ["/video/" + CURRENT_BVID], 0);
-        for (const sidebar of [foreign.document, heading.document, bare.document]) {
+        const idle = partList(titles.slice(0, 1), -1, false, [first]);
+        const foreignPart = partList(titles.slice(0, 1), 0, false, ["/video/" + FIRST_BVID]);
+        for (const sidebar of [foreign.document, heading.document, bare.document, idle.root, foreignPart.root]) {
           api.document = element("document", {}, [sidebar, own.root]);
           assert.equal(api.detectCurrentEpisodeNo("测试动画 第1集"), urlPart, "a foreign P1 or UGC heading leaves the player available");
         }

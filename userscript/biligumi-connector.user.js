@@ -18159,7 +18159,7 @@
       return partial ? Object.assign(nodes, { pendingCount: pageCount }) : nodes;
     };
     let pendingCount = 0;
-    let selectedFirstOnly = false;
+    let loneSelectedPart = false;
     const pendingRows = () => Object.assign([], { pendingCount });
     const validList = (nodes, containerSelector) => {
       if (!nodes.length || nodes.length > 500 || (pageCount && nodes.length > pageCount)) return false;
@@ -18199,13 +18199,14 @@
         return !previous || previous.bvid === bvid || previous.identity !== rowIdentity(node);
       });
       if (!valid) return false;
-      // A lone active ?p=1 is in DOM order, but a complete player menu
-      // can still be stale. P1 alone doesn't prove there are other parts.
-      if (!player && nodes.length === 1 && !positions && !bareLinks && !unlinked && isActiveVideoPartNode(nodes[0])
-        && !nodes[0].querySelector?.(".video-pod__item[data-key] .simple-base-item:is(.head, .normal)")) {
-        selectedFirstOnly = true;
+      // A dedicated part list can show just the selected row, with no
+      // href or a bare P1 link. In a mixed pod only an explicit P link
+      // distinguishes that row from an ordinary archive heading.
+      if (!player && nodes.length === 1 && !positions && isActiveVideoPartNode(nodes[0])) {
+        loneSelectedPart ||= containerSelector === ".page-list" || (!bareLinks && !unlinked
+          && !nodes[0].querySelector?.(".video-pod__item[data-key] .simple-base-item:is(.head, .normal)"));
       }
-      if (player && selectedFirstOnly && nodes.length > 1) {
+      if (player && loneSelectedPart && nodes.length > 1) {
         pendingCount = Math.max(pendingCount, nodes.length);
         return false;
       }
