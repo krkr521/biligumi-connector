@@ -140,7 +140,7 @@
 
   const EPISODE_PATTERNS = [
     /第\s*([0-9]+(?:\.[0-9]+)?)(?:\s*[-~～至到]\s*[0-9]+(?:\.[0-9]+)?)?\s*[话話集]/i,
-    /第\s*([零〇一二两兩三四五六七八九十百]{1,4})(?:\s*[-~～至到]\s*(?:第\s*)?[零〇一二两兩三四五六七八九十百]{1,4})?\s*[话話集]/i,
+    /第\s*([零〇一二两兩三四五六七八九十百]{1,5})(?:\s*[-~～至到]\s*(?:第\s*)?[零〇一二两兩三四五六七八九十百]{1,5})?\s*[话話集]/i,
     /(?<![A-Za-z0-9])S\d+\s*E\s*([0-9]+(?:\.[0-9]+)?)/i,
     /(?<![A-Za-z])(?:EPISODE|EP\.?)\s*([0-9]+(?:\.[0-9]+)?)/i,
     /#\s*([0-9]+(?:\.[0-9]+)?)\b/i,
@@ -151,7 +151,7 @@
     /(?:^|[\s#])0*([0-9]{1,3})(?:\s*[\[【][^\]】]+[\]】])?\s*$/i,
     /(?:^|[\s#\[])([0-9]+(?:\.[0-9]+)?)\s*(?:话|集|]|$)/i,
   ];
-  const EPISODE_NUMBER_SOURCE = "(?:\\d+(?:\\.\\d+)?|[零〇一二两兩三四五六七八九十百]{1,4})";
+  const EPISODE_NUMBER_SOURCE = "(?:\\d+(?:\\.\\d+)?|[零〇一二两兩三四五六七八九十百]{1,5})";
   const EPISODE_MARKER_SOURCE = `第\\s*${EPISODE_NUMBER_SOURCE}(?:(?:(?:\\s*[话話集])?\\s*[-~～〜－–—―至到]\\s*|\\s+)(?:第\\s*)?${EPISODE_NUMBER_SOURCE})?\\s*[话話集]`;
   const EPISODE_RANGE_MARKER_SOURCE = `(?:第\\s*)?${EPISODE_NUMBER_SOURCE}\\s*(?:[话話集]\\s*)?[-~～〜－–—―至到]\\s*(?:第\\s*)?${EPISODE_NUMBER_SOURCE}\\s*[话話集]`;
   const LABELED_EPISODE_RANGE_SOURCE = `(?<![A-Za-z])(?:(?:S(?:EASON)?\\s*\\d+\\s*)?(?:EPISODE|E(?:P)?\\.?)|#)\\s*${EPISODE_NUMBER_SOURCE}\\s*[-~～〜－–—―至到]\\s*(?:EPISODE|E(?:P)?\\.?|#)?\\s*${EPISODE_NUMBER_SOURCE}(?=$|[^\\d一二两兩三四五六七八九十百])`;
@@ -12744,7 +12744,7 @@
   function getTitleSubdivisionInfo(value) {
     const titles = Array.isArray(value) ? value : [value];
     const words = { one: 1, first: 1, two: 2, second: 2, three: 3, third: 3, four: 4, fourth: 4, five: 5, fifth: 5, six: 6, sixth: 6, seven: 7, seventh: 7, eight: 8, eighth: 8, nine: 9, ninth: 9, ten: 10, tenth: 10, eleven: 11, eleventh: 11, twelve: 12, twelfth: 12 };
-    const cn = "(?:\\d{1,2}|[一二两兩三四五六七八九十]{1,3})";
+    const cn = "(?:\\d{1,2}|[零〇一二两兩三四五六七八九十]{1,3})";
     const en = "(?:\\d{1,2}(?:st|nd|rd|th)?|" + Object.keys(words).join("|") + "|[ivxlcdm]+)";
     const ordinal = "(?:\\d{1,2}(?:st|nd|rd|th)|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|[ivxlcdm]+)";
     const patterns = [
@@ -12831,12 +12831,7 @@
   }
 
   function parseChineseTitleNumber(value) {
-    const digits = { 一: 1, 二: 2, 两: 2, 兩: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
-    const text = String(value || "");
-    if (text === "十") return 10;
-    const parts = text.split("十");
-    if (parts.length === 2) return (digits[parts[0]] || 1) * 10 + (digits[parts[1]] || 0);
-    return digits[text] || 0;
+    return parseChineseNumber(value) || 0;
   }
 
   function getTitleBigramDice(left, right) {
@@ -14640,20 +14635,16 @@
     if (/^\d+$/.test(text)) return Number(text);
     const digits = { 零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 兩: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
     if (!text || !/^[零〇一二两兩三四五六七八九十百]+$/.test(text)) return NaN;
-    let total = 0;
-    let current = 0;
-    for (const char of text) {
-      if (Object.prototype.hasOwnProperty.call(digits, char)) {
-        current = digits[char];
-      } else if (char === "十") {
-        total += (current || 1) * 10;
-        current = 0;
-      } else if (char === "百") {
-        total += (current || 1) * 100;
-        current = 0;
-      }
-    }
-    return total + current;
+    const token = Array.from(text, (char) => digits[char] ?? char).join("");
+    // 〇一三 and 一〇二 use positional digits. Without a zero, adjacent
+    // digits can instead be a list ("第一二季"), so don't guess a season.
+    if (/^\d{1,4}$/.test(token)) return token.length === 1 || token.includes("0") ? Number(token) : NaN;
+    const hundreds = token.match(/^([1-9]?)百(.*)$/);
+    const base = hundreds ? Number(hundreds[1] || 1) * 100 : 0;
+    const tail = hundreds ? hundreds[2] : token;
+    if (hundreds && (!tail || /^0?[1-9]$/.test(tail))) return base + Number(tail);
+    const tens = tail.match(/^([1-9]?)十([1-9]?)$/);
+    return tens ? base + Number(tens[1] || 1) * 10 + Number(tens[2]) : NaN;
   }
 
   function parseCollectionFragment(value) {
@@ -15099,10 +15090,7 @@
         const values = { i: 1, v: 5, x: 10, l: 50, c: 100 };
         return [...raw].reduce((total, char, index) => total + (values[char] < (values[raw[index + 1]] || 0) ? -values[char] : values[char]), 0);
       }
-      const digits = { 一: 1, 二: 2, 两: 2, 兩: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
-      if (raw === "十") return 10;
-      const parts = raw.split("十");
-      return parts.length === 2 ? (digits[parts[0]] || 1) * 10 + (digits[parts[1]] || 0) : digits[raw] || 0;
+      return parseChineseNumber(raw) || 0;
     };
     const separator = "(?:[-~～–—/、,+&]|至|到|和|与|及|\\bto\\b|\\band\\b)";
     const rangePatterns = [
@@ -15830,11 +15818,11 @@
     if (!text) return null;
     // Match a compact season range as one token. This rejects "第1-5季"
     // while letting the hyphen in "S1 - 第一季" separate two full markers.
-    const markers = text.matchAll(/(?<![A-Z0-9])(?:SEASON|S)\s*0*(\d{1,2})(?!\d)|(?<![一二两兩三四五六七八九十百\d])(?:第\s*)?([一二两兩三四五六七八九十百\d]{1,4})\s*(?:([-~至到])\s*(?:第\s*)?[一二两兩三四五六七八九十百\d]{1,4}\s*)?季/gi);
+    const markers = text.matchAll(/(?<![A-Z0-9])(?:SEASON|S)\s*0*(\d{1,2})(?!\d)|(?<![零〇一二两兩三四五六七八九十百\d])(?:第\s*)?([零〇一二两兩三四五六七八九十百\d]{1,4})\s*(?:([-~至到])\s*(?:第\s*)?[零〇一二两兩三四五六七八九十百\d]{1,4}\s*)?季/gi);
     const [marker, ...others] = markers;
     if (!marker || marker[3]) return null;
     const seasonNo = parseChineseNumber(marker[1] || marker[2]);
-    if (!Number.isFinite(seasonNo) || seasonNo <= 0) return null;
+    if (!Number.isInteger(seasonNo) || seasonNo <= 0 || seasonNo > 99) return null;
     if (others.some((next) => next[3] || parseChineseNumber(next[1] || next[2]) !== seasonNo)) return null;
 
     const chineseStyle = Boolean(marker[2]);
@@ -15864,7 +15852,7 @@
       rangeStart = end + closing[0].length;
     }
     const remainder = text.slice(rangeStart).trim();
-    const episodeToken = "([零〇一二两兩三四五六七八九十百\\d]{1,4})";
+    const episodeToken = "([零〇一二两兩三四五六七八九十百\\d]+)";
     const quantifiedRange = remainder.match(new RegExp(
       `^(?:第\\s*)?${episodeToken}\\s*(?:话|話|集)\\s*[-~～–—至到]\\s*(?:第\\s*)?${episodeToken}\\s*(?:话|話|集)`,
       "i",
@@ -15895,6 +15883,7 @@
       if (episodeNo >= 0 && episodeNo <= 9999) {
         return { seasonNo, episodeStart: episodeNo, episodeEnd: episodeNo, rangeLabel: `${rangeLabelPrefix} ${episodeNo}-${episodeNo}` };
       }
+      return null;
     }
     return { seasonNo, episodeStart: null, episodeEnd: null, rangeLabel: rangeLabelPrefix };
   }

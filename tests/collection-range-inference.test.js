@@ -11,6 +11,7 @@ const {
 } = require("./_source");
 
 const functionNames = [
+  "parseChineseNumber",
   "getCollectionInferenceSeasonInfo",
   "getCollectionInferenceSubjectTitles",
   "getCollectionInferenceSubjectIdentity",

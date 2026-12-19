@@ -248,20 +248,16 @@ declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").nor
     if (/^\d+$/.test(text)) return Number(text);
     const digits: Record<string, number> = { 零: 0, 〇: 0, 一: 1, 二: 2, 两: 2, 兩: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
     if (!text || !/^[零〇一二两兩三四五六七八九十百]+$/.test(text)) return NaN;
-    let total = 0;
-    let current = 0;
-    for (const char of text) {
-      if (Object.prototype.hasOwnProperty.call(digits, char)) {
-        current = digits[char];
-      } else if (char === "十") {
-        total += (current || 1) * 10;
-        current = 0;
-      } else if (char === "百") {
-        total += (current || 1) * 100;
-        current = 0;
-      }
-    }
-    return total + current;
+    const token = Array.from(text, (char) => digits[char] ?? char).join("");
+    // 〇一三 and 一〇二 use positional digits. Without a zero, adjacent
+    // digits can instead be a list ("第一二季"), so don't guess a season.
+    if (/^\d{1,4}$/.test(token)) return token.length === 1 || token.includes("0") ? Number(token) : NaN;
+    const hundreds = token.match(/^([1-9]?)百(.*)$/);
+    const base = hundreds ? Number(hundreds[1] || 1) * 100 : 0;
+    const tail = hundreds ? hundreds[2] : token;
+    if (hundreds && (!tail || /^0?[1-9]$/.test(tail))) return base + Number(tail);
+    const tens = tail.match(/^([1-9]?)十([1-9]?)$/);
+    return tens ? base + Number(tens[1] || 1) * 10 + Number(tens[2]) : NaN;
   }
 
   function parseCollectionFragment(value: string) {
@@ -707,10 +703,7 @@ declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").nor
         const values: Record<string, number> = { i: 1, v: 5, x: 10, l: 50, c: 100 };
         return [...raw].reduce((total, char, index) => total + (values[char] < (values[raw[index + 1]] || 0) ? -values[char] : values[char]), 0);
       }
-      const digits: Record<string, number> = { 一: 1, 二: 2, 两: 2, 兩: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
-      if (raw === "十") return 10;
-      const parts = raw.split("十");
-      return parts.length === 2 ? (digits[parts[0]] || 1) * 10 + (digits[parts[1]] || 0) : digits[raw] || 0;
+      return parseChineseNumber(raw) || 0;
     };
     const separator = "(?:[-~～–—/、,+&]|至|到|和|与|及|\\bto\\b|\\band\\b)";
     const rangePatterns = [

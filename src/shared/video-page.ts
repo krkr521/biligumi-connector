@@ -39,6 +39,7 @@ declare const getOfficialBangumiContextTitle: typeof import("./titles").getOffic
 declare const shouldUseRawTitleForPreview: typeof import("./titles").shouldUseRawTitleForPreview;
 declare const resolveCurrentPageTitle: typeof import("./titles").resolveCurrentPageTitle;
 declare const normalizeTitleText: typeof import("./titles").normalizeTitleText;
+declare const parseChineseNumber: typeof import("./collection-layout").parseChineseNumber;
 declare const extractAnimeWorkTitle: typeof import("./titles").extractAnimeWorkTitle;
 declare const extractQuotedWorkTitle: typeof import("./titles").extractQuotedWorkTitle;
 declare const updateStoredBindingSubjects: Platform["updateStoredBindingSubjects"];
@@ -231,7 +232,7 @@ declare const getNonMainPreviewTitleToken: typeof import("./titles").getNonMainP
   function getTitleSubdivisionInfo(value: string | string[]): SubdivisionInfo {
     const titles = Array.isArray(value) ? value : [value];
     const words: Record<string, number> = { one: 1, first: 1, two: 2, second: 2, three: 3, third: 3, four: 4, fourth: 4, five: 5, fifth: 5, six: 6, sixth: 6, seven: 7, seventh: 7, eight: 8, eighth: 8, nine: 9, ninth: 9, ten: 10, tenth: 10, eleven: 11, eleventh: 11, twelve: 12, twelfth: 12 };
-    const cn = "(?:\\d{1,2}|[一二两兩三四五六七八九十]{1,3})";
+    const cn = "(?:\\d{1,2}|[零〇一二两兩三四五六七八九十]{1,3})";
     const en = "(?:\\d{1,2}(?:st|nd|rd|th)?|" + Object.keys(words).join("|") + "|[ivxlcdm]+)";
     const ordinal = "(?:\\d{1,2}(?:st|nd|rd|th)|first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|[ivxlcdm]+)";
     const patterns = [
@@ -318,12 +319,7 @@ declare const getNonMainPreviewTitleToken: typeof import("./titles").getNonMainP
   }
 
   function parseChineseTitleNumber(value: string): number {
-    const digits: Record<string, number> = { 一: 1, 二: 2, 两: 2, 兩: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
-    const text = String(value || "");
-    if (text === "十") return 10;
-    const parts = text.split("十");
-    if (parts.length === 2) return (digits[parts[0]] || 1) * 10 + (digits[parts[1]] || 0);
-    return digits[text] || 0;
+    return parseChineseNumber(value) || 0;
   }
 
   function getTitleBigramDice(left: string, right: string): number {

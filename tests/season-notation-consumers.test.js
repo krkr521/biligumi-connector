@@ -10,7 +10,7 @@ const constants = [
   "EPISODE_PATTERNS", "EPISODE_NUMBER_SOURCE", "EPISODE_MARKER_SOURCE",
   "EPISODE_RANGE_MARKER_SOURCE", "LABELED_EPISODE_RANGE_SOURCE", "COMMON_RESOLUTIONS",
   "TITLE_PROPERTY_TAGS", "NON_MAIN_EPISODE_PATTERN", "NON_MAIN_KEYWORD_PATTERN",
-  "WHITELIST_NEWS_NON_MAIN_PATTERN",
+  "WHITELIST_NEWS_NON_MAIN_PATTERN", "MAX_COLLECTION_SEGMENTS",
 ];
 const titleFunctions = [
   "getTitleBindingInfo", "resolveCurrentPageTitle", "normalizeBindingToken", "normalizeTitleMatchToken",
@@ -21,7 +21,8 @@ const titleFunctions = [
   "isTitlePropertyTag", "isSeasonMarker", "isEpisodeMarkerToken", "isCommonResolutionNumber",
   "isReleaseInfoTag", "isNonMainEpisodeTitle", "isWhitelistNewsNonMainTitle",
   "detectEpisodeNo", "isTotalEpisodeCountMatch", "isEpisodeRangeMatch", "hasEpisodeRangeMarker", "hasMultipleEpisodeLabels",
-  "parseChineseNumber",
+  "parseChineseNumber", "parseCollectionPartTitle", "parseCollectionFragment",
+  "stripTrailingDurationText", "parseLongVideoPartTitle",
 ];
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
@@ -38,6 +39,39 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     };
     return loadParsingFixture(source, [...names, ...titleFunctions], sandbox, constants);
   }
+
+  test(`${label}: Chinese digit sequences and hundreds keep every digit across episode and season consumers`, () => {
+    const api = setup();
+    for (const [token, expected] of [["零", 0], ["〇一三", 13], ["一〇二", 102], ["二十", 20], ["百三", 103], ["一百零三", 103], ["一百二十三", 123], ["兩百三十四", 234]]) {
+      assert.equal(api.detectEpisodeNo("某动画 第" + token + "集", { allowZero: true }), expected, token);
+      assert.equal(api.parseCollectionPartTitle("S1第" + token + "集")?.episodeNo, expected, token);
+      assert.equal(api.parseLongVideoPartTitle("S1E" + token)?.episodeStart, expected, token);
+    }
+    const season = "某部动画 第〇一三季";
+    assert.equal(api.getTitleSeasonNumber(season), 13);
+    assert.equal(api.getCollectionInferenceSeasonInfo(season)?.seasonNo, 13);
+    assert.equal(api.parseCollectionPartTitle(season + "第一集")?.seasonNo, 13);
+    const range = api.parseLongVideoPartTitle(season + "第一百二十三至第一百二十五集");
+    assert.equal(range?.seasonNo, 13);
+    assert.equal(range?.episodeStart, 123);
+    assert.equal(range?.episodeEnd, 125);
+    assert.equal(api.detectEpisodeNo("某动画 第一百二十三至第一百二十五集"), null);
+  });
+
+  test(`${label}: malformed Chinese labels cannot become a plausible season, episode or truncated part`, () => {
+    const api = setup();
+    for (const token of ["十十", "零十", "一百百", "十百", "一百二十三四"]) {
+      assert.equal(api.detectEpisodeNo("某动画 第" + token + "集"), null, token);
+      assert.equal(api.parseCollectionPartTitle("S1第" + token + "集"), null, token);
+      assert.equal(api.parseLongVideoPartTitle("S1E" + token), null, token);
+    }
+    for (const token of ["零十", "十十", "一〇二", "一二"]) {
+      const title = "某部动画 第" + token + "季";
+      assert.equal(api.getTitleSeasonNumber(title), 0, token);
+      assert.equal(api.getCollectionInferenceSeasonInfo(title), null, token);
+      assert.equal(api.parseLongVideoPartTitle(title + "第一集"), null, token);
+    }
+  });
 
   test(`${label}: explicit Chinese, Japanese, English and full-width season notations agree`, () => {
     const api = setup();

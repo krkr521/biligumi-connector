@@ -226,6 +226,7 @@ function createBindingSandbox({ official, directSubjectId = null, directEvidence
     },
   };
   runInSandbox(extractFunction(userscriptSource, "parseChineseTitleNumber"), sandbox);
+  runInSandbox(extractFunction(userscriptSource, "parseChineseNumber"), sandbox);
   runInSandbox(extractFunction(userscriptSource, "getTitleSeasonNumber"), sandbox);
   runInSandbox(extractFunction(userscriptSource, "getTitleSubdivisionInfo"), sandbox);
   runInSandbox(extractFunction(userscriptSource, "hasTitleSubdivisionConflict"), sandbox);

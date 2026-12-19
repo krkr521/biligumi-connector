@@ -38,11 +38,11 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
     if (!text) return null;
     // Match a compact season range as one token. This rejects "第1-5季"
     // while letting the hyphen in "S1 - 第一季" separate two full markers.
-    const markers = text.matchAll(/(?<![A-Z0-9])(?:SEASON|S)\s*0*(\d{1,2})(?!\d)|(?<![一二两兩三四五六七八九十百\d])(?:第\s*)?([一二两兩三四五六七八九十百\d]{1,4})\s*(?:([-~至到])\s*(?:第\s*)?[一二两兩三四五六七八九十百\d]{1,4}\s*)?季/gi);
+    const markers = text.matchAll(/(?<![A-Z0-9])(?:SEASON|S)\s*0*(\d{1,2})(?!\d)|(?<![零〇一二两兩三四五六七八九十百\d])(?:第\s*)?([零〇一二两兩三四五六七八九十百\d]{1,4})\s*(?:([-~至到])\s*(?:第\s*)?[零〇一二两兩三四五六七八九十百\d]{1,4}\s*)?季/gi);
     const [marker, ...others] = markers;
     if (!marker || marker[3]) return null;
     const seasonNo = parseChineseNumber(marker[1] || marker[2]);
-    if (!Number.isFinite(seasonNo) || seasonNo <= 0) return null;
+    if (!Number.isInteger(seasonNo) || seasonNo <= 0 || seasonNo > 99) return null;
     if (others.some((next) => next[3] || parseChineseNumber(next[1] || next[2]) !== seasonNo)) return null;
 
     const chineseStyle = Boolean(marker[2]);
@@ -72,7 +72,7 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
       rangeStart = end + closing[0].length;
     }
     const remainder = text.slice(rangeStart).trim();
-    const episodeToken = "([零〇一二两兩三四五六七八九十百\\d]{1,4})";
+    const episodeToken = "([零〇一二两兩三四五六七八九十百\\d]+)";
     const quantifiedRange = remainder.match(new RegExp(
       `^(?:第\\s*)?${episodeToken}\\s*(?:话|話|集)\\s*[-~～–—至到]\\s*(?:第\\s*)?${episodeToken}\\s*(?:话|話|集)`,
       "i",
@@ -103,6 +103,7 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
       if (episodeNo >= 0 && episodeNo <= 9999) {
         return { seasonNo, episodeStart: episodeNo, episodeEnd: episodeNo, rangeLabel: `${rangeLabelPrefix} ${episodeNo}-${episodeNo}` };
       }
+      return null;
     }
     return { seasonNo, episodeStart: null, episodeEnd: null, rangeLabel: rangeLabelPrefix };
   }
