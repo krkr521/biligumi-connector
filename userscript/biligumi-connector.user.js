@@ -5779,7 +5779,13 @@
     const remaining = Number(proposal.episodeCount) - targetStart + 1;
     if (!Number.isInteger(remaining) || remaining <= 0) throw new Error('该 Bangumi 条目的正片范围已经映射完成');
     const expectedEnd = start + remaining - 1;
-    let sourceEnd = proposal.extendToExpectedEnd ? expectedEnd : Math.min(Number(proposal.context.groupEnd), expectedEnd);
+    // A shorter P list must not erase a previously confirmed tail when
+    // saving the same offset. Changing the subject or start needs fresh evidence.
+    const saved = proposal.replacesRule;
+    const savedEnd = saved && saved.subjectId === original.subjectId
+      && saved.sourceStart === start && saved.targetStart === targetStart ? saved.sourceEnd : 0;
+    const knownEnd = Math.max(Number(proposal.context.groupEnd), savedEnd);
+    let sourceEnd = proposal.extendToExpectedEnd ? expectedEnd : Math.min(knownEnd, expectedEnd);
     const next = siblings.filter((rule) => rule.sourceStart > start).sort((a, b) => a.sourceStart - b.sourceStart)[0];
     if (next) sourceEnd = Math.min(sourceEnd, next.sourceStart - 1);
     const current = Number(proposal.context.episodeNo);

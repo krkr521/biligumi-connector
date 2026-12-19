@@ -275,6 +275,22 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(api.reviseCollectionRangeBindingProposal(proposal, 2).rule.autoProgress, false);
   });
 
+  test(label + ": reopening an unchanged offset keeps its confirmed tail if the P list shrinks", async () => {
+    const { api, bvid, storage, reload } = savedRangeFixture(4, 6);
+    const proposal = await api.buildCollectionRangeBindingProposal(999);
+    assert.equal(proposal.rule.sourceEnd, 6, "keep the confirmed end, without extending to the new total");
+    assert.match(api.renderCollectionBindingEditor(proposal), /已上传范围：未标季 第3-4集.*\n完整映射：未标季 第3-6集/);
+    const moved = api.reviseCollectionRangeBindingProposal(proposal, 2);
+    assert.equal(moved.rule.sourceEnd, 4, "a new start may only claim visible parts");
+    const restored = api.reviseCollectionRangeBindingProposal(moved, 3);
+    storage.mappings = api.state.collectionMappings;
+    api.validateCollectionRangeBindingWrite(storage.mappings, restored);
+    api.putCollectionMappingRule(storage.mappings, restored.rule);
+    reload();
+    assert.equal(api.getCollectionMappingRule().sourceEnd, 6);
+    assert.equal(api.state.collectionMappings[bvid].length, 2);
+  });
+
   test(label + ": an existing offset remains editable without affecting siblings or the archive fallback", async () => {
     const { api, bvid, storage, reload } = savedRangeFixture(6, 6);
     const mappings = api.state.collectionMappings;
