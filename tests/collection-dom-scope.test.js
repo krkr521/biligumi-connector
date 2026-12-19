@@ -619,6 +619,62 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(api.getActiveEpisodeText(), "");
   });
 
+  function legacyPartFixture(titles, active = 1, owner = CURRENT_BVID, partNo = 2) {
+    const menu = playerPartList(titles, active, owner);
+    const api = setup(source, element("document", {}, [menu.root]), { titles, urlPart: partNo });
+    api.location = new URL("https://www.bilibili.com/video/av000123/?p=0" + partNo);
+    loadParsingFixture(source, ["getCurrentRouteKey", "getCurrentRouteSelectionKey", "getCurrentAvEpisodePart"], api, []);
+    api.state.routeSelectionKey = api.getCurrentRouteSelectionKey();
+    api.getPageInitialState().videoData.aid = 123;
+    return { api, menu };
+  }
+
+  test(label + ": AV links use a verified active P label instead of the archive's first episode", () => {
+    for (const owner of [CURRENT_BVID, ""]) {
+      const { api, menu } = legacyPartFixture(["第1集", "第3集"], 1, owner);
+      assert.equal(api.detectCurrentEpisodeNo("测试动画 第1集"), 3, "P2 names episode 3");
+      assert.equal(api.state.currentEpisodeNumberSource, "label");
+      assert.equal(api.state.currentEpisodePartKey, api.getLongVideoPartCacheKey());
+      assert.equal(api.getCurrentVideoPartContext(), null, "episode evidence cannot establish a BV binding");
+      api.getPageInitialState().videoData.pages.pop();
+      assert.equal(api.detectCurrentEpisodeNo("测试动画 第1集"), 3, "a partial page array cannot shrink the verified menu");
+      menu.rows[1].className = "bpx-player-ctrl-eplist-multi-menu-item";
+      assert.notEqual(api.state.currentEpisodePartKey, api.getLongVideoPartCacheKey(), "lost selection invalidates pending progress");
+      assert.equal(api.detectCurrentEpisodeNo("测试动画 第1集"), null);
+    }
+  });
+
+  test(label + ": an unclear AV P selection cannot fall back to episode 1 or a foreign BV", () => {
+    for (const [reason, change] of [
+      ["no metadata", api => { api.getPageInitialState = () => ({}); }],
+      ["missing aid", api => { delete api.getPageInitialState().videoData.aid; }],
+      ["wrong aid", api => { api.getPageInitialState().videoData.aid = 124; }],
+      ["conflicting aid", api => { api.getPageInitialState().aid = 124; }],
+      ["conflicting BV", api => { api.getPageInitialState().bvid = FIRST_BVID; }],
+      ["conflicting count", api => { api.getPageInitialState().videoData.videos = 1; }],
+      ["partial list", api => { api.getPageInitialState().videoData.videos = 3; }],
+      ["two active rows", (_, menu) => { menu.rows[0].className += " bpx-state-multi-active-item"; }],
+    ]) {
+      const { api, menu } = legacyPartFixture(["第1集", "第2集"]);
+      change(api, menu);
+      assert.equal(api.detectCurrentEpisodeNo("测试动画 第1集"), null, reason);
+    }
+    for (const [title, active, owner] of [["第2集", 0], ["第2集", -1], ["第2集", 1, FIRST_BVID],
+      ["下集预告", 1], ["第2集上", 1], ["第2-3集", 1], ["相遇", 1], ["S2E3", 1]]) {
+      const { api } = legacyPartFixture(["第1集", title], active, owner);
+      assert.equal(api.detectCurrentEpisodeNo("测试动画 第1集"), null, title);
+    }
+  });
+
+  test(label + ": explicit AV P1 distinguishes an active mismatch from a verified single video", () => {
+    const mismatch = legacyPartFixture(["第1集", "第2集"], 1, CURRENT_BVID, 1);
+    assert.equal(mismatch.api.detectCurrentEpisodeNo("测试动画 第1集"), null);
+    const single = legacyPartFixture(["正片"], 0, CURRENT_BVID, 1);
+    assert.equal(single.api.detectCurrentEpisodeNo("测试动画 第1集"), 1);
+    const first = legacyPartFixture(["第3集", "第4集"], 0, CURRENT_BVID, 1);
+    assert.equal(first.api.detectCurrentEpisodeNo("测试动画 第1集"), 3);
+  });
+
   test(`${label}: ordinary multi-P lists retain DOM selection and URL p precedence`, () => {
     const titles = ["开头", "中间", "结尾"];
     const ordinary = partList(titles, 2);

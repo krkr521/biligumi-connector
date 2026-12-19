@@ -6,6 +6,7 @@ export interface VideoOwner {
 }
 
 export interface BilibiliVideo {
+  aid?: string | number;
   bvid?: string;
   videos?: number;
   duration?: number;

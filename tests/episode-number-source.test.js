@@ -459,7 +459,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
 
   test(label + ": legacy AV links save a usable mode per part and read only that part's duration", async () => {
     const { api, saves, sample, flush } = setupAutoIdentification(source);
-    runInSandbox(["getCurrentPartNoFromUrl", "getLongVideoDurationSeconds", "getCurrentVideoProgressKey",
+    runInSandbox(["getCurrentPartNoFromUrl", "getCurrentAvEpisodePart", "getLongVideoDurationSeconds", "getCurrentVideoProgressKey",
       "resetLongVideoEpisodeGuess"].map(name => extractFunction(source, name)).join("\n"), api);
     api.URL = URL;
     api.state.pageKey = "/video/av123/";

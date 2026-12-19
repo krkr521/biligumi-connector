@@ -330,9 +330,15 @@
     const rawAid = videoData.aid || initial.aid;
     const aid = /^(?:av)?0*([1-9]\d*)$/i.exec(String(rawAid || ""))?.[1];
     if (pathAid && aid && pathAid !== aid) return { schemaVersion: 1, href: location.href };
-    const avMatched = pathAid && pathAid === aid && (typeof rawAid === "string" || Number.isSafeInteger(rawAid));
     const declared = Number(videoData.videos);
     const pages = Array.isArray(videoData.pages) ? videoData.pages.length : 0;
+    // Merging IDs and counts below would hide conflicting AV part metadata.
+    // A partial pages array is fine when the declared total is larger.
+    const avMatched = pathAid && pathAid === aid
+      && [videoData.aid, initial.aid].every((id) => id == null || ((typeof id === "string" || Number.isSafeInteger(id))
+        && /^(?:av)?0*([1-9]\d*)$/i.exec(String(id))?.[1] === pathAid))
+      && (!videoData.bvid || !initial.bvid || String(videoData.bvid).toUpperCase() === String(initial.bvid).toUpperCase())
+      && (!declared || pages <= declared);
     const ownerCandidates = [
       videoData.owner,
       initial.owner,

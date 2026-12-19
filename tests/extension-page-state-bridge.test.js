@@ -204,6 +204,22 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
   });
 }
 
+test("the MAIN-world bridge cannot certify an AV part using conflicting archive metadata", () => {
+  const location = new URL("https://www.bilibili.com/video/av123?p=2");
+  const initial = { aid: "av000123", bvid: "BV1VALID", videoData: { aid: 123, bvid: "BV1Valid", videos: 2, pages: [{}] } };
+  const { api } = loadBackgroundApi({ location, __INITIAL_STATE__: initial });
+  const verified = () => api.collectBilibiliPublicPageState().identity?.avMatched === true;
+  assert.equal(verified(), true, "partial page arrays are allowed");
+  initial.aid = 124;
+  assert.equal(verified(), false, "different root aid");
+  initial.aid = 123;
+  initial.bvid = "BV1PREVIOUS";
+  assert.equal(verified(), false, "different root BV");
+  initial.bvid = "BV1VALID";
+  initial.videoData.pages = [{}, {}, {}];
+  assert.equal(verified(), false, "more pages than declared");
+});
+
 test("page-state read is fixed to the validated top-level sender tab and MAIN world", async () => {
   let execution = null;
   const sandbox = loadBackgroundApi({

@@ -15368,13 +15368,17 @@
     if (isNonMainEpisodeTitle(rawTitle)) return null;
     // The archive title can keep naming episode 1 while the selected P
     // advances. A part's own marker or explicit exclusion is more specific.
-    const part = getCurrentVideoPartContext();
+    const avPart = /^\/video\/av\d+:p\d+$/i.test(routeKey) && getCurrentPartNoFromUrl();
+    const part = avPart ? getCurrentAvEpisodePart() : getCurrentVideoPartContext();
     if (part && part.partCount > 1 && part.title) {
       if (isNonMainEpisodeTitle(part.title) || hasEpisodeRangeMarker(part.title)
         || (part.episodeStart != null && part.episodeEnd !== part.episodeStart)) return null;
       const partEpisodeNo = detectEpisodeNo(part.title, { allowBare: true, allowZero: true });
       if (partEpisodeNo != null) return recognized(partEpisodeNo, "label", part);
     }
+    // Only a confirmed single-video AV archive can fall back to its title
+    // when an explicit P has no reliable episode number.
+    if (avPart && part?.partCount !== 1) return null;
     const titleEpisodeNo = detectEpisodeNo(rawTitle, { allowZero: true });
     if (titleEpisodeNo != null) return recognized(titleEpisodeNo, "label", part);
     return recognized(detectEpisodeNo(getActiveEpisodeText(), { allowBare: true, allowZero: true }) ?? getCurrentVideoPartEpisodeNo(), "label", part);
@@ -17166,9 +17170,9 @@
     return "";
   }
 
-  function getVideoPartListNodes() {
+  function getVideoPartListNodes(archiveBvid = getBvIdFromUrl()) {
     if (!document || typeof document.querySelectorAll !== "function") return [];
-    const bvid = String(getBvIdFromUrl() || "").toUpperCase();
+    const bvid = String(archiveBvid || "").toUpperCase();
     const videoData = getPageInitialState().videoData || {};
     // An UGC collection contains separate BV archives, each with its own P list.
     // Trust page counts only when the snapshot still belongs to the current route.
@@ -17290,6 +17294,33 @@
       episodeEnd: parsed.episodeEnd == null ? null : Number(parsed.episodeEnd),
       rangeLabel: parsed.rangeLabel || "",
     };
+  }
+
+  // Legacy AV links do not establish a BV binding. Use a verified archive
+  // only to read the ordinary episode label and recheck it before marking.
+  function getCurrentAvEpisodePart() {
+    const aid = /^\/video\/av0*([1-9]\d*)\/?$/i.exec(location.pathname)?.[1];
+    const partNo = getCurrentPartNoFromUrl();
+    if (!aid || !partNo) return null;
+    const initial = getPageInitialState();
+    const video = initial.videoData || initial.videoInfo || {};
+    const aids = [video.aid, initial.aid].filter((id) => id != null);
+    if (!aids.length || aids.some((id) => (typeof id !== "string" && !Number.isSafeInteger(id))
+      || /^(?:av)?0*([1-9]\d*)$/i.exec(String(id))?.[1] !== aid)) return null;
+    const bvid = String(video.bvid || initial.bvid || "").toUpperCase();
+    if (!/^BV\w+$/.test(bvid) || (initial.bvid && String(initial.bvid).toUpperCase() !== bvid)) return null;
+    const pageCount = Array.isArray(video.pages) ? video.pages.length : 0;
+    const partCount = Number(video.videos) || pageCount;
+    if (partNo > partCount || pageCount > partCount) return null;
+    const part = { bvid, partNo, partCount, title: "", seasonNo: null, episodeStart: null, episodeEnd: null, rangeLabel: "" };
+    if (partCount === 1) return part;
+    const nodes = getVideoPartListNodes(bvid);
+    const active = nodes.filter(isActiveVideoPartNode);
+    if (nodes.length !== partCount || active.length !== 1 || active[0] !== nodes[partNo - 1]) return null;
+    const title = getVideoPartNodeTitle(active[0]);
+    const parsed = parseCollectionPartTitle(title);
+    if (!title || parsed?.seasonNo || parsed?.explicitFragment || parseLongVideoPartTitle(title)) return null;
+    return { ...part, title };
   }
 
   function getCurrentLongVideoPartBindingKey() {
@@ -17420,6 +17451,7 @@
   }
 
   function getLongVideoPartCacheKey(part = getCurrentVideoPartContext()) {
+    if (!part && /^\/video\/av\d+\/?$/i.test(location.pathname)) part = getCurrentAvEpisodePart();
     return part ? `${part.bvid}:p${part.partNo}:${part.partCount > 1 ? "multi" : "single"}:${part.title}` : "single";
   }
 

@@ -1,6 +1,7 @@
 import type { Episode, EpisodeSegment, VideoPart, VideoPartRange } from "../types/episodes";
 
 export type {
+  getCurrentAvEpisodePart,
   getCurrentLongVideoRangeGroupContext,
   getCurrentVideoPartContext,
   getEpisodeLabelLocalNo,
@@ -125,9 +126,9 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
     return "";
   }
 
-  function getVideoPartListNodes(): Element[] {
+  function getVideoPartListNodes(archiveBvid = getBvIdFromUrl()): Element[] {
     if (!document || typeof document.querySelectorAll !== "function") return [];
-    const bvid = String(getBvIdFromUrl() || "").toUpperCase();
+    const bvid = String(archiveBvid || "").toUpperCase();
     const videoData = getPageInitialState().videoData || {};
     // An UGC collection contains separate BV archives, each with its own P list.
     // Trust page counts only when the snapshot still belongs to the current route.
@@ -249,6 +250,33 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
       episodeEnd: parsed.episodeEnd == null ? null : Number(parsed.episodeEnd),
       rangeLabel: parsed.rangeLabel || "",
     };
+  }
+
+  // Legacy AV links do not establish a BV binding. Use a verified archive
+  // only to read the ordinary episode label and recheck it before marking.
+  function getCurrentAvEpisodePart(): VideoPart | null {
+    const aid = /^\/video\/av0*([1-9]\d*)\/?$/i.exec(location.pathname)?.[1];
+    const partNo = getCurrentPartNoFromUrl();
+    if (!aid || !partNo) return null;
+    const initial = getPageInitialState();
+    const video = initial.videoData || initial.videoInfo || {};
+    const aids = [video.aid, initial.aid].filter((id) => id != null);
+    if (!aids.length || aids.some((id) => (typeof id !== "string" && !Number.isSafeInteger(id))
+      || /^(?:av)?0*([1-9]\d*)$/i.exec(String(id))?.[1] !== aid)) return null;
+    const bvid = String(video.bvid || initial.bvid || "").toUpperCase();
+    if (!/^BV\w+$/.test(bvid) || (initial.bvid && String(initial.bvid).toUpperCase() !== bvid)) return null;
+    const pageCount = Array.isArray(video.pages) ? video.pages.length : 0;
+    const partCount = Number(video.videos) || pageCount;
+    if (partNo > partCount || pageCount > partCount) return null;
+    const part = { bvid, partNo, partCount, title: "", seasonNo: null, episodeStart: null, episodeEnd: null, rangeLabel: "" };
+    if (partCount === 1) return part;
+    const nodes = getVideoPartListNodes(bvid);
+    const active = nodes.filter(isActiveVideoPartNode);
+    if (nodes.length !== partCount || active.length !== 1 || active[0] !== nodes[partNo - 1]) return null;
+    const title = getVideoPartNodeTitle(active[0]);
+    const parsed = parseCollectionPartTitle(title);
+    if (!title || parsed?.seasonNo || parsed?.explicitFragment || parseLongVideoPartTitle(title)) return null;
+    return { ...part, title };
   }
 
   function getCurrentLongVideoPartBindingKey(): string {
@@ -379,6 +407,7 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
   }
 
   function getLongVideoPartCacheKey(part = getCurrentVideoPartContext()): string {
+    if (!part && /^\/video\/av\d+\/?$/i.test(location.pathname)) part = getCurrentAvEpisodePart();
     return part ? `${part.bvid}:p${part.partNo}:${part.partCount > 1 ? "multi" : "single"}:${part.title}` : "single";
   }
 
