@@ -100,7 +100,7 @@ test("content: rechecks preserve a verified update on worker or runtime failure"
       .map(name => extractFunction(source, name, { async: name === "checkExtensionUpdate" })).join("\n"), {
       EXTENSION_UPDATE_CHECK_MESSAGE: "check", SCRIPT_VERSION: "1",
       extensionUpdateCheckSeq: 0, extensionUpdateState: available.update,
-      extensionUpdateChecking: false, extensionUpdateCheckPromise: null,
+      extensionUpdateChecking: false, extensionUpdateCheckFailed: false, extensionUpdateCheckPromise: null,
       syncSettingsExtensionUpdateUi() {}, render() {}, isExtensionUpdateCheckActive: () => true,
       chrome: { runtime: { id: "extension", sendMessage(_message, callback) { reply = callback; } } },
     });
@@ -110,6 +110,64 @@ test("content: rechecks preserve a verified update on worker or runtime failure"
     reply({ ok: true, update: { status: "error" } });
     assert.equal(await pending, available.update);
     assert.equal(api.extensionUpdateChecking, false);
+  }
+});
+
+test("content: failed manual checks cannot claim success or hide a verified download", async () => {
+  const source = readSource(EXTENSION_PATH);
+  const names = ["requestExtensionUpdateCheck", "checkExtensionUpdate", "normalizeExtensionUpdateResult",
+    "isExtensionRuntimeAvailable", "isValidExtensionVersion", "syncSettingsExtensionUpdateUi", "openExtensionUpdatePage"];
+  const script = names.map(name => extractFunction(source, name, { async: name === "checkExtensionUpdate" })).join("\n");
+  for (const previous of ["current", "available"]) {
+    const classes = new Set();
+    const status = {
+      classList: { add: name => classes.add(name), remove: (...names) => names.forEach(name => classes.delete(name)) },
+      replaceChildren() { this.text = ""; }, append(text) { this.text += text; }, appendChild() {}, setAttribute() {},
+    };
+    const check = {}, open = { classList: { toggle() {} } };
+    const root = { querySelector: selector => selector.includes("status") ? status : selector.includes("check") ? check : open };
+    const calls = [];
+    const runtime = { id: "extension", sendMessage(message, reply) { calls.push({ message, reply }); } };
+    const api = runInSandbox(script, {
+      chrome: { runtime }, SETTINGS_ID: "settings", SCRIPT_VERSION: "1",
+      document: {
+        getElementById: () => root, createTextNode: text => text,
+        createElement: () => ({ dataset: {}, setAttribute() {} }),
+      },
+      EXTENSION_UPDATE_CHECK_MESSAGE: "check", EXTENSION_UPDATE_OPEN_MESSAGE: "open",
+      extensionUpdateCheckSeq: 0, extensionUpdateState: { status: "idle" }, extensionUpdateCheckPromise: null,
+      extensionUpdateChecking: false, extensionUpdateCheckFailed: false, extensionUpdateOpening: false,
+      isExtensionUpdateCheckActive: () => true, isSettingsDialogOpen: () => true, render() {},
+    });
+    const current = { ok: true, update: { ...available.update, status: "current", remoteVersion: "1" } };
+    const automatic = api.checkExtensionUpdate();
+    calls.at(-1).reply(previous === "current" ? current : available);
+    await automatic;
+    for (const failure of [{ ok: true, update: { status: "error" } }, { ok: false }]) {
+      const manual = api.checkExtensionUpdate({ force: true });
+      assert.equal(calls.at(-1).message.force, true);
+      calls.at(-1).reply(failure);
+      await manual;
+      assert.match(status.text, /无法检查|检查失败/);
+      assert.doesNotMatch(status.text, /已是最新版本/);
+      assert.equal(classes.has("warning"), true);
+      assert.equal(check.disabled, false);
+      if (previous === "available") {
+        assert.match(status.text, /上次.*v2.*GitCode/);
+        assert.equal(open.textContent, "下载新版");
+        const opening = api.openExtensionUpdatePage();
+        assert.equal(calls.at(-1).message.sourceId, "gitcode");
+        calls.at(-1).reply({ ok: true });
+        await opening;
+        assert.equal(classes.has("warning"), true);
+      }
+    }
+    const retry = api.checkExtensionUpdate({ force: true });
+    calls.at(-1).reply(current);
+    await retry;
+    assert.match(status.text, /已是最新版本/);
+    assert.equal(classes.has("warning"), false);
+    assert.equal(open.textContent, "打开项目页");
   }
 });
 

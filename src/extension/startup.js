@@ -5,6 +5,7 @@
   let subjectBindRequestSeq = 0;
   let extensionUpdateCheckPromise = null;
   let extensionUpdateChecking = false;
+  let extensionUpdateCheckFailed = false;
   let extensionUpdateOpening = false;
   let extensionUpdateState = {
     status: "idle",

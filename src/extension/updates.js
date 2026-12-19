@@ -75,9 +75,12 @@
       try {
         const result = await requestExtensionUpdateCheck(Boolean(options.force));
         if (checkSeq !== extensionUpdateCheckSeq) return extensionUpdateState;
-        extensionUpdateState = canPreservePrevious && result.status === "error" ? previousState : result;
+        // Keep the verified download separate from the outcome of this check.
+        extensionUpdateCheckFailed = result.status === "error";
+        extensionUpdateState = canPreservePrevious && extensionUpdateCheckFailed ? previousState : result;
       } catch (_error) {
         if (checkSeq === extensionUpdateCheckSeq) {
+          extensionUpdateCheckFailed = true;
           extensionUpdateState = canPreservePrevious
             ? previousState
             : {
@@ -117,22 +120,24 @@
     status.replaceChildren();
     status.setAttribute("aria-busy", extensionUpdateChecking ? "true" : "false");
     const sourceSuffix = extensionUpdateState.source && extensionUpdateState.source.id === "gitcode" ? "（来自 GitCode）" : "";
+    const hasUpdate = extensionUpdateState.status === "available";
+    const failed = !extensionUpdateChecking && extensionUpdateCheckFailed;
     let message = "打开设置后自动检查更新。";
     if (extensionUpdateState.status === "checking") message = "正在检查插件更新…";
     if (extensionUpdateState.status === "current") message = `已是最新版本${sourceSuffix}`;
-    if (extensionUpdateState.status === "available") {
+    if (hasUpdate) {
       message = `发现新版本 v${extensionUpdateState.remoteVersion}${sourceSuffix}`;
-      status.classList.add("available");
+      if (!failed) status.classList.add("available");
     }
-    if (extensionUpdateState.status === "error") {
-      message = "暂时无法检查插件更新。";
+    if (failed) {
+      message = hasUpdate ? "本次检查失败。上次" + message : "暂时无法检查插件更新。";
       status.classList.add("warning");
     }
     if (extensionUpdateChecking && extensionUpdateState.status !== "checking") {
       message = `正在重新检查…${message}`;
     }
     status.append(document.createTextNode(message));
-    if (extensionUpdateState.status === "error" && !extensionUpdateChecking) {
+    if (failed) {
       const retry = document.createElement("button");
       retry.type = "button";
       retry.dataset.action = "check-extension-update";
@@ -141,7 +146,6 @@
       status.appendChild(retry);
     }
 
-    const hasUpdate = extensionUpdateState.status === "available";
     checkButton.disabled = extensionUpdateChecking;
     checkButton.textContent = extensionUpdateChecking ? "检查中…" : "重新检查";
     openButton.classList.toggle("primary", hasUpdate);
