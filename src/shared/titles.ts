@@ -12,6 +12,7 @@ export type {
   hasMultipleEpisodeLabels,
   isNonMainEpisodeTitle,
   isNonMainPreviewPage,
+  normalizeEpisodeSeparators,
   normalizeTitleText,
   resolveCurrentPageTitle,
   shouldUseRawTitleForPreview,
@@ -474,10 +475,17 @@ declare const refreshEpisodeContextIfChanged: typeof import("./episode-recogniti
     return /[0-9]+(?:\.[0-9]+)?\s*[-~～至到]\s*[0-9]+(?:\.[0-9]+)?/.test(String(match && match[0] || ""));
   }
 
+  function normalizeEpisodeSeparators(value: unknown): string {
+    // A hyphen before a resolution separates metadata from the preceding
+    // label. Keep bare numbers ("E1-4", "E1-1080") as range endpoints.
+    return String(value || "").normalize("NFKC").replace(/[‐‑‒–—−]/g, "-")
+      .replace(/-\s*(?=(?:[248]k|(?:144|240|360|480|540|720|1080|1440|2160|4320)[pi])(?:\d{2,3}(?:fps)?)?(?![a-z0-9]))/gi, " ");
+  }
+
   function hasMultipleEpisodeLabels(text: string, afterEpisode = false): boolean {
     // Only join adjacent episode labels. A season translation, an English
     // subtitle or a quality tag such as "S1E1 / 1080P" is not a second label.
-    const title = String(text || "").normalize("NFKC").replace(/[【】\[\]()「」『』《》〈〉]/g, " ").replace(/[‐‑‒–—−]/g, "-");
+    const title = normalizeEpisodeSeparators(text).replace(/[【】\[\]()「」『』《》〈〉]/g, " ");
     const labels = /(?<![a-z])(?:(?:s(?:eason)?\s*\d+\s*)?(?:episode|ep?\.?)|#|\d{1,2}[x×])\s*[\d零〇一二两兩三四五六七八九十百]+(?:\.\d+)?|(?:第\s*)?[\d零〇一二两兩三四五六七八九十百]{1,6}\s*[话話集]/gi;
     // A second number can itself be followed by more numbers or by a
     // compilation suffix, including after a complete range ("E1-E3+4+5").
@@ -493,7 +501,7 @@ declare const refreshEpisodeContextIfChanged: typeof import("./episode-recogniti
   }
 
   function hasEpisodeRangeMarker(text: string): boolean {
-    const title = String(text || "").normalize("NFKC");
+    const title = normalizeEpisodeSeparators(text);
     return hasMultipleEpisodeLabels(title)
       || new RegExp(EPISODE_RANGE_MARKER_SOURCE, "i").test(title)
       || new RegExp(LABELED_EPISODE_RANGE_SOURCE, "i").test(title)

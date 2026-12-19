@@ -6,7 +6,7 @@ const { USERSCRIPT_PATH, EXTENSION_PATH, readSource, extractFunction, extractCon
 
 const names = [
   "normalizeTitleText", "isNonMainEpisodeTitle", "stripTrailingDurationText", "parseChineseNumber",
-  "parseCollectionFragment", "hasMultipleEpisodeLabels", "parseCollectionPartTitle", "parseBareCollectionEpisodeTitle",
+  "parseCollectionFragment", "normalizeEpisodeSeparators", "hasMultipleEpisodeLabels", "parseCollectionPartTitle", "parseBareCollectionEpisodeTitle",
   "getCollectionPartRows", "getQualifiedCollectionPartRows", "getCurrentCollectionLayoutContext",
   "getCurrentCollectionPartContext", "getCollectionLogicalEpisodeCount", "isCollectionRangeMappingEligible",
   "getCollectionMappingRules", "getCollectionMappingResolution", "getCollectionMappingRule",

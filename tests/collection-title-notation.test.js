@@ -11,7 +11,7 @@ function setup(file) {
   };
   runInSandbox([
     "stripTrailingDurationText", "normalizeTitleText", "isNonMainEpisodeTitle", "parseChineseNumber",
-    "parseCollectionFragment", "hasMultipleEpisodeLabels", "parseCollectionPartTitle", "getQualifiedCollectionPartRows",
+    "parseCollectionFragment", "normalizeEpisodeSeparators", "hasMultipleEpisodeLabels", "parseCollectionPartTitle", "getQualifiedCollectionPartRows",
   ].map((name) => extractFunction(source, name)).join("\n"), scope);
   return scope;
 }

@@ -20,7 +20,7 @@ const titleFunctions = [
   "normalizeTitleText", "cleanupAnimeTitle", "stripEpisodeMarkersAtEdges", "isTitleMetaTag",
   "isTitlePropertyTag", "isSeasonMarker", "isEpisodeMarkerToken", "isCommonResolutionNumber",
   "isReleaseInfoTag", "isNonMainEpisodeTitle", "isWhitelistNewsNonMainTitle",
-  "detectEpisodeNo", "isTotalEpisodeCountMatch", "isEpisodeRangeMatch", "hasEpisodeRangeMarker", "hasMultipleEpisodeLabels",
+  "detectEpisodeNo", "isTotalEpisodeCountMatch", "isEpisodeRangeMatch", "hasEpisodeRangeMarker", "normalizeEpisodeSeparators", "hasMultipleEpisodeLabels",
   "parseChineseNumber", "parseCollectionPartTitle", "parseCollectionFragment",
   "stripTrailingDurationText", "parseLongVideoPartTitle",
 ];

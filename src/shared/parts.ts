@@ -28,13 +28,14 @@ type RangeGroup = {
 
 declare const parseChineseNumber: typeof import("./collection-layout").parseChineseNumber;
 declare const hasMultipleEpisodeLabels: typeof import("./titles").hasMultipleEpisodeLabels;
+declare const normalizeEpisodeSeparators: typeof import("./titles").normalizeEpisodeSeparators;
 declare const stripTrailingDurationText: typeof import("./episodes").stripTrailingDurationText;
 declare const getCurrentPartNoFromUrl: typeof import("./episodes").getCurrentPartNoFromUrl;
 declare const getNormalEpisodes: typeof import("./episodes").getNormalEpisodes;
 declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoOwnerInfo;
 
   function parseLongVideoPartTitle(value: string): ParsedPart | null {
-    const text = String(value || "").normalize("NFKC").replace(/[‐‑‒–—−]/g, "-").replace(/\s+/g, " ").trim();
+    const text = normalizeEpisodeSeparators(value).replace(/\s+/g, " ").trim();
     if (!text) return null;
     // Match a compact season range as one token. This rejects "第1-5季"
     // while letting the hyphen in "S1 - 第一季" separate two full markers.

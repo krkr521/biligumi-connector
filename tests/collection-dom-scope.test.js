@@ -171,7 +171,7 @@ const functions = [
   "normalizeBindingEpisodeTotal", "getDeclaredTotalEpisodeCount", "getStoredSubjectDeclaredTotalEpisodeCount", "getCollectionMappingRules",
   "getCollectionMappingResolution", "getCollectionMappingRule", "getCollectionMappedEpisodeNo",
   "detectCurrentEpisodeNo", "detectEpisodeNo", "isTotalEpisodeCountMatch", "isEpisodeRangeMatch",
-  "hasEpisodeRangeMarker", "hasMultipleEpisodeLabels", "isCommonResolutionNumber", "getCurrentVideoPartEpisodeNo",
+  "hasEpisodeRangeMarker", "normalizeEpisodeSeparators", "hasMultipleEpisodeLabels", "isCommonResolutionNumber", "getCurrentVideoPartEpisodeNo",
   "formatCollectionTargetEpisodeLabel", "formatCollectionSourceRange", "formatCollectionTargetRange",
   "renderCollectionMappingHint",
 ];
@@ -367,6 +367,17 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       const list = partList(titles, 1);
       const api = setup(source, element("document", {}, [list.root]), { titles, urlPart: 2 });
       assert.equal(api.detectCurrentEpisodeNo("测试动画 第1集"), expected, selected);
+    }
+  });
+
+  test(label + ": quality suffixes preserve the selected part's season mapping", () => {
+    for (const selected of ["S3E2-1080P", "S3E2 - 4K"]) {
+      const titles = ["S3E1", selected, "S3E3", "S3E4", "S3E5"];
+      const list = partList(titles, 1);
+      const api = setup(source, element("document", {}, [list.root]), { titles, urlPart: 2, legacyMapping: true });
+      assert.equal(api.getCurrentCollectionLayoutContext()?.currentKind, "episode", selected);
+      assert.equal(api.detectCurrentEpisodeNo("测试动画 第1集"), 2, selected);
+      assert.equal(api.state.currentEpisodeNumberSource, "ordinal");
     }
   });
 

@@ -39,6 +39,7 @@ declare const state: {
 declare const stripTrailingDurationText: typeof import("./episodes").stripTrailingDurationText;
 declare const isNonMainEpisodeTitle: typeof import("./titles").isNonMainEpisodeTitle;
 declare const hasMultipleEpisodeLabels: typeof import("./titles").hasMultipleEpisodeLabels;
+declare const normalizeEpisodeSeparators: typeof import("./titles").normalizeEpisodeSeparators;
 declare const getVideoPartNodeTitle: typeof import("./parts").getVideoPartNodeTitle;
 declare const isActiveVideoPartNode: typeof import("./parts").isActiveVideoPartNode;
 declare const getVideoPartListNodes: typeof import("./parts").getVideoPartListNodes;
@@ -72,10 +73,7 @@ declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").nor
   }
 
   function parseCollectionPartTitle(value: unknown, allowEnglishSplit = false): PartLabel | null {
-    const raw = String(value || "");
-    const normalized = typeof raw.normalize === "function" ? raw.normalize("NFKC") : raw;
-    const text = stripTrailingDurationText(normalized.replace(/\s+/g, " ").trim())
-      .replace(/[‐‑‒–—−]/g, "-")
+    const text = stripTrailingDurationText(normalizeEpisodeSeparators(value).replace(/\s+/g, " ").trim())
       // Retain the explicit separator in "E1【A】相遇" before removing
       // brackets. A plain "E1 A New World" still starts a subtitle.
       .replace(/[-_.]?\s*[【\[(「『《〈]\s*([AB])\s*[】\])」』》〉]/gi, "-$1 ")

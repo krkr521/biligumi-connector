@@ -76,7 +76,7 @@ const FUNCTION_NAMES = [
   "detectEpisodeNo",
   "isTotalEpisodeCountMatch",
   "isEpisodeRangeMatch",
-  "hasEpisodeRangeMarker", "hasMultipleEpisodeLabels",
+  "hasEpisodeRangeMarker", "normalizeEpisodeSeparators", "hasMultipleEpisodeLabels",
   "parseLongVideoPartTitle",
   "parseChineseNumber",
   "selectLongVideoEpisodeSegment",
@@ -293,6 +293,19 @@ for (const implementation of implementations) {
     }
     assert.equal(api.detectEpisodeNo("S1E1.5"), 1.5);
     assert.ok(api.parseLongVideoPartTitle("S1E1.5")?.episodeStart == null);
+  });
+
+  test(label + ": a resolution after a hyphen does not extend the episode range", () => {
+    for (const title of ["S1E1-1080P", "S1E1-4K", "S1E1 - 720p60", "Ｓ１Ｅ１－４Ｋ超清", "S1E1—2160p", "第一季 第1集-1080p"]) {
+      const part = api.parseLongVideoPartTitle(title);
+      assert.deepEqual([part?.episodeStart, part?.episodeEnd], [1, 1], title);
+      assert.equal(api.detectEpisodeNo(title), 1, title);
+    }
+    for (const [title, end] of [["S1E1-4", 4], ["S1E1-1080", 1080], ["S1E1-E1080", 1080], ["S1E1-E3-4K", 3]]) {
+      const part = api.parseLongVideoPartTitle(title);
+      assert.deepEqual([part?.episodeStart, part?.episodeEnd], [1, end], title);
+      assert.equal(api.detectEpisodeNo(title), null, title);
+    }
   });
 
   test(`${label}: quality markers cannot become long-video episode ranges`, () => {

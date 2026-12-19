@@ -13927,10 +13927,17 @@
     return /[0-9]+(?:\.[0-9]+)?\s*[-~～至到]\s*[0-9]+(?:\.[0-9]+)?/.test(String(match && match[0] || ""));
   }
 
+  function normalizeEpisodeSeparators(value) {
+    // A hyphen before a resolution separates metadata from the preceding
+    // label. Keep bare numbers ("E1-4", "E1-1080") as range endpoints.
+    return String(value || "").normalize("NFKC").replace(/[‐‑‒–—−]/g, "-")
+      .replace(/-\s*(?=(?:[248]k|(?:144|240|360|480|540|720|1080|1440|2160|4320)[pi])(?:\d{2,3}(?:fps)?)?(?![a-z0-9]))/gi, " ");
+  }
+
   function hasMultipleEpisodeLabels(text, afterEpisode = false) {
     // Only join adjacent episode labels. A season translation, an English
     // subtitle or a quality tag such as "S1E1 / 1080P" is not a second label.
-    const title = String(text || "").normalize("NFKC").replace(/[【】\[\]()「」『』《》〈〉]/g, " ").replace(/[‐‑‒–—−]/g, "-");
+    const title = normalizeEpisodeSeparators(text).replace(/[【】\[\]()「」『』《》〈〉]/g, " ");
     const labels = /(?<![a-z])(?:(?:s(?:eason)?\s*\d+\s*)?(?:episode|ep?\.?)|#|\d{1,2}[x×])\s*[\d零〇一二两兩三四五六七八九十百]+(?:\.\d+)?|(?:第\s*)?[\d零〇一二两兩三四五六七八九十百]{1,6}\s*[话話集]/gi;
     // A second number can itself be followed by more numbers or by a
     // compilation suffix, including after a complete range ("E1-E3+4+5").
@@ -13946,7 +13953,7 @@
   }
 
   function hasEpisodeRangeMarker(text) {
-    const title = String(text || "").normalize("NFKC");
+    const title = normalizeEpisodeSeparators(text);
     return hasMultipleEpisodeLabels(title)
       || new RegExp(EPISODE_RANGE_MARKER_SOURCE, "i").test(title)
       || new RegExp(LABELED_EPISODE_RANGE_SOURCE, "i").test(title)
@@ -14311,10 +14318,7 @@
   }
 
   function parseCollectionPartTitle(value, allowEnglishSplit = false) {
-    const raw = String(value || "");
-    const normalized = typeof raw.normalize === "function" ? raw.normalize("NFKC") : raw;
-    const text = stripTrailingDurationText(normalized.replace(/\s+/g, " ").trim())
-      .replace(/[‐‑‒–—−]/g, "-")
+    const text = stripTrailingDurationText(normalizeEpisodeSeparators(value).replace(/\s+/g, " ").trim())
       // Retain the explicit separator in "E1【A】相遇" before removing
       // brackets. A plain "E1 A New World" still starts a subtitle.
       .replace(/[-_.]?\s*[【\[(「『《〈]\s*([AB])\s*[】\])」』》〉]/gi, "-$1 ")
@@ -15700,7 +15704,7 @@
   }
 
   function parseLongVideoPartTitle(value) {
-    const text = String(value || "").normalize("NFKC").replace(/[‐‑‒–—−]/g, "-").replace(/\s+/g, " ").trim();
+    const text = normalizeEpisodeSeparators(value).replace(/\s+/g, " ").trim();
     if (!text) return null;
     // Match a compact season range as one token. This rejects "第1-5季"
     // while letting the hyphen in "S1 - 第一季" separate two full markers.
