@@ -17958,6 +17958,8 @@
     if (!rule || (segmentCount <= 1 && context.fragmentCount <= 1)) return !options.fragmentsOnly && withBindingsLock(stillMapped);
     const fragmentIndex = Math.max(1, Number(context.fragmentIndex) || 1);
     const key = getCollectionSegmentProgressKey(context, rule);
+    const fragment = key + "|" + fragmentIndex;
+    const alreadyRecorded = () => state.autoWatchRecordedFragment === fragment;
     const matchingSegmentCount = (live) => {
       if (!live || live.fragmentSequenceValid === false || live.bvid !== context.bvid || live.seasonKey !== context.seasonKey
         || live.episodeNo !== context.episodeNo || live.partNo !== context.partNo || live.fragmentIndex !== context.fragmentIndex) return 0;
@@ -17995,9 +17997,10 @@
     };
     // A saved count is a minimum while the next row is missing. Keep the
     // watched fragments, but require a confirmed end up to dispatch and retry.
-    const confirmEnd = ({ live, count }) => {
+    const confirmEnd = ({ live, count }, ownsProgress = false) => {
       if (live.pendingSplit) return false;
       if (operation) {
+        if (ownsProgress) operation.segmentProgressKey = key;
         const confirmed = (part) => !part?.pendingSplit && matchingSegmentCount(part) === count;
         operation.isSegmentCurrent = confirmed;
         // Another tab can reset progress or consume this split during
@@ -18014,32 +18017,34 @@
           }
           return true;
         };
-        operation.revalidateBinding = async () => await withBindingsLock(count > 1 ? stillComplete : stillMapped)
+        operation.revalidateBinding = async () => await withBindingsLock(ownsProgress ? stillComplete : stillMapped)
           && confirmed(getCurrentCollectionPartContext());
       }
       return true;
     };
     // A lone ".1" may acquire a sibling while waiting for the binding lock.
-    if (segmentCount <= 1) {
-      if (options.fragmentsOnly || !await withBindingsLock(stillMapped)) return false;
+    // If this crossing already earned a fragment, it still needs that record
+    // even after a later row establishes that the episode ends here.
+    if (segmentCount <= 1 && options.fragmentsOnly) return false;
+    if (segmentCount <= 1 && !alreadyRecorded()) {
+      if (!await withBindingsLock(stillMapped)) return false;
       const current = currentSegment();
       if (!current) return false;
-      if (current.count === 1) return confirmEnd(current);
+      if (current.count === 1 && !alreadyRecorded()) return confirmEnd(current);
     }
     if (!key) return false;
-    const fragment = key + "|" + fragmentIndex;
     let completedPrefix;
     await updateStoredCollectionSegmentProgress((progress) => {
       const current = currentSegment();
       if (!current) return false;
-      if (current.count === 1) {
-        completedPrefix = "whole";
-        return false;
-      }
       const previous = progress[key] && Array.isArray(progress[key].completed) ? progress[key].completed : [];
       // An ended player is sampled every five seconds. If another tab
       // cleared this crossing, only fresh playback may contribute it again.
-      if (state.autoWatchRecordedFragment === fragment && !previous.includes(fragmentIndex)) return false;
+      if (alreadyRecorded() && !previous.includes(fragmentIndex)) return false;
+      if (current.count === 1) {
+        completedPrefix = alreadyRecorded() ? 1 : "whole";
+        return false;
+      }
       const completed = Array.from(new Set(previous.concat(fragmentIndex))).sort((left, right) => left - right);
       progress[key] = { completed, updatedAt: Date.now() };
       // The next row can also arrive during the asynchronous save.
@@ -18052,15 +18057,13 @@
     if (!current) return false;
     // No fragment was persisted while the lone .1 looked complete.
     if (completedPrefix === "whole") return !options.fragmentsOnly && current.count === 1 && confirmEnd(current);
-    if (current.count > 1) state.autoWatchRecordedFragment = fragment;
-    if (completedPrefix < current.count || !confirmEnd(current)) return false;
-    if (operation && current.count > 1) operation.segmentProgressKey = key;
-    return true;
+    state.autoWatchRecordedFragment = fragment;
+    return completedPrefix >= current.count && confirmEnd(current, true);
   }
 
   async function clearCurrentCollectionSegmentProgress(key) {
     // The player may have moved on by the time the PATCH is acknowledged.
-    // A whole-episode operation never owns any fragment record.
+    // Only a watch that used stored progress owns a fragment record.
     if (!key) return;
     await updateStoredCollectionSegmentProgress((progress) => {
       if (!Object.prototype.hasOwnProperty.call(progress, key)) return false;

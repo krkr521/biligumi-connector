@@ -94,6 +94,33 @@ function shareProgress(source, storage, ...tabs) {
   }
 }
 
+function pendingLonePart(source) {
+  const { api } = setup(source);
+  const other = setup(source).api;
+  const storage = { mappings: {}, progress: {} };
+  const nodes = ["1.1", "1.2", "1.3", "2.1", "加载中…", "3.1"].map(textContent => ({ textContent }));
+  let partNo = 4;
+  api.getVideoPartListNodes = () => nodes;
+  api.getCurrentPartNoFromUrl = () => partNo;
+  api.getAutoWatchThreshold = () => 80;
+  api.AUTO_WATCH_LARGE_FORWARD_JUMP_SECONDS = 300;
+  runInSandbox(["getCurrentVideoPartContext", "getVideoPartNodeTitle", "updateAutoWatchJumpState"]
+    .map(name => extractFunction(source, name)).join("\n"), api);
+  api.putCollectionMappingRule(storage.mappings, {
+    seasonKey: "default", sourceStart: 1, sourceEnd: 3, targetStart: 1, subjectId: 200, segmentCount: 3,
+  });
+  shareProgress(source, storage, api, other);
+  return {
+    api, storage,
+    confirm: () => { nodes[4].textContent = "SP"; },
+    next: () => { partNo = 6; },
+    reset: () => other.clearCollectionSegmentProgressForSubject(200, 100, () => true),
+    cross: () => {
+      for (const time of [79, 81]) api.updateAutoWatchJumpState({ currentTime: time }, "200:2:owner", time);
+    },
+  };
+}
+
 for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
   const source = readSource(path);
 
@@ -213,6 +240,58 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     const fresh = {};
     assert.equal(await last.api.recordCurrentCollectionSegmentProgressIfNeeded(undefined, fresh), true);
     assert.equal(await fresh.revalidateBinding(), true, "rewatching both fragments earns a new mark");
+  });
+
+  test(label + ": a paused .1 cannot bypass a reset when a late row confirms a whole episode", async () => {
+    for (const phase of ["before", "under lock", "retry"]) {
+      const { api, storage, cross, confirm, reset } = pendingLonePart(source);
+      cross();
+      assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), false);
+      assert.deepEqual(Object.values(storage.progress)[0].completed, [1]);
+      const gate = Promise.withResolvers();
+      const operation = {};
+      const sample = () => api.recordCurrentCollectionSegmentProgressIfNeeded(undefined, operation);
+      if (phase !== "under lock") confirm();
+      if (phase === "retry") assert.equal(await sample(), true);
+      api.bindingsUpdateQueue = gate.promise;
+      const pending = phase === "retry" ? operation.revalidateBinding() : sample();
+      await reset();
+      confirm();
+      gate.resolve();
+      assert.equal(await pending, false, phase);
+      assert.equal(await sample(), false, "still paused above threshold");
+      assert.deepEqual(storage.progress, {});
+      cross();
+      const fresh = {};
+      assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(undefined, fresh), true);
+      assert.equal(await fresh.revalidateBinding(), true, "a new crossing needs no old record");
+      assert.equal(fresh.segmentProgressKey, undefined);
+    }
+  });
+
+  test(label + ": confirming a lone .1 consumes its provisional fragment only on success", async () => {
+    for (const phase of ["next sample", "during save"]) {
+      const { api, storage, cross, confirm, next } = pendingLonePart(source);
+      cross();
+      if (phase === "next sample") {
+        assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), false);
+        confirm();
+      } else {
+        const save = api.writeJsonValueAsync;
+        api.writeJsonValueAsync = async (...args) => { await save(...args); confirm(); };
+      }
+      const operation = {};
+      assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(undefined, operation), true, phase);
+      assert.equal(await operation.revalidateBinding(), true);
+      assert.equal(operation.segmentProgressKey, Object.keys(storage.progress)[0]);
+      next();
+      const other = {};
+      assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(undefined, other), true);
+      assert.equal(other.segmentProgressKey, undefined, "the next whole episode never owned this fragment");
+      assert.equal(await other.revalidateBinding(), true);
+      await api.clearCurrentCollectionSegmentProgress(operation.segmentProgressKey);
+      assert.deepEqual(storage.progress, {});
+    }
   });
 
   test(label + ": a paused fragment cannot recreate another tab's cleared progress", async () => {
