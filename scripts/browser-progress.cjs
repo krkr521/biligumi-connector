@@ -67,9 +67,15 @@ module.exports = async function progress({ page, io, isExt, panel, action, log, 
   assert.deepEqual(writes, [{ episode_id: [1001], type: 2 }, { episode_id: [1001, 1002], type: 2 }]);
   const errors = panel.locator(".biligumi-notice.error");
   log("旧进度请求被拒绝后，新进度仍在保存", [true, 0], [(await footer.innerText()).includes("处理中"), await errors.count()]);
+  // The user changes their mind before the second PATCH returns. The new
+  // draft happens to equal the old server count, but was explicitly entered.
+  await input.fill("0");
   await io.evaluate(() => fixture.finishPatch(1));
   await footer.filter({ hasText: "2/2 已看" }).waitFor();
   log("新进度成功后无旧请求报错", [2, 0], [await panel.locator(".biligumi-episode.done").count(), await errors.count()]);
+
+  log("进度提交期间手动重新输入原数值，不被旧回复替换", ["0", "2"],
+    await input.evaluate(field => [field.value, field.defaultValue]));
 
   // Let the post-save refresh complete with the supplement still hidden.
   await panel.getByText("已同步 Bangumi 数据。").waitFor();

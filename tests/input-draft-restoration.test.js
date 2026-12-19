@@ -2,7 +2,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { USERSCRIPT_PATH, EXTENSION_PATH, readSource, extractFunction, runInSandbox } = require("./_source");
-const names = ["capturePanelInputDrafts", "restorePanelInputDrafts", "bindPanelInputDrafts", "isPanelInputDraftContextCurrent"];
+const names = ["getPendingPanelProgressWrite", "capturePanelInputDrafts", "restorePanelInputDrafts", "bindPanelInputDrafts", "isPanelInputDraftContextCurrent"];
 for (const name of names) assert.equal(extractFunction(readSource(USERSCRIPT_PATH), name), extractFunction(readSource(EXTENSION_PATH), name));
 function input(value, defaultValue = "", options = {}) {
   return { value, defaultValue, selectionStart: 1, selectionEnd: 2, focusCalls: 0, selectionCalls: [],
@@ -186,5 +186,33 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     };
     api.reconcilePanelChildren(parent, { childNodes: [element("biligumi-row")] });
     assert.deepEqual(nodes, [row]);
+  });
+}
+
+for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
+  test(label + ": an edit back to the old count survives an outstanding progress save", () => {
+    for (const mode of ["manual", "automatic", "untrusted"]) {
+      const api = load(file);
+      api.state.accountVersion = 1;
+      api.state.manualProgressWrites = new Map();
+      if (mode === "automatic") api.state.autoEpisodeSyncing = {};
+      else api.state.manualProgressWrites.set("1:101", { latest: {} });
+      const listeners = {};
+      const field = input("0", "2", { addEventListener(type, fn) { listeners[type] = fn; } });
+      const panel = api.panel({ progress: field });
+      field.value = "2";
+      listeners.input?.({ isTrusted: mode !== "untrusted" });
+      // Another render may precede the save response.
+      const interim = input("2", "2"), interimPanel = api.panel({ progress: interim });
+      api.restorePanelInputDrafts(interimPanel, api.capturePanelInputDrafts(panel));
+      const saved = input("0", "0"), savedPanel = api.panel({ progress: saved });
+      api.restorePanelInputDrafts(savedPanel, api.capturePanelInputDrafts(interimPanel));
+      assert.equal(saved.value, mode !== "untrusted" ? "2" : "0");
+      api.state.autoEpisodeSyncing = false;
+      api.state.manualProgressWrites.clear();
+      const current = input("1", "1");
+      api.restorePanelInputDrafts(api.panel({ progress: current }), api.capturePanelInputDrafts(interimPanel));
+      assert.equal(current.value, "1", "an old write cannot make fresh server counts look edited");
+    }
   });
 }

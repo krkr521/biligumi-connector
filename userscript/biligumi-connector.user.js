@@ -4353,6 +4353,10 @@
     }
   }
 
+  function getPendingPanelProgressWrite() {
+    return state.manualProgressWrites?.get(`${state.accountVersion}:${state.subjectId}`)?.latest || state.autoEpisodeSyncing;
+  }
+
   function capturePanelInputDrafts(panel) {
     const drafts = [];
     if (!panel || typeof panel.querySelector !== "function") return drafts;
@@ -4361,7 +4365,8 @@
       if (!input) return;
       const context = panelInputDraftContexts.get(input);
       if (!isPanelInputDraftContextCurrent(context)) return;
-      const edited = input.value !== input.defaultValue;
+      const edited = input.value !== input.defaultValue
+        || Boolean(context.editedDuring && context.editedDuring === getPendingPanelProgressWrite());
       const focused = document.activeElement === input;
       if (!edited && !focused) return;
       drafts.push({
@@ -4395,6 +4400,9 @@
       if (!isPanelInputDraftContextCurrent(draft.context)) return;
       const input = panel.querySelector(`[data-role='${draft.role}']`);
       if (!input) return;
+      if (draft.edited && draft.context.editedDuring && input.defaultValue === draft.value) {
+        panelInputDraftContexts.get(input).editedDuring = draft.context.editedDuring;
+      }
       if (draft.focused && document.activeElement === input && input.value === draft.value) return;
       if (draft.edited && input.value !== draft.value) input.value = draft.value;
       if (!draft.focused) return;
@@ -4414,6 +4422,15 @@
       const input = panel.querySelector(`[data-role='${role}']`);
       if (!input) return;
       const previousContext = panelInputDraftContexts.get(input);
+      if (!previousContext && role === "progress") {
+        // Re-entering the old count while a write is pending is a new target.
+        // Scope it to that write so untouched fields keep following readbacks.
+        input.addEventListener?.("input", event => {
+          if (!event.isTrusted) return;
+          panelInputDraftContexts.get(input).editedDuring = input.value === input.defaultValue
+            ? getPendingPanelProgressWrite() : null;
+        });
+      }
       if (previousContext && !isPanelInputDraftContextCurrent(previousContext)) input.value = input.defaultValue;
       panelInputDraftContexts.set(input, {
         pageKey: state.pageKey,
