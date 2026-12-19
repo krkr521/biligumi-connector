@@ -112,6 +112,29 @@ test("background normalizes IDs, text, duration, and rejects foreign URLs", () =
   );
 });
 
+test("the EP bridge accepts complete prefixed episode IDs without relaxing other IDs", () => {
+  const href = "https://www.bilibili.com/bangumi/play/ep222";
+  const episode = { epId: "ep222", title: "2", longTitle: "第2集 预告片" };
+  const { api } = loadBackgroundApi({
+    location: new URL(href), __INITIAL_STATE__: { epInfoV2: episode, season_id: "ep222", media_id: "ep222" },
+  });
+  const content = runInSandbox(extractFunction(contentSource, "toInitialStateCompat"), { URL });
+  for (const id of ["ep222", "EP222", 222, "222", "ep223", "xep222", "ep0222", "ep222x", "ep 222", "ep222 ", "ep", "ep0", "ep123456789012345678901"]) {
+    episode.epId = id;
+    const snapshot = api.normalizeBilibiliPublicPageState(api.collectBilibiliPublicPageState());
+    assert.equal(snapshot.identity.seasonId, "");
+    assert.equal(snapshot.identity.mediaId, "");
+    const compatible = content.toInitialStateCompat(snapshot, href);
+    if (["ep222", "EP222", 222, "222"].includes(id)) {
+      assert.equal(compatible.epInfo?.id, "222", id);
+      assert.equal(compatible.epInfo.long_title, "第2集 预告片");
+    } else {
+      assert.equal(compatible.epInfo, undefined, id);
+      assert.equal(snapshot.identity.episodeId, id === "ep223" ? "223" : "", id);
+    }
+  }
+});
+
 test("a bounded archive title can confirm an unchanged H1 after a video switch", () => {
   const href = "https://www.bilibili.com/video/BV1PUBLIC";
   const api = loadBackgroundApi({

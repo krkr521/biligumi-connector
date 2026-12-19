@@ -295,7 +295,8 @@
         ...(identity.avMatched === true ? { avMatched: true } : {}),
         seasonId: normalizeNumericId(identity.seasonId),
         mediaId: normalizeNumericId(identity.mediaId),
-        episodeId: normalizeNumericId(identity.episodeId),
+        episodeId: normalizeNumericId(typeof identity.episodeId === "string"
+          ? identity.episodeId.replace(/^ep([1-9]\d{0,19})$/i, "$1") : identity.episodeId),
       },
       titles: {
         videoTitle: normalizePublicText(titles.videoTitle, 500),
