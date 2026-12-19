@@ -17886,9 +17886,11 @@
   }
 
   function getLocalDateString(offsetDays) {
-    const date = new Date();
-    date.setDate(date.getDate() + offsetDays);
-    return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+    // Advance the local calendar date without carrying a wall-clock hour
+    // that may be skipped by tomorrow's DST transition.
+    const now = new Date();
+    const date = new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate() + offsetDays));
+    return date.toISOString().slice(0, 10);
   }
 
   function getTodayDateString() {
@@ -17900,7 +17902,7 @@
   }
 
   function getEpisodeAirdate(episode) {
-    const text = String(episode && episode.airdate || "").trim();
+    const text = typeof episode?.airdate === "string" ? episode.airdate.trim() : "";
     // Use the same calendar check as mapping. At a month boundary even
     // February 30 can sort between today and tomorrow.
     return getCollectionInferenceAirDay(text) == null ? "" : text;

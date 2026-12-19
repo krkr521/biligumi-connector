@@ -162,6 +162,33 @@ function loadTooltipContent(source = userscriptSource) {
 }
 
 for (const [label, source] of [["userscript", userscriptSource], ["extension", extensionSource]]) {
+  test(label + ": the on-air window stops at tomorrow across a 23:00 DST jump", () => {
+    const previous = process.env.TZ;
+    try {
+      process.env.TZ = "America/Nuuk";
+      // Local 23:45 exists on March 27 but is skipped on March 28.
+      class FixedDate extends Date {
+        constructor(...args) { super(...(args.length ? args : [2026, 2, 27, 23, 45])); }
+      }
+      const names = ["pad2", "getLocalDateString", "getTodayDateString", "getTomorrowDateString",
+        "getCollectionInferenceAirDay", "getEpisodeAirdate", "getEpisodeAirState"];
+      const api = runInSandbox(names.map(name => extractFunction(source, name)).join("\n"), { Date: FixedDate });
+      assert.equal(api.getTodayDateString(), "2026-03-27");
+      assert.equal(api.getTomorrowDateString(), "2026-03-28");
+      assert.equal(api.getEpisodeAirState({ airdate: "2026-03-28" }), "onair");
+      assert.equal(api.getEpisodeAirState({ airdate: "2026-03-29" }), "unaired");
+    } finally {
+      if (previous === undefined) delete process.env.TZ;
+      else process.env.TZ = previous;
+    }
+  });
+
+  test(label + ": a non-string air date stays unknown in both the grid and the tooltip", () => {
+    const episode = { airdate: ["2026-03-01"] };
+    assert.equal(loadAirState("2026-02-28", "2026-03-01", source)(episode), "unknown");
+    assert.match(loadTooltipContent(source)(episode, 1, false), /首播: 未知/);
+  });
+
   test(label + ": impossible calendar dates never enter the on-air window or show as upcoming", () => {
     const classify = loadAirState("2026-02-28", "2026-03-01", source);
     for (const airdate of ["2026-02-29", "2026-02-30", "2026-04-31", "2026-13-01", "0000-00-00"]) {
