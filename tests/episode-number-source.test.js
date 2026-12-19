@@ -495,6 +495,37 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(api.getCurrentVideoProgressKey(), "");
   });
 
+  test(label + ": a stale identification prompt releases ordinary playback when the active player is short or a movie", async () => {
+    for (const change of ["short", "movie", "timeout", "manual", "saving", "unknown"]) {
+      const { api, marked, saves } = setupAutoIdentification(source);
+      runInSandbox(extractFunction(source, "showLongVideoBindingPrompt"), api);
+      api.state.longVideoEpisodeGuessEnabled = false;
+      const manual = change === "manual";
+      if (manual) api.showLongVideoBindingPrompt(202, api.captureRouteContext(), { mode: "bind", durationSeconds: 8640 });
+      else assert.equal(api.maybeOfferLongVideoAutoIdentify(), true);
+      const pending = api.state.longVideoBindingPrompt;
+      assert.equal(pending.durationSeconds, 8640);
+      if (change === "saving") pending.saving = true;
+      if (change === "timeout") pending.phase = "timeout";
+      const movie = change === "movie";
+      if (movie) {
+        api.state.subject = { id: 111, type: 2, platform: "Movie" };
+        api.resolveLongVideoBindingSubject = () => api.state.subject;
+        api.state.episodes = episodes([1]);
+      }
+      const video = { duration: movie ? 8640 : change === "unknown" ? 0 : 1440, currentTime: 0 };
+      api.getActiveVideoElement = () => video;
+      for (const percent of [0.79, 0.81]) {
+        video.currentTime = video.duration * percent;
+        await api.checkAutoWatchProgress();
+      }
+      const ordinary = ["short", "movie", "timeout"].includes(change);
+      assert.equal(api.state.longVideoBindingPrompt, ordinary ? null : pending, change);
+      assert.deepEqual(marked, ordinary ? [1000] : [], change);
+      assert.equal(saves.length, 0, "metadata must not save a mode");
+    }
+  });
+
   test(label + ": cancelling a metadata wait resumes safely for short and automatically identified videos", async () => {
     for (const duration of [1440, 8640]) {
       const { api, saves, marked, sample, flush } = setupAutoIdentification(source);

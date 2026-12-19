@@ -7115,6 +7115,14 @@
     if (prompt) {
       if (!isRouteContextCurrent(prompt.bindingContext) || !prompt.isCurrentRequest()) {
         clearLongVideoBindingPrompt({ render: true });
+      } else if (prompt.mode === "identify" && !prompt.saving) {
+        // A replacement player or newly loaded movie metadata can invalidate
+        // the question. Keep pending manual bindings and explicit saves intact.
+        const { reason } = getLongVideoBindReadiness(video);
+        if (reason === "short_duration" || reason === "anime_movie") {
+          clearLongVideoBindingPrompt({ render: true });
+          return false;
+        }
       }
       return true;
     }
