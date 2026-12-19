@@ -152,6 +152,33 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a visible official ordinal cannot auto-mark a preview or opening as the main episode", async () => {
+    for (const title of ["测试动画 第2集 预告", "测试动画 PV2", "测试动画 OP", "测试动画 第2集", "late-preview"]) {
+      const { api, marked, sample } = setupAutoIdentification(source);
+      runInSandbox(["getOfficialBangumiProgressEpisodeNo", "parseOfficialBangumiProgressEpisodeNo"]
+        .map(name => extractFunction(source, name)).join("\n"), api);
+      const route = "/bangumi/play/ep222";
+      api.state.routeSelectionKey = route;
+      api.state.pageKey = "bili:md111";
+      api.rawTitle = title === "late-preview" ? "测试动画 第2集" : title;
+      api.getActiveVideoElement().duration = 100;
+      Object.assign(api, {
+        getCurrentRouteSelectionKey: () => route, location: { pathname: route, href: "https://www.bilibili.com" + route },
+        getBvIdFromUrl: () => "", isVisible: () => true, isOfficialBangumiPage: () => true,
+        document: { querySelectorAll: selector => selector.includes("eplist_ep_list_progress") ? [{ textContent: "(2/6)" }] : [] },
+      });
+      api.state.currentEpisodeNo = api.detectCurrentEpisodeNo(api.rawTitle);
+      assert.equal(api.state.currentEpisodeNo, 2);
+      if (title === "late-preview") api.recordCurrentCollectionSegmentProgressIfNeeded = async () => {
+        api.rawTitle += " 预告";
+        return true;
+      };
+      await sample(79);
+      await sample(81);
+      assert.deepEqual(marked, title === "测试动画 第2集" ? [1001] : [], title);
+    }
+  });
+
   test(label + ": pending long-video mode cannot mark the title episode using the whole-video threshold", async () => {
     const { api, saves, marked, sample, flush } = setupAutoIdentification(source);
     await sample(6910.5);

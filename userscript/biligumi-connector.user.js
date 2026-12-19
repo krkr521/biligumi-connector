@@ -8891,6 +8891,14 @@
       state.autoWatchBoundary = null;
       return;
     }
+    // The official sidebar can keep the main series' ordinal visible on a
+    // trailer or opening. Keep the display stable but never track the extra.
+    const isOfficialExtra = () => /^\/bangumi\/play\//i.test(state.routeSelectionKey)
+      && isNonMainEpisodeTitle(getPageTitle() || state.rawTitle);
+    if (isOfficialExtra()) {
+      resetAutoWatchObservationState();
+      return;
+    }
     const video = getActiveVideoElement();
     // A connected player can temporarily lose its layout in a hidden tab.
     // Only replacement or detachment invalidates the original seek position.
@@ -8971,7 +8979,7 @@
     const inferredPart = longVideoGuess?.segment?.part;
     const inferredPartKey = inferredPart && getLongVideoPartCacheKey(inferredPart);
     const canAutoMark = () => generation === state.autoWatchGeneration && !isCurrentVideoAutoProgressDisabled()
-      && !state.routeRefreshPending && !isVideoCollectionSelectionAheadOfRoute()
+      && !state.routeRefreshPending && !isVideoCollectionSelectionAheadOfRoute() && !isOfficialExtra()
       && (!inferredPartKey || inferredPartKey === getLongVideoPartCacheKey())
       && isCollectionOperationContextCurrent(context) && hasCollection() && !state.collectionEditContext?.deleting;
     if (!(await recordCurrentCollectionSegmentProgressIfNeeded(canAutoMark))) return;

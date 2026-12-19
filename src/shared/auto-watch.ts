@@ -20,6 +20,8 @@ export type AutoWatchSync = {
 declare const window: Window & { __biligumiAutoWatchEventsBound?: boolean };
 declare const state: AutoWatchObservation & AutoWatchSync & Pick<CollectionState,
   "token" | "busy" | "collectionRefreshContext" | "collectionEditContext" | "accountVersion" | "manualProgressWrites"> & {
+  routeSelectionKey: string;
+  rawTitle: string;
   autoWatchAuthBlocked: boolean;
   autoWatchRateLimitRetryAt: number;
   autoWatchFailures: Record<string, AutoWatchFailure>;
@@ -28,6 +30,8 @@ declare const showError: typeof import("./relay").showError;
 declare const handleAutoWatchSeekEnd: typeof import("./skip-controls").handleAutoWatchSeekEnd;
 declare const isVideoCollectionSelectionAheadOfRoute: typeof import("./episode-recognition").isVideoCollectionSelectionAheadOfRoute;
 declare const isSupportedWatchPage: typeof import("./api").isSupportedWatchPage;
+declare const isNonMainEpisodeTitle: typeof import("./titles").isNonMainEpisodeTitle;
+declare const resetAutoWatchObservationState: typeof import("./skip-controls").resetAutoWatchObservationState;
 declare const isCurrentVideoAutoProgressDisabled: typeof import("./long-video").isCurrentVideoAutoProgressDisabled;
 declare const refreshLongVideoEpisodeGuess: typeof import("./timeline").refreshLongVideoEpisodeGuess;
 declare const getLongVideoEpisodeModeDecision: typeof import("./long-video").getLongVideoEpisodeModeDecision;
@@ -100,6 +104,14 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
   async function checkAutoWatchProgress(): Promise<void> {
     if (state.routeRefreshPending || isVideoCollectionSelectionAheadOfRoute() || !isSupportedWatchPage() || isCurrentVideoAutoProgressDisabled()) {
       state.autoWatchBoundary = null;
+      return;
+    }
+    // The official sidebar can keep the main series' ordinal visible on a
+    // trailer or opening. Keep the display stable but never track the extra.
+    const isOfficialExtra = () => /^\/bangumi\/play\//i.test(state.routeSelectionKey)
+      && isNonMainEpisodeTitle(getPageTitle() || state.rawTitle);
+    if (isOfficialExtra()) {
+      resetAutoWatchObservationState();
       return;
     }
     const video = getActiveVideoElement();
@@ -182,7 +194,7 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     const inferredPart = longVideoGuess?.segment?.part;
     const inferredPartKey = inferredPart && getLongVideoPartCacheKey(inferredPart);
     const canAutoMark = () => generation === state.autoWatchGeneration && !isCurrentVideoAutoProgressDisabled()
-      && !state.routeRefreshPending && !isVideoCollectionSelectionAheadOfRoute()
+      && !state.routeRefreshPending && !isVideoCollectionSelectionAheadOfRoute() && !isOfficialExtra()
       && (!inferredPartKey || inferredPartKey === getLongVideoPartCacheKey())
       && isCollectionOperationContextCurrent(context) && hasCollection() && !state.collectionEditContext?.deleting;
     if (!(await recordCurrentCollectionSegmentProgressIfNeeded(canAutoMark))) return;
