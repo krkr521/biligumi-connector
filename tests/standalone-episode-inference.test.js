@@ -143,6 +143,27 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(api.getEpisodeLabelLocalNo(17), null, "the existing label path alone cannot identify this video");
   });
 
+  test(`${label}: a missing prequel type cannot shorten a three-part season and select a later episode`, async () => {
+    const rows = fixture();
+    const earliest = subject(765432, 3, 4, "序篇");
+    const firstLinks = rows[`/v0/subjects/${FIRST_ID}/subjects`];
+    rows[`/v0/subjects/${earliest.id}`] = earliest;
+    rows[`/v0/episodes?subject_id=${earliest.id}&type=0`] = episodes(earliest.id, 3, 64, "2026-02-11");
+    rows[`/v0/subjects/${earliest.id}/subjects`] = [firstLinks[0], relation(rows[`/v0/subjects/${FIRST_ID}`], "续集")];
+    firstLinks[0] = relation(earliest);
+    const complete = setup(source, rows);
+    await complete.refreshStandaloneEpisodeInference();
+    assert.equal(complete.getCurrentNormalEpisode().sort, 80);
+    for (const type of [undefined, null, "", false, [2], "unknown", 9]) {
+      firstLinks[0].type = type;
+      const incomplete = setup(source, rows);
+      assert.equal(await incomplete.refreshStandaloneEpisodeInference(), null);
+      assert.equal(incomplete.getCurrentNormalEpisode(), null, "incomplete evidence must not select episode 83");
+    }
+    firstLinks[0].type = 1;
+    assertInference(await setup(source, rows).refreshStandaloneEpisodeInference());
+  });
+
   test(`${label}: the user's omitted Re prefix title flows through context, prequels and the current-episode consumer`, async () => {
     const api = setup(source);
     const bvid = "BV1GgeP6QEPx";

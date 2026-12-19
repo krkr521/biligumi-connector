@@ -291,6 +291,9 @@ test("a continuous global sort or ep boundary is required across split subjects"
 
 test("unrelated, ambiguous, special, cyclic, or unclassified prequels never supply an offset", async () => {
   const mutations = [
+    (api) => { delete api["/v0/subjects/547888/subjects"][0].type; },
+    (api) => { delete api["/v0/subjects/547888/subjects"][0].relation; },
+    (api) => { api["/v0/subjects/633836/subjects"].push({ id: 100, relation: "续集" }); },
     (api) => { api["/v0/subjects/633836/subjects"][0].name = "Other 4th season"; api["/v0/subjects/633836/subjects"][0].name_cn = ""; },
     (api) => { api["/v0/subjects/633836/subjects"].push(relation(subject(100, 11))); },
     (api) => { api["/v0/subjects/633836/subjects"][0].name_cn += " 总集篇"; },

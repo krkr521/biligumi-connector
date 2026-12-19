@@ -294,6 +294,13 @@ declare const detectEpisodeNo: typeof import("./titles").detectEpisodeNo;
         if (relationCache.has(id)) return relationCache.get(id);
         const relations = await bgmRequest("/v0/subjects/" + id + "/subjects") as SubjectRelation[];
         if (!isCurrent() || !Array.isArray(relations)) return null;
+        // A missing media type cannot establish where the season starts or
+        // ends. Dropping that edge would shift every later episode number.
+        for (const row of relations) {
+          if (!row || typeof row.relation !== "string" || !row.relation.trim()) return null;
+          if (row.relation !== "前传" && row.relation !== "续集") continue;
+          if ((typeof row.type !== "number" && typeof row.type !== "string") || !/^[12346]$/.test(String(row.type))) return null;
+        }
         relationCache.set(id, relations);
         return relations;
       };
