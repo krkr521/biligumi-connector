@@ -8918,8 +8918,11 @@
     const verifyingProgress = () => state.manualProgressWrites?.get(`${state.accountVersion}:${state.subjectId}`)?.verifying;
     if (state.autoEpisodeSyncing || verifyingProgress()) return;
     const generation = state.autoWatchGeneration;
+    const inferredPart = longVideoGuess?.segment?.part;
+    const inferredPartKey = inferredPart && getLongVideoPartCacheKey(inferredPart);
     const canAutoMark = () => generation === state.autoWatchGeneration && !isCurrentVideoAutoProgressDisabled()
       && !state.routeRefreshPending && !isVideoCollectionSelectionAheadOfRoute()
+      && (!inferredPartKey || inferredPartKey === getLongVideoPartCacheKey())
       && isCollectionOperationContextCurrent(context) && hasCollection() && !state.collectionEditContext?.deleting;
     if (!(await recordCurrentCollectionSegmentProgressIfNeeded(canAutoMark))) return;
     if (!canAutoMark()
@@ -16139,9 +16142,8 @@
     return selectLongVideoEpisodeSegment(episodes, getCurrentVideoPartContext());
   }
 
-  function getLongVideoPartCacheKey() {
-    const part = getCurrentVideoPartContext();
-    return part ? `${part.bvid}:p${part.partNo}:${part.title}` : "single";
+  function getLongVideoPartCacheKey(part = getCurrentVideoPartContext()) {
+    return part ? `${part.bvid}:p${part.partNo}:${part.partCount > 1 ? "multi" : "single"}:${part.title}` : "single";
   }
 
   function getLongVideoOwnerKey() {
@@ -16766,8 +16768,12 @@
 
   function getLongVideoDetectionCacheKey(video) {
     const now = Date.now();
+    // The sidebar may correct the range of the same BV/P while the player
+    // keeps running. Check it even inside the short settings memo window.
+    const partKey = getLongVideoPartCacheKey();
     const cheapKey = [
       state.pageKey,
+      partKey,
       String(location.search || ""),
       String(state.subjectId || 0),
       String(state.episodes.length),
@@ -16779,7 +16785,7 @@
     }
     const fullKey = [
       state.pageKey,
-      getLongVideoPartCacheKey(),
+      partKey,
       String(state.subjectId || 0),
       String(state.episodes.length),
       String(Math.round(getLongVideoDurationSeconds(video))),

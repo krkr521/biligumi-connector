@@ -31,6 +31,7 @@ declare const isSupportedWatchPage: typeof import("./api").isSupportedWatchPage;
 declare const isCurrentVideoAutoProgressDisabled: typeof import("./long-video").isCurrentVideoAutoProgressDisabled;
 declare const refreshLongVideoEpisodeGuess: typeof import("./timeline").refreshLongVideoEpisodeGuess;
 declare const getLongVideoEpisodeModeDecision: typeof import("./long-video").getLongVideoEpisodeModeDecision;
+declare const getLongVideoPartCacheKey: typeof import("./parts").getLongVideoPartCacheKey;
 declare const hasCollection: typeof import("./episodes").hasCollection;
 declare const isCurrentCollectionPartAutoMarkEligible: typeof import("./mapping").isCurrentCollectionPartAutoMarkEligible;
 declare const getCurrentNormalEpisode: typeof import("./skip-controls").getCurrentNormalEpisode;
@@ -178,8 +179,11 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     const verifyingProgress = () => state.manualProgressWrites?.get(`${state.accountVersion}:${state.subjectId}`)?.verifying;
     if (state.autoEpisodeSyncing || verifyingProgress()) return;
     const generation = state.autoWatchGeneration;
+    const inferredPart = longVideoGuess?.segment?.part;
+    const inferredPartKey = inferredPart && getLongVideoPartCacheKey(inferredPart);
     const canAutoMark = () => generation === state.autoWatchGeneration && !isCurrentVideoAutoProgressDisabled()
       && !state.routeRefreshPending && !isVideoCollectionSelectionAheadOfRoute()
+      && (!inferredPartKey || inferredPartKey === getLongVideoPartCacheKey())
       && isCollectionOperationContextCurrent(context) && hasCollection() && !state.collectionEditContext?.deleting;
     if (!(await recordCurrentCollectionSegmentProgressIfNeeded(canAutoMark))) return;
     if (!canAutoMark()

@@ -352,9 +352,8 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
     return selectLongVideoEpisodeSegment(episodes, getCurrentVideoPartContext());
   }
 
-  function getLongVideoPartCacheKey(): string {
-    const part = getCurrentVideoPartContext();
-    return part ? `${part.bvid}:p${part.partNo}:${part.title}` : "single";
+  function getLongVideoPartCacheKey(part = getCurrentVideoPartContext()): string {
+    return part ? `${part.bvid}:p${part.partNo}:${part.partCount > 1 ? "multi" : "single"}:${part.title}` : "single";
   }
 
   function getLongVideoOwnerKey(): string {

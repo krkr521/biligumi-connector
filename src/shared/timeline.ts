@@ -138,8 +138,12 @@ declare const getOfficialBangumiProgressEpisodeNo: typeof import("./episodes").g
 
   function getLongVideoDetectionCacheKey(video: HTMLVideoElement | null): string {
     const now = Date.now();
+    // The sidebar may correct the range of the same BV/P while the player
+    // keeps running. Check it even inside the short settings memo window.
+    const partKey = getLongVideoPartCacheKey();
     const cheapKey = [
       state.pageKey,
+      partKey,
       String(location.search || ""),
       String(state.subjectId || 0),
       String(state.episodes.length),
@@ -151,7 +155,7 @@ declare const getOfficialBangumiProgressEpisodeNo: typeof import("./episodes").g
     }
     const fullKey = [
       state.pageKey,
-      getLongVideoPartCacheKey(),
+      partKey,
       String(state.subjectId || 0),
       String(state.episodes.length),
       String(Math.round(getLongVideoDurationSeconds(video))),

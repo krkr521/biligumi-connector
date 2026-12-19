@@ -123,6 +123,35 @@ function setupGrid(source, sorts) {
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
   const source = readSource(file);
+  test(label + ": a corrected part range invalidates the timeline before a threshold mark or retry", async () => {
+    for (const changeDuringSave of [false, true]) {
+      const { api, marked, sample } = setupAutoIdentification(source);
+      api.state.episodes = episodes(Array.from({ length: 12 }, (_, index) => index + 1));
+      runInSandbox(["getLongVideoDetectionCacheKey", "isCurrentCollectionPartAutoMarkEligible"]
+        .map(name => extractFunction(source, name)).join("\n"), api);
+      api.getCurrentCollectionLayoutContext = () => ({ currentKind: "long-range" });
+      api.LONG_VIDEO_DETECTION_KEY_MEMO_MS = 2500;
+      let now = 10000;
+      api.Date = { now: () => now };
+      api.state.longVideoEpisodeModes = { "bvid:BVTEST:p1": true };
+      api.getAutoWatchThreshold = () => 50;
+      const part = title => ({ bvid: "BVTEST", partNo: 1, partCount: 2, title, ...api.parseLongVideoPartTitle(title) });
+      api.part = part("S2 1-6");
+      await sample(719);
+      assert.equal(api.state.currentEpisodeNo, 1);
+      now += 1000;
+      const correct = () => { api.part = part("S2 7-12"); };
+      if (changeDuringSave) api.recordCurrentCollectionSegmentProgressIfNeeded = async () => { correct(); return true; };
+      else correct();
+      await sample(720);
+      assert.deepEqual(marked, [], "chapter 1 no longer belongs to this part");
+      await sample(719);
+      assert.equal(api.state.currentEpisodeNo, 7);
+      await sample(720);
+      assert.deepEqual(marked, [1006]);
+    }
+  });
+
   test(label + ": pending long-video mode cannot mark the title episode using the whole-video threshold", async () => {
     const { api, saves, marked, sample, flush } = setupAutoIdentification(source);
     await sample(6910.5);
