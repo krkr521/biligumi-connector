@@ -266,7 +266,8 @@ for (const [label, file, extension] of [["userscript", USERSCRIPT_PATH, false], 
       scope.openCollectionEditor();
       await scope.saveCollectionEditor();
       assert.equal(patches.at(-1).comment, "edited", mode);
-      assert.equal(patches.at(-1).rate, switched ? 4 : 7, mode);
+      assert.equal(inputs.rate.value, switched ? "4" : "7", mode);
+      assert.equal(Object.hasOwn(patches.at(-1), "rate"), false, mode);
     }
   });
 

@@ -147,10 +147,51 @@ for (const [label, sourcePath] of [["userscript", USERSCRIPT_PATH], ["extension"
       controls.comment.value = "edited";
       state.collection = after;
       await scope.api.saveCollectionEditor();
-      const expected = mode === "stable" ? { ...before } : mode === "explicit rating" ? { rate: 7 } : {};
+      const expected = mode === "explicit rating" ? { rate: 7 } : {};
       assert.deepEqual(plain(calls[0].options.body), { ...expected, comment: "edited" }, mode);
       assert.equal(state.collection.rate, mode === "explicit rating" ? 7 : after.rate, mode);
     }
+  });
+
+  test(label + ": a partial collection never supplies destructive defaults for a rating edit", async () => {
+    for (const before of [{ type: 3 }, { type: 3, private: true, tags: ["New York"], comment: "a\r\nb" }]) {
+      const { scope, state, controls, calls } = createHarness(sourcePath, {
+        collection: () => ({ ...before, rate: 9 }),
+      });
+      scope.mountModal = () => {};
+      scope.renderCollectionEditorDialog = () => "";
+      state.collection = before;
+      scope.api.openCollectionEditor();
+      controls.type.value = "3";
+      controls.tags.value = before.tags?.join(" ") || "";
+      controls.private.checked = Boolean(before.private);
+      controls.comment.value = before.comment ? "a\nb" : "";
+      controls.rate.value = "9";
+      await scope.api.saveCollectionEditor();
+      assert.deepEqual(plain(calls[0].options.body), { rate: 9 });
+      assert.equal(state.pendingCollection, null);
+    }
+  });
+
+  test(label + ": unchanged edits skip the request but intentional clearing sends empty values", async () => {
+    const { scope, state, controls, calls, counts } = createHarness(sourcePath, {
+      collection: () => ({ type: 2, rate: 0, tags: [], comment: "", private: false }),
+    });
+    scope.mountModal = () => {};
+    scope.renderCollectionEditorDialog = () => "";
+    scope.parseTags = value => value.split(" ").filter(Boolean);
+    state.collection = plain(savedFields);
+    scope.api.openCollectionEditor();
+    await scope.api.saveCollectionEditor();
+    assert.equal(counts.write, 0);
+    assert.equal(state.collectionEditorOpen, false);
+    scope.api.openCollectionEditor();
+    controls.rate.value = "0";
+    controls.tags.value = controls.comment.value = "";
+    controls.private.checked = false;
+    await scope.api.saveCollectionEditor();
+    assert.deepEqual(plain(calls[0].options.body), { rate: 0, tags: [], comment: "", private: false });
+    assert.equal(state.pendingCollection, null);
   });
 
   test(label + ": progress 404 after an edit preserves existing progress while confirming the collection", async () => {

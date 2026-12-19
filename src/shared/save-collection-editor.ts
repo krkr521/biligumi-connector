@@ -31,9 +31,6 @@ declare const parseTags: typeof import("./input").parseTags;
     const commentInput = document.querySelector<HTMLTextAreaElement>(`#${SETTINGS_ID} [data-role='edit-comment']`);
     const privateInput = document.querySelector<HTMLInputElement>(`#${SETTINGS_ID} [data-role='edit-private']`);
     const comment = String(commentInput && commentInput.value || "");
-    if (comment.length > COLLECTION_COMMENT_MAX_LENGTH) {
-      throw new Error(`吐槽最多 ${COLLECTION_COMMENT_MAX_LENGTH} 字，当前 ${comment.length} 字。`);
-    }
     const payload: CollectionPatch = {
       type: Number(typeInput && typeInput.value) || getCollectionType(),
       rate: Math.max(0, Math.min(10, Math.round(Number(rateInput && rateInput.value) || 0))),
@@ -41,16 +38,25 @@ declare const parseTags: typeof import("./input").parseTags;
       comment,
       private: Boolean(privateInput && privateInput.checked),
     };
-    // Background reads can complete while a user is editing the comment.
-    // Do not resend an untouched value that has since changed on the panel.
+    // An existing collection may be only partially visible. Never turn the
+    // form's defaults into edits to fields such as privacy, tags or comment.
     const initial = editorContext.initialCollection;
-    if (initial && initial !== state.collection) {
-      if (!state.collection?.type) throw new Error("收藏记录已变化，请刷新后重新编辑。");
+    if (initial !== undefined && Boolean(initial?.type) !== Boolean(state.collection?.type)) {
+      throw new Error("收藏记录已变化，请刷新后重新编辑。");
+    }
+    if (initial?.type) {
+      const displayed = {
+        ...initial,
+        tags: parseTags(Array.isArray(initial.tags) ? initial.tags.join(" ") : ""),
+        comment: String(initial.comment || "").replace(/\r\n?/g, "\n"),
+      };
       for (const key of Object.keys(payload) as (keyof CollectionPatch)[]) {
-        const field = { [key]: payload[key] };
-        if (collectionMatchesPatch(initial, field, "editor") && !collectionMatchesPatch(state.collection, field, "editor")) delete payload[key];
+        if (collectionMatchesPatch(displayed, { [key]: payload[key] }, "editor")) delete payload[key];
       }
       if (!Object.keys(payload).length) return closeCollectionEditor();
+    }
+    if (payload.comment !== undefined && comment.length > COLLECTION_COMMENT_MAX_LENGTH) {
+      throw new Error(`吐槽最多 ${COLLECTION_COMMENT_MAX_LENGTH} 字，当前 ${comment.length} 字。`);
     }
     const context = captureCollectionOperationContext();
     const searchSeq = subjectSearchSeq;
