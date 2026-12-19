@@ -49,17 +49,24 @@ assert.equal(
 
 function layoutHarness(source) {
   const callbacks = new Map();
+  const sizes = new Map();
   class Observer {
     constructor(callback) { this.callback = callback; }
     observe(node) { this.node = node; callbacks.set(node, this.callback); }
     disconnect() { callbacks.delete(this.node); }
   }
+  class SizeObserver {
+    constructor(callback) { this.callback = callback; }
+    observe(node) { this.node = node; sizes.set(node, this.callback); }
+    disconnect() { sizes.delete(this.node); }
+  }
   const api = {
-    document: { body: {} }, panelLayoutReservation: null, MutationObserver: Observer,
-    window: { MutationObserver: Observer, addEventListener() {}, requestAnimationFrame: fn => fn() },
+    document: { body: {} }, panelLayoutReservation: null, MutationObserver: Observer, ResizeObserver: SizeObserver,
+    window: { MutationObserver: Observer, ResizeObserver: SizeObserver, addEventListener() {}, requestAnimationFrame: fn => fn() },
+    OFFICIAL_BANGUMI_EPISODE_LIST_SELECTOR: "#eplist_module", sizes,
     isBiliMusicOverlayMutation: () => false, repositions: 0,
     repositionPanel() { api.repositions++; },
-    repaint(node) { callbacks.get(node)?.([{ target: node }]); },
+    repaint(node, addedNodes = []) { callbacks.get(node)?.([{ target: node, addedNodes }]); },
   };
   runInSandbox(["reserveLayoutSpace", "clearReservedLayoutSpace", "bindViewportLayoutEvents"]
     .map(name => extractFunction(source, name)).join("\n"), api);
@@ -81,6 +88,34 @@ function anchor(margin, priority = "") {
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
   const source = readSource(file);
+  test(label + ": a sidebar expanding after startup moves the panel without observing old anchors", () => {
+    const api = layoutHarness(source);
+    const first = anchor(""), second = anchor("");
+    api.reserveLayoutSpace(first, 502);
+    const resized = api.sizes.get(first);
+    assert.equal(typeof resized, "function", "late list expansion needs a live size observer");
+    resized();
+    api.reserveLayoutSpace(first, 502);
+    assert.equal(api.sizes.get(first), resized, "layout must not restart its own observer");
+    api.reserveLayoutSpace(second, 502);
+    assert.equal(api.sizes.has(first), false);
+    resized();
+    assert.equal(api.repositions, 1, "ignore a stale notification from the released anchor");
+    api.clearReservedLayoutSpace();
+    assert.equal(api.sizes.size, 0);
+  });
+  test(label + ": a list remounted after a separate removal frame exits fixed layout", () => {
+    const api = layoutHarness(source);
+    const branch = { nodeType: 1, matches: () => false, querySelector: () => null };
+    api.repaint(api.document.body, [branch]);
+    assert.equal(api.repositions, 0, "ordinary player mutations are unrelated");
+    branch.querySelector = selector => selector.includes("#eplist_module") ? {} : null;
+    api.repaint(api.document.body, [branch]);
+    assert.equal(api.repositions, 1, "a delayed subtree contains the new episode list");
+    api.reserveLayoutSpace(anchor(""), 502);
+    api.repaint(api.document.body, [branch]);
+    assert.equal(api.repositions, 1, "an existing anchor already tracks its own size");
+  });
   test(label + ": a site redraw cannot silently remove an unchanged panel reservation", () => {
     const api = layoutHarness(source);
     const target = anchor("12px");

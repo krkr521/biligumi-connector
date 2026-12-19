@@ -4052,8 +4052,13 @@
     window.addEventListener("scroll", () => window.requestAnimationFrame(repositionPanel), { passive: true });
     window.addEventListener("resize", () => window.requestAnimationFrame(repositionPanel), { passive: true });
     if (window.MutationObserver && document.body) {
+      // A redraw can remove the anchor and insert its replacement a frame later.
+      const anchors = OFFICIAL_BANGUMI_EPISODE_LIST_SELECTOR + ", .up-panel-container, .up-info-container";
+      const addsAnchor = mutation => Array.from(mutation.addedNodes).some(node =>
+        node.nodeType === 1 && (node.matches(anchors) || node.querySelector(anchors)));
       const observer = new MutationObserver((mutations) => {
-        if (panelLayoutReservation?.target.isConnected === false || mutations.some(isBiliMusicOverlayMutation)) {
+        if (panelLayoutReservation?.target.isConnected === false || (!panelLayoutReservation && mutations.some(addsAnchor))
+          || mutations.some(isBiliMusicOverlayMutation)) {
           window.requestAnimationFrame(repositionPanel);
         }
       });
@@ -4185,7 +4190,15 @@
   function reserveLayoutSpace(target, reserve) {
     if (panelLayoutReservation?.target !== target) {
       clearReservedLayoutSpace(false);
-      const next = { target, observer: null };
+      const next = { target, observer: null, resizeObserver: null };
+      if (window.ResizeObserver) {
+        // A list can expand long after startup. The reserved margin is
+        // outside its border box, so it does not trigger another resize.
+        next.resizeObserver = new ResizeObserver(() => {
+          if (next === panelLayoutReservation) window.requestAnimationFrame(repositionPanel);
+        });
+        next.resizeObserver.observe(target, { box: "border-box" });
+      }
       if (window.MutationObserver) {
         // Watch only the active anchor. The site can replace its inline style
         // without resizing the viewport or changing the height of the panel.
@@ -4215,6 +4228,7 @@
     if (!previous) return;
     panelLayoutReservation = null;
     previous.observer?.disconnect();
+    previous.resizeObserver?.disconnect();
     const style = previous.target.style;
     if (style.marginBottom === previous.margin && style.getPropertyPriority("margin-bottom") === previous.priority) {
       style.setProperty("margin-bottom", previous.original, previous.priority);
