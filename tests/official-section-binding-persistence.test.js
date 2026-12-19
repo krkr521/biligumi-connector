@@ -71,34 +71,39 @@ function createSandbox(source, extension) {
   return scope;
 }
 
+function createSeasonSwitchSandbox(source, label) {
+  const scope = createSandbox(source, label === "extension");
+  const timers = new Map();
+  const noop = () => {};
+  const link = () => ({ getAttribute: () => "/bangumi/media/md" + scope.mediaId });
+  Object.assign(scope, {
+    URL, section: "", mediaId: "28224078", title: seriesTitle,
+    getPageTitle: () => scope.title + " 第1集",
+    getSeriesTitle: () => scope.title, resolveCurrentPageTitle: () => scope.title,
+    getCurrentSeasonSearchKeyword: () => scope.title,
+    getPageInitialState: () => ({ season_id: 29308, media_id: 28224078 }),
+    document: { querySelector: link, querySelectorAll: () => [link()] },
+    window: { setTimeout: (fn, ms) => timers.set(ms, fn) },
+    isCurrentVideoAutoProgressDisabled: () => true, isVideoCollectionSelectionAheadOfRoute: () => false,
+    invalidatePageInitialState: noop, refreshPageInitialState: noop, removeModal: noop, settleInlineConfirm: noop,
+    refreshBangumiStatus: noop, resetAutoWatchObservationState: noop, clearLongVideoBindingPrompt: noop,
+    panelLoadProgress: { loadId: 1 }, finishPanelLoad: noop, refreshOpedSkipButton: noop,
+    refreshDanmakuFavoriteButtons: noop, injectWhenReady: noop,
+  });
+  const names = ["getPathToken", "stripBiliPrefix", "getOfficialBangumiMediaIdFromDom", "getInitialBangumiIds", "getStableBiliSubjectKey",
+    "getOfficialBangumiBaseBindingKeys", "getPageKey", "getCurrentRouteKey", "getCurrentRouteSelectionKey",
+    "refreshPageContext", "refreshAfterRouteChange", "scheduleRouteRefresh"];
+  runInSandbox(names.map(name => extractFunction(source, name)).join("\n"), scope);
+  const visit = token => {
+    scope.location.pathname = "/bangumi/play/" + token;
+    scope.location.href = "https://www.bilibili.com" + scope.location.pathname;
+  };
+  return { scope, timers, visit };
+}
+
 async function checkSeasonSwitch(source, label) {
   for (const stage of ["delayed", "title-first", "same-title", "stale-at-timeout", "bound-at-timeout", "same-season-ep", "ep-first", "ep-at-timeout", "ep-to-same-ss"]) {
-    const scope = createSandbox(source, label === "extension");
-    const timers = new Map();
-    const noop = () => {};
-    const link = () => ({ getAttribute: () => "/bangumi/media/md" + scope.mediaId });
-    Object.assign(scope, {
-      URL, section: "", mediaId: "28224078", title: seriesTitle,
-      getPageTitle: () => scope.title + " 第1集",
-      getSeriesTitle: () => scope.title, resolveCurrentPageTitle: () => scope.title,
-      getCurrentSeasonSearchKeyword: () => scope.title,
-      getPageInitialState: () => ({ season_id: 29308, media_id: 28224078 }),
-      document: { querySelector: link, querySelectorAll: () => [link()] },
-      window: { setTimeout: (fn, ms) => timers.set(ms, fn) },
-      isCurrentVideoAutoProgressDisabled: () => true, isVideoCollectionSelectionAheadOfRoute: () => false,
-      invalidatePageInitialState: noop, refreshPageInitialState: noop, removeModal: noop, settleInlineConfirm: noop,
-      refreshBangumiStatus: noop, resetAutoWatchObservationState: noop, clearLongVideoBindingPrompt: noop,
-      panelLoadProgress: { loadId: 1 }, finishPanelLoad: noop, refreshOpedSkipButton: noop,
-      refreshDanmakuFavoriteButtons: noop, injectWhenReady: noop,
-    });
-    const names = ["getPathToken", "stripBiliPrefix", "getOfficialBangumiMediaIdFromDom", "getInitialBangumiIds", "getStableBiliSubjectKey",
-      "getOfficialBangumiBaseBindingKeys", "getPageKey", "getCurrentRouteKey", "getCurrentRouteSelectionKey",
-      "refreshPageContext", "refreshAfterRouteChange", "scheduleRouteRefresh"];
-    runInSandbox(names.map(name => extractFunction(source, name)).join("\n"), scope);
-    const visit = token => {
-      scope.location.pathname = "/bangumi/play/" + token;
-      scope.location.href = "https://www.bilibili.com" + scope.location.pathname;
-    };
+    const { scope, timers, visit } = createSeasonSwitchSandbox(source, label);
     const fromEP = stage.startsWith("ep-");
     if (fromEP) visit("ep5161246");
     scope.refreshPageContext();
@@ -249,6 +254,60 @@ function createOfficialAliasSandbox(source, label) {
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
   const { test } = require("node:test");
+  test(label + ": an intermediate EP cannot lend its media to the next SS when the initial page still describes a different season", async () => {
+    for (const mode of ["stale", "absent", "same-title", "known", "return"]) {
+      const { scope, visit, timers } = createSeasonSwitchSandbox(readSource(file), label);
+      const navigate = async (token, update) => {
+        visit(token);
+        timers.clear();
+        scope.scheduleRouteRefresh(scope.state.rawTitle, scope.state.pageKey);
+        for (const [ms, run] of timers) {
+          update(ms);
+          run();
+          await Promise.resolve();
+          await scope.bindingsUpdateQueue;
+          if (token.startsWith("ss") && ms === 350) {
+            assert.equal(scope.state.routeRefreshPending, mode !== "known", mode);
+          }
+        }
+      };
+      scope.storage.bindings["bili:md888888"] = MINI_SUBJECT;
+      scope.refreshPageContext();
+      scope.state.subjectId = scope.getCurrentBinding();
+      await scope.bindingsUpdateQueue;
+      assert.equal(scope.state.subjectId, PARENT_SUBJECT);
+      const title = "元祖！BanG Dream！";
+      await navigate("ep88888", () => {
+        scope.mediaId = "888888";
+        scope.title = title;
+        if (mode === "known") scope.getPageInitialState = () => ({ season_id: 88888, media_id: 888888 });
+        if (mode === "absent") scope.getPageInitialState = () => ({});
+      });
+      assert.equal(scope.state.subjectId, MINI_SUBJECT);
+
+      const season = mode === "known" ? "ss88888" : mode === "return" ? "ss29308" : "ss99999";
+      const nextTitle = mode === "return" ? seriesTitle : mode === "stale" || mode === "absent" ? "无关联的新作品" : title;
+      await navigate(season, ms => {
+        if (ms === 350) scope.title = nextTitle;
+        if (ms === 900 && mode !== "known" && mode !== "absent") {
+          scope.mediaId = mode === "return" ? "28224078" : "999999";
+        }
+      });
+      const expected = mode === "known" ? MINI_SUBJECT : mode === "return" ? PARENT_SUBJECT : null;
+      assert.equal(scope.state.subjectId, expected, mode);
+      if (mode === "absent") scope.mediaId = "999999"; // later than the final route timer
+      scope.refreshPageContext();
+      assert.equal(scope.getCurrentBinding(), expected, mode);
+      await scope.bindingsUpdateQueue;
+      assert.equal(scope.storage.bindings["bili:ss29308"], PARENT_SUBJECT);
+      assert.equal(scope.storage.bindings["bili:md888888"], MINI_SUBJECT);
+      assert.equal(scope.storage.bindings["bili:ss99999"], undefined);
+      assert.equal(scope.storage.bindings["bili:md999999"], undefined);
+      if (mode === "known") assert.equal(scope.storage.bindings["bili:ss88888"], MINI_SUBJECT);
+      if (mode === "stale" || mode === "absent") assert.equal(scope.storage.bindings[scope.getTitleBindingKey()], undefined);
+    }
+  });
+
   for (const section of ["", "元祖迷你"]) {
     test(label + ": an EP unbind survives an SS revisit for " + (section || "the main series"), async () => {
       const scope = createOfficialAliasSandbox(readSource(file), label);

@@ -13244,16 +13244,15 @@
       if (pathSeason && previous?.season !== pathSeason
         && state.routeSelectionKey?.toLowerCase() === `/bangumi/play/${pathSeason}`) {
         state.officialBangumiSeasonMedia = { season: pathSeason, mediaId };
-      } else if (!pathSeason && previous?.mediaId !== mediaId
+      } else if (!pathSeason && (previous?.mediaId !== mediaId || !previous?.season)
         && /^\/bangumi\/play\/ep\d+$/i.test(state.routeSelectionKey)
         && state.routeSelectionKey === location.pathname.replace(/\/+$/, "")) {
-        // A direct EP visit has no prior SS route. A matching live link can
-        // identify its season for the next navigation, never for a binding.
+        // Track the last EP's live link even if the initial snapshot is for
+        // an earlier season. An unknown season must not authorize an SS alias.
         const initial = getInitialBangumiIds();
         const season = stripBiliPrefix(initial.seasonId || "", "ss");
-        if (/^[1-9]\d*$/.test(season) && stripBiliPrefix(initial.mediaId || "", "md") === mediaId) {
-          state.officialBangumiSeasonMedia = { season: `ss${season}`, mediaId };
-        }
+        const confirmed = /^[1-9]\d*$/.test(season) && stripBiliPrefix(initial.mediaId || "", "md") === mediaId;
+        state.officialBangumiSeasonMedia = { season: confirmed ? `ss${season}` : "", mediaId };
       }
     }
     if (pathSeason) liveKeys.push(`bili:ss${stripBiliPrefix(pathSeason, "ss")}`);
