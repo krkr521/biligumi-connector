@@ -74,8 +74,9 @@ function setup(source) {
     document: {
       querySelectorAll(selector) {
         if (selector.includes("eplist_ep_list_progress") || selector.includes("eplist_list_title")) return api.progress || [];
-        assert.equal(selector, "[class*='SectionPanel_panel'] a[href*='/bangumi/play/ep']");
-        return api.panels.flatMap((panel) => panel.links);
+        const id = api.location.pathname.match(/\/ep(\d+)/)?.[1] || "";
+        assert.equal(selector, "[class*='SectionPanel_panel'] a[href*='/bangumi/play/ep" + id + "']");
+        return api.panels.flatMap(panel => panel.links).filter(link => link.getAttribute("href").includes("/ep" + id));
       },
       querySelector(selector) {
         if (selector.includes("SectionSelector_sectionItem") && api.legacySection) return { textContent: api.legacySection };
@@ -97,7 +98,7 @@ function setupProgress(source) {
   };
   const names = ["getCurrentVideoProgressKey", "getLongVideoLegacyDecisionKey",
     "isCurrentVideoAutoProgressDisabled", "getOfficialBangumiPlayingEpisodeId",
-    "getNormalEpisodes", "getEpisodeSortValue", "getOfficialBangumiProgressEpisodeNo", "parseOfficialBangumiProgressEpisodeNo",
+    "getNormalEpisodes", "getEpisodeSortValue", "getOfficialBangumiProgressEpisodeNo", "getOfficialBangumiProgress", "parseOfficialBangumiProgressEpisodeNo",
     "detectEpisodeNo", "isNonMainEpisodeTitle", "isAutoPreviewTitle", "isTotalEpisodeCountMatch", "isEpisodeRangeMatch", "hasEpisodeRangeMarker",
     "normalizeEpisodeSeparators", "isSeasonMarker", "hasMultipleEpisodeLabels", "parseChineseNumber", "isCommonResolutionNumber"];
   return loadParsingFixture(source, names, api, [

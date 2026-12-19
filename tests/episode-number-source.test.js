@@ -431,7 +431,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       api.rawTitle = "测试动画";
       api.getActiveEpisodeText = () => links[0]?.textContent || "";
       api.document.querySelectorAll = selector => selector.includes("eplist_") ? [progress] : links;
-      runInSandbox(["getOfficialBangumiProgressEpisodeNo", "parseOfficialBangumiProgressEpisodeNo"]
+      runInSandbox(["getOfficialBangumiProgressEpisodeNo", "getOfficialBangumiProgress", "parseOfficialBangumiProgressEpisodeNo"]
         .map(name => extractFunction(source, name)).join("\n"), api);
       return { ...playback, progress };
     }
@@ -718,7 +718,8 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
   test(label + ": a visible official ordinal cannot auto-mark a preview or opening as the main episode", async () => {
     for (const title of ["测试动画 第2集 预告", "测试动画 PV2", "测试动画 OP", "测试动画 第2集", "late-preview"]) {
       const { api, marked, sample } = setupAutoIdentification(source);
-      runInSandbox(["getOfficialBangumiProgressEpisodeNo", "parseOfficialBangumiProgressEpisodeNo"]
+      api.isOfficialBangumiEpisodeExtra = () => false;
+      runInSandbox(["getOfficialBangumiProgressEpisodeNo", "getOfficialBangumiProgress", "parseOfficialBangumiProgressEpisodeNo"]
         .map(name => extractFunction(source, name)).join("\n"), api);
       const route = "/bangumi/play/ep222";
       api.state.routeSelectionKey = route;
@@ -739,6 +740,49 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       await sample(79);
       await sample(81);
       assert.deepEqual(marked, title === "测试动画 第2集" ? [1001] : [], title);
+    }
+  });
+
+  test(label + ": a direct EP with a series-only heading checks the matching row before auto marking", async () => {
+    for (const mode of ["row", "late", "section", "preload", "progress", "foreign", "hidden", "normal", "offscreen"]) {
+      const { api, marked, sample } = setupAutoIdentification(source);
+      const route = "/bangumi/play/ep222";
+      api.state.routeSelectionKey = route;
+      api.state.pageKey = "bili:md111";
+      api.rawTitle = "测试动画";
+      api.getActiveVideoElement().duration = 100;
+      const id = mode === "foreign" ? 2223 : 222;
+      const row = {
+        textContent: ["row", "offscreen", "foreign", "hidden"].includes(mode) ? "预告片" : "第2集",
+        getAttribute: () => "/bangumi/play/ep" + id,
+        closest: () => ({ querySelector: () => ({ textContent: mode === "section" ? "预告" : "正片" }) }),
+      };
+      const info = { id, title: ["preload", "foreign"].includes(mode) ? "PV2" : "2" };
+      const links = mode === "preload" || mode === "progress" ? [] : [row];
+      const ordinal = { textContent: mode === "progress" ? "预告 (2/6)" : "正片 (2/6)" };
+      Object.assign(api, {
+        URL, location: new URL("https://www.bilibili.com" + route), getCurrentRouteSelectionKey: () => route,
+        getSeriesTitle: () => "测试动画", getOfficialBangumiMediaIdFromDom: () => "111",
+        getBvIdFromUrl: () => "", getPageInitialState: () => ({ epInfo: info, media_id: 111 }),
+        isVisible: node => node !== row || mode !== "hidden", isOfficialBangumiPage: () => true,
+        document: { querySelectorAll: selector => selector.includes("SectionPanel_panel") ? links
+          : selector.includes("eplist_ep_list_progress") ? [ordinal] : [] },
+      });
+      runInSandbox(["getOfficialBangumiProgressEpisodeNo", "getOfficialBangumiProgress", "parseOfficialBangumiProgressEpisodeNo",
+        "isOfficialBangumiEpisodeExtra",
+        "getOfficialBangumiPlayingSectionTitle", "stripOfficialBangumiProgressSuffix", "getOfficialBangumiInitialEpisode",
+        "getInitialBangumiIds", "stripBiliPrefix", "getRouteHrefWithoutTracking"]
+        .map(name => extractFunction(source, name)).join("\n"), api);
+      api.state.currentEpisodeNo = api.detectCurrentEpisodeNo(api.rawTitle);
+      assert.equal(api.state.currentEpisodeNo, 2);
+      if (mode === "late") api.recordCurrentCollectionSegmentProgressIfNeeded = async () => {
+        row.textContent = "片头曲";
+        return true;
+      };
+      await sample(79);
+      if (mode === "offscreen") links.length = 0;
+      await sample(81);
+      assert.deepEqual(marked, ["normal", "hidden", "foreign"].includes(mode) ? [1001] : [], mode);
     }
   });
 
@@ -1171,6 +1215,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       api.getCurrentRouteSelectionKey = () => api.state.routeSelectionKey;
       api.getBvIdFromUrl = () => "";
       api.officialOrdinal = position;
+      api.isOfficialBangumiEpisodeExtra = () => false;
       api.rawTitle = "番名 第" + (position - 1) + "集";
       api.getActiveVideoElement().duration = 100;
       currentSort(api, api.rawTitle);

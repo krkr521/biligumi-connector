@@ -267,6 +267,8 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     const isOfficialExtra = () => {
       if (!/^\/bangumi\/play\//i.test(state.routeSelectionKey)) return false;
       if (isNonMainEpisodeTitle(getPageTitle() || state.rawTitle)) return true;
+      const episodeId = /^\/bangumi\/play\/ep(\d+)$/i.exec(state.routeSelectionKey)?.[1];
+      if (episodeId) return isOfficialBangumiEpisodeExtra(episodeId);
       // The pause check just resolved the playing row, including a cached
       // offscreen EP on a season page where the heading may never change.
       const playing = state.officialBangumiPlayingSection;

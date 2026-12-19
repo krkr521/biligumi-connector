@@ -57,6 +57,10 @@ declare const readValueFresh: Platform["readValueFresh"];
 declare const writeValueAsync: Platform["writeValueAsync"];
 
   function getOfficialBangumiProgressEpisodeNo(): number | null {
+    return getOfficialBangumiProgress()?.position ?? null;
+  }
+
+  function getOfficialBangumiProgress(): { position: number; text: string } | null {
     if (!isOfficialBangumiPage()) return null;
     const selectors = [
       "#eplist_module [class*='eplist_ep_list_progress']",
@@ -67,8 +71,9 @@ declare const writeValueAsync: Platform["writeValueAsync"];
     for (const selector of selectors) {
       const nodes = Array.from(document.querySelectorAll(selector)).filter(isVisible).slice(0, 6);
       for (const node of nodes) {
-        const value = parseOfficialBangumiProgressEpisodeNo(node.textContent);
-        if (value) return value;
+        const text = node.textContent || "";
+        const position = parseOfficialBangumiProgressEpisodeNo(text);
+        if (position) return { position, text };
       }
     }
     return null;
