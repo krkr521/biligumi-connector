@@ -54,6 +54,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       getPageTitle: () => "Re：从零开始的异世界生活 全四季",
       getCollectionMappingRules: () => [rule],
       isCurrentOrdinaryEpisodeCollection: () => false,
+      state: { subjectId: 633836, currentEpisodeNumberSource: "ordinal", currentEpisodeNo: 5 },
     });
     for (const title of ["第四季16", "第四季16 决战", "第四季16 预告", "第四季16 总集篇", "第四季16 PV"]) {
       nodes = Array.from({ length: 16 }, (_, index) => ({ title: index === 15 ? title : `第四季${index + 1}` }));

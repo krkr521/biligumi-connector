@@ -37,6 +37,7 @@ function harness(file) {
       return done.promise;
     },
     getCurrentCollectionPartContext: () => null, getCollectionPartBindingKey: () => "",
+    getCurrentVideoPartContext: () => null,
     getCurrentLongVideoBindingSource: () => null, getBindingKeysForCurrentPage: () => ["BVtest"],
     requestInlineConfirm: async () => true, updateBindings: update,
     buildCollectionRangeBindingProposal: async () => null, buildLongVideoRangeGroupBindingProposal: async () => null,
@@ -46,7 +47,7 @@ function harness(file) {
     longVideoBindWaitSeq: 0, longVideoBindWaitTimer: 0, render: noop, loadSubjectBundle: load,
   };
   const names = [
-    "checkAutoWatchProgress", "getAutoWatchProgressSample", "getAutoWatchFailureRecord", "clearAutoWatchFailureRecord",
+    "checkAutoWatchProgress", "getLongVideoPartCacheKey", "getAutoWatchProgressSample", "getAutoWatchFailureRecord", "clearAutoWatchFailureRecord",
     "captureCollectionOperationContext", "isCollectionOperationContextCurrent", "patchEpisodes", "getCollectionWriteState", "isEpisodeWriteUncertain",
     "hasCollection", "ensureCollectionForEpisodeSync", "getNormalEpisodes", "getEpisodeCollectionType",
     "getCurrentNormalEpisode", "isCurrentEpisodeNumber", "updateAutoWatchJumpState", "applySingleEpisodeProgress",
@@ -84,6 +85,27 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       assert.equal(writes.length, 0, phase);
       await check;
       assert.equal(scope.state.autoEpisodeSyncLastKey, "", phase);
+    }
+  });
+
+  test(label + ": an ordinary P or episode change while progress is pending cancels the previous mark", async () => {
+    for (const change of ["part", "title", "episode", "layout"]) {
+      const { scope, writes, crossThreshold } = harness(file);
+      const gate = Promise.withResolvers();
+      const part = { bvid: "BVtest", partNo: 2, partCount: 3, title: "第1集" };
+      scope.getCurrentVideoPartContext = () => part;
+      scope.recordCurrentCollectionSegmentProgressIfNeeded = () => gate.promise;
+      const check = crossThreshold();
+      await flush();
+      if (change === "part") part.partNo = 3;
+      if (change === "title") part.title = "花絮";
+      if (change === "episode") scope.state.currentEpisodeNo = null;
+      if (change === "layout") scope.isCurrentCollectionPartAutoMarkEligible = () => false;
+      gate.resolve(true);
+      await flush();
+      assert.equal(writes.length, 0, change);
+      await check;
+      assert.equal(scope.state.autoEpisodeSyncLastKey, "", change);
     }
   });
 

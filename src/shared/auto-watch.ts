@@ -191,12 +191,15 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     const verifyingProgress = () => state.manualProgressWrites?.get(`${state.accountVersion}:${state.subjectId}`)?.verifying;
     if (state.autoEpisodeSyncing || verifyingProgress()) return;
     const generation = state.autoWatchGeneration;
-    const inferredPart = longVideoGuess?.segment?.part;
-    const inferredPartKey = inferredPart && getLongVideoPartCacheKey(inferredPart);
+    // A reused player can change its selected P or title before the URL
+    // changes, including while a fragment write or network retry is waiting.
+    const partKey = getLongVideoPartCacheKey(longVideoGuess?.segment?.part ?? undefined);
     const canAutoMark = () => generation === state.autoWatchGeneration && !isCurrentVideoAutoProgressDisabled()
       && !state.routeRefreshPending && !isVideoCollectionSelectionAheadOfRoute() && !isOfficialExtra()
-      && (!inferredPartKey || inferredPartKey === getLongVideoPartCacheKey())
-      && isCollectionOperationContextCurrent(context) && hasCollection() && !state.collectionEditContext?.deleting;
+      && isCollectionOperationContextCurrent(context) && hasCollection() && !state.collectionEditContext?.deleting
+      && partKey === getLongVideoPartCacheKey()
+      && (longVideoGuess?.active || getCurrentNormalEpisode()?.id === currentEpisode.id)
+      && isCurrentCollectionPartAutoMarkEligible(longVideoGuess);
     if (!(await recordCurrentCollectionSegmentProgressIfNeeded(canAutoMark))) return;
     if (!canAutoMark()
       || state.autoEpisodeSyncing || verifyingProgress() || getEpisodeCollectionType(currentEpisode.id) === 2) return;

@@ -1,6 +1,6 @@
 import type { Platform } from "../types/platform";
 import type { BgmPage, CollectionState } from "../types/collection";
-import type { Episode, LongVideoGuess } from "../types/episodes";
+import type { Episode, EpisodeListState, LongVideoGuess } from "../types/episodes";
 import type { InferenceSubject } from "../types/inference";
 import type { CollectionPart, MappingDraft, MappingProposal, MappingRule } from "../types/mapping";
 
@@ -30,7 +30,7 @@ type GroupProposal = RangeGroup & {
   alreadyBound: boolean;
 };
 
-declare const state: Pick<CollectionState, "accountId" | "subjectId"> & {
+declare const state: Pick<CollectionState, "accountId" | "subjectId"> & Pick<EpisodeListState, "currentEpisodeNo" | "currentEpisodeNumberSource"> & {
   subject: InferenceSubject | null;
   longVideoEpisodeGuess: LongVideoGuess | null;
 };
@@ -302,9 +302,12 @@ declare const updateStoredCollectionSegmentProgress: Platform["updateStoredColle
     const resolution = getCollectionMappingResolution(context);
     if (resolution.ambiguous) return false;
     const rule = resolution.rule;
-    if (!rule) return false;
-    if (!rule.autoProgress || getCollectionMappedEpisodeNo(context, rule) == null) return false;
-    return true;
+    if (!rule?.autoProgress || (state.subjectId && state.subjectId !== rule.subjectId)) return false;
+    const target = getCollectionMappedEpisodeNo(context, rule);
+    // The live rows can change before the panel has recognized their new
+    // ordinal. Never pair the updated mapping with a stale episode label.
+    return target != null && (state.currentEpisodeNo == null
+      || (state.currentEpisodeNumberSource === "ordinal" && state.currentEpisodeNo === target));
   }
 
   async function clearCollectionSegmentProgressForRule(bvid: string, ruleId: string, subjectId: number): Promise<void> {

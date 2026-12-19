@@ -138,6 +138,23 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), true, "ordinary standalone videos retain their existing path");
   });
 
+  test(label + ": the live mapping and the recognized episode must agree before auto-marking", async () => {
+    const { api, move } = setup(source);
+    const { rule } = await api.buildCollectionRangeBindingProposal(200);
+    api.putCollectionMappingRule(api.state.collectionMappings, rule);
+    move(31);
+    Object.assign(api.state, { subjectId: 201, currentEpisodeNumberSource: "ordinal", currentEpisodeNo: 3 });
+    assert.equal(api.isCurrentCollectionPartAutoMarkEligible(), false, "stale subject");
+    api.state.subjectId = 200;
+    api.state.currentEpisodeNo = 2;
+    assert.equal(api.isCurrentCollectionPartAutoMarkEligible(), false, "stale position");
+    api.state.currentEpisodeNo = 3;
+    api.state.currentEpisodeNumberSource = "label";
+    assert.equal(api.isCurrentCollectionPartAutoMarkEligible(), false, "unmapped label");
+    api.state.currentEpisodeNumberSource = "ordinal";
+    assert.equal(api.isCurrentCollectionPartAutoMarkEligible(), true);
+  });
+
   test(label + ": split completion ignores unowned progress and never combines different accounts", async () => {
     const { api, progress, move } = setup(source);
     const { rule } = await api.buildCollectionRangeBindingProposal(200);

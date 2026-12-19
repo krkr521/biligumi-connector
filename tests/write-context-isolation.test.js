@@ -96,6 +96,7 @@ function progressSandbox(source, extension, extra, names = []) {
     getActiveVideoElement: () => ({ duration: 100, currentTime: 90 }), maybeOfferLongVideoAutoIdentify: noop,
     refreshLongVideoEpisodeGuess: () => null, getLongVideoEpisodeModeDecision: () => false,
     isCurrentCollectionPartAutoMarkEligible: () => true, getAutoWatchScopeKey: () => "scope",
+    getLongVideoPartCacheKey: () => "single",
     updateAutoWatchJumpState: noop, getAutoWatchThreshold: () => 80,
     recordCurrentCollectionSegmentProgressIfNeeded: async () => true, getAutoWatchFailureRecord: () => null,
     clearCurrentCollectionSegmentProgress: async () => {}, clearAutoWatchFailureRecord: noop,

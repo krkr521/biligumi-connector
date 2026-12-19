@@ -160,6 +160,7 @@ function createSandbox() {
     refreshLongVideoEpisodeGuess: () => sandbox.seekGuess,
     getLongVideoEpisodeModeDecision: () => sandbox.longVideoMode,
     isCurrentCollectionPartAutoMarkEligible: () => true,
+    getLongVideoPartCacheKey: () => "single",
     recordCurrentCollectionSegmentProgressIfNeeded: async () => {
       sandbox.segmentRecordCalls += 1;
       return true;
