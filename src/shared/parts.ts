@@ -239,11 +239,20 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
     const urlPartNo = getCurrentPartNoFromUrl();
     const partNo = urlPartNo || Math.max(1, nodes.findIndex(isActiveVideoPartNode) + 1);
     const title = getVideoPartNodeTitle(nodes[partNo - 1] || null);
+    let partCount = Math.max(nodes.length, urlPartNo || 1);
+    if (!nodes.length && partCount === 1) {
+      // Even P1 can have a different episode number from the archive's
+      // heading. Only the selected BV can establish that a menu is pending.
+      const data = getPageInitialState().videoData;
+      if (String(data?.bvid || "").toUpperCase() === bvid) {
+        partCount = Math.max(partCount, Number(data?.videos) || 0, Array.isArray(data?.pages) ? data.pages.length : 0);
+      }
+    }
     const parsed: Partial<ParsedPart> = parseLongVideoPartTitle(title) || {};
     return {
       bvid,
       partNo,
-      partCount: Math.max(nodes.length, urlPartNo || 1),
+      partCount,
       title,
       seasonNo: Number(parsed.seasonNo) || null,
       episodeStart: parsed.episodeStart == null ? null : Number(parsed.episodeStart),

@@ -9988,6 +9988,15 @@
       if (state.autoWatchBoundary?.video.isConnected === false) state.autoWatchBoundary = null;
       return;
     }
+    // Recheck even if an absent menu previously left no episode to sample.
+    // A corrected selection starts a new interval, never the old crossing.
+    const partKey = getLongVideoPartCacheKey(longVideoGuess?.segment?.part ?? undefined);
+    if (!longVideoGuess?.active && state.currentEpisodePartKey && state.currentEpisodePartKey !== partKey) {
+      resetAutoWatchObservationState();
+      state.currentEpisodePartKey = "";
+      refreshEpisodeContextIfChanged(episodeContextRefreshSeq);
+      return;
+    }
     if (!state.token || !state.subjectId || !hasCollection() || state.collectionEditContext?.deleting
       || video.seeking || state.autoWatchSeekStartTime != null) {
       state.autoWatchBoundary = null;
@@ -10033,14 +10042,6 @@
     const generation = state.autoWatchGeneration;
     // A reused player can change its selected P or title before the URL
     // changes, including while a fragment write or network retry is waiting.
-    const partKey = getLongVideoPartCacheKey(longVideoGuess?.segment?.part ?? undefined);
-    if (!longVideoGuess?.active && state.currentEpisodePartKey && state.currentEpisodePartKey !== partKey) {
-      // A late title correction can precede the threshold sample itself.
-      // Re-recognize the new P without transferring the old watch interval.
-      resetAutoWatchObservationState();
-      refreshEpisodeContextIfChanged(episodeContextRefreshSeq);
-      return;
-    }
     const canAutoMark = () => generation === state.autoWatchGeneration && !isCurrentVideoAutoProgressDisabled()
       && !state.routeRefreshPending && !state.unconfirmedVideoTitle && !isVideoCollectionSelectionAheadOfRoute() && !isOfficialExtra()
       && isCollectionOperationContextCurrent(context) && hasCollection() && !state.collectionEditContext?.deleting
@@ -15808,7 +15809,13 @@
     // advances. A part's own marker or explicit exclusion is more specific.
     const avPage = /^\/video\/av\d+:p\d+$/i.test(routeKey);
     const part = avPage ? getCurrentAvEpisodePart() : getCurrentVideoPartContext();
-    if (part && part.partCount > 1 && part.title) {
+    if (part && part.partCount > 1) {
+      if (!part.title) {
+        // Retain the unresolved selection so playback can recognize a menu
+        // that arrives after the last scheduled episode refresh.
+        if (typeof state !== "undefined") state.currentEpisodePartKey = getLongVideoPartCacheKey(part);
+        return null;
+      }
       if (isNonMainEpisodeTitle(part.title) || hasEpisodeRangeMarker(part.title)
         || (part.episodeStart != null && part.episodeEnd !== part.episodeStart)) return null;
       const partEpisodeNo = detectEpisodeNo(part.title, { allowBare: true, allowZero: true });
@@ -17758,11 +17765,20 @@
     const urlPartNo = getCurrentPartNoFromUrl();
     const partNo = urlPartNo || Math.max(1, nodes.findIndex(isActiveVideoPartNode) + 1);
     const title = getVideoPartNodeTitle(nodes[partNo - 1] || null);
+    let partCount = Math.max(nodes.length, urlPartNo || 1);
+    if (!nodes.length && partCount === 1) {
+      // Even P1 can have a different episode number from the archive's
+      // heading. Only the selected BV can establish that a menu is pending.
+      const data = getPageInitialState().videoData;
+      if (String(data?.bvid || "").toUpperCase() === bvid) {
+        partCount = Math.max(partCount, Number(data?.videos) || 0, Array.isArray(data?.pages) ? data.pages.length : 0);
+      }
+    }
     const parsed = parseLongVideoPartTitle(title) || {};
     return {
       bvid,
       partNo,
-      partCount: Math.max(nodes.length, urlPartNo || 1),
+      partCount,
       title,
       seasonNo: Number(parsed.seasonNo) || null,
       episodeStart: parsed.episodeStart == null ? null : Number(parsed.episodeStart),

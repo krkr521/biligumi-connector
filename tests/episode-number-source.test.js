@@ -179,6 +179,26 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": playback recognizes a late BV part without a watch from the missing menu", async () => {
+    const { api, marked, sample } = setupAutoIdentification(source);
+    api.getActiveVideoElement().duration = 100;
+    api.part = { bvid: "BVTEST", partNo: 2, partCount: 2, title: "" };
+    api.rawTitle = "测试动画 第1集";
+    api.state.currentEpisodeNo = api.detectCurrentEpisodeNo(api.rawTitle);
+    await sample(79);
+    await sample(81);
+    assert.deepEqual(marked, []);
+    assert.equal(api.state.currentEpisodeNo, null);
+    api.part.title = "第2集";
+    await sample(82);
+    await sample(83);
+    assert.equal(api.state.currentEpisodeNo, 2);
+    assert.deepEqual(marked, [], "do not inherit the previous crossing");
+    await sample(79);
+    await sample(81);
+    assert.deepEqual(marked, [1001]);
+  });
+
   test(label + ": a corrected ordinary P cannot transfer the previous episode's watch interval", async () => {
     for (const title of ["花絮", "第2集", "第1集"]) {
       const { api, marked, sample } = setupAutoIdentification(source);

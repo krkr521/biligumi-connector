@@ -280,6 +280,15 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
       if (state.autoWatchBoundary?.video.isConnected === false) state.autoWatchBoundary = null;
       return;
     }
+    // Recheck even if an absent menu previously left no episode to sample.
+    // A corrected selection starts a new interval, never the old crossing.
+    const partKey = getLongVideoPartCacheKey(longVideoGuess?.segment?.part ?? undefined);
+    if (!longVideoGuess?.active && state.currentEpisodePartKey && state.currentEpisodePartKey !== partKey) {
+      resetAutoWatchObservationState();
+      state.currentEpisodePartKey = "";
+      refreshEpisodeContextIfChanged(episodeContextRefreshSeq);
+      return;
+    }
     if (!state.token || !state.subjectId || !hasCollection() || state.collectionEditContext?.deleting
       || video.seeking || state.autoWatchSeekStartTime != null) {
       state.autoWatchBoundary = null;
@@ -325,14 +334,6 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     const generation = state.autoWatchGeneration;
     // A reused player can change its selected P or title before the URL
     // changes, including while a fragment write or network retry is waiting.
-    const partKey = getLongVideoPartCacheKey(longVideoGuess?.segment?.part ?? undefined);
-    if (!longVideoGuess?.active && state.currentEpisodePartKey && state.currentEpisodePartKey !== partKey) {
-      // A late title correction can precede the threshold sample itself.
-      // Re-recognize the new P without transferring the old watch interval.
-      resetAutoWatchObservationState();
-      refreshEpisodeContextIfChanged(episodeContextRefreshSeq);
-      return;
-    }
     const canAutoMark = () => generation === state.autoWatchGeneration && !isCurrentVideoAutoProgressDisabled()
       && !state.routeRefreshPending && !state.unconfirmedVideoTitle && !isVideoCollectionSelectionAheadOfRoute() && !isOfficialExtra()
       && isCollectionOperationContextCurrent(context) && hasCollection() && !state.collectionEditContext?.deleting

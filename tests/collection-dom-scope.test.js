@@ -518,6 +518,23 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a missing BV part menu cannot turn the archive title into a watch target", () => {
+    for (const urlPart of [null, 1, 2]) {
+      const titles = ["第3集", "第2集"];
+      const api = setup(source, element("document"), { titles, urlPart });
+      const data = api.getPageInitialState().videoData;
+      const heading = "测试动画 第1集";
+      assert.equal(api.detectCurrentEpisodeNo(heading), null);
+      delete data.pages;
+      assert.equal(api.detectCurrentEpisodeNo(heading), null, "the current BV declares two videos");
+      data.bvid = FIRST_BVID;
+      assert.equal(api.detectCurrentEpisodeNo(heading), urlPart === 2 ? null : 1, "ignore stale archive metadata");
+      data.bvid = CURRENT_BVID;
+      api.document = element("document", {}, [partList(titles, (urlPart || 1) - 1).root]);
+      assert.equal(api.detectCurrentEpisodeNo(heading), urlPart === 2 ? 2 : 3);
+    }
+  });
+
   test(label + ": an ordinary P switch cannot take its episode from the still-active adjacent row", () => {
     for (const titles of [["1", "2", "3", "4", "5"], ["第1集", "第2集", "第3集", "第4集", "第5集"]]) {
       for (const makeList of [partList, playerPartList]) {
