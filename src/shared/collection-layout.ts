@@ -619,8 +619,8 @@ declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").nor
     return Number.isSafeInteger(subjectId) && subjectId > 0 ? subjectId : null;
   }
 
-  function getCurrentDirectBindingSubjectId() {
-    const bindings: Record<string, number> = state.bindings && typeof state.bindings === "object" ? state.bindings : {};
+  function getCurrentDirectBindingSubjectId(bindings = state.bindings) {
+    if (!bindings || typeof bindings !== "object") return null;
     const directKeys = getDirectBindingKeysForCurrentPage();
     if (directKeys.some(key => bindings["unbound:" + key])) return null;
     for (const key of directKeys) {
@@ -639,15 +639,14 @@ declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").nor
       && isOrdinaryEpisodeCollectionForTotal(context, declaredTotalEpisodes);
   }
 
-  function getCollectionMappingRules(bvid: string): MappingRule[] {
+  function getCollectionMappingRules(bvid: string, mappings = state.collectionMappings): MappingRule[] {
     const key = String(bvid || "").toUpperCase();
-    const mappings: MappingTable = state.collectionMappings && typeof state.collectionMappings === "object" ? state.collectionMappings : {};
-    return Array.isArray(mappings[key]) ? mappings[key] : [];
+    return Array.isArray(mappings?.[key]) ? mappings[key] : [];
   }
 
-  function getCollectionMappingResolution(context = getCurrentCollectionPartContext()) {
+  function getCollectionMappingResolution(context = getCurrentCollectionPartContext(), mappings?: MappingTable) {
     if (!context) return { rule: null, ambiguous: false };
-    const matches = getCollectionMappingRules(context.bvid).filter((rule) => (
+    const matches = getCollectionMappingRules(context.bvid, mappings).filter((rule) => (
       rule.seasonKey === context.seasonKey
       && context.episodeNo >= rule.sourceStart
       && context.episodeNo <= rule.sourceEnd

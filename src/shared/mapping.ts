@@ -60,11 +60,12 @@ declare const updateStoredCollectionSegmentProgress: Platform["updateStoredColle
     const context = getCurrentCollectionPartContext();
     if (!context || !isCurrent()) return null;
     const existingResolution = getCollectionMappingResolution(context);
-    if (existingResolution.ambiguous) throw new Error("当前分P命中多条合集规则，请先删除冲突规则");
     const declaredTotalEpisodes = await getSubjectDeclaredTotalEpisodeCountForMapping(subjectId);
     if (!isCurrent()) return null;
+    // Direct bindings check current coverage under the storage lock.
     if (!isCollectionRangeMappingEligible(context, declaredTotalEpisodes)
       && !(declaredTotalEpisodes > 0 && context.seasonKey !== 'default')) return null;
+    if (existingResolution.ambiguous) throw new Error("当前分P命中多条合集规则，请先删除冲突规则");
     const inspectEpisodeZero = context.groupStart === 0 || existingResolution.rule?.sourceStart === 0;
     const episodeInfo = await getSubjectMainEpisodeInfoForMapping(subjectId, inspectEpisodeZero);
     if (!isCurrent()) return null;

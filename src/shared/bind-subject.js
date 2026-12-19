@@ -7,16 +7,16 @@
     const pageBindingKeys = getBindingKeysForCurrentPage();
     const collectionProposal = await buildCollectionRangeBindingProposal(subjectId, { isCurrent });
     if (!isCurrent()) return;
-    const getIsolatedPartKey = () => {
-      const collectionContext = getCurrentCollectionPartContext();
+    const collectionContext = getCurrentCollectionPartContext();
+    const getIsolatedPartKey = (context) => {
       const declaredTotalEpisodes = getStoredSubjectDeclaredTotalEpisodeCount(subjectId);
-      return collectionContext
+      return context
         && declaredTotalEpisodes != null
-        && !isOrdinaryEpisodeCollectionForTotal(collectionContext, declaredTotalEpisodes)
-        ? getCollectionPartBindingKey(collectionContext)
+        && !isOrdinaryEpisodeCollectionForTotal(context, declaredTotalEpisodes)
+        ? getCollectionPartBindingKey(context)
         : "";
     };
-    const isolatedCollectionPartKey = getIsolatedPartKey();
+    const isolatedCollectionPartKey = getIsolatedPartKey(collectionContext);
     const directBindingKeys = isolatedCollectionPartKey ? [isolatedCollectionPartKey] : pageBindingKeys;
     const longVideoRangeProposal = collectionProposal
       ? null
@@ -63,15 +63,36 @@
           || await requestInlineConfirm({ message: formatLongVideoRangeGroupBindingPrompt(longVideoRangeProposal, subjectId) }))
       );
       if (!isCurrent()) return;
-      await updateBindings((bindings) => {
+      await updateBindings((bindings, mappings) => {
         if (!isCurrent()) return false;
         checkLongVideoRange();
         // Section, uploader and part metadata can arrive without a URL
         // change while the proposal or the bindings lock is pending.
         const liveKeys = getBindingKeysForCurrentPage();
-        if (getIsolatedPartKey() !== isolatedCollectionPartKey
+        const liveContext = getCurrentCollectionPartContext();
+        if (liveContext?.partNo !== collectionContext?.partNo
+          || liveContext?.seasonKey !== collectionContext?.seasonKey
+          || liveContext?.episodeNo !== collectionContext?.episodeNo
+          || getIsolatedPartKey(liveContext) !== isolatedCollectionPartKey
           || liveKeys.length !== pageBindingKeys.length || pageBindingKeys.some(key => !liveKeys.includes(key))) {
           throw new Error("当前分区、分P或标题已变化，请重新确认绑定。");
+        }
+        if (liveContext) {
+          // Follow the same precedence as getCurrentBinding. A hidden write
+          // would revert on reload and reappear when the override is removed.
+          const { rule, ambiguous } = getCollectionMappingResolution(liveContext, mappings);
+          if (ambiguous) throw new Error("当前分P命中多条合集映射，请先解除冲突映射。");
+          const partKey = getCollectionPartBindingKey(liveContext);
+          const override = rule?.subjectId || (!directBindingKeys.includes(partKey) && bindings[partKey]);
+          if (override) {
+            if (override !== subjectId) {
+              throw new Error(rule
+                ? "当前分P已有其他条目的合集映射，请先解除该映射再绑定。"
+                : "当前分P已单独绑定其他条目，请先解除该分P绑定。");
+            }
+            applied = true;
+            return false;
+          }
         }
         if (useLongVideoRangeGroup) {
           rangeGroupWriteOutcome = applyLongVideoRangeGroupBinding(
@@ -88,7 +109,7 @@
         }
         applied = true;
         return true;
-      });
+      }, { readMappings: Boolean(collectionContext) });
     }
     if (!applied || !isCurrent()) return;
     state.bindingGuardMessage = "";
@@ -147,6 +168,20 @@
     const subjectId = Number(state.subjectId);
     const isCurrent = () => isRouteContextCurrent(routeContext) && !state.routeRefreshPending
       && Number(state.subjectId) === subjectId && !state.collectionEditContext?.deleting;
+    const refreshBinding = () => {
+      // A replacement mapping can change the episode without changing the subject.
+      if (!refreshCurrentBindingIfChanged()) {
+        resetAutoWatchObservationState();
+        refreshCurrentEpisodeRecognitionState();
+      }
+    };
+    const reportConflict = () => {
+      refreshBinding();
+      state.message = "当前绑定已变化，请重新确认解绑。";
+      state.error = "";
+      render();
+    };
+    if (collectionRule && collectionRule.subjectId !== subjectId) return reportConflict();
     const bindingKeys = collectionRule ? [] : longVideoBindingSource
       ? [longVideoBindingSource.key]
       : hasIsolatedCollectionBinding ? [isolatedCollectionPartKey] : getBindingKeysForCurrentPage();
@@ -177,10 +212,32 @@
     let applied = false;
     let conflict = false;
     const cleanupWarnings = [];
+    const collectionSourceChanged = (mappings, bindings) => {
+      // The sidebar can move or reuse its rows without changing the URL.
+      // Compare the actual selection, allowing equivalent DOM replacements.
+      if (typeof getCollectionPartRows === "function") getCollectionPartRows.cache = null;
+      const live = getCurrentCollectionPartContext();
+      if (live?.bvid !== collectionContext?.bvid || live?.partNo !== collectionContext?.partNo
+        || live?.seasonKey !== collectionContext?.seasonKey || live?.episodeNo !== collectionContext?.episodeNo
+        || live?.fragmentIndex !== collectionContext?.fragmentIndex) return true;
+      if (!live) return false;
+      const { rule, ambiguous } = getCollectionMappingResolution(live, mappings);
+      // removeCollectionMappingRule also checks the entire confirmed rule.
+      if (collectionRule) return ambiguous;
+      // As in getCurrentBinding, overlapping ranges have no unique winner.
+      // Only the displayed part or eligible archive may then be removed.
+      if (rule) return true;
+      const partSubject = bindings[isolatedCollectionPartKey];
+      if (hasIsolatedCollectionBinding) return partSubject !== subjectId;
+      return Boolean(partSubject) || getCurrentDirectBindingSubjectId(bindings) !== subjectId
+        || !isOrdinaryEpisodeCollectionForTotal(live, getStoredSubjectDeclaredTotalEpisodeCount(subjectId));
+    };
     if (collectionRule) {
       const progressBvid = collectionContext.bvid;
-      await updateStoredCollectionMappings((mappings) => {
+      await updateStoredCollectionMappings((mappings, bindings) => {
         if (!isCurrent()) return false;
+        conflict = collectionSourceChanged(mappings, bindings);
+        if (conflict) return false;
         applied = removeCollectionMappingRule(mappings, progressBvid, collectionRule);
         return applied;
       });
@@ -194,8 +251,10 @@
         }
       }
     } else {
-      await updateBindings((bindings) => {
+      await updateBindings((bindings, mappings) => {
         if (!isCurrent()) return false;
+        conflict = collectionSourceChanged(mappings, bindings);
+        if (conflict) return false;
         const liveSource = getCurrentLongVideoBindingSource(subjectId, bindings);
         const liveKeys = hasIsolatedCollectionBinding
           ? [getCollectionPartBindingKey(getCurrentCollectionPartContext())] : getBindingKeysForCurrentPage();
@@ -219,26 +278,16 @@
           applied = true;
         }
         return applied;
-      });
+      }, { readMappings: Boolean(collectionContext) });
     }
     if (!isCurrent()) return;
-    if (conflict) {
-      refreshCurrentBindingIfChanged();
-      state.message = "当前绑定已变化，请重新确认解绑。";
-      state.error = "";
-      render();
-      return;
-    }
+    if (conflict) return reportConflict();
     if (!applied) return;
     // A range can hide either a manual P override or an ordinary whole-BV
     // binding. Resolve the surviving source with the same checks as a reload.
     const retained = !longVideoBindingSource && (collectionRule || hasIsolatedCollectionBinding) && getCurrentBinding();
     if (retained || (longVideoBindingSource?.type === "part" && longVideoBindingSource.fallbackSubjectId)) {
-      const changed = refreshCurrentBindingIfChanged();
-      if (!changed) {
-        resetAutoWatchObservationState();
-        refreshCurrentEpisodeRecognitionState();
-      }
+      refreshBinding();
       state.message = !retained ? "已删除当前分P覆盖，恢复同一连续范围组的继承绑定。"
         : isolatedCollectionPartKey && state.bindings[isolatedCollectionPartKey] === retained
           ? "已删除当前合集范围映射，保留当前分P的独立绑定。"

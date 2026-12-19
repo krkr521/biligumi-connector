@@ -55,12 +55,20 @@ declare const normalizeBindings: typeof import("./initial-state").normalizeBindi
     });
   }
 
-  async function updateBindings(update: Update<Bindings>): Promise<Bindings> {
+  async function updateBindings(
+    update: (draft: Bindings, mappings?: MappingTable) => boolean | void,
+    options: { readMappings?: boolean } = {},
+  ): Promise<Bindings> {
     return withBindingsLock(async () => {
       const stored = await readJsonValueFresh(STORAGE.bindings, {}) as Record<string, unknown>;
       const latest = normalizeBindings(stored);
       const next = { ...latest };
-      const changed = update(next) !== false;
+      // A range and a direct binding share the same lock, but not the same
+      // storage key. Only collection pages need both snapshots.
+      const mappings = options.readMappings
+        ? normalizeCollectionMappings(await readJsonValueFresh(STORAGE.collectionMappings, {}))
+        : undefined;
+      const changed = update(next, mappings) !== false;
       if (changed) {
         // Do not let an unrelated damaged entry block edits or disappear
         // when saving the normalized snapshot. Never replace that key.
@@ -71,6 +79,7 @@ declare const normalizeBindings: typeof import("./initial-state").normalizeBindi
         await writeJsonValueAsync(STORAGE.bindings, { ...Object.fromEntries(invalid), ...next });
       }
       state.bindings = changed ? next : latest;
+      if (mappings) state.collectionMappings = mappings;
       return state.bindings;
     });
   }

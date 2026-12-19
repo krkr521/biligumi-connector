@@ -184,6 +184,172 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  function directCollectionHarness(ordinary = false) {
+    const harness = sourceBindingHarness({ pauseStorage: true });
+    const { api, change } = harness;
+    const bvid = "BVSAFETYSOURCE";
+    const part = "bili:" + bvid + ":p30";
+    const rule = { id: "range", seasonKey: ordinary ? "default" : "season:4", sourceStart: 12, sourceEnd: 19,
+      targetStart: 1, subjectId: 999, segmentCount: 1, autoProgress: true };
+    if (ordinary) change(row => ({ ...row, seasonKey: "default", seasonNo: null }));
+    // Unknown total on a seasonal upload, or an ordinary archive with room
+    // for every episode. Neither candidate opens the range editor.
+    Object.assign(api, {
+      getBindingKeysForCurrentPage: () => ordinary ? [bvid] : [part],
+      getDirectBindingKeysForCurrentPage: () => ordinary ? [bvid] : [part],
+      getSubjectDeclaredTotalEpisodeCountForMapping: async () => ordinary ? 24 : 0,
+      getStoredSubjectDeclaredTotalEpisodeCount: () => ordinary ? 24 : 0,
+      buildLongVideoRangeGroupBindingProposal: async () => null,
+      normalizeBindingSubjects: value => value, canReuseOfficialDirectBinding: () => true,
+      getCurrentLongVideoBindingSource: () => null, shouldRenderFullPanel: () => false,
+      clearLongVideoEpisodeModeDecision: async () => assert.fail("no binding was removed"),
+    });
+    install(source, ["updateBindings", "getCollectionMappingRules", "getCollectionMappingResolution",
+      "getCollectionMappingRule", "getCollectionPartBindingKey", "getCollectionPartDirectBindingSubjectId",
+      "isCollectionRangeMappingEligible", "isOrdinaryEpisodeCollectionForTotal", "getCollectionLogicalEpisodeCount",
+      "getCurrentDirectBindingSubjectId", "getCurrentBinding", "refreshCurrentBindingIfChanged", "unbindSubject",
+      "removeCollectionMappingRule", "formatCollectionSourceRange"], api);
+    return { ...harness, bvid, part, rule };
+  }
+
+  test(label + ": a direct replacement cannot be hidden by a higher-priority collection binding", async () => {
+    for (const conflict of ["saved", "concurrent", "overlap", "archive", "part"]) {
+      const { api, storage, storageEntered, storageGate, bvid, part, rule, writes, activations } =
+        directCollectionHarness(conflict === "archive" || conflict === "part");
+      if (conflict === "saved") {
+        storage.mappings[bvid] = [rule];
+        api.state.collectionMappings = structuredClone(storage.mappings);
+      }
+      const task = api.requestBindSubject(777);
+      await storageEntered.promise;
+      if (conflict === "part") storage.bindings[part] = 999;
+      else storage.mappings[bvid] = conflict === "overlap"
+        ? [rule, { ...rule, id: "other", subjectId: 777 }] : [rule];
+      const before = structuredClone(storage);
+      storageGate.resolve();
+      await assert.rejects(task, /合集映射|分P绑定/, conflict);
+      assert.deepEqual(writes, []);
+      assert.deepEqual(storage, before);
+      assert.deepEqual(activations, []);
+      assert.equal(api.state.subjectId, 999);
+    }
+  });
+
+  test(label + ": a direct collection bind respects the latest range without creating hidden overrides", async () => {
+    for (const kind of ["removed", "resolved overlap", "same", "other season", "other range", "ordinary", "replace part"]) {
+      const { api, storage, storageEntered, storageGate, bvid, part, rule, writes } = directCollectionHarness(kind === "ordinary");
+      if (kind === "removed" || kind === "resolved overlap") {
+        storage.mappings[bvid] = [rule];
+        if (kind === "resolved overlap") storage.mappings[bvid].push({ ...rule, id: "overlap", subjectId: 666 });
+        api.state.collectionMappings = structuredClone(storage.mappings);
+      }
+      if (kind === "replace part") storage.bindings[part] = 999;
+      const task = api.requestBindSubject(777);
+      await storageEntered.promise;
+      if (kind === "removed" || kind === "resolved overlap") delete storage.mappings[bvid];
+      if (kind === "same") storage.mappings[bvid] = [{ ...rule, subjectId: 777 }];
+      if (kind === "other season") storage.mappings[bvid] = [{ ...rule, seasonKey: "season:3" }];
+      if (kind === "other range") storage.mappings[bvid] = [{ ...rule, sourceEnd: 13 }];
+      const before = structuredClone(storage.mappings);
+      storageGate.resolve();
+      await task;
+      assert.deepEqual(storage.mappings, before);
+      assert.deepEqual(writes, kind === "same" ? [] : ["bindings"], kind);
+      assert.deepEqual(storage.bindings, kind === "same" ? {} : { [kind === "ordinary" ? bvid : part]: 777 });
+      assert.equal(api.getCollectionMappingRule()?.subjectId, kind === "same" ? 777 : undefined, kind);
+      assert.equal(api.state.subjectId, 777);
+      assert.equal(api.getCurrentBinding(), 777, kind);
+    }
+  });
+
+  test(label + ": unbinding a part cannot remove a different subject's range or a newly covered part", async () => {
+    for (const kind of ["stale panel", "different subject", "same subject"]) {
+      const { api, storage, storageEntered, storageGate, bvid, part, rule, writes, activations } = directCollectionHarness();
+      api.state.subjectId = 777;
+      api.state.bindings[part] = storage.bindings[part] = 777;
+      if (kind === "same subject") rule.subjectId = 777;
+      if (kind === "stale panel") {
+        storage.mappings[bvid] = [rule];
+        api.state.collectionMappings = structuredClone(storage.mappings);
+      }
+      api.requestInlineConfirm = async () => true;
+      const task = api.unbindSubject();
+      if (kind !== "stale panel") await storageEntered.promise;
+      storage.mappings[bvid] = [rule];
+      storageGate.resolve();
+      await task;
+      assert.deepEqual(writes, []);
+      assert.deepEqual(storage.bindings, { [part]: 777 });
+      assert.deepEqual(storage.mappings, { [bvid]: [rule] });
+      assert.equal(api.state.subjectId, rule.subjectId);
+      assert.deepEqual(activations, [["recognize", rule.subjectId]], "refresh the episode even when the subject stays the same");
+      assert.match(api.state.message, /变化|重新确认/);
+    }
+  });
+
+  test(label + ": unbind follows the displayed fallback when legacy ranges overlap", async () => {
+    for (const ordinary of [false, true]) {
+      const { api, storage, storageEntered, storageGate, bvid, part, rule, writes, shown } = directCollectionHarness(ordinary);
+      storage.mappings[bvid] = [rule, { ...rule, id: "prior", sourceStart: 1, sourceEnd: 14, subjectId: 888 }];
+      const ranges = structuredClone(storage.mappings);
+      storage.bindings[ordinary ? bvid : part] = 777;
+      api.state.subjectId = api.getCurrentBinding();
+      assert.equal(api.state.subjectId, 777);
+      api.clearLongVideoEpisodeModeDecision = async () => {};
+      const task = api.unbindSubject();
+      await shown.promise;
+      api.settleInlineConfirm(true);
+      await storageEntered.promise;
+      storageGate.resolve();
+      await task;
+      assert.deepEqual(writes, ["bindings"]);
+      assert.deepEqual(storage.mappings, ranges);
+      assert.deepEqual(storage.bindings, ordinary ? { ["unbound:" + bvid]: 777 } : {});
+      assert.equal(api.state.subjectId, null);
+      assert.equal(api.getCurrentBinding(), null);
+    }
+  });
+
+  test(label + ": unbind rechecks the selected collection episode under lock and accepts equivalent redraws", async () => {
+    for (const kind of ["range", "part", "fragment", "archive", "overlap", "redraw"]) {
+      const { api, storage, storageEntered, storageGate, bvid, part, rule, writes, shown, change } =
+        directCollectionHarness(kind === "archive");
+      const prior = { ...rule, id: "prior", sourceStart: 1, sourceEnd: 11, subjectId: 888 };
+      if (kind === "part") storage.bindings[part] = 777;
+      if (kind === "archive") storage.bindings[bvid] = 777;
+      storage.mappings[bvid] = kind === "part" || kind === "archive" ? [prior] : [prior, rule];
+      api.state.subjectId = api.getCurrentBinding();
+      const cleanup = [];
+      api.clearCollectionSegmentProgressForRule = async (_, id) => { cleanup.push(id); };
+      api.clearLongVideoEpisodeModeDecision = async () => { cleanup.push("modes"); };
+      const task = api.unbindSubject();
+      await shown.promise;
+      api.settleInlineConfirm(true);
+      await storageEntered.promise;
+      // No route change. Keep the previous rows cached until the final check.
+      if (kind === "range") change(row => ({ ...row, partNo: 21, episodeNo: 5, title: "第四季5" }));
+      if (kind === "part") change(row => ({ ...row, episodeNo: 5, title: "第四季5" }));
+      if (kind === "fragment") change(row => ({ ...row, fragmentIndex: 2, title: "第四季14下" }));
+      if (kind === "archive") change(row => ({ ...row, groupEnd: 25, groupLogicalEpisodeCount: 25 }));
+      if (kind === "overlap") storage.mappings[bvid][0].sourceEnd = 14;
+      if (kind === "redraw") change(row => ({ ...row, title: "  " + row.title + "  " }));
+      const before = structuredClone(storage);
+      storageGate.resolve();
+      await task;
+      if (kind === "redraw") {
+        assert.deepEqual(writes, ["mappings"]);
+        assert.deepEqual(storage.mappings[bvid], [prior]);
+        assert.deepEqual(cleanup, [rule.id, "modes"]);
+      } else {
+        assert.deepEqual(writes, [], kind);
+        assert.deepEqual(cleanup, [], kind);
+        assert.deepEqual(storage, before, kind);
+        assert.match(api.state.message, /变化|重新确认/, kind);
+      }
+      assert.equal(api.state.subjectId, api.getCurrentBinding(), kind);
+    }
+  });
+
   function longVideoBindingHarness() {
     const harness = sourceBindingHarness({ pauseStorage: true });
     const { api, storage } = harness;
