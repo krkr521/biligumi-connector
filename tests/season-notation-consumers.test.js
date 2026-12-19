@@ -13,7 +13,7 @@ const constants = [
   "WHITELIST_NEWS_NON_MAIN_PATTERN", "MAX_COLLECTION_SEGMENTS",
 ];
 const titleFunctions = [
-  "getTitleBindingInfo", "resolveCurrentPageTitle", "normalizeBindingToken", "normalizeTitleMatchToken",
+  "getTitleBindingInfo", "getTitleEdition", "resolveCurrentPageTitle", "normalizeBindingToken", "normalizeTitleMatchToken",
   "cleanTitle", "extractAnimeWorkTitle", "extractQuotedWorkTitle", "getNonMainTitleSource",
   "extractTitleBeforeEpisodeMarker", "extractTitleAfterJapaneseQuoteBeforeEpisode",
   "stripNonMainEdgeBracketTags", "stripNonMainMarkerTail", "stripNonMainPromoSuffix",

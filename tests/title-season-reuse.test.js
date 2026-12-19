@@ -14,7 +14,7 @@ const constants = [
 const functions = [
   "normalizeBindings", "isUsableBindingEvidence", "normalizeBindingEpisodeTotal", "getCurrentDirectBindingSubjectId",
   "getCurrentBinding", "getTitleBindingKey", "getTitleBindingTitleToken",
-  "getTitleBindingInfo", "canReuseTitleBinding", "canReuseOfficialDirectBinding",
+  "getTitleBindingInfo", "getTitleEdition", "canReuseTitleBinding", "canReuseOfficialDirectBinding",
   "doesCurrentTitleMatchSubjectEvidence", "isTitleEvidenceMatch", "hasTitleSeasonConflict",
   "getTitleSubdivisionInfo", "hasTitleSubdivisionConflict",
   "getTitleSeasonNumber", "getTitleSeasonEvidence", "parseChineseTitleNumber", "getTitleBigramDice",
@@ -75,6 +75,50 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     api.getPageOwnerInfo = () => ({ mid: "42" });
     return api;
   }
+
+  test(label + ": movie and special labels dropped from search cannot migrate or replace the TV binding", () => {
+    for (const owner of ["42", "77"]) {
+      const api = titleReuseFixture(owner);
+      loadParsingFixture(source, ["getBindingKeysForCurrentPage", "shouldUseRawTitleForPreview"], api, []);
+      api.isWhitelistedPage = () => true;
+      api.state.nonMainPreviewEnabled = true;
+      api.state.bindingSubjects[111] = { names: ["工作细胞"] };
+      for (const rawTitle of ["【特别篇】工作细胞 第1集", "[劇場版] 工作细胞 第1集", "TV动画《工作细胞》特别篇 第1集"]) {
+        api.rawTitle = rawTitle;
+        assert.equal(api.resolveCurrentPageTitle(), "工作细胞", rawTitle);
+        assert.equal(api.getCurrentBinding(), null, rawTitle);
+        const keys = Array.from(api.getBindingKeysForCurrentPage());
+        assert.ok(!keys.includes("title:42|工作细胞"), "a manual edit cannot overwrite the TV title");
+      }
+      assert.deepEqual(api.migrations, []);
+      api.state.bindings["/video/BVNEW"] = 222;
+      assert.equal(api.getCurrentBinding(), 222, "manual exact bindings win");
+      delete api.state.bindings["/video/BVNEW"];
+      for (const title of ["【工作细胞】 第1集", "《工作细胞》 第1集", "工作细胞 第1集《特别篇》", "【剧场版】工作细胞 PV"]) {
+        api.rawTitle = title;
+        assert.equal(api.getCurrentBinding(), 111, title);
+      }
+    }
+  });
+
+  test(label + ": an extra's cached name rejects an old generic key while identical extra titles still work", () => {
+    for (const owner of ["42", "77"]) {
+      const api = titleReuseFixture(owner);
+      for (const name of ["工作细胞 特别篇", "劇場版 工作細胞", "工作细胞特别篇", "剧场版工作细胞"]) {
+        api.state.bindingSubjects[111] = { names: [name] };
+        assert.equal(api.getCurrentBinding(), null, name);
+      }
+      assert.deepEqual(api.migrations, []);
+      for (const [title, name] of [["【特别篇】工作细胞", "工作细胞 特別篇"], ["【剧场版】工作细胞", "劇場版 工作細胞"],
+        ["工作细胞特别篇", "工作细胞 特别篇"], ["剧场版工作细胞", "剧场版 工作细胞"],
+        ["《86》", "86"], ["《22/7》", "22/7"], ["《3月的狮子》", "3月的狮子"]]) {
+        const matching = titleReuseFixture(owner, title + " 第1集");
+        matching.rawTitle = title + " 第2集";
+        matching.state.bindingSubjects[111] = { names: [name] };
+        assert.equal(matching.getCurrentBinding(), 111, title);
+      }
+    }
+  });
 
   test(label + ": conflicting seasons cannot authorize a same-owner or cross-owner title migration", () => {
     for (const owner of ["42", "77"]) {

@@ -61,7 +61,7 @@ function createSandbox(source, extension) {
     "normalizeBindings", "isUsableBindingEvidence", "normalizeBindingEpisodeTotal",
     "getCurrentBinding", "canReuseOfficialDirectBinding", "bindSubject", "resolveLongVideoBindingSubject", "getBindingKeysForCurrentPage", "getDirectBindingKeysForCurrentPage",
     "getOfficialBangumiSectionBindingKeys", "getOfficialBangumiSectionBindingKey", "getOfficialBangumiContextTitle",
-    "getTitleBindingInfo", "getTitleBindingKey", "getTitleBindingTitleToken", "doesCurrentTitleMatchSubjectEvidence",
+    "getTitleBindingInfo", "getTitleEdition", "getTitleBindingKey", "getTitleBindingTitleToken", "doesCurrentTitleMatchSubjectEvidence",
     "isTitleEvidenceMatch", "hasTitleSeasonConflict", "getTitleSeasonNumber", "getTitleSeasonEvidence", "parseChineseTitleNumber", "parseChineseNumber", "normalizeTitleMatchToken",
     "getTitleSubdivisionInfo", "hasTitleSubdivisionConflict",
     "getTitleBigramDice", "extractAnimeWorkTitle", "extractQuotedWorkTitle", "migrateCurrentBindingKeys", "withBindingsLock",
