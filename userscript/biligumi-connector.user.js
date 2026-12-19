@@ -8989,6 +8989,11 @@
           || state.collectionRefreshContext !== context) return false;
         state.episodeCollections = progress;
         writes.progressReadBarrier = writes.readSeq;
+        // Retire reflected older writes before adding newly verified ones.
+        // A later GET can then show another tab's edits to those episodes.
+        queue.confirmedEpisodes?.forEach((type, id, confirmed) => {
+          if (getEpisodeCollectionType(id) === type) confirmed.delete(id);
+        });
         // Keep an unacknowledged batch if the read could still predate it.
         // Only a new, explicit target may supersede those outstanding IDs.
         acknowledgeEpisodeWrites(writes, queue);

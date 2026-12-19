@@ -1627,6 +1627,57 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  for (const undo of [false, true]) {
+    test(label + ": verification retires only reflected older " + (undo ? "resets" : "marks") + " before a delayed GET", async () => {
+      for (const matched of [false, true]) {
+        const input = { value: "1" }, patches = [], reads = [];
+        const oldId = undo ? 1002 : 1001, newId = undo ? 1001 : 1002;
+        const initial = undo ? [1001, 1002] : [];
+        const remote = new Set(initial);
+        const rows = ids => ids.map(id => ({ episode: { id }, type: 2 }));
+        const scope = progressSandbox(source, extension, {
+          document: { querySelector: () => input },
+          bgmRequest: async (path, { method, body }) => {
+            if (method !== "PATCH") return path.startsWith("/v0/subjects/") ? { id: 101 } : { type: 3 };
+            patches.push([Array.from(body.episode_id), body.type]);
+            for (const id of body.episode_id) body.type === 2 ? remote.add(id) : remote.delete(id);
+            const result = patches.length === 2
+              ? Promise.reject(Object.assign(new Error("lost reply"), { transportKind: "ipc" })) : Promise.resolve();
+            return scope.api.trackCollectionWrite(result, 101, scope.state.accountVersion);
+          },
+          bgmRequestPagedData: async (path, options) => {
+            if (path.startsWith("/v0/episodes?")) return { data: scope.state.episodes };
+            const verify = options.maxRetries === 0;
+            reads.push(verify ? "verify" : "delayed");
+            // Verification always sees the new change. The delayed replica
+            // still lacks it, but accurately reports any later cross-tab edit.
+            if (!verify) return { data: rows(initial) };
+            return { data: rows(matched ? [...remote] : [undo ? oldId : newId]) };
+          },
+        }, [], true);
+        scope.state.episodeCollections = rows(initial);
+        await scope.api.saveProgressFromInput();
+        input.value = undo ? "0" : "2";
+        await scope.api.saveProgressFromInput();
+        if (matched) {
+          if (undo) remote.add(oldId);
+          else remote.delete(oldId);
+        }
+        for (const timer of scope.timers.splice(0)) timer();
+        await new Promise(setImmediate);
+        assert.deepEqual(reads, ["verify", "delayed"]);
+        const type = undo ? 0 : 2;
+        assert.equal(scope.api.getEpisodeCollectionType(newId), type);
+        assert.equal(scope.api.getEpisodeCollectionType(oldId), remote.has(oldId) ? 2 : 0);
+        await scope.api.saveProgressFromInput();
+        const expected = [[[oldId], type], [[newId], type]];
+        if (matched) expected.push([[oldId], type]);
+        assert.deepEqual(patches, expected);
+        assert.deepEqual([...remote].sort(), undo ? [] : [1001, 1002]);
+      }
+    });
+  }
+
   test(label + ": a lagging progress read cannot erase a prior change during or just after readback", async () => {
     for (const mode of ["during", "after", "click", "matched", "expired"]) {
       const gate = deferred(), entered = deferred(), input = { value: "1" };
