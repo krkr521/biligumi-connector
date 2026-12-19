@@ -8446,6 +8446,10 @@
     // clicks can wait for this batch without creating a circular dependency.
     const earlier = [...(queue.singles || [])];
     if (queue.tail) earlier.push(queue.tail);
+    const automatic = state.autoEpisodeSyncing;
+    if (automatic && automatic.writing && automatic.applied && isCollectionOperationContextCurrent(automatic)) {
+      earlier.push(automatic.applied);
+    }
     const current = earlier.length ? Promise.allSettled(earlier).then(run) : run();
     queue.tail = current;
     try {
@@ -8664,6 +8668,7 @@
     }
     state.collectionRefreshContext = context;
     if (message) setBusy(message, context);
+    if (state.autoEpisodeSyncing === context) state.autoEpisodeSyncing.writing = true;
     try {
       await bgmRequest(`/v0/users/-/collections/${context.subjectId}/episodes`, {
         method: "PATCH",
@@ -8909,6 +8914,10 @@
 
     // Rebinding can start a new PATCH before the previous request settles.
     // Only the request that owns the slot may update the panel or release it.
+    // A manual target can depend on this change as soon as the PATCH is
+    // sent. It need not wait for local segment cleanup, or for a retry probe.
+    let releaseProgress = () => {};
+    context.applied = new Promise(resolve => { releaseProgress = resolve; });
     state.autoEpisodeSyncing = context;
     state.autoEpisodeSyncLastKey = syncKey;
     const ownsSync = () => state.autoEpisodeSyncing === context && isCollectionOperationContextCurrent(context);
@@ -8932,6 +8941,8 @@
         return;
       }
       applySingleEpisodeProgress(Number(currentEpisode.id), 2);
+      releaseProgress();
+      delete context.applied;
       clearAutoWatchFailureRecord(syncKey);
       let cleanupFailed = false;
       try {
@@ -8955,6 +8966,8 @@
         }
       }, 900);
     } finally {
+      releaseProgress();
+      delete context.applied;
       if (state.autoEpisodeSyncing === context) state.autoEpisodeSyncing = false;
     }
   }

@@ -339,6 +339,10 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     // clicks can wait for this batch without creating a circular dependency.
     const earlier: Promise<unknown>[] = [...(queue.singles || [])];
     if (queue.tail) earlier.push(queue.tail);
+    const automatic = state.autoEpisodeSyncing;
+    if (automatic && automatic.writing && automatic.applied && isCollectionOperationContextCurrent(automatic)) {
+      earlier.push(automatic.applied);
+    }
     const current = earlier.length ? Promise.allSettled(earlier).then(run) : run();
     queue.tail = current;
     try {
@@ -557,6 +561,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     }
     state.collectionRefreshContext = context;
     if (message) setBusy(message, context);
+    if (state.autoEpisodeSyncing === context) state.autoEpisodeSyncing.writing = true;
     try {
       await bgmRequest(`/v0/users/-/collections/${context.subjectId}/episodes`, {
         method: "PATCH",

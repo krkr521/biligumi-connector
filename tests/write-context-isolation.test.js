@@ -1267,6 +1267,39 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a later manual target includes an automatic PATCH already in flight", async () => {
+    for (const mode of ["reset", "same", "failed", "route", "token"]) {
+      const gate = deferred(), sent = deferred(), cleanup = deferred();
+      const patches = [];
+      const scope = progressSandbox(source, extension, {
+        document: { querySelector: () => ({ value: mode === "same" ? "1" : "0" }) },
+        getCurrentNormalEpisode: () => scope.state.episodes[0],
+        clearCurrentCollectionSegmentProgress: () => cleanup.promise,
+        handleAutoWatchSyncFailure: noop,
+        bgmRequest: async (_path, { body }) => {
+          patches.push(body.type);
+          sent.resolve();
+          await gate.promise;
+          if (mode === "failed") throw new Error("rejected");
+        },
+      });
+      const auto = scope.api.checkAutoWatchProgress();
+      await sent.promise;
+      const manual = scope.api.saveProgressFromInput();
+      assert.doesNotMatch(scope.state.message || "", /已经是/);
+      assert.deepEqual(patches, [2], mode);
+      if (mode === "route" || mode === "token") changeContext(scope, mode);
+      gate.resolve();
+      await new Promise(setImmediate);
+      assert.deepEqual(patches, mode === "reset" ? [2, 0] : [2], mode);
+      cleanup.resolve();
+      await Promise.all([auto, manual]);
+      if (mode === "reset") assert.equal(scope.api.getEpisodeCollectionType(1001), 0);
+      if (mode === "same") assert.equal(scope.api.getEpisodeCollectionType(1001), 2);
+      assert.equal(scope.state.manualProgressWrites.size, 0);
+    }
+  });
+
   test(label + ": a batch target waits for earlier single toggles, including failed and unconfirmed ones", async () => {
     for (const mode of ["mark", "undo", "rejected", "lost", "token", "route"]) {
       const gate = deferred(), patches = [];

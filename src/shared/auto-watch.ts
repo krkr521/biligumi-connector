@@ -10,9 +10,10 @@ export type {
 };
 
 type AutoWatchFailure = { count: number; retryAt: number; circuitOpen: boolean };
+type AutoEpisodeOperation = CollectionOperationContext & { writing?: boolean; applied?: Promise<void> };
 
 export type AutoWatchSync = {
-  autoEpisodeSyncing: false | CollectionOperationContext;
+  autoEpisodeSyncing: false | AutoEpisodeOperation;
   autoEpisodeSyncLastKey: string;
 };
 
@@ -159,7 +160,7 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     const progress = getAutoWatchProgressSample(video, longVideoGuess);
     if (!progress) return;
     const watchedPercent = progress.watchedPercent;
-    const context = captureCollectionOperationContext();
+    const context: AutoEpisodeOperation = captureCollectionOperationContext();
     const syncKey = `${state.subjectId}:${Number(currentEpisode.id)}:${getAutoWatchScopeKey()}`;
     if (finishedEpisode && previous?.syncKey !== syncKey) {
       state.autoWatchBoundary = null;
@@ -199,6 +200,10 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
 
     // Rebinding can start a new PATCH before the previous request settles.
     // Only the request that owns the slot may update the panel or release it.
+    // A manual target can depend on this change as soon as the PATCH is
+    // sent. It need not wait for local segment cleanup, or for a retry probe.
+    let releaseProgress = () => {};
+    context.applied = new Promise<void>(resolve => { releaseProgress = resolve; });
     state.autoEpisodeSyncing = context;
     state.autoEpisodeSyncLastKey = syncKey;
     const ownsSync = () => state.autoEpisodeSyncing === context && isCollectionOperationContextCurrent(context);
@@ -222,6 +227,8 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
         return;
       }
       applySingleEpisodeProgress(Number(currentEpisode.id), 2);
+      releaseProgress();
+      delete context.applied;
       clearAutoWatchFailureRecord(syncKey);
       let cleanupFailed = false;
       try {
@@ -245,6 +252,8 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
         }
       }, 900);
     } finally {
+      releaseProgress();
+      delete context.applied;
       if (state.autoEpisodeSyncing === context) state.autoEpisodeSyncing = false;
     }
   }
