@@ -503,6 +503,26 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       }
     });
 
+    test(label + ": " + path + " subtitle words can identify an official episode with or without a mounted list", async () => {
+      for (const source of ["row", "heading", "both", "late", "preview"]) {
+        const { api, links, initial, row, marked, sample } = seasonPlayback();
+        const name = source === "preview" ? "第2集 预告片" : "第2集 幕后的黑手";
+        api.state.disabledAutoProgressVideos = {};
+        api.rawTitle = source === "row" ? "测试动画" : "测试动画 第2集 EDEN";
+        initial.epInfo = { id: 307455, title: source === "heading" ? "第2话 OPERATION STRIX" : "2" };
+        if (source === "heading") links.length = 0;
+        else links[0] = row(307455, name);
+        api.refreshEpisodeContextIfChanged(1);
+        if (source === "late") api.recordCurrentCollectionSegmentProgressIfNeeded = async () => {
+          api.rawTitle = "测试动画 第2集 OP";
+          return true;
+        };
+        await sample(79);
+        await sample(81);
+        assert.deepEqual(marked, ["late", "preview"].includes(source) ? [] : [1001], source);
+      }
+    });
+
     function pausedSeason(headingFirst) {
       const playback = seasonPlayback();
       const { api, initial, links } = playback;
@@ -741,7 +761,8 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
   }
 
   test(label + ": a visible official ordinal cannot auto-mark a preview or opening as the main episode", async () => {
-    for (const title of ["测试动画 第2集 预告", "测试动画 PV2", "测试动画 OP", "测试动画 第2集", "late-preview"]) {
+    const normal = ["测试动画 第2集", "测试动画 第2集 情报战", "测试动画 第2话 EDEN"];
+    for (const title of ["测试动画 第2集 预告", "测试动画 PV2", "测试动画 OP", "late-preview", ...normal]) {
       const { api, marked, sample } = setupAutoIdentification(source);
       api.isOfficialBangumiEpisodeExtra = () => false;
       runInSandbox(["getOfficialBangumiProgressEpisodeNo", "getOfficialBangumiProgress", "parseOfficialBangumiProgressEpisodeNo"]
@@ -764,7 +785,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       };
       await sample(79);
       await sample(81);
-      assert.deepEqual(marked, title === "测试动画 第2集" ? [1001] : [], title);
+      assert.deepEqual(marked, normal.includes(title) ? [1001] : [], title);
     }
   });
 
@@ -774,8 +795,20 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     for (const title of ["第2集 幕后的黑手", "情报战", "OPERATION STRIX", "EDEN", "插入曲的故事"]) {
       assert.equal(isOfficialBangumiExtraTitle(title), false, title);
     }
-    for (const title of ["第2集 预告片", "幕后 (1/1)", "情报【第二季】", "ＮＣＯＰ", "ED2", "插入曲「测试」", "插入歌"]) {
+    for (const title of ["第2集 预告片", "幕后 (1/1)", "情报【第二季】", "ＮＣＯＰ", "ED2", "OP完整版", "OP/ED", "插入曲「测试」", "插入歌"]) {
       assert.equal(isOfficialBangumiExtraTitle(title), true, title);
+    }
+  });
+
+  test(label + ": official subtitle parsing leaves the ordinary upload exclusions in place", () => {
+    const api = setup(source);
+    for (const subtitle of ["EDEN", "OPERATION STRIX", "幕后的黑手", "情报战"]) {
+      const title = "测试动画 第2集 " + subtitle;
+      assert.equal(api.detectEpisodeNo(title), null);
+      api.state.routeSelectionKey = "/bangumi/play/ep222";
+      assert.equal(api.detectCurrentEpisodeNo(title), 2, title);
+      api.state.routeSelectionKey = "/VIDEO/BVTEST:p1";
+      assert.equal(api.detectCurrentEpisodeNo(title), null);
     }
   });
 

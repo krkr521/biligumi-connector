@@ -10246,7 +10246,7 @@
     // trailer or opening. Keep the display stable but never track the extra.
     const isOfficialExtra = () => {
       if (!/^\/bangumi\/play\//i.test(state.routeSelectionKey)) return false;
-      if (isNonMainEpisodeTitle(getPageTitle() || state.rawTitle)) return true;
+      if (isOfficialBangumiExtraTitle(getPageTitle() || state.rawTitle)) return true;
       const directId = /^\/bangumi\/play\/ep(\d+)$/i.exec(state.routeSelectionKey)?.[1];
       return isOfficialBangumiEpisodeExtra(directId || "");
     };
@@ -15614,7 +15614,7 @@
         // A number alone cannot turn a confirmed trailer into a main EP.
         const prior = sameRow ? previous.episodeText : "";
         episodeText = gridNumber || prior;
-        if (gridNumber && prior && prior !== gridNumber && isNonMainEpisodeTitle(prior)) episodeText = prior;
+        if (gridNumber && prior && prior !== gridNumber && isOfficialBangumiExtraTitle(prior)) episodeText = prior;
       }
       state.officialBangumiPlayingSection = {
         href, mediaIdentity, title, episodeId, episodeText, episodeConflict: episodeIds.size > 1, offscreen: false,
@@ -15629,11 +15629,11 @@
       const initial = playing.offscreen || playing.initialEpisodeId !== playing.episodeId
         ? getOfficialBangumiInitialEpisode(liveMedia) : null;
       if (initial && (!playing.initialEpisodeId || initial.id === playing.episodeId)) playing.initialEpisodeId = initial.id;
-      const nextNo = heading !== playing.pageTitle ? detectEpisodeNo(heading, { allowZero: true }) : null;
-      const options = { allowBare: true, allowZero: true };
+      const nextNo = heading !== playing.pageTitle ? detectEpisodeNo(heading, { allowZero: true, official: true }) : null;
+      const options = { allowBare: true, allowZero: true, official: true };
       if (nextNo != null && nextNo === detectEpisodeNo(playing.episodeText, options)) playing.pageTitle = heading;
       if (playing.offscreen) {
-        const headingChanged = nextNo != null && nextNo !== detectEpisodeNo(playing.pageTitle, { allowZero: true });
+        const headingChanged = nextNo != null && nextNo !== detectEpisodeNo(playing.pageTitle, { allowZero: true, official: true });
         const lostLabel = !playing.episodeText && heading !== playing.pageTitle && nextNo == null;
         const snapshotChanged = initial && initial.id !== playing.initialEpisodeId;
         playing.episodeConflict = Boolean(headingChanged || lostLabel || snapshotChanged);
@@ -15670,11 +15670,11 @@
     const initial = getOfficialBangumiInitialEpisode();
     if (!initial?.title) return playing ? "" : initial?.id || "";
     const heading = getPageTitle();
-    const nextNo = detectEpisodeNo(heading, { allowZero: true });
+    const nextNo = detectEpisodeNo(heading, { allowZero: true, official: true });
     const allowBare = /^[\d０-９]+(?:[.．][\d０-９]+)?$/.test(initial.title.trim());
-    const initialNo = detectEpisodeNo(initial.title, { allowBare, allowZero: true });
-    if ((nextNo == null || initialNo == null) && !isNonMainEpisodeTitle(heading) && !hasEpisodeRangeMarker(heading)
-      && !isNonMainEpisodeTitle(initial.title) && !hasEpisodeRangeMarker(initial.title)) {
+    const initialNo = detectEpisodeNo(initial.title, { allowBare, allowZero: true, official: true });
+    if ((nextNo == null || initialNo == null) && !isOfficialBangumiExtraTitle(heading) && !hasEpisodeRangeMarker(heading)
+      && !isOfficialBangumiExtraTitle(initial.title) && !hasEpisodeRangeMarker(initial.title)) {
       if (!playing) return initial.id;
       // A film may have no numbered label after its trailer. A bare series
       // title alone cannot clear a conflict on a multi-episode season.
@@ -15724,6 +15724,7 @@
     // Require a label boundary, including for insert songs.
     const title = normalizeTitleText(value).normalize("NFKC");
     return NON_MAIN_EPISODE_PATTERN.test(title)
+      || /(?:^|[^A-Za-z])(?:PV|(?:NC\s*[-_ ]?\s*)?(?:OP|ED))(?=[\u3400-\u9FFF/])/i.test(title)
       || /(?:^|[^A-Za-z])插入[曲歌](?:$|[\s\d【】\[\]()「」『』《》._&+-])/.test(title);
   }
 
@@ -16151,7 +16152,7 @@
     // Fold full-width ASCII without turning a decorative ① or a superscript
     // into an episode number. Run every exclusion against the same label.
     const title = String(text || "").replace(/[！-～]+/g, token => token.normalize("NFKC"));
-    if (isNonMainEpisodeTitle(title)) return null;
+    if (options?.official ? isOfficialBangumiExtraTitle(title) : isNonMainEpisodeTitle(title)) return null;
     if (hasEpisodeRangeMarker(title)) return null;
     const allowBare = options && options.allowBare === true;
     const seasonOnlyContext = /(?:^|[^a-z0-9])(?:season|s|part|cour)\s*0*\d{1,3}\s*$/i.test(title)
@@ -16262,6 +16263,7 @@
   function detectCurrentEpisodeNo(rawTitle) {
     if (typeof state !== "undefined" && state.unconfirmedVideoTitle) return null;
     const routeKey = typeof state !== "undefined" ? state.routeSelectionKey : "";
+    const official = /^\/bangumi\/play\/(?:ep|ss|md)\d+$/i.test(routeKey);
     if (typeof state !== "undefined" && state.officialEpisodeOrdinal && state.officialEpisodeOrdinal.routeKey !== routeKey) {
       delete state.officialEpisodeOrdinal;
     }
@@ -16271,7 +16273,7 @@
       // paused. A title label cannot replace a confirmed position on this EP.
       const confirmed = state.officialEpisodeOrdinal;
       if (source === "label" && confirmed) {
-        if (confirmed.routeKey !== getCurrentRouteSelectionKey() || isNonMainEpisodeTitle(rawTitle)) return null;
+        if (confirmed.routeKey !== getCurrentRouteSelectionKey() || isOfficialBangumiExtraTitle(rawTitle)) return null;
         value = confirmed.position;
         source = "ordinal";
       }
@@ -16301,14 +16303,14 @@
       }
       return recognized(officialProgressNo, "ordinal");
     }
-    if (isNonMainEpisodeTitle(rawTitle)) return null;
+    if (official ? isOfficialBangumiExtraTitle(rawTitle) : isNonMainEpisodeTitle(rawTitle)) return null;
     // SS/MD can advance without replacing the heading or initial EP. Use
     // the same playing row as the pause key, even while it is off screen.
     const playing = /^\/bangumi\/play\/(?:ss|md)\d+$/i.test(routeKey) ? state.officialBangumiPlayingSection : null;
     if (playing?.episodeId && playing.href === location.href && playing.episodeText) {
-      if (isNonMainEpisodeTitle(playing.episodeText) || hasEpisodeRangeMarker(playing.episodeText)) return null;
+      if (isOfficialBangumiExtraTitle(playing.episodeText) || hasEpisodeRangeMarker(playing.episodeText)) return null;
       const allowBare = /^[\d０-９]+(?:[.．][\d０-９]+)?$/.test(playing.episodeText);
-      const activeNo = detectEpisodeNo(playing.episodeText, { allowBare, allowZero: true });
+      const activeNo = detectEpisodeNo(playing.episodeText, { allowBare, allowZero: true, official });
       if (activeNo != null) return recognized(activeNo);
     }
     // The archive title can keep naming episode 1 while the selected P
@@ -16327,10 +16329,10 @@
     }
     // An ambiguous AV part cannot borrow the archive's episode number.
     if (avPage && part?.partCount !== 1) return null;
-    const titleEpisodeNo = detectEpisodeNo(rawTitle, { allowZero: true });
+    const titleEpisodeNo = detectEpisodeNo(rawTitle, { allowZero: true, official });
     if (titleEpisodeNo != null) return recognized(titleEpisodeNo, "label", part);
     const activeText = getActiveEpisodeText(avPage ? part?.bvid : undefined);
-    return recognized(detectEpisodeNo(activeText, { allowBare: true, allowZero: true }) ?? getCurrentVideoPartEpisodeNo(), "label", part);
+    return recognized(detectEpisodeNo(activeText, { allowBare: true, allowZero: true, official }) ?? getCurrentVideoPartEpisodeNo(), "label", part);
   }
 
   function scheduleEpisodeContextRefresh() {
@@ -16395,7 +16397,7 @@
       // stays visible. A season's page key is shared by many different EPs.
       const keepEpisode = officialOrdinal
         ? state.routeSelectionKey === getCurrentRouteSelectionKey()
-          && (!rawTitle.trim() || (normalizeTitleText(rawTitle) === normalizeTitleText(state.rawTitle) && !isNonMainEpisodeTitle(rawTitle)))
+          && (!rawTitle.trim() || (normalizeTitleText(rawTitle) === normalizeTitleText(state.rawTitle) && !isOfficialBangumiExtraTitle(rawTitle)))
         // A blank heading alone is transient. A menu that now names an
         // extra or loses the selected P also invalidates the old episode.
         : !rawTitle.trim() && (!previousPartKey || previousPartKey === state.currentEpisodePartKey);
@@ -16412,7 +16414,7 @@
       // The subtitle may arrive after the ordinal. Remember it while both
       // pieces of evidence still refer to the same official EP.
       if (officialOrdinal && state.routeSelectionKey === getCurrentRouteSelectionKey()
-        && rawTitle !== state.rawTitle && rawTitle.trim() && !isNonMainEpisodeTitle(rawTitle)) {
+        && rawTitle !== state.rawTitle && rawTitle.trim() && !isOfficialBangumiExtraTitle(rawTitle)) {
         state.rawTitle = rawTitle;
         state.pageTitle = resolveCurrentPageTitle(rawTitle);
       }

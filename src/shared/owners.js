@@ -540,7 +540,7 @@
         // A number alone cannot turn a confirmed trailer into a main EP.
         const prior = sameRow ? previous.episodeText : "";
         episodeText = gridNumber || prior;
-        if (gridNumber && prior && prior !== gridNumber && isNonMainEpisodeTitle(prior)) episodeText = prior;
+        if (gridNumber && prior && prior !== gridNumber && isOfficialBangumiExtraTitle(prior)) episodeText = prior;
       }
       state.officialBangumiPlayingSection = {
         href, mediaIdentity, title, episodeId, episodeText, episodeConflict: episodeIds.size > 1, offscreen: false,
@@ -555,11 +555,11 @@
       const initial = playing.offscreen || playing.initialEpisodeId !== playing.episodeId
         ? getOfficialBangumiInitialEpisode(liveMedia) : null;
       if (initial && (!playing.initialEpisodeId || initial.id === playing.episodeId)) playing.initialEpisodeId = initial.id;
-      const nextNo = heading !== playing.pageTitle ? detectEpisodeNo(heading, { allowZero: true }) : null;
-      const options = { allowBare: true, allowZero: true };
+      const nextNo = heading !== playing.pageTitle ? detectEpisodeNo(heading, { allowZero: true, official: true }) : null;
+      const options = { allowBare: true, allowZero: true, official: true };
       if (nextNo != null && nextNo === detectEpisodeNo(playing.episodeText, options)) playing.pageTitle = heading;
       if (playing.offscreen) {
-        const headingChanged = nextNo != null && nextNo !== detectEpisodeNo(playing.pageTitle, { allowZero: true });
+        const headingChanged = nextNo != null && nextNo !== detectEpisodeNo(playing.pageTitle, { allowZero: true, official: true });
         const lostLabel = !playing.episodeText && heading !== playing.pageTitle && nextNo == null;
         const snapshotChanged = initial && initial.id !== playing.initialEpisodeId;
         playing.episodeConflict = Boolean(headingChanged || lostLabel || snapshotChanged);
@@ -596,11 +596,11 @@
     const initial = getOfficialBangumiInitialEpisode();
     if (!initial?.title) return playing ? "" : initial?.id || "";
     const heading = getPageTitle();
-    const nextNo = detectEpisodeNo(heading, { allowZero: true });
+    const nextNo = detectEpisodeNo(heading, { allowZero: true, official: true });
     const allowBare = /^[\d０-９]+(?:[.．][\d０-９]+)?$/.test(initial.title.trim());
-    const initialNo = detectEpisodeNo(initial.title, { allowBare, allowZero: true });
-    if ((nextNo == null || initialNo == null) && !isNonMainEpisodeTitle(heading) && !hasEpisodeRangeMarker(heading)
-      && !isNonMainEpisodeTitle(initial.title) && !hasEpisodeRangeMarker(initial.title)) {
+    const initialNo = detectEpisodeNo(initial.title, { allowBare, allowZero: true, official: true });
+    if ((nextNo == null || initialNo == null) && !isOfficialBangumiExtraTitle(heading) && !hasEpisodeRangeMarker(heading)
+      && !isOfficialBangumiExtraTitle(initial.title) && !hasEpisodeRangeMarker(initial.title)) {
       if (!playing) return initial.id;
       // A film may have no numbered label after its trailer. A bare series
       // title alone cannot clear a conflict on a multi-episode season.
@@ -650,6 +650,7 @@
     // Require a label boundary, including for insert songs.
     const title = normalizeTitleText(value).normalize("NFKC");
     return NON_MAIN_EPISODE_PATTERN.test(title)
+      || /(?:^|[^A-Za-z])(?:PV|(?:NC\s*[-_ ]?\s*)?(?:OP|ED))(?=[\u3400-\u9FFF/])/i.test(title)
       || /(?:^|[^A-Za-z])插入[曲歌](?:$|[\s\d【】\[\]()「」『』《》._&+-])/.test(title);
   }
 

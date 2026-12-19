@@ -860,7 +860,7 @@ for (const [label, source] of [["userscript", userscriptSource], ["extension", e
       const sandbox = createSandbox(source);
       sandbox.location = new URL(from, sandbox.location);
       sandbox.getPageTitle = () => "第1集";
-      sandbox.isNonMainEpisodeTitle = () => false;
+      sandbox.isOfficialBangumiExtraTitle = () => false;
       sandbox.isOfficialBangumiEpisodeExtra = () => false;
       runInSandbox(["getCurrentPartNoFromUrl", "getCurrentRouteKey", "getCurrentRouteSelectionKey"]
         .map(name => extractFunction(source, name)).join("\n"), sandbox);

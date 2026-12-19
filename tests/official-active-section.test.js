@@ -99,7 +99,7 @@ function setupProgress(source) {
   const names = ["getCurrentVideoProgressKey", "getLongVideoLegacyDecisionKey",
     "isCurrentVideoAutoProgressDisabled", "getOfficialBangumiPlayingEpisodeId",
     "getNormalEpisodes", "getEpisodeSortValue", "getOfficialBangumiProgressEpisodeNo", "getOfficialBangumiProgress", "parseOfficialBangumiProgressEpisodeNo",
-    "detectEpisodeNo", "isNonMainEpisodeTitle", "isAutoPreviewTitle", "isTotalEpisodeCountMatch", "isEpisodeRangeMatch", "hasEpisodeRangeMarker",
+    "detectEpisodeNo", "isNonMainEpisodeTitle", "isOfficialBangumiExtraTitle", "isAutoPreviewTitle", "isTotalEpisodeCountMatch", "isEpisodeRangeMatch", "hasEpisodeRangeMarker",
     "normalizeEpisodeSeparators", "isSeasonMarker", "hasMultipleEpisodeLabels", "parseChineseNumber", "isCommonResolutionNumber"];
   return loadParsingFixture(source, names, api, [
     "EPISODE_PATTERNS", "EPISODE_NUMBER_SOURCE", "EPISODE_MARKER_SOURCE", "EPISODE_RANGE_MARKER_SOURCE",

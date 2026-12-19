@@ -42,7 +42,6 @@ declare const isVideoCollectionSelectionAheadOfRoute: typeof import("./episode-r
 declare const refreshEpisodeContextIfChanged: typeof import("./episode-recognition").refreshEpisodeContextIfChanged;
 declare const isSupportedWatchPage: typeof import("./api").isSupportedWatchPage;
 declare const getCurrentRouteSelectionKey: typeof import("./api").getCurrentRouteSelectionKey;
-declare const isNonMainEpisodeTitle: typeof import("./titles").isNonMainEpisodeTitle;
 declare const resetAutoWatchObservationState: typeof import("./skip-controls").resetAutoWatchObservationState;
 declare const isCurrentVideoAutoProgressDisabled: typeof import("./long-video").isCurrentVideoAutoProgressDisabled;
 declare const getCurrentVideoProgressKey: typeof import("./long-video").getCurrentVideoProgressKey;
@@ -265,7 +264,7 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     // trailer or opening. Keep the display stable but never track the extra.
     const isOfficialExtra = () => {
       if (!/^\/bangumi\/play\//i.test(state.routeSelectionKey)) return false;
-      if (isNonMainEpisodeTitle(getPageTitle() || state.rawTitle)) return true;
+      if (isOfficialBangumiExtraTitle(getPageTitle() || state.rawTitle)) return true;
       const directId = /^\/bangumi\/play\/ep(\d+)$/i.exec(state.routeSelectionKey)?.[1];
       return isOfficialBangumiEpisodeExtra(directId || "");
     };

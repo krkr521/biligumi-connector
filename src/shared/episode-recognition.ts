@@ -20,7 +20,6 @@ declare const getLongVideoEpisodeModeDecision: typeof import("./long-video").get
 declare const detectCurrentEpisodeNo: typeof import("./titles").detectCurrentEpisodeNo;
 declare const resolveCurrentPageTitle: typeof import("./titles").resolveCurrentPageTitle;
 declare const normalizeTitleText: typeof import("./titles").normalizeTitleText;
-declare const isNonMainEpisodeTitle: typeof import("./titles").isNonMainEpisodeTitle;
 declare const getCurrentRouteSelectionKey: typeof import("./api").getCurrentRouteSelectionKey;
 declare const getCurrentCollectionLayoutContext: typeof import("./collection-layout").getCurrentCollectionLayoutContext;
 declare const getCurrentCollectionPartContext: typeof import("./collection-layout").getCurrentCollectionPartContext;
@@ -67,7 +66,7 @@ declare const showError: typeof import("./relay").showError;
       // stays visible. A season's page key is shared by many different EPs.
       const keepEpisode = officialOrdinal
         ? state.routeSelectionKey === getCurrentRouteSelectionKey()
-          && (!rawTitle.trim() || (normalizeTitleText(rawTitle) === normalizeTitleText(state.rawTitle) && !isNonMainEpisodeTitle(rawTitle)))
+          && (!rawTitle.trim() || (normalizeTitleText(rawTitle) === normalizeTitleText(state.rawTitle) && !isOfficialBangumiExtraTitle(rawTitle)))
         // A blank heading alone is transient. A menu that now names an
         // extra or loses the selected P also invalidates the old episode.
         : !rawTitle.trim() && (!previousPartKey || previousPartKey === state.currentEpisodePartKey);
@@ -84,7 +83,7 @@ declare const showError: typeof import("./relay").showError;
       // The subtitle may arrive after the ordinal. Remember it while both
       // pieces of evidence still refer to the same official EP.
       if (officialOrdinal && state.routeSelectionKey === getCurrentRouteSelectionKey()
-        && rawTitle !== state.rawTitle && rawTitle.trim() && !isNonMainEpisodeTitle(rawTitle)) {
+        && rawTitle !== state.rawTitle && rawTitle.trim() && !isOfficialBangumiExtraTitle(rawTitle)) {
         state.rawTitle = rawTitle;
         state.pageTitle = resolveCurrentPageTitle(rawTitle);
       }

@@ -19,7 +19,7 @@ export type {
 };
 
 type SubjectName = { id: number; name?: string; name_cn?: string };
-type EpisodeDetectionOptions = { allowBare?: boolean; allowZero?: boolean };
+type EpisodeDetectionOptions = { allowBare?: boolean; allowZero?: boolean; official?: boolean };
 type EpisodeNumberSource = Exclude<EpisodeListState["currentEpisodeNumberSource"], "">;
 
 declare const state: Pick<EpisodeListState, "currentEpisodeNumberSource" | "currentEpisodePartKey" | "officialEpisodeOrdinal"> & {
@@ -447,7 +447,7 @@ declare const refreshEpisodeContextIfChanged: typeof import("./episode-recogniti
     // Fold full-width ASCII without turning a decorative ① or a superscript
     // into an episode number. Run every exclusion against the same label.
     const title = String(text || "").replace(/[！-～]+/g, token => token.normalize("NFKC"));
-    if (isNonMainEpisodeTitle(title)) return null;
+    if (options?.official ? isOfficialBangumiExtraTitle(title) : isNonMainEpisodeTitle(title)) return null;
     if (hasEpisodeRangeMarker(title)) return null;
     const allowBare = options && options.allowBare === true;
     const seasonOnlyContext = /(?:^|[^a-z0-9])(?:season|s|part|cour)\s*0*\d{1,3}\s*$/i.test(title)
@@ -558,6 +558,7 @@ declare const refreshEpisodeContextIfChanged: typeof import("./episode-recogniti
   function detectCurrentEpisodeNo(rawTitle: string): number | null {
     if (typeof state !== "undefined" && state.unconfirmedVideoTitle) return null;
     const routeKey = typeof state !== "undefined" ? state.routeSelectionKey : "";
+    const official = /^\/bangumi\/play\/(?:ep|ss|md)\d+$/i.test(routeKey);
     if (typeof state !== "undefined" && state.officialEpisodeOrdinal && state.officialEpisodeOrdinal.routeKey !== routeKey) {
       delete state.officialEpisodeOrdinal;
     }
@@ -567,7 +568,7 @@ declare const refreshEpisodeContextIfChanged: typeof import("./episode-recogniti
       // paused. A title label cannot replace a confirmed position on this EP.
       const confirmed = state.officialEpisodeOrdinal;
       if (source === "label" && confirmed) {
-        if (confirmed.routeKey !== getCurrentRouteSelectionKey() || isNonMainEpisodeTitle(rawTitle)) return null;
+        if (confirmed.routeKey !== getCurrentRouteSelectionKey() || isOfficialBangumiExtraTitle(rawTitle)) return null;
         value = confirmed.position;
         source = "ordinal";
       }
@@ -597,14 +598,14 @@ declare const refreshEpisodeContextIfChanged: typeof import("./episode-recogniti
       }
       return recognized(officialProgressNo, "ordinal");
     }
-    if (isNonMainEpisodeTitle(rawTitle)) return null;
+    if (official ? isOfficialBangumiExtraTitle(rawTitle) : isNonMainEpisodeTitle(rawTitle)) return null;
     // SS/MD can advance without replacing the heading or initial EP. Use
     // the same playing row as the pause key, even while it is off screen.
     const playing = /^\/bangumi\/play\/(?:ss|md)\d+$/i.test(routeKey) ? state.officialBangumiPlayingSection : null;
     if (playing?.episodeId && playing.href === location.href && playing.episodeText) {
-      if (isNonMainEpisodeTitle(playing.episodeText) || hasEpisodeRangeMarker(playing.episodeText)) return null;
+      if (isOfficialBangumiExtraTitle(playing.episodeText) || hasEpisodeRangeMarker(playing.episodeText)) return null;
       const allowBare = /^[\d０-９]+(?:[.．][\d０-９]+)?$/.test(playing.episodeText);
-      const activeNo = detectEpisodeNo(playing.episodeText, { allowBare, allowZero: true });
+      const activeNo = detectEpisodeNo(playing.episodeText, { allowBare, allowZero: true, official });
       if (activeNo != null) return recognized(activeNo);
     }
     // The archive title can keep naming episode 1 while the selected P
@@ -623,10 +624,10 @@ declare const refreshEpisodeContextIfChanged: typeof import("./episode-recogniti
     }
     // An ambiguous AV part cannot borrow the archive's episode number.
     if (avPage && part?.partCount !== 1) return null;
-    const titleEpisodeNo = detectEpisodeNo(rawTitle, { allowZero: true });
+    const titleEpisodeNo = detectEpisodeNo(rawTitle, { allowZero: true, official });
     if (titleEpisodeNo != null) return recognized(titleEpisodeNo, "label", part);
     const activeText = getActiveEpisodeText(avPage ? part?.bvid : undefined);
-    return recognized(detectEpisodeNo(activeText, { allowBare: true, allowZero: true }) ?? getCurrentVideoPartEpisodeNo(), "label", part);
+    return recognized(detectEpisodeNo(activeText, { allowBare: true, allowZero: true, official }) ?? getCurrentVideoPartEpisodeNo(), "label", part);
   }
 
   function scheduleEpisodeContextRefresh(): void {
