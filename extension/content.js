@@ -7021,6 +7021,14 @@
         });
       }
     } else {
+      const checkLongVideoRange = () => {
+        if (!longVideoRangeProposal) return;
+        const live = getCurrentLongVideoRangeGroupContext();
+        if (live?.key !== longVideoRangeProposal.key || live.sourceSignature !== longVideoRangeProposal.sourceSignature) {
+          throw new Error("长视频分P或集数范围已变化，请重新确认绑定。");
+        }
+      };
+      checkLongVideoRange();
       const useLongVideoRangeGroup = Boolean(
         longVideoRangeProposal
         && (longVideoRangeProposal.alreadyBound
@@ -7029,6 +7037,7 @@
       if (!isCurrent()) return;
       await updateBindings((bindings) => {
         if (!isCurrent()) return false;
+        checkLongVideoRange();
         if (useLongVideoRangeGroup) {
           rangeGroupWriteOutcome = applyLongVideoRangeGroupBinding(
             bindings,
@@ -7071,7 +7080,7 @@
     }
     if (!stillBound()) return;
     if (rangeGroupWriteOutcome === "part-conflict") {
-      state.message = "该连续范围组刚被其他页面绑定到不同条目；为避免覆盖，本次只绑定了当前分P。";
+      state.message = "该连续范围组的绑定已在其他页面修改或解除，本次只绑定了当前分P。";
       state.error = "";
       render();
     }
@@ -7217,7 +7226,9 @@
     const safeSubjectId = Number(subjectId);
     const keys = Array.isArray(partKeys) ? partKeys.filter(Boolean) : [];
     const existingGroupSubjectId = Number(proposal && bindings && bindings[proposal.key]) || null;
-    if (existingGroupSubjectId && existingGroupSubjectId !== safeSubjectId) {
+    // An existing group skips confirmation. If it disappeared while we
+    // waited, the user only authorized the current part's binding.
+    if ((existingGroupSubjectId || proposal.alreadyBound) && existingGroupSubjectId !== safeSubjectId) {
       keys.forEach((key) => {
         bindings[key] = safeSubjectId;
       });
@@ -15588,6 +15599,7 @@
     const groupEnd = currentRun[currentRun.length - 1].episodeEnd;
     return {
       key: `bili:${part.bvid}:range:s${part.seasonNo}:${groupStart}-${groupEnd}`,
+      sourceSignature: JSON.stringify([part.partNo, currentRun.map(row => [row.partNo, row.episodeStart, row.episodeEnd])]),
       bvid: part.bvid,
       seasonNo: Number(part.seasonNo),
       groupStart,

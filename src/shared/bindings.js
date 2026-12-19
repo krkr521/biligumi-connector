@@ -239,7 +239,9 @@
     const safeSubjectId = Number(subjectId);
     const keys = Array.isArray(partKeys) ? partKeys.filter(Boolean) : [];
     const existingGroupSubjectId = Number(proposal && bindings && bindings[proposal.key]) || null;
-    if (existingGroupSubjectId && existingGroupSubjectId !== safeSubjectId) {
+    // An existing group skips confirmation. If it disappeared while we
+    // waited, the user only authorized the current part's binding.
+    if ((existingGroupSubjectId || proposal.alreadyBound) && existingGroupSubjectId !== safeSubjectId) {
       keys.forEach((key) => {
         bindings[key] = safeSubjectId;
       });

@@ -156,6 +156,61 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     };
   }
 
+  function longVideoBindingHarness() {
+    const harness = sourceBindingHarness({ pauseStorage: true });
+    const { api, storage } = harness;
+    const part = "bili:BVTEST:p1", group = "bili:BVTEST:range:s1:1-8";
+    storage.bindings = { [part]: 999, [group]: 101 };
+    api.state.bindings = structuredClone(storage.bindings);
+    const titles = ["S1 1-4", "S1 5-8"];
+    Object.assign(api, {
+      getBindingKeysForCurrentPage: () => [part],
+      getCurrentCollectionPartContext: () => null,
+      buildCollectionRangeBindingProposal: async () => null,
+      getSubjectMainEpisodeCountForMapping: async () => 8,
+      getVideoPartListNodes: () => titles,
+      getVideoPartNodeTitle: title => title,
+      getCurrentVideoPartContext: () => ({ bvid: "BVTEST", partNo: 1, partCount: 2, ...api.parseLongVideoPartTitle(titles[0]) }),
+      formatLongVideoRangeGroupBindingPrompt: () => "确认范围",
+    });
+    install(source, ["updateBindings", "buildLongVideoRangeGroupBindingProposal", "getCurrentLongVideoRangeGroupContext",
+      "isExplicitLongVideoPartRange", "hasMultipleEpisodeLabels", "parseLongVideoPartTitle", "parseChineseNumber", "applyLongVideoRangeGroupBinding"], api);
+    return { ...harness, part, group, titles };
+  }
+
+  test(label + ": a long-video part rebind cannot recreate a range another tab removed", async () => {
+    for (const change of ["removed", "rebound", "unchanged", "confirmed"]) {
+      const { api, storage, part, group, shown, storageEntered, storageGate } = longVideoBindingHarness();
+      if (change === "confirmed") delete storage.bindings[group];
+      const binding = api.bindSubject(101);
+      if (change === "confirmed") {
+        await shown.promise;
+        api.settleInlineConfirm(true);
+      }
+      await storageEntered.promise;
+      if (change === "removed") delete storage.bindings[group];
+      if (change === "rebound") storage.bindings[group] = 303;
+      storageGate.resolve();
+      await binding;
+      assert.equal(storage.bindings[group], change === "removed" ? undefined : change === "rebound" ? 303 : 101, change);
+      assert.equal(storage.bindings[part], ["rebound", "removed"].includes(change) ? 101 : undefined, change);
+      assert.equal(api.state.subjectId, 101);
+    }
+  });
+
+  test(label + ": the same group endpoints cannot hide changed part boundaries during a long-video bind", async () => {
+    const { api, storage, titles, storageEntered, storageGate, writes } = longVideoBindingHarness();
+    const original = structuredClone(storage.bindings);
+    const binding = api.bindSubject(101);
+    await storageEntered.promise;
+    titles.splice(0, 2, "S1 1-3", "S1 4-8");
+    storageGate.resolve();
+    await assert.rejects(binding, /分P.*变化/);
+    assert.deepEqual(storage.bindings, original);
+    assert.deepEqual(writes, []);
+    assert.equal(api.state.subjectId, 999);
+  });
+
   test(label + ": unbinding compares the entire confirmed range under the lock before touching progress", async () => {
     const bvid = "BVSAFETYSOURCE";
     const rule = {

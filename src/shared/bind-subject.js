@@ -55,6 +55,14 @@
         });
       }
     } else {
+      const checkLongVideoRange = () => {
+        if (!longVideoRangeProposal) return;
+        const live = getCurrentLongVideoRangeGroupContext();
+        if (live?.key !== longVideoRangeProposal.key || live.sourceSignature !== longVideoRangeProposal.sourceSignature) {
+          throw new Error("长视频分P或集数范围已变化，请重新确认绑定。");
+        }
+      };
+      checkLongVideoRange();
       const useLongVideoRangeGroup = Boolean(
         longVideoRangeProposal
         && (longVideoRangeProposal.alreadyBound
@@ -63,6 +71,7 @@
       if (!isCurrent()) return;
       await updateBindings((bindings) => {
         if (!isCurrent()) return false;
+        checkLongVideoRange();
         if (useLongVideoRangeGroup) {
           rangeGroupWriteOutcome = applyLongVideoRangeGroupBinding(
             bindings,
@@ -105,7 +114,7 @@
     }
     if (!stillBound()) return;
     if (rangeGroupWriteOutcome === "part-conflict") {
-      state.message = "该连续范围组刚被其他页面绑定到不同条目；为避免覆盖，本次只绑定了当前分P。";
+      state.message = "该连续范围组的绑定已在其他页面修改或解除，本次只绑定了当前分P。";
       state.error = "";
       render();
     }

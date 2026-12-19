@@ -18,6 +18,7 @@ export type {
 type ParsedPart = VideoPartRange & { seasonNo: number; rangeLabel: string };
 type RangeGroup = {
   key: string;
+  sourceSignature: string;
   bvid: string;
   seasonNo: number;
   groupStart: number;
@@ -270,6 +271,7 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
     const groupEnd = currentRun[currentRun.length - 1].episodeEnd;
     return {
       key: `bili:${part.bvid}:range:s${part.seasonNo}:${groupStart}-${groupEnd}`,
+      sourceSignature: JSON.stringify([part.partNo, currentRun.map(row => [row.partNo, row.episodeStart, row.episodeEnd])]),
       bvid: part.bvid,
       seasonNo: Number(part.seasonNo),
       groupStart,

@@ -22,14 +22,7 @@ type RangeProposal = MappingProposal & EpisodeInfo & {
   startConfirmed: boolean;
   reason: string;
 };
-type RangeGroup = {
-  key: string;
-  bvid: string;
-  seasonNo: number;
-  groupStart: number;
-  groupEnd: number;
-  partCount: number;
-};
+type RangeGroup = NonNullable<ReturnType<typeof getCurrentLongVideoRangeGroupContext>>;
 type GroupProposal = RangeGroup & {
   subjectId: number;
   episodeCount: number;
