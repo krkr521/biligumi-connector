@@ -10175,11 +10175,17 @@
     }
   }
 
+  function isValidUserscriptVersion(value) {
+    return typeof value === "string" && /^\d+(?:\.\d+){2,3}$/.test(value)
+      && value.split(".").every(part => Number.isSafeInteger(Number(part)));
+  }
+
   function parseUserscriptVersion(source) {
-    const metadata = String(source || "").match(/^\/\/ ==UserScript==\s*$([\s\S]*?)^\/\/ ==\/UserScript==\s*$/m);
-    if (!metadata) return "";
-    const version = metadata[1].match(/^\/\/\s*@version\s+([^\s]+)\s*$/m);
-    return version ? version[1].trim() : "";
+    const metadata = String(source || "").match(/^\/\/ ==UserScript==[ \t]*$([\s\S]*?)^\/\/ ==\/UserScript==[ \t]*$/m);
+    const lines = metadata?.[1].match(/^\/\/[ \t]*@version\b.*$/gm);
+    if (lines?.length !== 1) return "";
+    const version = lines[0].match(/^\/\/[ \t]*@version[ \t]+(\S+)[ \t]*$/)?.[1];
+    return isValidUserscriptVersion(version) ? version : "";
   }
 
   function compareScriptVersions(left, right) {
@@ -10239,7 +10245,7 @@
 
   function readCachedScriptUpdateState() {
     const cached = readJsonValue(STORAGE.scriptUpdateCache, null);
-    if (!cached || !cached.remoteVersion || !cached.url) return { status: "idle", remoteVersion: "", source: null };
+    if (!cached || !isValidUserscriptVersion(cached.remoteVersion) || !cached.url) return { status: "idle", remoteVersion: "", source: null };
     const checkedAt = Number(cached.checkedAt) || 0;
     const cacheAge = Date.now() - checkedAt;
     const source = normalizeScriptUpdateSource({

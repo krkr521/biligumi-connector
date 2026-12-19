@@ -22,6 +22,7 @@ runInSandbox("globalThis.sources = " + sourcesLiteral, sourceSandbox);
 constants.SCRIPT_UPDATE_SOURCES = sourceSandbox.sources;
 
 const pureFunctions = [
+  extractFunction(source, "isValidUserscriptVersion"),
   extractFunction(source, "parseUserscriptVersion"),
   extractFunction(source, "compareScriptVersions"),
 ].join("\n");
@@ -45,6 +46,10 @@ assert.ok(!constants.SCRIPT_UPDATE_SOURCES[0].url.includes("_biligumi_update="))
 
 assert.equal(pureSandbox.updatePure.parseUserscriptVersion("// ==UserScript==\n// @name Test\n// @version 1.2.3\n// ==/UserScript==\n// @version 9.9.9"), "1.2.3");
 assert.equal(pureSandbox.updatePure.parseUserscriptVersion("// @version 1.2.3"), "");
+for (const invalid of ["99.invalid", "1.2", "9007199254740992.0.0", "1.2.3\n// @version 4.5.6", "1.2.3\n// @version"]) {
+  assert.equal(pureSandbox.updatePure.parseUserscriptVersion("// ==UserScript==\n// @version " + invalid + "\n// ==/UserScript=="), "");
+}
+assert.equal(pureSandbox.updatePure.parseUserscriptVersion("// ==UserScript==\r\n// @version 1.2.3.4\r\n// ==/UserScript=="), "1.2.3.4");
 assert.equal(pureSandbox.updatePure.compareScriptVersions("0.7.9", "0.7.10"), -1);
 assert.equal(pureSandbox.updatePure.compareScriptVersions("0.7.10", "0.7.10"), 0);
 assert.equal(pureSandbox.updatePure.compareScriptVersions("0.8.0", "0.7.15"), 1);
@@ -52,6 +57,7 @@ assert.equal(pureSandbox.updatePure.compareScriptVersions("1.0.0-beta.1", "1.0.0
 assert.equal(pureSandbox.updatePure.compareScriptVersions("1.0.0-beta.2", "1.0.0-beta.10"), -1);
 
 const sourceValidationFunctions = [
+  extractFunction(source, "isValidUserscriptVersion"),
   extractFunction(source, "normalizeScriptUpdateSource"),
   extractFunction(source, "readCachedScriptUpdateState"),
 ].join("\n");
@@ -77,6 +83,10 @@ assert.equal(cacheSandbox.updateCache.normalizeScriptUpdateSource({ id: "gitcode
 assert.equal(cacheSandbox.updateCache.normalizeScriptUpdateSource({ id: "gitcode", url: gitcodeSource.rawUrlPrefix + "main" + gitcodeSource.rawUrlSuffix }), null);
 cacheSandbox.cached = { remoteVersion: "0.7.21", sourceId: "github", url: githubSource.url, checkedAt: cacheNow - 1000 };
 assert.equal(cacheSandbox.updateCache.readCachedScriptUpdateState().status, "available");
+for (const version of ["99.invalid", ["9.8.7"], "1.2.3.4.5", "1.2.3-beta"]) {
+  cacheSandbox.cached.remoteVersion = version;
+  assert.equal(cacheSandbox.updateCache.readCachedScriptUpdateState().status, "idle");
+}
 cacheSandbox.cached = { remoteVersion: "0.7.21", sourceId: "github", url: "https://evil.example/update.user.js", checkedAt: cacheNow - 1000 };
 assert.equal(cacheSandbox.updateCache.readCachedScriptUpdateState().status, "idle");
 cacheSandbox.cached = { remoteVersion: "0.7.21", sourceId: "github", url: githubSource.url, checkedAt: cacheNow + 1000 };
@@ -188,6 +198,23 @@ test("userscript: GitCode branch commit.id and commit.sha both select an exact r
     api.requestScriptUpdateText = async () => JSON.stringify({ commit: { [name]: "broken" } });
     await assert.rejects(api.resolveScriptUpdateSource(gitcode), /有效提交/);
   }
+});
+
+test("userscript: a malformed primary version falls back without being cached", async () => {
+  const cached = [];
+  const api = runInSandbox([pureFunctions, checkScriptUpdate].join("\n"), {
+    ...constants, SCRIPT_VERSION: "1.2.3",
+    scriptUpdateState: { status: "idle" }, scriptUpdateCheckPromise: null, scriptUpdateCheckSeq: 0,
+    isScriptUpdateCheckActive: () => true, syncSettingsUpdateUi() {}, render() {},
+    resolveScriptUpdateSource: async source => source,
+    cacheScriptUpdateState: result => cached.push(result.remoteVersion),
+    fetchScriptSource: async source => "// ==UserScript==\n// @version " +
+      (source.id === "github" ? "99.invalid" : "1.2.4") + "\n// ==/UserScript==",
+  });
+  const result = await api.checkScriptUpdate();
+  assert.equal(result.status, "available");
+  assert.equal(result.source.id, "gitcode");
+  assert.deepEqual(cached, ["1.2.4"]);
 });
 
 test("userscript: overlapping forced checks never discard a previous valid result or restore a checking state", async () => {
