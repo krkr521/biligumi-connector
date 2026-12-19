@@ -318,6 +318,7 @@ function settingsSandbox(source, extension, store, tokenInput) {
     "getSettingsDialogSnapshot", "formatWhitelistForSettings",
     "readSettingsHotkey", "setOpedSkipEnabled", "clearSavedAccessToken", "getApiRelayAutoFallbackSetting",
     "normalizeAccessTokenInput", "isValidAccessToken", "syncAccessTokenFromStorage", "syncApiRelayAutoFallbackFromStorage",
+    "syncAutoWatchThresholdsFromStorage", "tryParseJson",
     "bindAccessTokenChanges", "queueClearSavedAccessToken", "showSettingsSaveError",
     ...(extension ? ["bindStorageMirrorUpdates", "beginStorageCacheUpdate"] : ["writeValue"]),
   ], {
@@ -337,7 +338,7 @@ function settingsSandbox(source, extension, store, tokenInput) {
     writeValueAsync: async (key, value) => { store[key] = value; },
     writeListValue: noop, writeListValueAsync: async () => {}, writeJsonValueAsync: async () => {},
     settingsPersistQueue: Promise.resolve(), tokenStorageChangeHandler: null, relayStorageChangeHandler: null,
-    videoProgressStorageChangeHandler: null, syncVideoAutoProgressFromStorage: noop,
+    videoProgressStorageChangeHandler: null, syncVideoAutoProgressFromStorage: noop, thresholdStorageChangeHandler: null,
   });
   Object.assign(scope.state, { token: "A".repeat(40), subjectId: null, characterStripEnabled: true,
     subjectInfoPanelEnabled: false, longVideoEpisodeGuessEnabled: false, longVideoEpisodeOffsets: {}, whitelist: [], whitelistLabels: {} });
@@ -2332,17 +2333,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
-  test(label + ": a revoked relay setting survives unrelated saves and reaches a second open tab", async () => {
-    const key = "biligumi.apiRelayAutoFallback";
-    const store = { [key]: "0" };
-    const b = settingsSandbox(source, extension, store, { value: "" });
-    const checkbox = { checked: true };
-    const dialog = b.document.getElementById("settings");
-    const original = dialog.querySelector;
-    dialog.querySelector = (query) => query.includes("api-relay-auto-fallback") ? checkbox : original(query);
-    b.state.apiRelayAutoFallbackEnabled = true;
-    await b.api.applySettingsFromDialog();
-    assert.equal(store[key], "0", "a stale settings page must not reauthorize the relay");
+  function listenForRemoteSetting(b, key) {
     let update;
     if (extension) {
       b.storageCache = {};
@@ -2357,6 +2348,50 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       };
       b.api.bindAccessTokenChanges();
     }
+    return update;
+  }
+
+  test(label + ": remote watch thresholds update playback and untouched sliders without clobbering a draft", () => {
+    const b = settingsSandbox(source, extension, {}, { value: "" });
+    const slider = { value: "80" };
+    const dialog = b.document.getElementById("settings");
+    const original = dialog.querySelector;
+    dialog.querySelector = (query) => query.includes("auto-watch-threshold") ? slider : original(query);
+    b.normalizeAutoWatchThreshold = (number) => number ?? 50;
+    const snapshot = b.api.getSettingsDialogSnapshot(dialog);
+    const update = listenForRemoteSetting(b, "biligumi.autoWatchThresholds");
+    update('{"scope":"100","other":60}');
+    assert.deepEqual({ ...b.state.autoWatchThresholds }, { scope: 100, other: 60 });
+    assert.equal(slider.value, "100");
+    assert.equal(snapshot.autoWatchThresholds, 100);
+    slider.value = "90";
+    update('{"scope":70}');
+    assert.equal(b.state.autoWatchThresholds.scope, 70);
+    assert.equal(slider.value, "90");
+    assert.equal(snapshot.autoWatchThresholds, 100);
+    for (const invalid of ["{", "[]", 5]) {
+      update(invalid);
+      assert.equal(b.state.autoWatchThresholds.scope, 70);
+    }
+    slider.value = "100";
+    update(undefined);
+    assert.deepEqual({ ...b.state.autoWatchThresholds }, {});
+    assert.equal(slider.value, "50");
+    assert.equal(snapshot.autoWatchThresholds, 50);
+  });
+
+  test(label + ": a revoked relay setting survives unrelated saves and reaches a second open tab", async () => {
+    const key = "biligumi.apiRelayAutoFallback";
+    const store = { [key]: "0" };
+    const b = settingsSandbox(source, extension, store, { value: "" });
+    const checkbox = { checked: true };
+    const dialog = b.document.getElementById("settings");
+    const original = dialog.querySelector;
+    dialog.querySelector = (query) => query.includes("api-relay-auto-fallback") ? checkbox : original(query);
+    b.state.apiRelayAutoFallbackEnabled = true;
+    await b.api.applySettingsFromDialog();
+    assert.equal(store[key], "0", "a stale settings page must not reauthorize the relay");
+    const update = listenForRemoteSetting(b, key);
     for (const next of ["0", "1", undefined]) {
       update(next);
       assert.equal(b.state.apiRelayAutoFallbackEnabled, next === "1");

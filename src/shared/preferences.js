@@ -125,6 +125,21 @@
     syncApiRelayAutoFallbackFromStorage("0");
   }
 
+  function syncAutoWatchThresholdsFromStorage(value) {
+    const stored = value == null ? {} : typeof value === "string" ? tryParseJson(value) : null;
+    if (!isInitialRecord(stored)) return;
+    state.autoWatchThresholds = normalizeStoredMap(stored, initialNumber);
+    const settings = document.getElementById(SETTINGS_ID);
+    const snapshot = settings && settingsDialogSnapshots.get(settings);
+    const input = settings?.querySelector("[data-role='settings-auto-watch-threshold']");
+    // Update the baseline with the displayed value so closing the dialog
+    // cannot write it back over a later change made in a different tab.
+    if (!snapshot || snapshot.pendingReset || !input || input.value !== String(snapshot.autoWatchThresholds)) return;
+    snapshot.autoWatchThresholds = normalizeAutoWatchThreshold(state.autoWatchThresholds[snapshot.scopeKey]);
+    input.value = String(snapshot.autoWatchThresholds);
+    updateAutoWatchThresholdPreview(settings);
+  }
+
   function syncApiRelayAutoFallbackFromStorage(value) {
     // A delayed enable notification must not undo a failed or in-flight revocation.
     state.apiRelayAutoFallbackEnabled = !state.apiRelayRevocationPending && value === "1";

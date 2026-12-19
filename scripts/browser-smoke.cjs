@@ -812,6 +812,9 @@ async function tabs({ ctx, io, page, isExt, log }) {
   await seconds.fill("73");
   await seconds.press("Escape");
   await second.locator(settings).waitFor({ state: "detached" });
+  await second.locator('[data-action="settings"]').first().click();
+  const remoteThreshold = second.locator("[data-role=settings-auto-watch-threshold]");
+  await remoteThreshold.waitFor();
   await page.bringToFront();
   const threshold = page.locator("[data-role=settings-auto-watch-threshold]");
   await threshold.press("End");
@@ -819,6 +822,11 @@ async function tabs({ ctx, io, page, isExt, log }) {
   await page.locator(settings).waitFor({ state: "detached" });
   log("旧标签修改阈值保留另一页的跳过秒数", [100, 73],
     [Object.values(await stored("biligumi.autoWatchThresholds"))[0], await stored("biligumi.opedSkipSeconds")]);
+  await second.bringToFront();
+  await second.waitForFunction(() => document.querySelector("[data-role=settings-auto-watch-threshold]")?.value === "100");
+  log("同一 UP 的另一视频同步已打开的阈值滑块", "100", await remoteThreshold.inputValue());
+  await remoteThreshold.press("Escape");
+  await second.locator(settings).waitFor({ state: "detached" });
   for (const tab of [second, page]) {
     await tab.bringToFront();
     await tab.reload();

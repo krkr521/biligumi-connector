@@ -39,6 +39,7 @@
   let tokenStorageChangeHandler = null;
   let relayStorageChangeHandler = null;
   let videoProgressStorageChangeHandler = null;
+  let thresholdStorageChangeHandler = null;
   let bridgedInitialState = {};
   let bridgedInitialStateHref = "";
   let bridgedInitialStateRequestSeq = 0;
@@ -9781,7 +9782,8 @@
     if (!currentEpisode || getEpisodeCollectionType(currentEpisode.id) === 2) return;
     if (longVideoGuess && longVideoGuess.active && (!longVideoGuess.episode || !longVideoGuess.autoMarkSafe)) return;
     const context = captureCollectionOperationContext();
-    const syncKey = `${state.subjectId}:${Number(currentEpisode.id)}:${getAutoWatchScopeKey()}`;
+    const scopeKey = getAutoWatchScopeKey();
+    const syncKey = `${state.subjectId}:${Number(currentEpisode.id)}:${scopeKey}`;
     if (!boundary) {
       const progress = getAutoWatchProgressSample(video, longVideoGuess);
       if (!progress) return;
@@ -9814,10 +9816,10 @@
     const canAutoMark = () => generation === state.autoWatchGeneration && !isCurrentVideoAutoProgressDisabled()
       && !state.routeRefreshPending && !state.unconfirmedVideoTitle && !isVideoCollectionSelectionAheadOfRoute() && !isOfficialExtra()
       && isCollectionOperationContextCurrent(context) && hasCollection() && !state.collectionEditContext?.deleting
+      && getAutoWatchThreshold() === threshold && getAutoWatchScopeKey() === scopeKey
       && partKey === getLongVideoPartCacheKey()
       && (!boundary || (state.autoWatchBoundary?.pending === boundary.pending && boundary.pending.get(syncKey) === longVideoGuess
-        && video.isConnected !== false && !video.seeking && getActiveVideoElement() === video && getAutoWatchThreshold() === threshold
-        && getAutoWatchScopeKey() === boundary.scopeKey))
+        && video.isConnected !== false && !video.seeking && getActiveVideoElement() === video && scopeKey === boundary.scopeKey))
       && (longVideoGuess?.active || getCurrentNormalEpisode()?.id === currentEpisode.id)
       && isCurrentCollectionPartAutoMarkEligible(longVideoGuess);
     if (!(await recordCurrentCollectionSegmentProgressIfNeeded(canAutoMark, context))) return;
@@ -11404,6 +11406,21 @@
     syncApiRelayAutoFallbackFromStorage("0");
   }
 
+  function syncAutoWatchThresholdsFromStorage(value) {
+    const stored = value == null ? {} : typeof value === "string" ? tryParseJson(value) : null;
+    if (!isInitialRecord(stored)) return;
+    state.autoWatchThresholds = normalizeStoredMap(stored, initialNumber);
+    const settings = document.getElementById(SETTINGS_ID);
+    const snapshot = settings && settingsDialogSnapshots.get(settings);
+    const input = settings?.querySelector("[data-role='settings-auto-watch-threshold']");
+    // Update the baseline with the displayed value so closing the dialog
+    // cannot write it back over a later change made in a different tab.
+    if (!snapshot || snapshot.pendingReset || !input || input.value !== String(snapshot.autoWatchThresholds)) return;
+    snapshot.autoWatchThresholds = normalizeAutoWatchThreshold(state.autoWatchThresholds[snapshot.scopeKey]);
+    input.value = String(snapshot.autoWatchThresholds);
+    updateAutoWatchThresholdPreview(settings);
+  }
+
   function syncApiRelayAutoFallbackFromStorage(value) {
     // A delayed enable notification must not undo a failed or in-flight revocation.
     state.apiRelayAutoFallbackEnabled = !state.apiRelayRevocationPending && value === "1";
@@ -11421,6 +11438,7 @@
     tokenStorageChangeHandler = syncAccessTokenFromStorage;
     relayStorageChangeHandler = syncApiRelayAutoFallbackFromStorage;
     videoProgressStorageChangeHandler = syncVideoAutoProgressFromStorage;
+    thresholdStorageChangeHandler = syncAutoWatchThresholdsFromStorage;
   }
 
   function getApiRelayAutoFallbackSetting(input) {
@@ -19101,6 +19119,7 @@
           if (key === STORAGE.token) tokenStorageChangeHandler?.(value);
           if (key === STORAGE.apiRelayAutoFallback) relayStorageChangeHandler?.(value);
           if (key === STORAGE.disabledAutoProgressVideos) videoProgressStorageChangeHandler?.(value);
+          if (key === STORAGE.autoWatchThresholds) thresholdStorageChangeHandler?.(value);
         };
         // Delivery order alone cannot tell whether this event predates an
         // outstanding operation. Resolve disagreements with a new snapshot.

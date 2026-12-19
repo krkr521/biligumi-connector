@@ -1,5 +1,8 @@
   function bindAccessTokenChanges() {
     if (typeof GM_addValueChangeListener !== "function") return;
+    GM_addValueChangeListener(STORAGE.autoWatchThresholds, (_key, _previous, value, remote) => {
+      if (remote) syncAutoWatchThresholdsFromStorage(value);
+    });
     GM_addValueChangeListener(STORAGE.disabledAutoProgressVideos, (_key, _previous, value, remote) => {
       if (remote) syncVideoAutoProgressFromStorage(value);
     });

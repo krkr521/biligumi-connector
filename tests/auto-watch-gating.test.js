@@ -657,6 +657,25 @@ for (const [label, source] of [["userscript", userscriptSource], ["extension", e
     }
   });
 
+  test(label + ": a pending ordinary mark respects a changed threshold or source", async () => {
+    for (const change of ["threshold", "source", "same"]) {
+      const sandbox = ordinaryPlaybackWithControls(source);
+      await playTo(sandbox, [75]);
+      const gate = Promise.withResolvers();
+      sandbox.recordCurrentCollectionSegmentProgressIfNeeded = () => gate.promise;
+      const attempt = playTo(sandbox, [81]);
+      if (change === "threshold") sandbox.autoWatchThreshold = 100;
+      if (change === "source") sandbox.getAutoWatchScopeKey = () => "other";
+      gate.resolve(true);
+      await attempt;
+      assert.equal(sandbox.patchCalls, change === "same" ? 1 : 0, change);
+      if (change === "threshold") {
+        await playTo(sandbox, [95, 100]);
+        assert.equal(sandbox.patchCalls, 1, "the new threshold can still be reached");
+      }
+    }
+  });
+
   test(label + ": an ordinary manual target cancels a pending sample without blocking a future crossing", async () => {
     for (const pending of [false, true]) {
       const sandbox = ordinaryPlaybackWithControls(source);

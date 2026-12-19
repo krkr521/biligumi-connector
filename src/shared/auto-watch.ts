@@ -292,7 +292,8 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     if (!currentEpisode || getEpisodeCollectionType(currentEpisode.id) === 2) return;
     if (longVideoGuess && longVideoGuess.active && (!longVideoGuess.episode || !longVideoGuess.autoMarkSafe)) return;
     const context: AutoEpisodeOperation = captureCollectionOperationContext();
-    const syncKey = `${state.subjectId}:${Number(currentEpisode.id)}:${getAutoWatchScopeKey()}`;
+    const scopeKey = getAutoWatchScopeKey();
+    const syncKey = `${state.subjectId}:${Number(currentEpisode.id)}:${scopeKey}`;
     if (!boundary) {
       const progress = getAutoWatchProgressSample(video, longVideoGuess);
       if (!progress) return;
@@ -325,10 +326,10 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     const canAutoMark = () => generation === state.autoWatchGeneration && !isCurrentVideoAutoProgressDisabled()
       && !state.routeRefreshPending && !state.unconfirmedVideoTitle && !isVideoCollectionSelectionAheadOfRoute() && !isOfficialExtra()
       && isCollectionOperationContextCurrent(context) && hasCollection() && !state.collectionEditContext?.deleting
+      && getAutoWatchThreshold() === threshold && getAutoWatchScopeKey() === scopeKey
       && partKey === getLongVideoPartCacheKey()
       && (!boundary || (state.autoWatchBoundary?.pending === boundary.pending && boundary.pending.get(syncKey) === longVideoGuess
-        && video.isConnected !== false && !video.seeking && getActiveVideoElement() === video && getAutoWatchThreshold() === threshold
-        && getAutoWatchScopeKey() === boundary.scopeKey))
+        && video.isConnected !== false && !video.seeking && getActiveVideoElement() === video && scopeKey === boundary.scopeKey))
       && (longVideoGuess?.active || getCurrentNormalEpisode()?.id === currentEpisode.id)
       && isCurrentCollectionPartAutoMarkEligible(longVideoGuess);
     if (!(await recordCurrentCollectionSegmentProgressIfNeeded(canAutoMark, context))) return;
