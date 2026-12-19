@@ -8088,6 +8088,10 @@
       status: "pending",
     };
     await withBindingsLock(async () => {
+      // Token changes share this lock, but their notifications can arrive later.
+      if (!tokenSnapshot || await readValueFresh(STORAGE.token, "") !== tokenSnapshot) {
+        throw new Error("当前账号已切换，已停止删除。请刷新后重试。");
+      }
       const existing = await readJsonValueFresh(STORAGE.deleteBridge, null);
       if (isActiveDeleteBridgeTask(existing) || (existing?.status === "processing"
         && Number.isSafeInteger(existing.createdAt) && createdAt >= existing.createdAt

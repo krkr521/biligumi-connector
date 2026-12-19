@@ -25,6 +25,7 @@ function setup(file) {
       "DELETE_BRIDGE_PARAM", "BGM_WEB_BASE", "BINDINGS_LOCK_NAME"]),
     STORAGE: extractObjectConstant(source, "STORAGE"), state: {}, render() {}, navigator: {}, bindingsUpdateQueue: Promise.resolve(),
     Date: { now: () => db.clock }, createDeleteBridgeNonce: () => nonce,
+    readValueFresh: async key => key === api.STORAGE.token ? "token" : "",
     readJsonValue: () => db.task,
     readJsonValueFresh: async key => key === api.STORAGE.deleteBridge ? db.task : db.intents.get(key) ?? null,
     writeJsonValueAsync: async (key, value) => {
@@ -95,6 +96,35 @@ function verificationFixture(file, respond) {
 }
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
+  test(label + ": deletion rechecks the saved account after waiting for the storage lock", async () => {
+    for (const saved of ["another account", "", null]) {
+      const { api, db, start } = setup(file);
+      const held = Promise.withResolvers();
+      const entered = Promise.withResolvers();
+      let token = "token";
+      api.state.token = token;
+      api.navigator.locks = { request: async (_name, _options, callback) => {
+        entered.resolve();
+        await held.promise;
+        return callback();
+      } };
+      api.readValueFresh = async key => {
+        assert.equal(key, api.STORAGE.token);
+        if (token === null) throw new Error("storage unavailable");
+        return token;
+      };
+      db.onTick = () => { db.task.status = "success"; };
+      const deletion = start();
+      await entered.promise;
+      token = saved; // The other tab's change event has not arrived here yet.
+      held.resolve();
+      await assert.rejects(deletion, saved === null ? /storage unavailable/ : /账号已切换/);
+      assert.equal(db.task, null);
+      assert.equal(db.opens, 0);
+      assert.equal(db.checks, 0);
+    }
+  });
+
   test(label + ": a bridge closed before the open reply cancels only a still-pending task", async () => {
     const { api, start, db } = setup(file);
     api.GM_openInTab = () => ({ closed: true, ready: Promise.resolve(), close() {} });

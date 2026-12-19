@@ -1825,6 +1825,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       const scope = sandbox(source, extension, ["deleteCollection", "requestBangumiFirstPartyDelete"], {
         getCurrentUsername: async () => "account_A", createDeleteBridgeNonce: () => "nonce",
         withBindingsLock: async callback => callback(), isActiveDeleteBridgeTask: () => false,
+        readValueFresh: async () => "TOKEN_A",
         readJsonValueFresh: async () => { if (stage === "read") changeContext(scope, "route"); return null; },
         writeJsonValueAsync: async () => { if (stage === "write") changeContext(scope, "route"); },
         clearDeleteBridgeTask: async () => true,
