@@ -712,6 +712,43 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(inputs.token.value, "");
   });
 
+  test(label + ": a paste during the clear write survives its own notification but cannot replace a remote login", async () => {
+    for (const mode of ["early", "callback", "remote", "partial", "blank"]) {
+      const { api, inputs, store, writes, errors } = settingsFixture(source);
+      const key = api.STORAGE.token;
+      const write = api.writeValueAsync;
+      const entered = Promise.withResolvers(), gate = Promise.withResolvers();
+      api.writeValueAsync = async (name, value) => {
+        entered.resolve();
+        await gate.promise;
+        await write(name, value);
+        if (mode !== "callback") api.syncAccessTokenFromStorage(value);
+        if (mode === "remote") {
+          store.set(key, "C".repeat(40));
+          api.syncAccessTokenFromStorage(store.get(key));
+        }
+      };
+      const clear = api.queueClearSavedAccessToken();
+      await entered.promise;
+      inputs.token.value = mode === "partial" ? "unfinished" : "B".repeat(40);
+      inputs.token.input();
+      if (mode === "blank") {
+        inputs.token.value = "";
+        inputs.token.input();
+      }
+      gate.resolve();
+      await clear;
+      await api.settingsPersistQueue;
+      const replacement = mode === "early" || mode === "callback";
+      const expected = replacement ? "B".repeat(40) : mode === "remote" ? "C".repeat(40) : "";
+      assert.equal(store.get(key), expected, mode);
+      assert.equal(api.state.token, expected, mode);
+      assert.equal(inputs.token.value, mode === "partial" ? "unfinished" : "", mode);
+      assert.deepEqual(writes, replacement ? [key, key] : [key], mode);
+      assert.deepEqual(errors, []);
+    }
+  });
+
   test(label + ": token clear retry cannot delete another draft, account, stored token or dialog", async () => {
     for (const mode of ["paste", "remote", "undelivered", "ABA", "discard", "navigate", "during-read"]) {
       const { api, store, inputs, reopen } = settingsFixture(source);

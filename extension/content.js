@@ -10881,19 +10881,27 @@
       && settings === document.getElementById(SETTINGS_ID)
       && state.token === intent.token && state.accountVersion === intent.accountVersion
       && sameDraft();
-    const cleared = await withBindingsLock(async () => {
-      if (!isCurrent()) return false;
-      // Share the replacement writer's lock. Remote storage notifications can
-      // arrive after this retry, so the in-memory account check alone is stale.
-      const stored = await readValueFresh(STORAGE.token, "");
-      if (!isCurrent()) return false;
-      if (stored !== intent.token) {
-        syncAccessTokenFromStorage(stored);
-        return false;
-      }
-      await writeValueAsync(STORAGE.token, "");
-      return true;
-    });
+    let cleared = false;
+    try {
+      cleared = await withBindingsLock(async () => {
+        if (!isCurrent()) return false;
+        // Share the replacement writer's lock. Remote storage notifications can
+        // arrive after this retry, so the in-memory account check alone is stale.
+        const stored = await readValueFresh(STORAGE.token, "");
+        if (!isCurrent()) return false;
+        if (stored !== intent.token) {
+          syncAccessTokenFromStorage(stored);
+          return false;
+        }
+        // A new paste can arrive after the clear was sent. Our own storage
+        // notification must not invalidate that pending replacement.
+        snapshot.savingToken = "";
+        await writeValueAsync(STORAGE.token, "");
+        return true;
+      });
+    } finally {
+      delete snapshot.savingToken;
+    }
     if (snapshot.pendingTokenClear === intent) delete snapshot.pendingTokenClear;
     // The extension's storage change event can arrive before the write callback.
     if (!cleared) return;
@@ -10901,6 +10909,7 @@
     if (!alreadySynced && (state.token !== intent.token || state.accountVersion !== intent.accountVersion)) return;
     if (tokenInput && sameDraft()) tokenInput.value = "";
     if (!alreadySynced) setAccessTokenState("");
+    if (snapshot.tokenDraftRevision !== intent.revision) snapshot.tokenDraftAccountVersion = state.accountVersion;
     if (settings === document.getElementById(SETTINGS_ID)) {
       refreshSettingsTokenHelp(settings, { draftToken: tokenInput?.value });
       const notice = settings.querySelector("[data-role='settings-save-error']");
