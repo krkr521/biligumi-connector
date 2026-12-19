@@ -370,6 +370,28 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": quality tags do not turn fractional episode labels into multiple episodes", () => {
+    for (const selected of ["EP1.5 / 1080P", "S1E1.5 + 4K"]) {
+      const titles = ["第1集", selected];
+      const list = partList(titles, 1);
+      const api = setup(source, element("document", {}, [list.root]), { titles, urlPart: 2 });
+      assert.equal(api.detectCurrentEpisodeNo("测试动画 第1集"), 1.5, selected);
+      assert.equal(api.state.currentEpisodeNumberSource, "label");
+    }
+  });
+
+  test(label + ": quality tags preserve mapped episode fragments", () => {
+    for (const suffixes of [["上 / 1080P", "下 / 1080P"], [".1 + 4K", ".2 + 4K"]]) {
+      const titles = [1, 2, 3].flatMap(episode => suffixes.map(suffix => "S3E" + episode + suffix));
+      const list = partList(titles, 3);
+      const api = setup(source, element("document", {}, [list.root]), { titles, urlPart: 4, legacyMapping: true });
+      const part = api.getCurrentCollectionPartContext();
+      assert.deepEqual([part?.episodeNo, part?.fragmentIndex, part?.segmentCount], [2, 2, 2], titles[3]);
+      assert.equal(api.detectCurrentEpisodeNo("测试动画 第1集"), 2, titles[3]);
+      assert.equal(api.state.currentEpisodeNumberSource, "ordinal");
+    }
+  });
+
   test(label + ": quality suffixes preserve the selected part's season mapping", () => {
     for (const selected of ["S3E2-1080P", "S3E2 - 4K"]) {
       const titles = ["S3E1", selected, "S3E3", "S3E4", "S3E5"];
@@ -378,6 +400,18 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       assert.equal(api.getCurrentCollectionLayoutContext()?.currentKind, "episode", selected);
       assert.equal(api.detectCurrentEpisodeNo("测试动画 第1集"), 2, selected);
       assert.equal(api.state.currentEpisodeNumberSource, "ordinal");
+    }
+  });
+
+  test(label + ": bilingual subtitle tags preserve the complete long-video range", () => {
+    for (const selected of ["S1E1-E3【中/日双语】", "S1E1-E3 中/英字幕", "第一季第1集至第3集（中、日）"]) {
+      const titles = [selected, "S1E4-E6"];
+      const list = partList(titles, 0);
+      const api = setup(source, element("document", {}, [list.root]), { titles, urlPart: 1 });
+      const layout = api.getCurrentCollectionLayoutContext();
+      assert.equal(layout?.currentKind, "long-range", selected);
+      assert.deepEqual([layout.currentLongVideo.episodeStart, layout.currentLongVideo.episodeEnd], [1, 3], selected);
+      assert.equal(api.detectCurrentEpisodeNo("测试动画 第1集"), null, selected);
     }
   });
 

@@ -255,7 +255,12 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     runInSandbox(extractFunction(source, "parseLongVideoPartTitle"), api);
     api.getLongVideoEpisodeModeDecision = () => true;
     api.state.longVideoEpisodeGuess = { active: true, episode: { id: 123 }, autoMarkSafe: true };
-    for (const title of ["S1E1-E3上", "S1E1下-E3", "S1E1 Part 2 - E3", "第一季第1-3集（下）", "第一季1-3上", "第一季1下-3上", "S4 1-3上"]) {
+    for (const title of [
+      "S1E1-E3上", "S1E1下-E3", "S1E1 Part 2 - E3", "第一季第1-3集（下）", "第一季1-3上", "第一季1下-3上", "S4 1-3上",
+      "S1E1下 / 3上", "S1E1.5 + E3", "S1E1-E3下 / 1080P",
+      "S1E1-E3中", "S1E1-E3中篇", "S1E1-E3（中/下）", "S1E1-E3上【中/日双语】",
+      "S1E1-E3【中/日双语】（上）", "S1E1-E3【中/日双语】+ E4",
+    ]) {
       for (const count of [2, 5]) {
         const nodes = Array.from({ length: count }, (_, index) => ({ title: index ? "S1E" + (index + 3) : title }));
         api.getVideoPartListNodes = () => nodes;

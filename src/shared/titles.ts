@@ -476,10 +476,10 @@ declare const refreshEpisodeContextIfChanged: typeof import("./episode-recogniti
   }
 
   function normalizeEpisodeSeparators(value: unknown): string {
-    // A hyphen before a resolution separates metadata from the preceding
-    // label. Keep bare numbers ("E1-4", "E1-1080") as range endpoints.
+    // Punctuation before a resolution separates metadata, including after
+    // a decimal or a fragment. Bare numbers ("E1-4", "E1-1080") still count.
     return String(value || "").normalize("NFKC").replace(/[‐‑‒–—−]/g, "-")
-      .replace(/-\s*(?=(?:[248]k|(?:144|240|360|480|540|720|1080|1440|2160|4320)[pi])(?:\d{2,3}(?:fps)?)?(?![a-z0-9]))/gi, " ")
+      .replace(/[-/、,+&]\s*(?=(?:[248]k|(?:144|240|360|480|540|720|1080|1440|2160|4320)[pi])(?:\d{2,3}(?:fps)?)?(?![a-z0-9]))/gi, " ")
       // Preserve explicit "【A】" before removing brackets. A plain
       // "E1 A New World" still starts an English subtitle.
       .replace(/[-_.]?\s*[【\[(「『《〈]\s*([AB])\s*[】\])」』》〉]/gi, "-$1 ");
@@ -488,7 +488,10 @@ declare const refreshEpisodeContextIfChanged: typeof import("./episode-recogniti
   function hasMultipleEpisodeLabels(text: string, afterEpisode = false): boolean {
     // Only join adjacent episode labels. A season translation, an English
     // subtitle or a quality tag such as "S1E1 / 1080P" is not a second label.
-    const title = normalizeEpisodeSeparators(text).replace(/[【】\[\]()「」『』《》〈〉]/g, " ");
+    const title = normalizeEpisodeSeparators(text).replace(/[【】\[\]()「」『』《》〈〉]/g, " ")
+      // In "中/日双语" the 中 names a language. Ignore the tag so a
+      // following fragment or extra episode still touches the range.
+      .replace(/中\s*[/、,+&]\s*[日英韩韓](?:[文语語]|[双雙][语語])?(?:字幕)?(?=$|[\s/、,+&-])/g, " ");
     // A partial endpoint ("E1下-E3", "1-3集上") cannot be mapped as
     // either one episode or a run of complete episodes. A fragment on its
     // own still belongs to the ordinary collection split parser.
