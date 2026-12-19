@@ -3336,7 +3336,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
   });
 
   for (const mode of ["pending", "awaiting-login", "undo", "automatic", "expired", "refresh", "read", "write", "route", "token",
-    "lookup", "blocked", "account-mismatch", "remove-token-missing", "claimed", "uncertain", "success"]) {
+    "lookup", "blocked", "other-login", "same-login", "account-mismatch", "remove-token-missing", "claimed", "uncertain", "success"]) {
     test(label + ": deletion keeps only uninterrupted progress after a confirmed cancellation (" + mode + ")", async () => {
       const start = 1000000, entered = deferred(), resume = deferred(), store = new Map(), patches = [];
       const undo = mode === "undo", remote = new Set(undo ? [1001] : []);
@@ -3387,7 +3387,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         },
       }, ["rateSubject", "showCollectionDeleteConfirmation", "confirmDeleteCollection", "cancelCollectionDeleteConfirmation",
         "deleteCollection", "getCurrentUsername", "requestBangumiFirstPartyDelete", "getDeleteBridgeErrorMessage",
-        "clearDeleteBridgeTask", "withDeleteBridgeIntent", "isActiveDeleteBridgeTask"], true);
+        "clearDeleteBridgeTask", "withDeleteBridgeIntent", "isActiveDeleteBridgeTask", "isValidDeleteBridgeTask"], true);
       const { api, state } = scope;
       if (undo) api.applySingleEpisodeProgress(1001, 2);
       if (playing) await api.checkAutoWatchProgress();
@@ -3398,9 +3398,14 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       const old = state.collectionRefreshContext;
       if (mode === "lookup") state.username = "";
       now += 1000;
+      const existing = (mode === "other-login" || mode === "same-login") && {
+        version: 1, nonce: "b".repeat(32), subjectId: mode === "other-login" ? 202 : 101,
+        expectedUsername: state.username, createdAt: now, status: "awaiting-login", loginRequestedAt: now,
+      };
+      if (existing) store.set(scope.STORAGE.deleteBridge, existing);
       api.showCollectionDeleteConfirmation();
       const deleting = api.confirmDeleteCollection().catch(api.showError);
-      await entered.promise;
+      if (!existing) await entered.promise;
       // The panel disables refresh during deletion. Exercise the read
       // sequence barrier separately with a private read during the wait.
       const refresh = mode === "read" && api.loadSubjectBundleFresh(101, state.token);
@@ -3411,7 +3416,11 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       resume.resolve();
       await Promise.all([deleting, refresh]);
       assert.notEqual(state.collectionRefreshContext, old, "old timers must stay retired");
-      if (["route", "token", "success", "uncertain", "claimed"].includes(mode)) {
+      if (existing) {
+        assert.equal(store.get(scope.STORAGE.deleteBridge), existing);
+        assert.match(state.error, /删除操作正在/);
+      }
+      if (["route", "token", "success", "uncertain", "claimed", "same-login"].includes(mode)) {
         assert.equal(state.collectionRefreshContext?.progressRefresh, undefined, mode);
         if (mode === "success") assert.equal(state.collection, null);
         if (mode === "uncertain") assert.match(state.error, /unconfirmed deletion/);
@@ -3419,8 +3428,10 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         return;
       }
       const errors = { lookup: /account lookup failed/, blocked: /无法打开/, "account-mismatch": /账号.*不一致/, "remove-token-missing": /删除令牌/ };
-      assert.match(state.error, errors[mode] || /已关闭 Bangumi/);
-      assert.equal(store.has(scope.STORAGE.deleteBridge), false);
+      if (!existing) {
+        assert.match(state.error, errors[mode] || /已关闭 Bangumi/);
+        assert.equal(store.has(scope.STORAGE.deleteBridge), false);
+      }
       api.cancelCollectionDeleteConfirmation();
       const before = reads;
       for (const timer of scope.timers.splice(0)) await timer();

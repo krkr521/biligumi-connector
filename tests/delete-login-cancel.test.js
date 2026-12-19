@@ -179,6 +179,30 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(ticks, 2);
   });
 
+  test(label + ": only another subject's unclaimed login can safely block deletion", async () => {
+    for (const [patch, safe] of [
+      [{}, true], [{ status: "awaiting-login", loginRequestedAt: 1000 }, true],
+      [{ subjectId: 101 }, false], [{ subjectId: 0 }, false], [{ subjectId: "202" }, false],
+      [{ expectedUsername: "other" }, false], [{ version: 2 }, false],
+      [{ nonce: "invalid" }, false], [{ nonce: "a".repeat(32) }, false],
+      [{ status: "processing", processingAt: 1000 }, false],
+      [{ processingAt: 1000 }, false], [{ completedAt: 1000 }, false],
+    ]) {
+      const { db, start } = setup(file);
+      const existing = db.task = {
+        version: 1, nonce: "b".repeat(32), subjectId: 202, expectedUsername: "account",
+        createdAt: db.clock, status: "pending", ...patch,
+      };
+      await assert.rejects(start(), error => {
+        assert.match(error.message, /删除操作正在/);
+        assert.equal(error.deleteNotSent === true, safe, JSON.stringify(patch));
+        return true;
+      });
+      assert.equal(db.task, existing);
+      assert.equal(db.opens, 0);
+    }
+  });
+
   test(label + ": only the original unclaimed delete task can report a preflight failure", async () => {
     for (const [errorCode, extra, safe] of [
       ["task-invalid", {}, true], ["task-expired", {}, true], ["bridge-failed", {}, true],

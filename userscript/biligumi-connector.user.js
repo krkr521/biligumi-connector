@@ -8986,7 +8986,14 @@
       if ((!closed && isActiveDeleteBridgeTask(existing)) || (existing?.status === "processing"
         && Number.isSafeInteger(existing.createdAt) && createdAt >= existing.createdAt
         && createdAt - existing.createdAt <= DELETE_BRIDGE_TTL_MS + DELETE_BRIDGE_GRACE_MS)) {
-        throw new Error("已有一项 Bangumi 删除操作正在等待处理，请先完成或关闭已打开的 Bangumi 页面。");
+        // A login for another subject occupies the shared slot without
+        // touching this collection. A competing deletion here may still run.
+        const deleteNotSent = Number.isSafeInteger(task.subjectId) && task.subjectId > 0
+          && existing.subjectId !== task.subjectId && existing.expectedUsername === task.expectedUsername
+          && typeof existing.nonce === "string" && /^[a-f0-9]{32}$/.test(existing.nonce)
+          && existing.nonce !== nonce && !("processingAt" in existing) && !("completedAt" in existing)
+          && isValidDeleteBridgeTask(existing, existing.nonce, existing.subjectId);
+        throw Object.assign(new Error("已有一项 Bangumi 删除操作正在等待处理，请先完成或关闭已打开的 Bangumi 页面。"), { deleteNotSent });
       }
       const install = async () => {
         if (operationContext && !isCollectionOperationContextCurrent(operationContext)) {
