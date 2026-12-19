@@ -334,7 +334,11 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     render();
   }
 
-  function getActiveVideoElement(): HTMLVideoElement | null {
+  function getActiveVideoElement(preferPictureInPicture = false): HTMLVideoElement | null {
+    if (preferPictureInPicture) {
+      const pip = document.pictureInPictureElement;
+      if (pip?.tagName === "VIDEO" && pip.isConnected && (pip as HTMLVideoElement).readyState > 0) return pip as HTMLVideoElement;
+    }
     return Array.from(document.querySelectorAll("video"))
       .filter((video) => {
         const rect = video.getBoundingClientRect();

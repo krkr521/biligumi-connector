@@ -843,7 +843,10 @@
     const candidates = await getCandidateTabs();
     for (const tab of candidates) {
       const response = await sendSkipMessage(tab.id);
-      if (response && (response.ok || response.handled)) return response;
+      // Older open tabs can identify a player without setting handled.
+      // A rejected seek must not advance an unrelated video in another tab.
+      if (response.ok || response.handled || response.reason === "unchanged"
+        || response.reason === "disabled" || response.reason === "error") return response;
     }
     return { ok: false, reason: "no-bilibili-tab" };
   }

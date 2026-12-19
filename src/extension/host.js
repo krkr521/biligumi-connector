@@ -120,7 +120,7 @@
       try {
         sendResponse(executeExtensionOpedSkipCommand());
       } catch (error) {
-        sendResponse({ ok: false, reason: "error", error: String(error && error.message || error) });
+        sendResponse({ ok: false, handled: true, reason: "error", error: String(error && error.message || error) });
       }
       return false;
     });
@@ -147,19 +147,20 @@
   }
 
   function executeExtensionOpedSkipCommand() {
+    if (state.routeRefreshPending) return { ok: false, handled: true, reason: "switching" };
     if (!shouldShowOpedSkipButton()) return { ok: false, handled: true, reason: "disabled" };
     const config = getOpedSkipConfig();
-    if (!config.enabled) return { ok: false, reason: "disabled" };
-    const video = getActiveVideoElement();
+    const video = getActiveVideoElement(true);
     if (!video) return { ok: false, reason: "no-video" };
     const from = Number(video.currentTime) || 0;
     const duration = Number(video.duration);
-    skipOpedForActiveVideo();
+    skipOpedForActiveVideo(video);
     const to = Number(video.currentTime) || from;
     notifyExtensionPageState("skip-command", Boolean(document.pictureInPictureElement));
     return {
-      ok: to !== from || config.seconds === 0,
-      reason: to !== from ? "skipped" : "unchanged",
+      ok: to > from,
+      handled: true,
+      reason: to > from ? "skipped" : "unchanged",
       seconds: config.seconds,
       from,
       to,

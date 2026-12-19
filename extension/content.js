@@ -9048,7 +9048,11 @@
     render();
   }
 
-  function getActiveVideoElement() {
+  function getActiveVideoElement(preferPictureInPicture = false) {
+    if (preferPictureInPicture) {
+      const pip = document.pictureInPictureElement;
+      if (pip?.tagName === "VIDEO" && pip.isConnected && (pip).readyState > 0) return pip;
+    }
     return Array.from(document.querySelectorAll("video"))
       .filter((video) => {
         const rect = video.getBoundingClientRect();
@@ -9912,10 +9916,11 @@
     handleOpedSkipButtonClick(event);
   }
 
-  function skipOpedForActiveVideo() {
+  function skipOpedForActiveVideo(selectedVideo) {
+    if (state.routeRefreshPending || isVideoCollectionSelectionAheadOfRoute()) return;
     const config = getOpedSkipConfig();
     if (!config.enabled) return;
-    const video = getActiveVideoElement();
+    const video = selectedVideo || getActiveVideoElement(true);
     if (!video) return;
     const currentTime = Number(video.currentTime) || 0;
     const duration = Number(video.duration);
@@ -9924,12 +9929,17 @@
       : currentTime + config.seconds;
     try {
       video.currentTime = target;
-      state.autoWatchLastVideo = video;
-      // The browser dispatches seeking after currentTime has changed. Give
-      // that event the actual starting position, even between playback samples.
-      state.autoWatchLastPlaybackTime = currentTime;
-      if (target - currentTime < AUTO_WATCH_LARGE_FORWARD_JUMP_SECONDS) state.autoWatchLastVideoTime = target;
-      state.message = `已跳过 ${config.seconds} 秒。`;
+      const actual = Number(video.currentTime);
+      const skipped = actual - currentTime;
+      // A PiP command may target a different player from the one being
+      // tracked. Never use its time as the baseline for that other player.
+      if (skipped > 0 && video === getActiveVideoElement()) {
+        state.autoWatchLastVideo = video;
+        // The browser dispatches seeking after currentTime has changed.
+        state.autoWatchLastPlaybackTime = currentTime;
+        if (skipped < AUTO_WATCH_LARGE_FORWARD_JUMP_SECONDS) state.autoWatchLastVideoTime = actual;
+      }
+      state.message = skipped > 0 ? `已跳过 ${Number(skipped.toFixed(1))} 秒。` : "当前视频无法继续向前跳过。";
       state.error = "";
       render();
     } catch (error) {
@@ -17316,7 +17326,7 @@
       try {
         sendResponse(executeExtensionOpedSkipCommand());
       } catch (error) {
-        sendResponse({ ok: false, reason: "error", error: String(error && error.message || error) });
+        sendResponse({ ok: false, handled: true, reason: "error", error: String(error && error.message || error) });
       }
       return false;
     });
@@ -17343,19 +17353,20 @@
   }
 
   function executeExtensionOpedSkipCommand() {
+    if (state.routeRefreshPending) return { ok: false, handled: true, reason: "switching" };
     if (!shouldShowOpedSkipButton()) return { ok: false, handled: true, reason: "disabled" };
     const config = getOpedSkipConfig();
-    if (!config.enabled) return { ok: false, reason: "disabled" };
-    const video = getActiveVideoElement();
+    const video = getActiveVideoElement(true);
     if (!video) return { ok: false, reason: "no-video" };
     const from = Number(video.currentTime) || 0;
     const duration = Number(video.duration);
-    skipOpedForActiveVideo();
+    skipOpedForActiveVideo(video);
     const to = Number(video.currentTime) || from;
     notifyExtensionPageState("skip-command", Boolean(document.pictureInPictureElement));
     return {
-      ok: to !== from || config.seconds === 0,
-      reason: to !== from ? "skipped" : "unchanged",
+      ok: to > from,
+      handled: true,
+      reason: to > from ? "skipped" : "unchanged",
       seconds: config.seconds,
       from,
       to,

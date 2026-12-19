@@ -130,11 +130,16 @@ test("a failed command-time storage read still tries live tabs, then resumes usi
 });
 
 test("an explicit refusal stops skip-command delivery to other videos", async () => {
-  const worker = createBackground({ lastActiveBilibiliTabId: recentTab.id }, (id) =>
-    id === recentTab.id ? { ok: false, handled: true, reason: "disabled" } : { ok: true });
-  const result = await worker.executeSkipCommand();
-  assert.equal(result.reason, "disabled");
-  assert.deepEqual(worker.sentTargets, [recentTab.id]);
+  for (const reply of [
+    { ok: false, handled: true, reason: "disabled" },
+    { ok: false, reason: "unchanged" }, { ok: false, reason: "error" },
+  ]) {
+    const worker = createBackground({ lastActiveBilibiliTabId: recentTab.id }, (id) =>
+      id === recentTab.id ? reply : { ok: true });
+    const result = await worker.executeSkipCommand();
+    assert.equal(result.reason, reply.reason);
+    assert.deepEqual(worker.sentTargets, [recentTab.id]);
+  }
 });
 
 test("another video can handle the command if no player or receiver is available", async () => {

@@ -66,6 +66,7 @@ function buildApi(source) {
   const sandbox = {
     ...constants,
     state: { subjectId: 0, opedSkips: {}, opedSkipSeconds: constants.DEFAULT_OPED_SKIP_SECONDS },
+    isVideoCollectionSelectionAheadOfRoute: () => false,
   };
   const code = CONFIG_FUNCTIONS.map((name) => extractFunction(source, name)).join("\n");
   runInSandbox(`${code}\n;globalThis.api = { ${CONFIG_FUNCTIONS.join(", ")} };`, sandbox);
@@ -198,6 +199,20 @@ for (const [label, source] of [["userscript", userscriptSource], ["extension", e
   video.currentTime = 280;
   sandbox.skipOpedForActiveVideo();
   assert.equal(video.currentTime, 300, `${label}: skip clamps to the video end`);
+  assert.equal(state.message, "已跳过 20 秒。");
+  video.currentTime = 10;
+  for (const pending of ["route", "sidebar"]) {
+    state.routeRefreshPending = pending === "route";
+    sandbox.isVideoCollectionSelectionAheadOfRoute = () => pending === "sidebar";
+    if (label === "extension") {
+      const result = sandbox.executeExtensionOpedSkipCommand();
+      assert.equal(result.handled, true);
+      assert.equal(result.ok, false);
+    } else sandbox.skipOpedForActiveVideo();
+    assert.equal(video.currentTime, 10, `${label}: a pending ${pending} cannot use the old subject's duration`);
+  }
+  state.routeRefreshPending = false;
+  sandbox.isVideoCollectionSelectionAheadOfRoute = () => false;
 
   api.setOpedSkipEnabled(false);
   assert.equal(sandbox.shouldShowOpedSkipButton(), false, `${label}: unbound default can be disabled`);
@@ -227,6 +242,54 @@ for (const [label, source] of [["userscript", userscriptSource], ["extension", e
     assert.equal(sandbox.executeExtensionOpedSkipCommand().reason, "no-video");
   }
 }
+
+for (const [label, source] of [["userscript", userscriptSource], ["extension", extensionSource]]) {
+  test(label + ": skip targets the actual PiP video, even without page layout, while normal detection stays unchanged", () => {
+    const { sandbox, state } = buildApi(source);
+    const makeVideo = (currentTime, width) => ({
+      currentTime, duration: 300, tagName: "VIDEO", readyState: 4, isConnected: true,
+      clientWidth: width, clientHeight: width / 2, getBoundingClientRect() { return { width, height: width / 2 }; },
+    });
+    const large = makeVideo(26, 720);
+    const names = ["getActiveVideoElement", "shouldShowOpedSkipButton", "skipOpedForActiveVideo"];
+    if (label === "extension") names.push("executeExtensionOpedSkipCommand");
+    runInSandbox(names.map(name => extractFunction(source, name)).join("\n"), sandbox);
+    Object.assign(sandbox, { render() {}, notifyExtensionPageState() {}, location: { href: "https://www.bilibili.com/video/BVtest" } });
+    for (const width of [320, 0]) {
+      const pip = makeVideo(7, width);
+      sandbox.document = { pictureInPictureElement: pip, querySelectorAll: () => [pip, large] };
+      state.autoWatchLastVideoTime = 26;
+      assert.equal(sandbox.getActiveVideoElement(), large);
+      if (label === "extension") {
+        const reply = sandbox.executeExtensionOpedSkipCommand();
+        assert.equal(reply.from, 7);
+        assert.equal(reply.to, 92);
+      } else sandbox.skipOpedForActiveVideo();
+      assert.equal(pip.currentTime, 92);
+      assert.equal(large.currentTime, 26);
+      assert.equal(state.autoWatchLastVideoTime, 26);
+    }
+  });
+}
+
+test("extension: a video at the end, ignoring seeks or rejecting them consumes the command", () => {
+  for (const reason of ["ended", "ignored", "rejected"]) {
+    const { sandbox, state } = buildApi(extensionSource);
+    const video = { duration: 300, get currentTime() { return reason === "ended" ? 300 : 12; },
+      set currentTime(_) { if (reason === "rejected") throw new Error("cannot seek"); } };
+    Object.assign(sandbox, {
+      getActiveVideoElement: () => video, render() {}, notifyExtensionPageState() {}, showError(e) { state.error = e.message; },
+      document: { pictureInPictureElement: null }, location: { href: "https://www.bilibili.com/video/BVtest" },
+    });
+    runInSandbox(["shouldShowOpedSkipButton", "skipOpedForActiveVideo", "executeExtensionOpedSkipCommand"]
+      .map(name => extractFunction(extensionSource, name)).join("\n"), sandbox);
+    const reply = sandbox.executeExtensionOpedSkipCommand();
+    assert.equal(reply.ok, false, reason);
+    assert.equal(reply.handled, true, reason);
+    assert.doesNotMatch(state.message || "", /已跳过/);
+    assert.equal(state.autoWatchLastVideoTime, undefined);
+  }
+});
 
 // Placement: the button anchors to the rendered time label only. The bare
 // bottom-left container fallback made it flash at the video corner on load.
