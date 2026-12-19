@@ -72,16 +72,8 @@ assert.ok(!checkFunctionSource.includes("autoWatchSeekStartTime = null"), "check
 
 // Token changes must release the auth gate in both builds (source-level guard).
 assert.ok(
-  extractFunction(userscriptSource, "persistDialogSettings", { async: true }).includes("setAccessTokenState(nextToken)"),
-  "userscript settings save must release the auth gate on token change",
-);
-assert.ok(
   extractFunction(userscriptSource, "clearSavedAccessToken", { async: true }).includes('setAccessTokenState("")'),
   "userscript token clear must release the auth gate",
-);
-assert.ok(
-  extractFunction(extensionSource, "persistDialogSettings", { async: true }).includes("setAccessTokenState(nextToken)"),
-  "extension settings save must release the auth gate on token change",
 );
 assert.ok(
   extractFunction(extensionSource, "clearSavedAccessToken", { async: true }).includes('setAccessTokenState("")'),
@@ -255,6 +247,24 @@ function rejectWith(status, extra = {}) {
 }
 
 (async () => {
+  for (const source of [userscriptSource, extensionSource]) {
+    const state = {
+      token: "old", accountVersion: 1, autoWatchAuthBlocked: true,
+      collectionWriteScopes: new Map(), collectionWrites: new Map(),
+    };
+    const api = runInSandbox([
+      extractFunction(source, "persistDialogSettings", { async: true }),
+      extractFunction(source, "setAccessTokenState"),
+    ].join("\n"), {
+      state, STORAGE: { token: "token" }, subjectBundleRequests: new Map(), pendingRequests: new Map(),
+      resetAutoWatchObservationState() {},
+      writeSettingsValues: async (_, commit) => commit("token", "confirmed"),
+    });
+    await api.persistDialogSettings({ token: "draft" });
+    assert.equal(state.token, "confirmed");
+    assert.equal(state.autoWatchAuthBlocked, false, "committing the replacement releases the auth gate");
+  }
+
   // 1) Natural threshold crossing writes exactly once.
   {
     const sandbox = createSandbox();
