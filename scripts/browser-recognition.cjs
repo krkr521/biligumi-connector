@@ -234,6 +234,7 @@ module.exports = async function recognition({ page, io, isExt, log, panel, actio
     await el.play();
     await ended;
   });
+  await wait(550); // Allow an erroneous ended event to finish the async binding check before inspecting requests.
   log("透明容器中的旧播放器播完不会标记可见视频", [], await writes());
   await skip(120);
   await panel.locator('[data-episode-id="1001"][data-done="1"]').waitFor();

@@ -10456,10 +10456,15 @@
         if (typeof video.checkVisibility === "function") {
           return video.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
         }
-        const style = typeof window !== "undefined" && typeof window.getComputedStyle === "function"
-          ? window.getComputedStyle(video) : video.style;
-        return style?.display !== "none" && style?.visibility !== "hidden"
-          && style?.visibility !== "collapse" && style?.opacity !== "0";
+        // On older browsers only visibility is inherited. A child can
+        // override it, but cannot undo zero opacity on a player wrapper.
+        for (let node = video; node; node = node.parentElement) {
+          const style = typeof window !== "undefined" && typeof window.getComputedStyle === "function"
+            ? window.getComputedStyle(node) : node.style;
+          if (style?.display === "none" || style?.opacity === "0") return false;
+          if (node === video && (style?.visibility === "hidden" || style?.visibility === "collapse")) return false;
+        }
+        return true;
       })
       .sort((a, b) => (b.clientWidth * b.clientHeight) - (a.clientWidth * a.clientHeight))[0] || null;
   }

@@ -332,6 +332,17 @@ for (const [label, source] of [["userscript", userscriptSource], ["extension", e
     hidden.checkVisibility = options => !options.checkOpacity;
     assert.equal(sandbox.getActiveVideoElement(), visible, "a transparent ancestor hides an otherwise visible video");
     delete hidden.checkVisibility;
+    const wrapper = { style: { opacity: "0" } };
+    hidden.parentElement = { style: {}, parentElement: wrapper };
+    sandbox.window.getComputedStyle = node => node.style || {};
+    assert.equal(sandbox.getActiveVideoElement(), visible, "older browsers must also check the enclosing player");
+    sandbox.skipOpedForActiveVideo();
+    assert.deepEqual([visible.currentTime, hidden.currentTime], [180, 20]);
+    wrapper.style.opacity = "0.5";
+    assert.equal(sandbox.getActiveVideoElement(), hidden, "a partially faded player is still visible");
+    wrapper.style.visibility = "hidden";
+    hidden.style.visibility = "visible";
+    assert.equal(sandbox.getActiveVideoElement(), hidden, "a child can override inherited visibility");
     hidden.style.visibility = "hidden";
     sandbox.document.querySelectorAll = () => [hidden];
     assert.equal(sandbox.getActiveVideoElement(), null);
