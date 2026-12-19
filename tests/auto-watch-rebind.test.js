@@ -188,6 +188,24 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(state.error, "");
   });
 
+  test(label + ": unbind keeps a replacement binding made during confirmation", async () => {
+    const { scope } = harness(file);
+    const gate = Promise.withResolvers();
+    scope.requestInlineConfirm = () => gate.promise;
+    scope.refreshCurrentBindingIfChanged = () => {
+      scope.state.subjectId = scope.state.bindings.BVtest;
+      return true;
+    };
+    scope.clearLongVideoEpisodeModeDecision = () => assert.fail("the new binding is still active");
+    const unbind = scope.unbindSubject();
+    scope.state.bindings.BVtest = 202;
+    gate.resolve(true);
+    await unbind;
+    assert.equal(scope.state.bindings.BVtest, 202);
+    assert.equal(scope.state.subjectId, 202);
+    assert.match(scope.state.message, /变化|重新确认/);
+  });
+
   test(label + ": a route change during unbind confirmation keeps ownership of the route refresh", async () => {
     const { scope } = harness(file);
     const gate = Promise.withResolvers();

@@ -237,6 +237,72 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(api.state.subjectId, 999);
   });
 
+  test(label + ": a stale unbind cannot remove the new part or group, clear its mode or claim success", async () => {
+    for (const change of ["rebind", "removed", "fallback", "override", "boundaries", "navigation"]) {
+      const { api, storage, part, group, titles, shown, storageEntered, storageGate, writes } = longVideoBindingHarness();
+      if (change === "override") {
+        delete storage.bindings[part];
+        api.state.bindings = structuredClone(storage.bindings);
+        api.state.subjectId = 101;
+      }
+      let cleared = false;
+      Object.assign(api, {
+        getCurrentLongVideoPartBindingKey: () => part,
+        clearLongVideoEpisodeModeDecision: async () => { cleared = true; },
+        refreshCurrentBindingIfChanged: () => {
+          api.state.subjectId = storage.bindings[part] || storage.bindings[group] || null;
+          return true;
+        },
+      });
+      install(source, ["unbindSubject", "getCurrentLongVideoBindingSource"], api);
+      const task = api.unbindSubject();
+      await shown.promise;
+      if (change === "rebind") storage.bindings[part] = 202;
+      api.settleInlineConfirm(true);
+      await storageEntered.promise;
+      if (change === "removed") delete storage.bindings[part];
+      if (change === "fallback") storage.bindings[group] = 303;
+      if (change === "override") storage.bindings[part] = 404;
+      if (change === "boundaries") titles.splice(0, 2, "S1 1-3", "S1 4-8");
+      if (change === "navigation") api.state.routeRefreshPending = true;
+      const before = structuredClone(storage.bindings);
+      storageGate.resolve();
+      await task;
+      assert.deepEqual(writes, [], change);
+      assert.deepEqual(storage.bindings, before, change);
+      assert.equal(cleared, false, change);
+      assert.equal(api.state.subjectId, before[part] || before[group], change);
+      if (change !== "navigation") assert.match(api.state.message, /变化|重新确认/, change);
+    }
+  });
+
+  test(label + ": removing a mapping reveals the saved part and retires its mapped episode", async () => {
+    const { api, storage, shown } = sourceBindingHarness();
+    const bvid = "BVSAFETYSOURCE", part = "bili:" + bvid + ":p30";
+    const rule = { id: "season:4:12-19", seasonKey: "season:4", sourceStart: 12, sourceEnd: 19, targetStart: 1,
+      subjectId: 101, segmentCount: 1, autoProgress: true, targetEpisodeZero: false };
+    storage.bindings[part] = 101;
+    storage.mappings[bvid] = [{ ...rule }];
+    Object.assign(api.state, { subjectId: 101, currentEpisodeNo: 3 });
+    Object.assign(api, {
+      getCollectionMappingRule: () => rule, getCollectionPartBindingKey: () => part,
+      clearLongVideoEpisodeModeDecision: async () => assert.fail("the part remains bound"),
+      clearCollectionSegmentProgressForRule: async () => {},
+      refreshCurrentBindingIfChanged: () => false,
+      refreshCurrentEpisodeRecognitionState: () => { api.state.currentEpisodeNo = null; },
+    });
+    install(source, ["unbindSubject", "removeCollectionMappingRule", "formatCollectionSourceRange"], api);
+    const task = api.unbindSubject();
+    await shown.promise;
+    api.settleInlineConfirm(true);
+    await task;
+    assert.equal(api.state.subjectId, 101);
+    assert.equal(api.state.currentEpisodeNo, null);
+    assert.deepEqual(storage.mappings, {});
+    assert.equal(storage.bindings[part], 101);
+    assert.match(api.state.message, /独立绑定/);
+  });
+
   test(label + ": unbinding compares the entire confirmed range under the lock before touching progress", async () => {
     const bvid = "BVSAFETYSOURCE";
     const rule = {

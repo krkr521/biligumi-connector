@@ -7088,7 +7088,7 @@
     const collectionContext = getCurrentCollectionPartContext();
     const currentRule = collectionContext && getCollectionMappingRule(collectionContext);
     const collectionRule = currentRule && { ...currentRule };
-    const isolatedCollectionPartKey = collectionRule ? "" : getCollectionPartBindingKey(collectionContext);
+    const isolatedCollectionPartKey = getCollectionPartBindingKey(collectionContext);
     const hasIsolatedCollectionBinding = Boolean(
       isolatedCollectionPartKey
       && Number(state.bindings && state.bindings[isolatedCollectionPartKey]) === Number(state.subjectId)
@@ -7096,6 +7096,18 @@
     const longVideoBindingSource = collectionRule ? null : getCurrentLongVideoBindingSource(state.subjectId);
     const routeContext = captureRouteContext();
     const subjectId = Number(state.subjectId);
+    const isCurrent = () => isRouteContextCurrent(routeContext) && !state.routeRefreshPending
+      && Number(state.subjectId) === subjectId && !state.collectionEditContext?.deleting;
+    const bindingKeys = collectionRule ? [] : longVideoBindingSource
+      ? [longVideoBindingSource.key]
+      : hasIsolatedCollectionBinding ? [isolatedCollectionPartKey] : getBindingKeysForCurrentPage();
+    // The confirmation describes both the key being removed and what will
+    // take its place. Check both against the snapshot read under the lock.
+    const observedKeys = [...bindingKeys];
+    if (longVideoBindingSource?.group) {
+      observedKeys.push(longVideoBindingSource.group.key, getCurrentLongVideoPartBindingKey());
+    }
+    const expected = new Map(observedKeys.map(key => [key, state.bindings?.[key]]));
     const ok = await requestInlineConfirm({
       danger: true,
       message: collectionRule
@@ -7106,42 +7118,58 @@
         ? "当前分P存在单独覆盖；删除后会恢复同一范围组的继承绑定。确定吗？"
         : "只解除当前 B站页面和 Bangumi 条目的绑定，不会删除 Bangumi 记录。确定解绑吗？",
     });
-    if (!ok || !isRouteContextCurrent(routeContext)) return;
-    if (state.routeRefreshPending || Number(state.subjectId) !== subjectId || state.collectionEditContext?.deleting) return;
+    if (!ok || !isCurrent()) return;
     let applied = false;
+    let conflict = false;
+    let retainedPart = false;
     if (collectionRule) {
       const progressBvid = collectionContext.bvid;
-      await updateStoredCollectionMappings((mappings) => {
-        if (!isRouteContextCurrent(routeContext)) return false;
+      await updateStoredCollectionMappings((mappings, bindings) => {
+        if (!isCurrent()) return false;
         applied = removeCollectionMappingRule(mappings, progressBvid, collectionRule);
+        retainedPart = Boolean(isolatedCollectionPartKey && bindings[isolatedCollectionPartKey]);
         return applied;
       });
       if (applied) await clearCollectionSegmentProgressForRule(progressBvid, collectionRule.id, collectionRule.subjectId);
     } else {
-      const bindingKeys = longVideoBindingSource
-        ? [longVideoBindingSource.key]
-        : hasIsolatedCollectionBinding
-        ? [isolatedCollectionPartKey]
-        : getBindingKeysForCurrentPage();
       await updateBindings((bindings) => {
-        if (!isRouteContextCurrent(routeContext)) return false;
-        applied = true;
-        let changed = false;
+        if (!isCurrent()) return false;
+        const liveSource = getCurrentLongVideoBindingSource(subjectId, bindings);
+        const liveKeys = hasIsolatedCollectionBinding
+          ? [getCollectionPartBindingKey(getCurrentCollectionPartContext())] : getBindingKeysForCurrentPage();
+        conflict = liveSource?.key !== longVideoBindingSource?.key
+          || liveSource?.group?.key !== longVideoBindingSource?.group?.key
+          || liveSource?.group?.sourceSignature !== longVideoBindingSource?.group?.sourceSignature
+          || (!longVideoBindingSource && (liveKeys.length !== bindingKeys.length || bindingKeys.some(key => !liveKeys.includes(key))))
+          || observedKeys.some(key => bindings[key] !== expected.get(key)
+            && (longVideoBindingSource || expected.get(key) || bindings[key] !== subjectId));
+        if (conflict) return false;
         for (const key of bindingKeys) {
           if (Number(bindings[key]) !== subjectId) continue;
           delete bindings[key];
-          changed = true;
+          applied = true;
         }
-        return changed;
+        return applied;
       });
     }
-    if (!applied || !isRouteContextCurrent(routeContext)) return;
-    if (state.routeRefreshPending || Number(state.subjectId) !== subjectId) return;
-    if (longVideoBindingSource && longVideoBindingSource.type === "part" && longVideoBindingSource.fallbackSubjectId) {
-      const changed = refreshCurrentBindingIfChanged();
-      state.message = "已删除当前分P覆盖，恢复同一连续范围组的继承绑定。";
+    if (!isCurrent()) return;
+    if (conflict) {
+      refreshCurrentBindingIfChanged();
+      state.message = "当前绑定已变化，请重新确认解绑。";
       state.error = "";
-      if (!changed) render();
+      render();
+      return;
+    }
+    if (!applied) return;
+    if (retainedPart || (longVideoBindingSource?.type === "part" && longVideoBindingSource.fallbackSubjectId)) {
+      const changed = refreshCurrentBindingIfChanged();
+      if (!changed) {
+        resetAutoWatchObservationState();
+        refreshCurrentEpisodeRecognitionState();
+      }
+      state.message = retainedPart ? "已删除当前合集范围映射，保留当前分P的独立绑定。" : "已删除当前分P覆盖，恢复同一连续范围组的继承绑定。";
+      state.error = "";
+      render();
       return;
     }
     // Invalidate callbacks even if the next binding has the same URL and subject.
