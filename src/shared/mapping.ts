@@ -382,7 +382,9 @@ declare const withBindingsLock: Platform["withBindingsLock"];
     const stillMapped = async () => {
       const latest = normalizeCollectionMappings(await readJsonValueFresh(STORAGE.collectionMappings, {}));
       const stored = getCollectionMappingResolution(context, latest).rule;
-      return !!stored && sameCollectionMappingRule(rule, stored);
+      // A pure extension preserves the identity of every earlier episode.
+      return !!stored && stored.sourceEnd >= rule.sourceEnd
+        && sameCollectionMappingRule({ ...rule, sourceEnd: stored.sourceEnd }, stored);
     };
     const segmentCount = getCollectionSegmentCount(context, rule);
     if (segmentCount <= 1) return withBindingsLock(stillMapped);

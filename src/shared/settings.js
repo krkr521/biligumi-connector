@@ -360,18 +360,24 @@
     if (sourceEnd < start || current < start || current > sourceEnd) {
       throw new Error('所选起点不能覆盖当前播放集，请核对起点或选择正确的 Bangumi 条目');
     }
+    const rule = {
+      ...original,
+      id: saved?.id,
+      sourceStart: start,
+      sourceEnd,
+      targetStart,
+      targetEpisodeZero: proposal.hasEpisodeZero === true,
+    };
+    // Fragment history belongs to the saved rule. Appending episodes leaves
+    // the existing source and target positions intact, even on later edits.
+    if (!saved?.id || sourceEnd < saved.sourceEnd || !sameCollectionMappingRule({ ...saved, sourceEnd }, rule)) {
+      rule.id = original.seasonKey + ':' + start + '-' + sourceEnd;
+    }
     return {
       ...proposal,
       startConfirmed: true,
       editError: '',
-      rule: {
-        ...original,
-        id: original.seasonKey + ':' + start + '-' + sourceEnd,
-        sourceStart: start,
-        sourceEnd,
-        targetStart,
-        targetEpisodeZero: proposal.hasEpisodeZero === true,
-      },
+      rule,
     };
   }
 

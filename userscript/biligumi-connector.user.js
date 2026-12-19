@@ -5895,18 +5895,24 @@
     if (sourceEnd < start || current < start || current > sourceEnd) {
       throw new Error('所选起点不能覆盖当前播放集，请核对起点或选择正确的 Bangumi 条目');
     }
+    const rule = {
+      ...original,
+      id: saved?.id,
+      sourceStart: start,
+      sourceEnd,
+      targetStart,
+      targetEpisodeZero: proposal.hasEpisodeZero === true,
+    };
+    // Fragment history belongs to the saved rule. Appending episodes leaves
+    // the existing source and target positions intact, even on later edits.
+    if (!saved?.id || sourceEnd < saved.sourceEnd || !sameCollectionMappingRule({ ...saved, sourceEnd }, rule)) {
+      rule.id = original.seasonKey + ':' + start + '-' + sourceEnd;
+    }
     return {
       ...proposal,
       startConfirmed: true,
       editError: '',
-      rule: {
-        ...original,
-        id: original.seasonKey + ':' + start + '-' + sourceEnd,
-        sourceStart: start,
-        sourceEnd,
-        targetStart,
-        targetEpisodeZero: proposal.hasEpisodeZero === true,
-      },
+      rule,
     };
   }
 
@@ -16848,7 +16854,9 @@
     const stillMapped = async () => {
       const latest = normalizeCollectionMappings(await readJsonValueFresh(STORAGE.collectionMappings, {}));
       const stored = getCollectionMappingResolution(context, latest).rule;
-      return !!stored && sameCollectionMappingRule(rule, stored);
+      // A pure extension preserves the identity of every earlier episode.
+      return !!stored && stored.sourceEnd >= rule.sourceEnd
+        && sameCollectionMappingRule({ ...rule, sourceEnd: stored.sourceEnd }, stored);
     };
     const segmentCount = getCollectionSegmentCount(context, rule);
     if (segmentCount <= 1) return withBindingsLock(stillMapped);

@@ -135,6 +135,41 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     });
   }
 
+  test(label + ": extending a mapping's end keeps earlier fragments in open and reloaded tabs", async () => {
+    const format = (episode, part) => "第" + episode + "集" + (part === 1 ? "上" : "下");
+    const first = setup(source, format);
+    const last = setup(source, format);
+    const storage = { mappings: {}, progress: {} };
+    const initial = await first.api.buildCollectionRangeBindingProposal(200);
+    const original = first.api.reviseCollectionRangeBindingProposal(initial, 12);
+    assert.equal(original.rule.sourceEnd, 15);
+    first.api.putCollectionMappingRule(storage.mappings, original.rule);
+    shareProgress(source, storage, first.api, last.api);
+    first.move(31);
+    assert.equal(await first.api.recordCurrentCollectionSegmentProgressIfNeeded(), false);
+
+    first.append(format(16, 1));
+    first.append(format(16, 2));
+    first.move(31);
+    const extended = await first.api.buildCollectionRangeBindingProposal(200);
+    assert.equal(extended.rule.sourceEnd, 16);
+    first.api.putCollectionMappingRule(storage.mappings, extended.rule);
+    const stored = storage.mappings.BVTEST[0];
+    for (const change of [{ targetStart: 2 }, { targetEpisodeZero: true }, { segmentCount: 3 }, { autoProgress: false }]) {
+      storage.mappings.BVTEST[0] = { ...stored, ...change };
+      assert.equal(await last.api.recordCurrentCollectionSegmentProgressIfNeeded(), false, JSON.stringify(change));
+    }
+    storage.mappings.BVTEST[0] = stored;
+    assert.equal(await last.api.recordCurrentCollectionSegmentProgressIfNeeded(), true, "the open tab still covers episode 14");
+    last.api.state.collectionMappings = structuredClone(storage.mappings);
+    assert.equal(await last.api.recordCurrentCollectionSegmentProgressIfNeeded(), true, "a reload finds the same fragment record");
+    assert.equal(Object.keys(storage.progress).length, 1);
+    const savedAgain = await last.api.buildCollectionRangeBindingProposal(200);
+    assert.equal(savedAgain.rule.id, original.rule.id, "re-saving the expanded range cannot change its identity");
+    const shifted = last.api.reviseCollectionRangeBindingProposal(savedAgain, 13);
+    assert.notEqual(shifted.rule.id, original.rule.id, "a different offset needs separate history");
+  });
+
   test(label + ": only actual spaced pairs and an unfinished final A disambiguate English subtitles", async () => {
     for (const [prefix, following] of [
       [["S1E1【A】Find a way", "S1E1【B】Make a wish"], "S1E3 Next"],
