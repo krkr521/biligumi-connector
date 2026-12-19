@@ -15,6 +15,7 @@
 // never silently degrade into testing stale hand-copied logic.
 
 const assert = require("node:assert/strict");
+const test = require("node:test");
 
 const {
   USERSCRIPT_PATH,
@@ -33,6 +34,8 @@ const extensionSource = readSource(EXTENSION_PATH);
 // ---------------------------------------------------------------------------
 
 const IDENTICAL_FUNCTIONS = [
+  "getCollectionInferenceAirDay",
+  "getEpisodeAirdate",
   "getLocalDateString",
   "getTodayDateString",
   "getTomorrowDateString",
@@ -82,15 +85,15 @@ for (const name of IDENTICAL_FUNCTIONS) {
 // Behavior: classify airdates against a fixed today/tomorrow on-air window.
 // ---------------------------------------------------------------------------
 
-function loadAirState(today, tomorrow) {
+function loadAirState(today, tomorrow, source = userscriptSource) {
   const sandbox = {
     pad2: (value) => String(value).padStart(2, "0"),
     Date,
   };
-  runInSandbox(extractFunction(userscriptSource, "getLocalDateString"), sandbox);
-  runInSandbox(extractFunction(userscriptSource, "getTodayDateString"), sandbox);
-  runInSandbox(extractFunction(userscriptSource, "getTomorrowDateString"), sandbox);
-  runInSandbox(extractFunction(userscriptSource, "getEpisodeAirState"), sandbox);
+  for (const name of ["getLocalDateString", "getTodayDateString", "getTomorrowDateString",
+    "getCollectionInferenceAirDay", "getEpisodeAirdate", "getEpisodeAirState"]) {
+    runInSandbox(extractFunction(source, name), sandbox);
+  }
   // Pin the window by overriding the global bindings the extracted code resolves.
   sandbox.getTodayDateString = () => today;
   sandbox.getTomorrowDateString = () => tomorrow;
@@ -136,7 +139,7 @@ function loadAirState(today, tomorrow) {
 // Behavior: the hover tooltip renders the Bangumi-style info card.
 // ---------------------------------------------------------------------------
 
-function loadTooltipContent() {
+function loadTooltipContent(source = userscriptSource) {
   const sandbox = {
     pad2: (value) => String(value).padStart(2, "0"),
     DEFAULT_LONG_VIDEO_EPISODE_OFFSET_SECONDS: 0,
@@ -149,11 +152,33 @@ function loadTooltipContent() {
     "parseEpisodeDurationText",
     "getEpisodeDurationSeconds",
     "getEpisodeDisplayDurationSeconds",
+    "getCollectionInferenceAirDay",
+    "getEpisodeAirdate",
     "renderEpisodeTooltipContent",
   ]) {
-    runInSandbox(extractFunction(userscriptSource, name), sandbox);
+    runInSandbox(extractFunction(source, name), sandbox);
   }
   return (episode, localNo, done) => sandbox.renderEpisodeTooltipContent(episode, localNo, done);
+}
+
+for (const [label, source] of [["userscript", userscriptSource], ["extension", extensionSource]]) {
+  test(label + ": impossible calendar dates never enter the on-air window or show as upcoming", () => {
+    const classify = loadAirState("2026-02-28", "2026-03-01", source);
+    for (const airdate of ["2026-02-29", "2026-02-30", "2026-04-31", "2026-13-01", "0000-00-00"]) {
+      assert.equal(classify({ airdate }), "unknown", airdate);
+    }
+    assert.equal(classify({ airdate: "2026-03-01" }), "onair");
+    assert.equal(classify({ airdate: "2026-03-02" }), "unaired");
+    assert.equal(loadAirState("2028-02-28", "2028-02-29", source)({ airdate: "2028-02-29" }), "onair");
+  });
+
+  test(label + ": episode cards show unknown in place of impossible air dates", () => {
+    const renderTip = loadTooltipContent(source);
+    for (const airdate of ["2026-02-29", "2026-04-31", "0000-00-00"]) {
+      assert.match(renderTip({ airdate }, 1, false), /首播: 未知/, airdate);
+    }
+    assert.match(renderTip({ airdate: " 2028-02-29 " }, 1, false), /首播: 2028-02-29/);
+  });
 }
 
 {
@@ -218,5 +243,3 @@ function loadTooltipContent() {
   const longHtml = renderTip({ name: "film", duration_seconds: 4 * 60 * 60 }, 1, false);
   assert.ok(longHtml.includes("时长: 04:00:00"), "durations beyond 3h still render in the tooltip");
 }
-
-console.log("episode-air-status tests passed");

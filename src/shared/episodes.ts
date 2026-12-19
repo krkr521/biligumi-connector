@@ -47,6 +47,7 @@ declare const getCollectionMappedEpisodeNo: typeof import("./collection-layout")
 declare const getCurrentVideoPartContext: typeof import("./parts").getCurrentVideoPartContext;
 declare const isNonMainEpisodeTitle: typeof import("./titles").isNonMainEpisodeTitle;
 declare const detectEpisodeNo: typeof import("./titles").detectEpisodeNo;
+declare const getCollectionInferenceAirDay: typeof import("./inference").getCollectionInferenceAirDay;
 declare const getEpisodeDisplayDurationSeconds: typeof import("./timeline").getEpisodeDisplayDurationSeconds;
 declare const formatTimecode: typeof import("./timeline").formatTimecode;
 declare const readValue: Platform["readValue"];
@@ -223,6 +224,13 @@ declare const writeValueAsync: Platform["writeValueAsync"];
     return getLocalDateString(1);
   }
 
+  function getEpisodeAirdate(episode: Episode): string {
+    const text = String(episode && episode.airdate || "").trim();
+    // Use the same calendar check as mapping. At a month boundary even
+    // February 30 can sort between today and tomorrow.
+    return getCollectionInferenceAirDay(text) == null ? "" : text;
+  }
+
   // Air status from the Bangumi episode airdate ("YYYY-MM-DD"). Japanese
   // late-night anime airs past midnight, so like Bangumi the on-air window
   // covers both today and tomorrow: dates inside the window are "onair",
@@ -230,8 +238,8 @@ declare const writeValueAsync: Platform["writeValueAsync"];
   // stay "unknown" so cells keep the default light blue.
 
   function getEpisodeAirState(episode: Episode): EpisodeAirState {
-    const airdate = String(episode && episode.airdate || "").trim();
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(airdate)) return "unknown";
+    const airdate = getEpisodeAirdate(episode);
+    if (!airdate) return "unknown";
     if (airdate < getTodayDateString()) return "aired";
     if (airdate <= getTomorrowDateString()) return "onair";
     return "unaired";
@@ -263,7 +271,7 @@ declare const writeValueAsync: Platform["writeValueAsync"];
   function renderEpisodeTooltipContent(episode: Episode, localNo: number, done: boolean): string {
     const name = String(episode && episode.name || "").trim();
     const nameCn = String(episode && episode.name_cn || "").trim();
-    const airdate = String(episode && episode.airdate || "").trim();
+    const airdate = getEpisodeAirdate(episode);
     const durationSeconds = getEpisodeDisplayDurationSeconds(episode);
     const bangumiSort = episode?.sort == null || String(episode.sort).trim() === "" ? NaN : Number(episode.sort);
     const rows: string[] = [];

@@ -4,6 +4,7 @@ import type { InferenceSubject } from "../types/inference";
 
 export type {
   StandaloneCache,
+  getCollectionInferenceAirDay,
   getStandaloneEpisodeInferenceResult,
   inferCollectionRangeBindingStart,
   refreshStandaloneEpisodeInference,
