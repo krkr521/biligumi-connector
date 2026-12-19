@@ -67,6 +67,7 @@
       if (useLongVideoRangeGroup === null) {
         if (state.busy && !state.busyOwner) {
           state.busy = false;
+          state.busyOwner = null;
           state.message = "已取消绑定。";
           render();
         }
