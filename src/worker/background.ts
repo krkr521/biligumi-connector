@@ -95,6 +95,7 @@
     owner?: PageOwner;
     durationSeconds?: unknown;
     pageCount?: number;
+    pageCountInferred?: boolean;
   };
 
   type UpdateSource = typeof EXTENSION_UPDATE_SOURCES[number];
@@ -335,6 +336,8 @@
     if (pathAid && aid && pathAid !== aid) return { schemaVersion: 1, href: location.href };
     const declared = Number(videoData.videos);
     const pages = Array.isArray(videoData.pages) ? videoData.pages.length : 0;
+    const declaredCount = Number.isInteger(declared) && declared > 0 && declared <= 500 ? declared : 0;
+    const pageCount = Math.max(pages <= 500 ? pages : 0, declaredCount);
     // Merging IDs and counts below would hide conflicting AV part metadata.
     // A partial pages array is fine when the declared total is larger.
     const avMatched = pathAid && pathAid === aid
@@ -379,7 +382,8 @@
         username: owner.username || "",
       },
       durationSeconds: videoData.duration || initial.duration || 0,
-      pageCount: Math.max(pages <= 500 ? pages : 0, Number.isInteger(declared) && declared <= 500 ? declared : 0),
+      pageCount,
+      ...(pageCount > declaredCount ? { pageCountInferred: true } : {}),
     };
   }
 
@@ -418,6 +422,7 @@
       },
       durationSeconds: Number.isFinite(duration) && duration > 0 && duration <= 7 * 24 * 60 * 60 ? duration : 0,
       pageCount: Number.isInteger(pageCount) && pageCount > 0 && pageCount <= 500 ? pageCount : 0,
+      ...(input.pageCountInferred === true ? { pageCountInferred: true } : {}),
     };
   }
 

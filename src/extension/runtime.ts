@@ -17,6 +17,7 @@ type PageSnapshot = {
   owner?: Partial<PageOwner>;
   durationSeconds?: number;
   pageCount?: number;
+  pageCountInferred?: boolean;
 };
 type BridgedVideo = { bvid: string; aid?: string; title: string; duration: number; videos: number; owner: PageOwner };
 type BridgedPageState = BilibiliPageState & {
@@ -146,8 +147,11 @@ declare let cancelBridgedInitialState: (() => void) | null;
     const requestSeq = ++bridgedInitialStateRequestSeq;
     const route = new URL(requestHref);
     const av = /^\/video\/av\d+\/?$/i.test(route.pathname);
-    const needsVideoParts = (video: BridgedVideo) => {
+    const needsVideoParts = (video: BridgedVideo, inferred: boolean) => {
       if (!av && !/^\/video\/BV\w+\/?$/i.test(route.pathname)) return false;
+      // A partial pages array may arrive before the sidebar and videos.
+      // Leave the scheduled reads in place, retaining its count as fallback.
+      if (inferred) return true;
       const beyondCount = (url: URL) => {
         const part = url.searchParams.get("p") || "";
         return /^\d+$/.test(part) && Number.isSafeInteger(Number(part)) && Number(part) > video.videos;
@@ -155,14 +159,30 @@ declare let cancelBridgedInitialState: (() => void) | null;
       if (!video.videos || beyondCount(route)) return true;
       if (av && video.videos > 1 && (!video.aid || !video.bvid)) return true;
       if (!video.bvid) return false;
-      // A partial pages array can undercount the archive. Only a higher
-      // part number explicitly linked to this BV contradicts the count.
+      // A UGC sidebar can keep other archives' part lists mounted. Trust
+      // a relative link or an unlinked row only under this archive's ID.
+      const archive = video.bvid.toUpperCase();
+      const belongsToArchive = (node: Element) => {
+        for (let owner: Element | null = node; owner; owner = owner.parentElement) {
+          const child = owner === node && node.children.length === 1 ? node.children[0] : null;
+          const href = owner.getAttribute("href") || (child?.tagName === "A" ? child.getAttribute("href") : "");
+          const ids = [owner.getAttribute("data-key"), owner.getAttribute("data-bvid"),
+            href?.match(/\/video\/(BV\w+)(?:[/?#]|$)/i)?.[1]].filter(id => id && /^BV\w+$/i.test(id));
+          if (ids.length) return ids.every(id => id?.toUpperCase() === archive);
+        }
+        return false;
+      };
+      for (const list of document.querySelectorAll(".multi-p .page-list")) {
+        if (list.children.length > video.videos && Array.from(list.children).every(item =>
+          item.classList.contains("page-item") && belongsToArchive(item))) return true;
+      }
       const row = ":is(.multi-p .page-item, .video-pod__item, .bpx-player-ctrl-eplist-multi-menu-item)";
       const links = document.querySelectorAll(`${row}[href*='p='], ${row} > a:only-child[href*='p=']`);
       for (const link of links) {
         const href = link.getAttribute("href") || "";
         const bv = /^(?:(?:https?:)?\/\/www\.bilibili\.com)?\/video\/(BV\w+)\/?\?/i.exec(href)?.[1];
-        if (bv?.toUpperCase() === video.bvid.toUpperCase() && beyondCount(new URL(href, requestHref))) return true;
+        if ((bv?.toUpperCase() === archive || (href.startsWith("?") && belongsToArchive(link)))
+          && beyondCount(new URL(href, requestHref))) return true;
       }
       return false;
     };
@@ -192,7 +212,7 @@ declare let cancelBridgedInitialState: (() => void) | null;
         if (settled || !isCurrent()) return finish({});
         const compatible = toInitialStateCompat(snapshot, requestHref);
         if (compatible.videoData) {
-          if (!needsVideoParts(compatible.videoData)) return finish(compatible);
+          if (!needsVideoParts(compatible.videoData, snapshot?.pageCountInferred === true)) return finish(compatible);
           // Keep useful owner or duration data if subsequent reads fail.
           // Do not publish a provisional snapshot across a route change.
           partial = compatible;

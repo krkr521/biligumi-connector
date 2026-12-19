@@ -70,10 +70,11 @@ globalThis.collect = collectBilibiliPublicPageState;`, sandbox);
   assert.equal(result.owner.mid, 42);
   assert.equal(result.durationSeconds, 1440);
   assert.equal(result.pageCount, 1);
+  assert.equal(result.pageCountInferred, true);
   assert.ok(!JSON.stringify(result).includes("must-not-leak"));
   assert.deepEqual(
     Object.keys(result).sort(),
-    ["durationSeconds", "href", "identity", "owner", "pageCount", "schemaVersion", "titles"],
+    ["durationSeconds", "href", "identity", "owner", "pageCount", "pageCountInferred", "schemaVersion", "titles"],
   );
 });
 
@@ -132,8 +133,10 @@ test("page counts cross the bridge as bounded numbers without exposing the page 
   runInSandbox(extractFunction(contentSource, "toInitialStateCompat"), content);
   const collected = api.collectBilibiliPublicPageState();
   assert.equal(collected.pageCount, 8, "a partial page array does not reduce the declared number of P");
+  assert.equal(collected.pageCountInferred, undefined, "the declared count takes precedence");
   assert.equal(Object.hasOwn(collected, "pages"), false);
   const normalized = api.normalizeBilibiliPublicPageState(collected);
+  assert.equal(api.normalizeBilibiliPublicPageState({ ...collected, pageCountInferred: "true" }).pageCountInferred, undefined);
   assert.equal(content.toInitialStateCompat(normalized, href).videoData.videos, 8);
   for (const invalid of [501, 2.5, Infinity, "invalid"]) {
     const state = loadBackgroundApi({
@@ -450,15 +453,17 @@ test("an incomplete video bridge keeps its scheduled reads until the selected ar
     ["av000123?p=2", "aid"], ["av123?p=2", "bvid"], ["av123", "aid"],
     ["av123?p=2", "videos"], ["av123", "videos"], ["BV1FIRST", "videos"],
     ["av123?p=02", "partial pages"], ["BV1FIRST?p=2", "partial pages"],
-    ["av123", "partial pages", "/video/BV1First/?p=2"],
-    ["BV1FIRST", "partial pages", "/video/BV1FIRST?from=link&p=2", true],
+    ["av123", "partial pages"], ["BV1FIRST?p=1", "partial pages"],
+    ["av123?p=2", "partial pages", undefined, false, 3], ["BV1FIRST", "partial pages", undefined, false, 3],
+    ["av123", "stale count", "/video/BV1First/?p=2"],
+    ["BV1FIRST", "stale count", "/video/BV1FIRST?from=link&p=2", true],
     ["av123", "partial pages", "/video/BV1First/?p=3", true, 3],
     ["BV1FIRST", "partial pages", "/video/BV1FIRST?p=3", false, 3],
   ]) {
     const { api, callbacks, timers } = createBridge();
     const location = api.location = new URL("https://www.bilibili.com/video/" + route);
     api.document.querySelectorAll = selector =>
-      link && (!child || selector.includes("a:only-child")) ? [{ getAttribute: () => link }] : [];
+      link && selector.includes("href") && (!child || selector.includes("a:only-child")) ? [{ getAttribute: () => link }] : [];
     const videoData = { aid: 123, bvid: "BV1FIRST", videos: count, title: "测试动画 第1集" };
     const initial = { videoData: { ...videoData } };
     const background = loadBackgroundApi({ location, __INITIAL_STATE__: initial }).api;
@@ -467,6 +472,7 @@ test("an incomplete video bridge keeps its scheduled reads until the selected ar
     });
     const request = api.refreshBridgedInitialStateWithRetry();
     if (missing === "partial pages") initial.videoData = { ...videoData, videos: undefined, pages: Array(count - 1).fill({}) };
+    else if (missing === "stale count") initial.videoData.videos = count - 1;
     else delete initial.videoData[missing];
     respond(0);
     assert.ok(timers.has(350), route + " " + missing);
@@ -482,6 +488,24 @@ test("an incomplete video bridge keeps its scheduled reads until the selected ar
     if (route.startsWith("av")) assert.equal(result.aid, "123");
     assert.equal(timers.size, 0);
   }
+});
+
+test("a pages-only archive keeps its bounded count if the declared total never arrives", async () => {
+  const { api, callbacks, timers } = createBridge();
+  const location = api.location = new URL("https://www.bilibili.com/video/BV1FIRST");
+  const initial = { videoData: { bvid: "BV1FIRST", pages: [{ page: 1 }, { page: 2 }] } };
+  const worker = loadBackgroundApi({ location, __INITIAL_STATE__: initial }).api;
+  const state = worker.normalizeBilibiliPublicPageState(worker.collectBilibiliPublicPageState());
+  const request = api.refreshBridgedInitialStateWithRetry();
+  callbacks[0]({ ok: true, state });
+  for (const delay of [350, 900]) {
+    assert.ok(timers.has(delay));
+    timers.get(delay)();
+    callbacks.at(-1)({ ok: true, state });
+  }
+  assert.equal((await request).videoData.videos, 2);
+  assert.equal(callbacks.length, 3);
+  assert.equal(timers.size, 0);
 });
 
 test("only same-route partial video data can survive failed reads and the deadline", async () => {
@@ -511,14 +535,48 @@ test("only same-route partial video data can survive failed reads and the deadli
   }
 });
 
+test("only this archive's dedicated part rows or relative P link contradict a declared count", async () => {
+  const node = (attrs, parentElement = null) => ({
+    parentElement, children: [], classList: { contains: name => name === "page-item" },
+    getAttribute: name => attrs[name] || null,
+  });
+  for (const route of ["BV1FIRST", "av123"]) {
+    for (const kind of ["rows", "relative", "child"]) {
+      for (const owner of ["BV1First", "BV1OTHER", ""]) {
+        const { api, callbacks, timers, reply } = createBridge();
+        api.location.href = "https://www.bilibili.com/video/" + route;
+        const list = node({}, node({ "data-key": owner }));
+        list.children = [node({}, list), node({}, list)];
+        const relative = kind === "child"
+          ? node({ href: "?p=2" }, node({ "data-key": owner }))
+          : node({ "data-bvid": owner, href: "?from=sidebar&p=02" });
+        api.document.querySelectorAll = selector => selector === ".multi-p .page-list"
+          ? (kind === "rows" ? [list] : [])
+          : (kind !== "rows" && (kind !== "child" || selector.includes("a:only-child")) ? [relative] : []);
+        const request = api.refreshBridgedInitialStateWithRetry();
+        const current = reply("BV1FIRST");
+        if (route.startsWith("av")) current.state.identity.avMatched = true;
+        callbacks[0](current);
+        if (owner === "BV1First") {
+          assert.ok(timers.has(350), route + " " + kind);
+          timers.get(350)();
+          callbacks[1]({ ok: true, state: { ...current.state, pageCount: 2 } });
+        }
+        assert.equal(timers.size, 0, "foreign and unowned menus cannot delay a complete snapshot");
+        assert.equal((await request).videoData.videos, owner === "BV1First" ? 2 : 1);
+      }
+    }
+  }
+});
+
 test("complete video snapshots do not wait for in-range or foreign part links", async () => {
   for (const [route, count] of [["av123", 1], ["BV1FIRST?p=1", 1], ["av123?p=2", 2], ["BV1FIRST", 2]]) {
     const { api, callbacks, timers, reply } = createBridge();
     api.location.href = "https://www.bilibili.com/video/" + route;
-    api.document.querySelectorAll = () => [
+    api.document.querySelectorAll = selector => selector.includes("href") ? [
       { getAttribute: () => "/video/BV1OTHER?p=3" },
       { getAttribute: () => "/video/BV1FIRST?p=" + count },
-    ];
+    ] : [];
     const request = api.refreshBridgedInitialStateWithRetry();
     const current = reply("BV1FIRST");
     current.state.pageCount = count;
