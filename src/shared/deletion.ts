@@ -785,6 +785,12 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         applySingleEpisodeProgress(id, type);
         if (queue) (queue.confirmedEpisodes ??= new Map()).set(id, type);
       }
+      // When another mark shares these acknowledgements, its transport must
+      // settle before we can snapshot the write version for a conflict check.
+      if (queue?.verifiedEarlier?.size && !queue.tail && state.collectionRefreshContext === context && writes.idle) {
+        await writes.idle;
+        if (!isCollectionOperationContextCurrent(context) || deletionVersion !== writes.deletionVersion) return false;
+      }
       // A waiting batch needs the acknowledged change, not an immediate GET
       // that can still reflect the pre-toggle progress.
       if (state.collectionRefreshContext === context && !queue?.tail) {

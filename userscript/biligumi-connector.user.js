@@ -8175,6 +8175,16 @@
         if (!isCurrent()) return;
         readVersion = writes.count ? null : writes.version;
       }
+      // A rating or status edit can finish before the episode mark whose
+      // verification it inherited. Compare the first stable read with both.
+      if (collectionRefreshContext?.progressRefresh?.verifiedEarlier?.size && (preserveLocal || uiContext.confirmedEpisodes)
+        && collectionRefreshContext === state.collectionEditContext) {
+        while (writes.idle) {
+          await writes.idle;
+          if (!isCurrent()) return;
+        }
+        readVersion = writes.version;
+      }
       const total = tokenSnapshot ? (5 + (collectionPath ? 1 : 0)) : 3;
       if (!preserveLocal && uiContext.searchSeq === subjectSearchSeq) loadId = beginPanelLoad(total, loading);
       if (tokenSnapshot && loadId) advancePanelLoad("已确认账号与收藏路径", loadId);
@@ -9831,6 +9841,12 @@
       for (const id of episodeIds) {
         applySingleEpisodeProgress(id, type);
         if (queue) (queue.confirmedEpisodes ??= new Map()).set(id, type);
+      }
+      // When another mark shares these acknowledgements, its transport must
+      // settle before we can snapshot the write version for a conflict check.
+      if (queue?.verifiedEarlier?.size && !queue.tail && state.collectionRefreshContext === context && writes.idle) {
+        await writes.idle;
+        if (!isCollectionOperationContextCurrent(context) || deletionVersion !== writes.deletionVersion) return false;
       }
       // A waiting batch needs the acknowledged change, not an immediate GET
       // that can still reflect the pre-toggle progress.

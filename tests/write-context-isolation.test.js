@@ -2043,8 +2043,10 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
   }
 
   test(label + ": intervening edits and episode writes keep the batch verification through a lagging read", async () => {
-    for (const action of ["auto", "editor", "status", "rating", "click", "batch", "other tab", "manual", "offline", "refresh during edit"]) {
+    for (const action of ["auto", "during auto click", "during auto rating", "during auto status",
+      "editor", "status", "rating", "click", "batch", "other tab", "manual", "offline", "refresh during edit"]) {
       const input = { value: "1" }, remote = new Set(), patches = [];
+      const automatic = deferred();
       let checks = 0, reads = 0;
       const scope = progressSandbox(source, extension, {
         document: { querySelector: () => input }, getRateLevel: () => "", sleep: async () => {},
@@ -2056,7 +2058,8 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
             for (const id of body.episode_id) body.type === 2 ? remote.add(id) : remote.delete(id);
           }
           const lost = body.episode_id && patches.length === 2;
-          const result = lost ? Promise.reject(Object.assign(new Error("lost"), { transportKind: "ipc" })) : Promise.resolve();
+          const result = lost ? Promise.reject(Object.assign(new Error("lost"), { transportKind: "ipc" }))
+            : body.episode_id && patches.length === 3 && action.startsWith("during auto") ? automatic.promise : Promise.resolve();
           return scope.api.trackCollectionWrite(result, 101, scope.state.accountVersion);
         },
         bgmRequestPagedData: async (path, options) => {
@@ -2088,6 +2091,17 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         const edit = scope.api.captureCollectionOperationContext();
         await scope.api.writeCollectionEdit(edit, { comment: "new" }, "saving");
         await scope.api.refreshCollectionAfterSave(edit);
+      } else if (action.startsWith("during auto")) {
+        scope.state.episodes.push({ id: 1004, type: 0, sort: 4 });
+        scope.getCurrentNormalEpisode = () => scope.state.episodes[2];
+        const mark = scope.api.checkAutoWatchProgress();
+        await new Promise(setImmediate);
+        assert.deepEqual(patches[2], [[1003], 2]);
+        const next = action.endsWith("click") ? scope.api.toggleEpisode(1004, false)
+          : action.endsWith("rating") ? scope.api.rateSubject(6) : scope.api.updateCollection({ type: 4 });
+        await new Promise(setImmediate);
+        automatic.resolve();
+        await Promise.all([mark, next]);
       } else if (action === "auto") {
         scope.getCurrentNormalEpisode = () => scope.state.episodes[2];
         await scope.api.checkAutoWatchProgress();
