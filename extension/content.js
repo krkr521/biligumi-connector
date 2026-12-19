@@ -9748,7 +9748,7 @@
   }
 
   async function addDanmakuFavorite(text) {
-    const value = normalizeStoredDanmakuFavoriteText(text);
+    const value = normalizeDanmakuText(text);
     if (!value) throw new Error("弹幕内容为空。");
     const title = state.rawTitle || document.title || "";
     const url = location.href;
@@ -9869,14 +9869,16 @@
     const list = Array.isArray(value) ? value : [];
     const seen = new Set();
     return list
-      .map((item, index) => {
-        const rawText = typeof item === "string" ? item : item && item.text;
-        const text = normalizeStoredDanmakuFavoriteText(rawText);
+      .map((item) => {
+        // Only legacy strings contain text copied with player controls.
+        // In a saved object, “收藏” or “+1” can be part of the comment.
+        const text = typeof item === "string" ? normalizeStoredDanmakuFavoriteText(item) : normalizeDanmakuText(item && item.text);
         if (!text || seen.has(text)) return null;
         seen.add(text);
-        const createdAt = Number(item && item.createdAt) || Date.now();
+        const createdAt = Number(item && item.createdAt) || 0;
         return {
-          id: String(item && item.id || `${createdAt}-${index}`),
+          // A later locked read must reproduce the ID shown in the dialog.
+          id: String(item && item.id || `legacy:${text}`),
           text,
           title: String(item && item.title || ""),
           url: String(item && item.url || ""),

@@ -215,6 +215,36 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.deepEqual(db.favorites().map(x => x.text), ["当前输入"]);
   });
 
+  test(label + ": favorites retain literal player action prefixes without replacing a different comment", async () => {
+    const original = { id: "old", text: "这个视频", title: "原视频", url: "https://example.org", createdAt: 123 };
+    const db = fixture(file, [original]);
+    const a = db.tab("A");
+    for (const value of ["收藏 这个视频", "★ 这个视频", "+1 这个视频"]) {
+      a.findVisibleElement = () => ({ value });
+      await a.addCurrentDanmakuInputToFavorites();
+    }
+    const list = db.favorites();
+    assert.deepEqual(list.map(item => item.text), ["+1 这个视频", "★ 这个视频", "收藏 这个视频", "这个视频"]);
+    assert.deepEqual(list.at(-1), original);
+    const b = db.tab("B");
+    assert.deepEqual(Array.from(b.normalizeDanmakuFavorites(list), item => item.text), list.map(item => item.text));
+  });
+
+  test(label + ": legacy favorites retain their IDs across delayed locked reads and another tab's writes", async () => {
+    const db = fixture(file, ["收藏 旧格式", { text: "老对象" }]);
+    const a = db.tab("A"), b = db.tab("B");
+    const [oldString, oldObject] = a.normalizeDanmakuFavorites(db.favorites());
+    a.Date.now = () => 1712345679999;
+    await a.deleteDanmakuFavorite(oldString.id);
+    assert.deepEqual(db.favorites().map(item => item.text), ["老对象"]);
+    await b.addDanmakuFavorite("新收藏");
+    await a.deleteDanmakuFavorite(oldObject.id);
+    assert.deepEqual(db.favorites().map(item => item.text), ["新收藏"]);
+    await b.addDanmakuFavorite("旧格式");
+    await a.deleteDanmakuFavorite(oldString.id);
+    assert.deepEqual(db.favorites().map(item => item.text), ["旧格式", "新收藏"]);
+  });
+
   test(label + ": deduplication and 300-entry limit use the current list", async () => {
     const db = fixture(file, Array.from({ length: 300 }, (_, i) => ({ text: "entry" + i, id: String(i) })));
     const a = db.tab("A"), b = db.tab("B");
