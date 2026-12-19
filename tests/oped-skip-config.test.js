@@ -327,6 +327,9 @@ for (const [label, source] of [["userscript", userscriptSource], ["extension", e
     assert.equal(sandbox.getActiveVideoElement(), visible);
     hidden.isConnected = true;
     assert.equal(sandbox.getActiveVideoElement(), hidden, "a visible paused video can still be skipped");
+    hidden.checkVisibility = options => !options.checkOpacity;
+    assert.equal(sandbox.getActiveVideoElement(), visible, "a transparent ancestor hides an otherwise visible video");
+    delete hidden.checkVisibility;
     hidden.style.visibility = "hidden";
     sandbox.document.querySelectorAll = () => [hidden];
     assert.equal(sandbox.getActiveVideoElement(), null);

@@ -501,7 +501,11 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
         const rect = video.getBoundingClientRect();
         if (!(rect.width > 120 && rect.height > 80)) return false;
         // The previous player can retain a larger layout box after a switch.
-        // CSS visibility is independent of whether the tab is in the foreground.
+        // Opacity on a wrapper is not inherited by the video. Check the
+        // rendered subtree independently of the tab's foreground state.
+        if (typeof video.checkVisibility === "function") {
+          return video.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+        }
         const style = typeof window !== "undefined" && typeof window.getComputedStyle === "function"
           ? window.getComputedStyle(video) : video.style;
         return style?.display !== "none" && style?.visibility !== "hidden"

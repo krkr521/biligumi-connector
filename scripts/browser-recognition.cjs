@@ -175,6 +175,25 @@ module.exports = async function recognition({ page, io, isExt, log, panel, actio
   await open();
   await progress.waitFor();
   await load(120, 40);
+  // During a player transition the old wrapper may be transparent while
+  // its larger video still has a layout box and a computed opacity of 1.
+  await page.evaluate(() => {
+    const wrapper = document.createElement("div");
+    wrapper.id = "previous-player";
+    wrapper.style.opacity = "0";
+    wrapper.append(document.createElement("video"));
+    document.body.append(wrapper);
+  });
+  const previous = page.locator("#previous-player video");
+  await previous.evaluate(loadMedia, { seconds: 3, start: 2 });
+  await previous.evaluate(async el => {
+    el.style.width = "640px";
+    el.style.height = "360px";
+    const ended = new Promise(resolve => el.addEventListener("ended", resolve, { once: true }));
+    await el.play();
+    await ended;
+  });
+  log("透明容器中的旧播放器播完不会标记可见视频", [], await writes());
   await skip(120);
   await panel.locator('[data-episode-id="1001"][data-done="1"]').waitFor();
   log("360 秒跳过在片尾实际只前进 80 秒", [[1001]], await writes());
