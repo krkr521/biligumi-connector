@@ -399,6 +399,19 @@ assert.equal(invalidRangeSegment.rangeApplied, false);
 assert.equal(invalidRangeSegment.rangeFallback, true);
 assert.equal(invalidRangeSegment.episodes.length, episodes.length);
 
+function mountPartList(children, containerSelector) {
+  const matches = (node, selector) => node.className.split(/\s+/).some(name => "." + name === selector);
+  const list = {
+    children,
+    querySelectorAll: selector => children.filter(node => matches(node, selector)),
+  };
+  for (const node of children) {
+    node.parentElement = list;
+    node.closest = selector => selector === containerSelector ? list
+      : selector.split(", ").some(part => matches(node, part)) ? node : null;
+  }
+}
+
 const partNodes = [
   ["S1 1-12", false],
   ["S2 1-13", false],
@@ -410,11 +423,7 @@ const partNodes = [
   getAttribute: (name) => name === "title" ? title : null,
   querySelectorAll: () => [],
 }));
-const partContainer = { children: partNodes };
-partNodes.forEach((node) => {
-  node.parentElement = partContainer;
-  node.closest = (selector) => selector === ".page-list" ? partContainer : null;
-});
+mountPartList(partNodes, ".page-list");
 sandbox.document.querySelector = (selector) => selector.startsWith(".multi-p .page-list") ? partNodes[2] : null;
 sandbox.document.querySelectorAll = () => Array.from({ length: 225 }, () => partNodes[0]);
 const currentPart = logic.getCurrentVideoPartContext();
@@ -458,11 +467,7 @@ const chinesePartNodes = [
   getAttribute: (name) => name === "title" ? title : null,
   querySelectorAll: () => [],
 }));
-const chinesePartContainer = { children: chinesePartNodes };
-chinesePartNodes.forEach((node) => {
-  node.parentElement = chinesePartContainer;
-  node.closest = (selector) => selector === ".video-pod__list" ? chinesePartContainer : null;
-});
+mountPartList(chinesePartNodes, ".video-pod__list");
 sandbox.document.querySelector = (selector) => selector.includes(".video-pod__list") ? chinesePartNodes[1] : null;
 sandbox.document.querySelectorAll = (selector) => {
   const active = sandbox.document.querySelector(selector);
@@ -488,11 +493,7 @@ const inheritedRangeNodes = [
   getAttribute: (name) => name === "title" ? title : null,
   querySelectorAll: () => [],
 }));
-const inheritedRangeContainer = { children: inheritedRangeNodes };
-inheritedRangeNodes.forEach((node) => {
-  node.parentElement = inheritedRangeContainer;
-  node.closest = (selector) => selector === ".video-pod__list" ? inheritedRangeContainer : null;
-});
+mountPartList(inheritedRangeNodes, ".video-pod__list");
 sandbox.document.querySelector = (selector) => selector.includes(".video-pod__list") ? inheritedRangeNodes[1] : null;
 const inheritedRangeContext = logic.getCurrentLongVideoRangeGroupContext();
 assert.equal(inheritedRangeContext.groupStart, 1);
@@ -572,11 +573,7 @@ const gappedRangeNodes = [
   getAttribute: (name) => name === "title" ? title : null,
   querySelectorAll: () => [],
 }));
-const gappedRangeContainer = { children: gappedRangeNodes };
-gappedRangeNodes.forEach((node) => {
-  node.parentElement = gappedRangeContainer;
-  node.closest = (selector) => selector === ".video-pod__list" ? gappedRangeContainer : null;
-});
+mountPartList(gappedRangeNodes, ".video-pod__list");
 sandbox.document.querySelector = (selector) => selector.includes(".video-pod__list") ? gappedRangeNodes[0] : null;
 assert.equal(logic.getCurrentLongVideoRangeGroupContext(), null, "a range gap disables inheritance");
 
@@ -590,11 +587,7 @@ const interleavedSeasonNodes = [
   getAttribute: (name) => name === "title" ? title : null,
   querySelectorAll: () => [],
 }));
-const interleavedSeasonContainer = { children: interleavedSeasonNodes };
-interleavedSeasonNodes.forEach((node) => {
-  node.parentElement = interleavedSeasonContainer;
-  node.closest = (selector) => selector === ".video-pod__list" ? interleavedSeasonContainer : null;
-});
+mountPartList(interleavedSeasonNodes, ".video-pod__list");
 sandbox.document.querySelector = (selector) => selector.includes(".video-pod__list") ? interleavedSeasonNodes[0] : null;
 assert.equal(
   logic.getCurrentLongVideoRangeGroupContext(),
@@ -834,11 +827,7 @@ const oshiNoKoSeasonPartNodes = [
   getAttribute: (name) => name === "title" ? title : null,
   querySelectorAll: () => [],
 }));
-const oshiNoKoSeasonPartContainer = { children: oshiNoKoSeasonPartNodes };
-oshiNoKoSeasonPartNodes.forEach((node) => {
-  node.parentElement = oshiNoKoSeasonPartContainer;
-  node.closest = (selector) => selector === ".page-list" ? oshiNoKoSeasonPartContainer : null;
-});
+mountPartList(oshiNoKoSeasonPartNodes, ".page-list");
 sandbox.document.querySelector = (selector) => selector.startsWith(".multi-p .page-list")
   ? oshiNoKoSeasonPartNodes.find((node) => /(?:^|\s)active(?:\s|$)/.test(node.className))
   : null;

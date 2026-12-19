@@ -931,6 +931,68 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
   }
 
   for (const legacy of [false, true]) {
+    test(label + ": " + (legacy ? "an AV" : "a BV") + " row wrapped by its own link keeps the linked P order", () => {
+      const titles = ["预告", "第3集"];
+      for (const urlPart of [1, 2]) {
+        const api = legacy ? legacyPartFixture(titles, urlPart - 1, "", urlPart).api
+          : setup(source, null, { titles, urlPart });
+        for (const pod of [false, true]) {
+          const rows = [2, 1].map(p => {
+            const row = element((pod ? "video-pod__item" : "page-item") + (p === urlPart ? " active" : ""), {}, [], titles[p - 1]);
+            const href = (pod ? "" : "/video/" + CURRENT_BVID + "/") + "?p=" + p;
+            const link = element("item-link", { href }, [row]);
+            link.tagName = "A";
+            return link;
+          });
+          const list = element(pod ? "video-pod__list" : "page-list", { "data-bvid": CURRENT_BVID }, rows);
+          api.document = element("document", {}, [element(pod ? "video-pod" : "multi-p", {}, [list])]);
+          assert.equal(api.detectCurrentEpisodeNo("测试动画 第1集"), urlPart === 1 ? null : 3);
+          assert.equal(api.getVideoPartListNodes(CURRENT_BVID)[urlPart - 1], rows[2 - urlPart].children[0]);
+          assert.equal(api.isVideoCollectionSelectionAheadOfRoute(), false);
+          const shared = element("item-link", { href: "?p=2" }, rows.map(link => link.children[0]));
+          shared.tagName = "A";
+          assert.equal(api.getVideoPartNodeHref(shared.children[0]), null, "a link covering both rows cannot identify a P");
+        }
+      }
+    });
+
+    test(label + ": a loading indicator in a linked " + (legacy ? "AV" : "BV") + " pod cannot restore an old player selection", () => {
+      const titles = ["预告", "第3集"];
+      const links = [2, 1].map(p => "/video/" + CURRENT_BVID + "/?p=" + p);
+      for (const urlPart of [1, 2]) {
+        const pod = linkedVideoPod([...titles].reverse(), links, 2 - urlPart);
+        const player = playerPartList(["第1集", "第2集"], urlPart - 1);
+        const api = legacy ? legacyPartFixture(titles, urlPart - 1, "", urlPart).api
+          : setup(source, null, { titles, urlPart });
+        api.document = element("document", {}, [pod.document, player.root]);
+        const list = pod.rows[0].parentElement;
+        const selected = pod.rows[2 - urlPart];
+        const loading = element("loading", {}, [], "加载中");
+        loading.parentElement = list;
+        const detect = () => api.detectCurrentEpisodeNo("测试动画 第1集");
+        const expected = urlPart === 1 ? null : 3;
+        assert.equal(detect(), expected);
+        for (const index of [0, 1, 2]) {
+          list.children.splice(index, 0, loading);
+          assert.equal(detect(), expected, "loading at index " + index);
+          assert.equal(api.getVideoPartListNodes(CURRENT_BVID)[urlPart - 1], selected);
+          list.children.splice(index, 1);
+        }
+        assert.equal(detect(), expected, "indicator removed");
+        list.children[urlPart - 1] = loading;
+        assert.equal(detect(), null, "a missing sibling is not a complete menu");
+
+        const extra = element("video-pod__item", { href: "/video/" + CURRENT_BVID + "/?p=3" }, [], "第4集");
+        const foreign = element("video-pod__item", { href: "/video/" + FIRST_BVID }, [], "第5集");
+        for (const sibling of [extra, foreign]) {
+          sibling.parentElement = list;
+          list.children.push(sibling);
+          assert.equal(detect(), null, "a different BV or out-of-range P cannot fill the gap");
+          list.children.pop();
+        }
+      }
+    });
+
     test(label + ": a loading sibling cannot displace the selected " + (legacy ? "AV" : "BV") + " part with an old player label", () => {
       for (const urlPart of [null, 1]) {
         const titles = ["预告", "第2集"];

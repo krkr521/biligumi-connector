@@ -124,10 +124,13 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
   function getVideoPartNodeHref(node: Element): string | null {
     const direct = node?.getAttribute?.("href");
     if (direct) return direct;
-    // A row can wrap its link. Ignore unrelated buttons and links in
-    // deeper descendants, including the nested P lists of a UGC archive.
-    const link = node?.children?.length === 1 ? node.children[0] : null;
-    const href = link?.tagName === "A" && link.getAttribute("href");
+    // The row and its link can wrap each other. Only use a one-to-one
+    // wrapper, never a shared archive link around multiple rows.
+    const child = node?.children?.length === 1 ? node.children[0] : null;
+    const parent = node?.parentElement;
+    const link = child?.tagName === "A" ? child
+      : parent?.tagName === "A" && parent.children.length === 1 ? parent : null;
+    const href = link?.getAttribute("href");
     // A query-only link supplies the P number. Its row still owns the BV.
     if (href && /^\?(?:[^#]*&)?p=/.test(href)) return href;
     return href && /^(?:(?:https?:)?\/\/[^/?#]+)?\/video\/BV\w+\/?(?:[?#]|$)/i.test(href) ? href : null;
@@ -181,8 +184,11 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
     };
     // Count the same rows used for selection, including wrapped rows but
     // excluding loading indicators and any separately nested menu.
-    const menuRows = (list: Element) => Array.from(list.querySelectorAll(".page-item")).filter(row =>
-      row.parentElement === list || row.closest(".page-list") === list);
+    const menuRows = (list: Element, containerSelector = ".page-list") => {
+      const rowSelector = containerSelector === ".page-list" ? ".page-item" : ".video-pod__item";
+      return Array.from(list.querySelectorAll(rowSelector)).filter(row =>
+        row.parentElement === list || row.closest(containerSelector) === list);
+    };
     // A partial pages array can agree with a stale player menu. A dedicated
     // sidebar may identify its BV on the parent and have no links at all.
     const hasLaterPart = () => {
@@ -322,7 +328,11 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
         if (!container?.children) continue;
         if (!checked.has(container)) {
           checked.add(container);
-          let nodes = containerSelector === ".page-list" ? menuRows(container) : Array.from(container.children);
+          // A linked pod can also include a loading indicator. Keep every
+          // upload row so the BV and P checks still reject a mixed archive.
+          const podRow = containerSelector === ".video-pod__list" && active.closest?.(".video-pod__item");
+          let nodes = containerSelector === ".page-list" || podRow
+            ? menuRows(container, containerSelector) : Array.from(container.children);
           if (containerSelector === ".page-list" && pageCount && nodes.length > pageCount) {
             // A recycled row is safe to discard only if every owner is known
             // and the current BV still has a full list with a selected row.
