@@ -1361,6 +1361,8 @@ globalThis.readHybridContext = getCurrentCollectionPartContext;`, hybridSandbox)
     declaredTotalSandbox.nextSubject = { id: 622633, total_episodes };
     await assert.rejects(declaredTotalSandbox.readDeclaredTotal(622633), /总集数格式异常/);
   }
+  declaredTotalSandbox.nextSubject = { id: 99999, total_episodes: 13 };
+  await assert.rejects(declaredTotalSandbox.readDeclaredTotal(622633), /条目.*异常/);
   assert.equal(declaredTotalSandbox.remembered.length, 3, "malformed responses cannot become cached zeroes");
 
   let apiCalls = 0;
@@ -1398,6 +1400,8 @@ globalThis.readHybridContext = getCurrentCollectionPartContext;`, hybridSandbox)
   apiCalls = 0;
   assert.equal(await countSandbox.readCount(99), 12, "fall back to type=0 episodes API total");
   assert.equal(apiCalls, 1);
+  countSandbox.bgmRequest = async () => ({ total: 12, data: [{ id: 1, subject_id: 100 }] });
+  await assert.rejects(countSandbox.readCount(99), /条目 ID 异常/);
 
   countSandbox.bgmRequest = async () => {
     apiCalls += 1;

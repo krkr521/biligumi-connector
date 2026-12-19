@@ -126,6 +126,7 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
         tokenSnapshot ? trackProgress(readProgress(), "已读取观看进度") : null,
       ]);
       if (!isCurrent()) return;
+      if (subject?.id !== subjectId) throw new Error("Bangumi 条目 ID 异常，请刷新后重试。");
       writes.latestSubjectRead = Math.max(writes.latestSubjectRead, subjectRead);
       const currentSubjectRead = () => isCurrent() && writes.latestSubjectRead === subjectRead;
       let cacheUnavailable = false;
@@ -136,9 +137,9 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
         if (!currentSubjectRead()) throw error;
         // The cache supplies evidence for inferred bindings, but is optional
         // for an already saved exact binding. Never overwrite damaged data.
-        if (Number(subject.id) !== subjectId || (getCurrentDirectBindingSubjectId() !== subjectId
+        if (getCurrentDirectBindingSubjectId() !== subjectId
           && getCollectionPartDirectBindingSubjectId() !== subjectId
-          && getCollectionMappingRule()?.subjectId !== subjectId)) throw error;
+          && getCollectionMappingRule()?.subjectId !== subjectId) throw error;
         cacheUnavailable = true;
       }
       if (!isCurrent()) return;

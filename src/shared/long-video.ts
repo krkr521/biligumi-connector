@@ -393,7 +393,8 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
         const data = response?.data;
         if (typeof total !== "number" || !Number.isSafeInteger(total) || total < 0
           || !Array.isArray(data) || data.length !== Math.min(2, total)
-          || data.some((item) => !item || typeof item !== "object")) return false;
+          || data.some((item) => !item || typeof item !== "object"
+            || (item.subject_id !== undefined && item.subject_id !== safeSubjectId))) return false;
         episodes = total === 1 ? data : [];
         return remember(total === 1 && isSingleEpisodeAnimeMovie(episodes));
       }

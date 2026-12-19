@@ -1037,7 +1037,8 @@ const rawApiMovieReadiness = await logic.getLongVideoBindReadinessForSubject(80,
 assert.equal(rawApiMovieReadiness.action, "bind", "Raw Bangumi duration strings must classify movies before binding");
 assert.equal(rawApiMovieReadiness.reason, "anime_movie");
 
-for (const invalid of [null, {}, { total: null, data: [] }, { total: 1, data: [null] }, { total: 2, data: [] }]) {
+for (const invalid of [null, {}, { total: null, data: [] }, { total: 1, data: [null] }, { total: 2, data: [] },
+  { total: 1, data: [{ ...movieEpisode[0], subject_id: 83 }] }]) {
   sandbox.animeMovieApiResponse = invalid;
   assert.equal(await logic.classifyAnimeMovieSubject(82), false);
   assert.equal(sandbox.state.animeMovieClassifications["82"], undefined, "invalid responses must not poison the movie cache");

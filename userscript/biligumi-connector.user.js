@@ -6496,6 +6496,7 @@
     }
     if (!isCurrentRequest()) return;
     ensureRouteContext(routeContext, "页面已切换，已取消绑定；请在当前页面重新操作。");
+    if (subject?.id !== subjectId) throw new Error("Bangumi 条目 ID 异常，已取消绑定。");
     await rememberBindingSubject(subject);
     if (!isRouteContextCurrent(routeContext) || !isCurrentRequest()) return;
     state.searchResults = [subject];
@@ -7347,6 +7348,7 @@
         tokenSnapshot ? trackProgress(readProgress(), "已读取观看进度") : null,
       ]);
       if (!isCurrent()) return;
+      if (subject?.id !== subjectId) throw new Error("Bangumi 条目 ID 异常，请刷新后重试。");
       writes.latestSubjectRead = Math.max(writes.latestSubjectRead, subjectRead);
       const currentSubjectRead = () => isCurrent() && writes.latestSubjectRead === subjectRead;
       let cacheUnavailable = false;
@@ -7357,9 +7359,9 @@
         if (!currentSubjectRead()) throw error;
         // The cache supplies evidence for inferred bindings, but is optional
         // for an already saved exact binding. Never overwrite damaged data.
-        if (Number(subject.id) !== subjectId || (getCurrentDirectBindingSubjectId() !== subjectId
+        if (getCurrentDirectBindingSubjectId() !== subjectId
           && getCollectionPartDirectBindingSubjectId() !== subjectId
-          && getCollectionMappingRule()?.subjectId !== subjectId)) throw error;
+          && getCollectionMappingRule()?.subjectId !== subjectId) throw error;
         cacheUnavailable = true;
       }
       if (!isCurrent()) return;
@@ -12033,7 +12035,7 @@
 
   // Dropping malformed rows can shift episode numbers or silently clear progress.
   // Validate the whole page before publishing any part of a new snapshot.
-  function isEpisodePage(value, progress) {
+  function isEpisodePage(value, progress, subjectId) {
     const isRecord = (row) =>
       row !== null && typeof row === "object" && !Array.isArray(row);
     if (!isRecord(value) || !Array.isArray(value.data)) return false;
@@ -12045,6 +12047,10 @@
       if (!isRecord(row) || !Number.isSafeInteger(row.type)) return false;
       const episode = progress ? row.episode : row;
       if (!isRecord(episode) || !Number.isSafeInteger(episode.id) || Number(episode.id) <= 0) return false;
+      // Older responses may omit the subject. Reject any explicit mismatch,
+      // including the nested episode on a user's progress row.
+      if ((episode.subject_id !== undefined && episode.subject_id !== subjectId)
+        || (row.subject_id !== undefined && row.subject_id !== subjectId)) return false;
       if (progress) return true;
       const sort = episode.sort;
       return sort === null || typeof sort === "string" || Number.isFinite(sort);
@@ -12054,9 +12060,11 @@
     const { pageSize = 100, ...requestOptions } = options;
     const limit = Math.max(1, Math.min(1000, Number(pageSize) || 100));
     const progress = path.startsWith("/v0/users/-/collections/");
+    const subjectId = Number(progress ? path.match(/\/collections\/(\d+)\/episodes/)?.[1]
+      : path.match(/[?&]subject_id=(\d+)(?:&|$)/)?.[1]);
     return readEpisodePages(
       (offset) => bgmRequest(appendQuery(path, { limit, offset }), requestOptions),
-      { progress, limit, allow404: requestOptions.allow404 },
+      { progress, limit, subjectId, allow404: requestOptions.allow404 },
     );
   }
 
@@ -12072,7 +12080,7 @@
     for (;;) {
       const response = await read(offset);
       if (response === null && allow404 && offset === 0) break;
-      if (!isEpisodePage(response, progress) || (response.offset != null && response.offset !== offset)
+      if (!isEpisodePage(response, progress, options.subjectId) || (response.offset != null && response.offset !== offset)
         || (total != null && response.total != null && response.total !== total)) {
         throw new Error(`Bangumi ${label}数据格式异常，请刷新后重试。`);
       }
@@ -12133,6 +12141,7 @@
     // A timeout may mean a lost response. Read from the approved origin without
     // using the GET cache or recursively prompting for another fallback.
     const { origin, pathname } = new URL(url);
+    const subjectId = Number(pathname.match(/\/collections\/(\d+)(?:\/|$)/)?.[1]);
     const body = JSON.parse(data);
     const read = async (path) => {
       await assertBgmReplayAllowed(options);
@@ -12144,7 +12153,7 @@
       const wanted = new Set(body.episode_id.map(Number));
       const { data: entries } = await readEpisodePages(
         (offset) => read(pathname + "?episode_type=0&limit=200&offset=" + offset),
-        { progress: true, limit: 200, label: "写入超时，核对时读取的观看进度" },
+        { progress: true, limit: 200, subjectId, label: "写入超时，核对时读取的观看进度" },
       );
       for (const { episode, type } of entries) {
         if (wanted.has(episode.id) && type !== body.type) return false;
@@ -15436,6 +15445,9 @@
     // Never trust search-result eps/total_episodes; they are often stale or include specials.
     const response = await bgmRequest(`/v0/episodes?subject_id=${safeSubjectId}&type=0&limit=1&offset=0`);
     const total = Number(response?.total);
+    if (Array.isArray(response?.data) && response.data.some(row => row?.subject_id !== undefined && row.subject_id !== safeSubjectId)) {
+      throw new Error("Bangumi 正片话数对应的条目 ID 异常，请稍后重新绑定。");
+    }
     if (Number.isSafeInteger(total) && total > 0) return total;
     // This request intentionally uses limit=1, so data.length is not a total.
     throw new Error("无法读取该 Bangumi 条目的正片话数");
@@ -15447,6 +15459,7 @@
     let subject = state.subject && Number(state.subject.id) === safeSubjectId ? state.subject : null;
     if (!subject || getDeclaredTotalEpisodeCount(subject) == null) {
       subject = await bgmRequest(`/v0/subjects/${safeSubjectId}`);
+      if (subject?.id !== safeSubjectId) throw new Error("Bangumi 条目 ID 异常，已取消绑定。");
     }
     const total = getDeclaredTotalEpisodeCount(subject);
     if (total == null && Object.prototype.hasOwnProperty.call(subject, "total_episodes")) {
@@ -16296,7 +16309,8 @@
         const data = response?.data;
         if (typeof total !== "number" || !Number.isSafeInteger(total) || total < 0
           || !Array.isArray(data) || data.length !== Math.min(2, total)
-          || data.some((item) => !item || typeof item !== "object")) return false;
+          || data.some((item) => !item || typeof item !== "object"
+            || (item.subject_id !== undefined && item.subject_id !== safeSubjectId))) return false;
         episodes = total === 1 ? data : [];
         return remember(total === 1 && isSingleEpisodeAnimeMovie(episodes));
       }

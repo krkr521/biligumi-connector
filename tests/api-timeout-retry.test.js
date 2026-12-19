@@ -679,16 +679,39 @@ const progressPage = (offset, length) => ({
 });
 
 for (const [label, source] of sources) {
+  test(label + ": missing or unrelated subject details cannot be cached or published as this binding", async () => {
+    for (const detail of [{}, { id: 202 }, { id: [100] }]) {
+      const api = paginatedRelayPanel(source);
+      const original = api.state.subject = { id: 100, name: "original" };
+      const remembered = [];
+      api.rememberBindingSubject = async subject => remembered.push(subject);
+      api.respond = async ({ url }) => {
+        const { pathname } = new URL(url);
+        if (pathname === "/v0/subjects/100") return detail;
+        if (pathname.endsWith("/episodes")) return { data: [] };
+        return { subject_id: 100, type: 3 };
+      };
+      await api.loadSubjectBundle().catch(api.showError);
+      assert.match(api.state.error, /条目.*异常/);
+      assert.deepEqual(remembered, []);
+      assert.equal(api.state.subject, original);
+      assert.equal(api.state.busy, false);
+    }
+  });
+
   test(label + ": bad episode or progress rows cannot replace a loaded bundle", async () => {
     for (const [badPath, badRow] of [
       ["/v0/episodes", null], ["/v0/episodes", { id: 0, type: 0, sort: 1 }],
       ["/v0/episodes", { id: 1, type: 0, sort: {} }],
+      ["/v0/episodes", { id: 1, type: 0, sort: 1, subject_id: 202 }],
+      ["/v0/users/-/collections/100/episodes", { episode: { id: 1, subject_id: 202 }, type: 2 }],
+      ["/v0/users/-/collections/100/episodes", { episode: { id: 1 }, subject_id: 202, type: 2 }],
       ["/v0/users/-/collections/100/episodes", null],
       ["/v0/users/-/collections/100/episodes", { episode: null, type: 2 }],
       ["/v0/users/-/collections/100/episodes", { episode: { id: 1 } }],
     ]) {
       const api = paginatedRelayPanel(source);
-      const episode = { id: 7, type: 0, sort: 1.5 };
+      const episode = { id: 7, type: 0, sort: 1.5, subject_id: 100 };
       const progress = { episode, type: 2 };
       const oldEpisodes = api.state.episodes = [episode];
       const oldProgress = api.state.episodeCollections = [progress];
@@ -1157,7 +1180,7 @@ for (const [label, source] of sources) {
   });
 
   test(label + ": remote verification follows short episode pages and refuses malformed responses", async () => {
-    for (const kind of ["short-page", "malformed", "bad-row", "incomplete"]) {
+    for (const kind of ["short-page", "malformed", "bad-row", "wrong subject", "incomplete"]) {
       const api = setup(source);
       api.respond = async ({ method, url }) => {
         if (api.calls.length === 1) throw timeout();
@@ -1165,6 +1188,7 @@ for (const [label, source] of sources) {
         if (kind === "malformed") return {};
         const offset = Number(new URL(url).searchParams.get("offset"));
         if (kind === "bad-row" && offset) return { data: [null], total: 2 };
+        if (kind === "wrong subject" && offset) return { data: [{ episode: { id: 1002, subject_id: 999 }, type: 2 }], total: 2 };
         if (kind === "incomplete" && offset) return { data: [], total: 2 };
         return { data: [{ episode: { id: 1001 + offset }, type: 2 }], total: 2 };
       };

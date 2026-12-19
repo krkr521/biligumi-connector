@@ -238,6 +238,17 @@ test("search request isolation through lookup, prompts and real binding storage"
     api.bindSubjectFromDirectInput = async () => { api.state.subjectId = 123; throw new Error("binding load failed"); };
     await assert.rejects(api.searchSubjects(), /binding load failed/);
 
+    for (const wrongSubject of [null, {}, { id: 202 }, { id: [123] }]) {
+      const { api: direct, requests: directRequests } = loadDirectSearch(file);
+      direct.keyword = "123";
+      const task = direct.searchSubjects();
+      directRequests[0].resolve(wrongSubject);
+      await assert.rejects(task, /条目.*异常/);
+      assert.deepEqual(direct.rememberedSubjects, []);
+      assert.equal(direct.state.subjectId, 101);
+      assert.equal(direct.bound, undefined);
+    }
+
     // Use the real direct-ID reader with the real search wrapper. A newer text
     // search supersedes both successful and failed responses from an older ID.
     for (const rejectOld of [false, true]) {

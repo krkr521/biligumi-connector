@@ -1,6 +1,7 @@
 // Bangumi's chapter list and per-account progress arrive separately.
 export interface Episode {
   id: number;
+  subject_id?: number;
   type: number;
   sort: number | string | null;
   name?: string;

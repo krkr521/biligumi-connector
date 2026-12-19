@@ -32,6 +32,7 @@ declare const showError: typeof import("./relay").showError;
     }
     if (!isCurrentRequest()) return;
     ensureRouteContext(routeContext, "页面已切换，已取消绑定；请在当前页面重新操作。");
+    if (subject?.id !== subjectId) throw new Error("Bangumi 条目 ID 异常，已取消绑定。");
     await rememberBindingSubject(subject);
     if (!isRouteContextCurrent(routeContext) || !isCurrentRequest()) return;
     state.searchResults = [subject];

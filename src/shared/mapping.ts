@@ -196,6 +196,9 @@ declare const updateStoredCollectionSegmentProgress: Platform["updateStoredColle
     // Never trust search-result eps/total_episodes; they are often stale or include specials.
     const response = await bgmRequest(`/v0/episodes?subject_id=${safeSubjectId}&type=0&limit=1&offset=0`) as Partial<BgmPage<Episode>> | null;
     const total = Number(response?.total);
+    if (Array.isArray(response?.data) && response.data.some(row => row?.subject_id !== undefined && row.subject_id !== safeSubjectId)) {
+      throw new Error("Bangumi 正片话数对应的条目 ID 异常，请稍后重新绑定。");
+    }
     if (Number.isSafeInteger(total) && total > 0) return total;
     // This request intentionally uses limit=1, so data.length is not a total.
     throw new Error("无法读取该 Bangumi 条目的正片话数");
@@ -207,6 +210,7 @@ declare const updateStoredCollectionSegmentProgress: Platform["updateStoredColle
     let subject = state.subject && Number(state.subject.id) === safeSubjectId ? state.subject : null;
     if (!subject || getDeclaredTotalEpisodeCount(subject) == null) {
       subject = await bgmRequest(`/v0/subjects/${safeSubjectId}`) as InferenceSubject;
+      if (subject?.id !== safeSubjectId) throw new Error("Bangumi 条目 ID 异常，已取消绑定。");
     }
     const total = getDeclaredTotalEpisodeCount(subject);
     if (total == null && Object.prototype.hasOwnProperty.call(subject, "total_episodes")) {

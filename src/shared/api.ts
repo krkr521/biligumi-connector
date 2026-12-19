@@ -25,7 +25,7 @@ export type {
 type EpisodeItem = EpisodeCollection | Episode;
 type EpisodePage<T> = Pick<BgmPage<T>, "data"> & Partial<Pick<BgmPage<T>, "total" | "limit" | "offset">>;
 type ReadEpisodePage = (offset: number) => Promise<unknown>;
-type EpisodePageOptions = { progress: boolean; limit: number; allow404?: boolean; label?: string };
+type EpisodePageOptions = { progress: boolean; limit: number; subjectId: number; allow404?: boolean; label?: string };
 type ApiErrorBody = NonNullable<ApiErrorResponse["response"]>;
 type TransportFailure = Parameters<TransportRequest["onerror"]>[0];
 
@@ -101,7 +101,7 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
 
   // Dropping malformed rows can shift episode numbers or silently clear progress.
   // Validate the whole page before publishing any part of a new snapshot.
-  function isEpisodePage(value: unknown, progress: boolean): value is EpisodePage<EpisodeItem> {
+  function isEpisodePage(value: unknown, progress: boolean, subjectId: number): value is EpisodePage<EpisodeItem> {
     const isRecord = (row: unknown): row is Record<string, unknown> =>
       row !== null && typeof row === "object" && !Array.isArray(row);
     if (!isRecord(value) || !Array.isArray(value.data)) return false;
@@ -113,6 +113,10 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
       if (!isRecord(row) || !Number.isSafeInteger(row.type)) return false;
       const episode = progress ? row.episode : row;
       if (!isRecord(episode) || !Number.isSafeInteger(episode.id) || Number(episode.id) <= 0) return false;
+      // Older responses may omit the subject. Reject any explicit mismatch,
+      // including the nested episode on a user's progress row.
+      if ((episode.subject_id !== undefined && episode.subject_id !== subjectId)
+        || (row.subject_id !== undefined && row.subject_id !== subjectId)) return false;
       if (progress) return true;
       const sort = episode.sort;
       return sort === null || typeof sort === "string" || Number.isFinite(sort);
@@ -126,9 +130,11 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
     const { pageSize = 100, ...requestOptions } = options;
     const limit = Math.max(1, Math.min(1000, Number(pageSize) || 100));
     const progress = path.startsWith("/v0/users/-/collections/");
+    const subjectId = Number(progress ? path.match(/\/collections\/(\d+)\/episodes/)?.[1]
+      : path.match(/[?&]subject_id=(\d+)(?:&|$)/)?.[1]);
     return readEpisodePages(
       (offset) => bgmRequest(appendQuery(path, { limit, offset }), requestOptions),
-      { progress, limit, allow404: requestOptions.allow404 },
+      { progress, limit, subjectId, allow404: requestOptions.allow404 },
     );
   }
 
@@ -146,7 +152,7 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
     for (;;) {
       const response = await read(offset);
       if (response === null && allow404 && offset === 0) break;
-      if (!isEpisodePage(response, progress) || (response.offset != null && response.offset !== offset)
+      if (!isEpisodePage(response, progress, options.subjectId) || (response.offset != null && response.offset !== offset)
         || (total != null && response.total != null && response.total !== total)) {
         throw new Error(`Bangumi ${label}数据格式异常，请刷新后重试。`);
       }
@@ -207,6 +213,7 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
     // A timeout may mean a lost response. Read from the approved origin without
     // using the GET cache or recursively prompting for another fallback.
     const { origin, pathname } = new URL(url);
+    const subjectId = Number(pathname.match(/\/collections\/(\d+)(?:\/|$)/)?.[1]);
     const body: CollectionBody = JSON.parse(data);
     const read = async (path: string): Promise<unknown> => {
       await assertBgmReplayAllowed(options);
@@ -218,7 +225,7 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
       const wanted = new Set(body.episode_id.map(Number));
       const { data: entries } = await readEpisodePages(
         (offset) => read(pathname + "?episode_type=0&limit=200&offset=" + offset),
-        { progress: true, limit: 200, label: "写入超时，核对时读取的观看进度" },
+        { progress: true, limit: 200, subjectId, label: "写入超时，核对时读取的观看进度" },
       );
       for (const { episode, type } of entries) {
         if (wanted.has(episode.id) && type !== body.type) return false;
