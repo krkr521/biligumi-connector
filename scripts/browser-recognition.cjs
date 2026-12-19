@@ -136,7 +136,7 @@ module.exports = async function recognition({ page, io, isExt, log, panel, actio
   const binding = { "title:123456|exampleanimepart2": 101 };
   await open({ title: "【第二季】Example Anime Part-2 第1集", bindings: binding,
     names: ["Example Anime Season 1 Part 2", "Example Anime Part-2"] });
-  await panel.getByText(/季度或篇章/).first().waitFor();
+  await panel.getByText(/季度.*已有标题绑定.*已暂停自动绑定/).first().waitFor();
   await load(2, 0);
   await playToEnd();
   log("第二季不会继承第一季的 Part-2 别名、迁移 BV 或写进度", [binding, [], false],
