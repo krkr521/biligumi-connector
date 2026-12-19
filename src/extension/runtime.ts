@@ -84,21 +84,44 @@ declare let cancelBridgedInitialState: (() => void) | null;
       done(false);
       return;
     }
-    try {
-      chrome.storage.local.get(keys, (items) => {
-        if (chrome.runtime.lastError) {
-          console.warn("[Biligumi Connector] Failed to preload chrome.storage.local:", chrome.runtime.lastError.message);
-          showExtensionReloadRequired();
-          done(false);
-          return;
-        }
-        Object.assign(storageCache, items || {});
-        done(true);
-      });
-    } catch (_error) {
-      showExtensionReloadRequired();
-      done(false);
-    }
+    // A notification delivered during get() can be older or newer than its
+    // snapshot. Re-read only the affected keys before starting the connector.
+    const watched = new Set(keys ?? Object.values(STORAGE));
+    const changed = new Set<string>();
+    const observe = (changes: Record<string, unknown>, area: string) => {
+      if (area !== "local") return;
+      for (const key of Object.keys(changes)) if (watched.has(key)) changed.add(key);
+    };
+    const finish = (ready: boolean) => {
+      // Let bootstrap install its live listener before detaching ours.
+      try {
+        if (!ready) showExtensionReloadRequired();
+        done(ready);
+      } finally {
+        chrome.storage.onChanged?.removeListener(observe);
+      }
+    };
+    const read = (requested: string[] | null) => {
+      try {
+        chrome.storage.local.get(requested, (items) => {
+          if (chrome.runtime.lastError) {
+            console.warn("[Biligumi Connector] Failed to preload chrome.storage.local:", chrome.runtime.lastError.message);
+            return finish(false);
+          }
+          // Removed keys are omitted from the refreshed snapshot.
+          if (requested) for (const key of requested) delete storageCache[key];
+          Object.assign(storageCache, items || {});
+          if (!changed.size) return finish(true);
+          const refresh = [...changed];
+          changed.clear();
+          read(refresh);
+        });
+      } catch (_error) {
+        finish(false);
+      }
+    };
+    chrome.storage.onChanged?.addListener(observe);
+    read(keys);
   }
 
   async function preloadBridgedInitialState(maxWaitMs = 2500): Promise<void> {

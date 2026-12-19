@@ -23,6 +23,104 @@ function deliver(runtime, callback, result, error) {
   }));
 }
 
+// Run the installed script through bootstrap and its real state initializer.
+// Stop at the page UI and the first-party deletion entry points.
+function bootstrapFixture(hostname = "www.bilibili.com") {
+  const listeners = new Set(), requests = [], callbacks = [], starts = [], banners = [];
+  const href = "https://" + hostname + (hostname === "bgm.tv" ? "/subject/100" : "/video/BV1TEST");
+  const runtime = {
+    id: "test",
+    sendMessage(message, done) {
+      assert.equal(message.type, "biligumi-read-page-state-v1");
+      done({ ok: true, state: { schemaVersion: 1, href, identity: { bvid: "BV1TEST" } } });
+    },
+  };
+  const storage = {
+    onChanged: { addListener: fn => listeners.add(fn), removeListener: fn => listeners.delete(fn) },
+    local: { get(keys, callback) { requests.push(structuredClone(keys)); callbacks.push(callback); } },
+  };
+  runInSandbox(content
+    .replace("  init();\n  bindExtensionBridge();", "  bindAccessTokenChanges(); starts.push(state); return;")
+    .replace("    runBangumiDeleteBridgePage()", "    Promise.resolve(starts.push({ ...storageCache }))"), {
+    starts, chrome: { runtime, storage }, location: { hostname, href }, URL, performance,
+    window: { setTimeout, clearTimeout }, console: { warn() {} },
+    document: {
+      getElementById: () => null, createElement: () => ({ style: {} }),
+      head: { appendChild() {} }, body: { appendChild: element => banners.push(element.id) },
+    },
+  });
+  return {
+    keys: extractObjectConstant(content, "STORAGE"), requests, starts, banners, listeners,
+    notify(changes, area = "local") { for (const listener of listeners) listener(changes, area); },
+    async reply(items, error) {
+      await deliver(runtime, callbacks.shift(), items, error);
+      await new Promise(setImmediate);
+    },
+  };
+}
+
+test("extension: startup reconciles concurrent account, relay and pause changes before initializing", async () => {
+  const { keys, requests, starts, listeners, notify, reply } = bootstrapFixture();
+  const { token, apiRelayAutoFallback: relay, disabledAutoProgressVideos: paused } = keys;
+  const initial = { [token]: "A", [relay]: "1", [paused]: "{}", [keys.panelCollapsed]: "1" };
+  assert.deepEqual(requests, [null]);
+  notify({
+    [token]: { oldValue: "A", newValue: "B" }, [relay]: { oldValue: "1", newValue: "0" },
+    [paused]: { oldValue: "{}", newValue: '{"BV1TEST":true}' },
+  });
+  await reply(initial);
+  assert.equal(starts.length, 0, "the old snapshot must not initialize the panel");
+  assert.deepEqual(requests, [null, [token, relay, paused]]);
+  notify({ [token]: { oldValue: "B" } });
+  await reply({ [token]: "B", [relay]: "0", [paused]: '{"BV1TEST":true}' });
+  assert.equal(starts.length, 0);
+  assert.deepEqual(requests[2], [token]);
+  await reply({});
+  assert.equal(starts.length, 1);
+  assert.equal(starts[0].token, "");
+  assert.equal(starts[0].apiRelayAutoFallbackEnabled, false);
+  assert.equal(starts[0].disabledAutoProgressVideos.BV1TEST, true);
+  assert.equal(starts[0].panelCollapsed, true);
+  assert.equal(listeners.size, 1);
+  notify({ [relay]: { oldValue: "0", newValue: "1" } });
+  assert.equal(starts[0].apiRelayAutoFallbackEnabled, true, "live changes still reach the page");
+});
+
+test("extension: unrelated writes do not delay startup or trigger an extra read", async () => {
+  const { keys, requests, starts, notify, reply } = bootstrapFixture();
+  notify({ [keys.token]: { newValue: "session-only" } }, "session");
+  notify({ unrelated: { newValue: 123 } });
+  await reply({ [keys.token]: "saved" });
+  assert.deepEqual(requests, [null]);
+  assert.equal(starts[0].token, "saved");
+});
+
+test("extension: a delayed notification cannot replace a newer startup snapshot", async () => {
+  const { keys, starts, notify, reply } = bootstrapFixture();
+  notify({ [keys.token]: { oldValue: "A", newValue: "B" } });
+  await reply({ [keys.token]: "C" });
+  assert.equal(starts.length, 0);
+  await reply({ [keys.token]: "C" });
+  assert.equal(starts[0].token, "C");
+});
+
+test("extension: bridge startup only observes its task and never starts on an unconfirmed preload", async () => {
+  for (const failure of ["first", "refresh", "none"]) {
+    const { keys, starts, requests, notify, reply, listeners, banners } = bootstrapFixture("bgm.tv");
+    const bridge = keys.deleteBridge;
+    notify({ [keys.token]: { newValue: "other" } });
+    notify({ [bridge]: { newValue: "ignored" } }, "session");
+    if (failure !== "first") notify({ [bridge]: { oldValue: "old", newValue: "new" } });
+    await reply({ [bridge]: "old" }, failure === "first" ? "unavailable" : null);
+    assert.equal(starts.length, 0);
+    if (failure !== "first") await reply({ [bridge]: "new" }, failure === "refresh" ? "unavailable" : null);
+    assert.deepEqual(requests, failure === "first" ? [[bridge]] : [[bridge], [bridge]]);
+    assert.deepEqual(structuredClone(starts), failure === "none" ? [{ [bridge]: "new" }] : []);
+    assert.equal(listeners.size, failure === "none" ? 1 : 0);
+    assert.equal(banners.length, failure === "none" ? 0 : 1);
+  }
+});
+
 function storageFixture() {
   const runtime = { id: "test" }, callbacks = [], requests = [];
   const enqueue = (request, done) => { requests.push(request); callbacks.push(done); };
