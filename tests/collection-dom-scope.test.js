@@ -162,6 +162,7 @@ const constants = [
 ];
 const functions = [
   "getBvIdFromUrl", "getCurrentPartNoFromUrl", "getVideoPartListNodes", "isActiveVideoPartNode",
+  "isVideoCollectionSelectionAheadOfRoute", "getActiveEpisodeText", "getActiveEpisodeNodeText", "isVisible",
   "getVideoPartNodeTitle", "getCurrentVideoPartContext", "getCollectionPartRows", "getQualifiedCollectionPartRows",
   "getCurrentCollectionLayoutContext", "getCurrentCollectionPartContext", "parseCollectionPartTitle",
   "parseBareCollectionEpisodeTitle", "parseChineseNumber", "parseCollectionFragment", "parseLongVideoPartTitle",
@@ -194,7 +195,6 @@ function setup(source, document, { titles = [CURRENT_TITLE], urlPart = null, leg
     getPageTitle: () => CURRENT_TITLE,
     getCurrentDirectBindingSubjectId: () => 999,
     getOfficialBangumiProgressEpisodeNo: () => null,
-    getActiveEpisodeText: () => "",
     formatEpisodeSort: (value) => String(value),
     escapeHtml: (value) => String(value),
     state: {
@@ -320,6 +320,32 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       assert.ok(Array.from(actual).every((row, index) => row === own.rows[index]));
       assert.equal(api.getCurrentVideoPartContext().partNo, 3);
     }
+  });
+
+  test(label + ": an ordinary P switch cannot take its episode from the still-active adjacent row", () => {
+    for (const titles of [["1", "2", "3", "4", "5"], ["第1集", "第2集", "第3集", "第4集", "第5集"]]) {
+      for (const makeList of [partList, playerPartList]) {
+        for (const active of [2, 3]) {
+          const list = makeList(titles, active - 1);
+          const api = setup(source, element("document", {}, [list.root]), { titles, urlPart: 2 });
+          assert.equal(api.getCurrentVideoPartContext().partNo, 2);
+          assert.equal(api.isVideoCollectionSelectionAheadOfRoute(), active !== 2);
+          assert.equal(api.detectCurrentEpisodeNo("测试动画 全集"), 2);
+        }
+      }
+    }
+  });
+
+  test(label + ": a P not yet in the list cannot borrow the active row's season or range", () => {
+    const titles = ["S1 1-4", "S1 5-8"];
+    const list = partList(titles, 1);
+    const api = setup(source, element("document", {}, [list.root]), { titles, urlPart: 3 });
+    const part = api.getCurrentVideoPartContext();
+    assert.equal(part.partNo, 3);
+    assert.equal(part.title, "");
+    assert.equal(part.seasonNo, null);
+    assert.equal(api.isVideoCollectionSelectionAheadOfRoute(), true);
+    assert.equal(api.getActiveEpisodeText(), "");
   });
 
   test(`${label}: ordinary multi-P lists retain DOM selection and URL p precedence`, () => {

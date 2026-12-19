@@ -209,13 +209,9 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
   function getCurrentVideoPartContext(nodes = getVideoPartListNodes()): VideoPart | null {
     const bvid = String(getBvIdFromUrl() || "").toUpperCase();
     if (!bvid) return null;
-    const activeNode = nodes.find(isActiveVideoPartNode) || null;
-    const activeIndex = activeNode ? nodes.indexOf(activeNode) : -1;
     const urlPartNo = getCurrentPartNoFromUrl();
-    const partNo = urlPartNo || (activeIndex >= 0 ? activeIndex + 1 : 1);
-    const urlNode = urlPartNo != null && urlPartNo > 0 && urlPartNo <= nodes.length ? nodes[urlPartNo - 1] : null;
-    const selectedNode = urlNode || activeNode || (partNo > 0 && partNo <= nodes.length ? nodes[partNo - 1] : null);
-    const title = getVideoPartNodeTitle(selectedNode);
+    const partNo = urlPartNo || Math.max(1, nodes.findIndex(isActiveVideoPartNode) + 1);
+    const title = getVideoPartNodeTitle(nodes[partNo - 1] || null);
     const parsed: Partial<ParsedPart> = parseLongVideoPartTitle(title) || {};
     return {
       bvid,

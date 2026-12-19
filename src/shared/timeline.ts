@@ -40,6 +40,8 @@ declare const getEpisodeDisplayNo: typeof import("./episodes").getEpisodeDisplay
 declare const escapeHtml: typeof import("./episodes").escapeHtml;
 declare const pad2: typeof import("./episodes").pad2;
 declare const getActiveEpisodeNodeText: typeof import("./episodes").getActiveEpisodeNodeText;
+declare const getCurrentPartNoFromUrl: typeof import("./episodes").getCurrentPartNoFromUrl;
+declare const getVideoPartListNodes: typeof import("./parts").getVideoPartListNodes;
 declare const getOfficialBangumiProgressEpisodeNo: typeof import("./episodes").getOfficialBangumiProgressEpisodeNo;
 
   function buildLongVideoEpisodeTimeline(episodes: Episode[], offsetSeconds: number, firstEpisodeNo = 1): EpisodeTimeline {
@@ -288,6 +290,11 @@ declare const getOfficialBangumiProgressEpisodeNo: typeof import("./episodes").g
   // @shared binding-store.ts
 
   function getActiveEpisodeText(): string {
+    const urlPart = getCurrentPartNoFromUrl();
+    if (urlPart && getBvIdFromUrl()) {
+      const parts = getVideoPartListNodes();
+      if (parts.length) return getActiveEpisodeNodeText(parts[urlPart - 1] || null, false);
+    }
     const selectors = [
       ".video-pod__item.active",
       ".video-pod [class*='video-pod__item'][class*='active']",

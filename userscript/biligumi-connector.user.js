@@ -14227,12 +14227,17 @@
     )).map((node) => node.closest(".video-pod__item[data-key]")).filter((item) => Boolean(item));
     const selectedBvids = new Set(selectedItems.map((item) => String(item.getAttribute("data-key") || "").toUpperCase())
       .filter((value) => /^BV[\w]+$/i.test(value)));
-    if (selectedBvids.size !== 1) return false;
-    if (!selectedBvids.has(routeBvid)) return true;
+    if (selectedBvids.size > 1) return false;
+    if (selectedBvids.size && !selectedBvids.has(routeBvid)) return true;
+    const urlPart = getCurrentPartNoFromUrl();
+    if (!selectedBvids.size && !urlPart) return false;
     const selectedItem = selectedItems.find((item) => String(item.getAttribute("data-key") || "").toUpperCase() === routeBvid);
-    const parts = selectedItem && Array.from(selectedItem.querySelectorAll(".page-list .page-item")) || [];
+    // Ordinary multi-P uploads can have a sidebar or player menu without
+    // a video-pod header. Only consult lists belonging to the current BV.
+    const parts = selectedItem ? Array.from(selectedItem.querySelectorAll(".page-list .page-item")) : getVideoPartListNodes();
+    if (urlPart && parts.length && urlPart > parts.length) return true;
     const activeParts = parts.map((node, index) => isActiveVideoPartNode(node) ? index + 1 : 0).filter(Boolean);
-    return activeParts.length === 1 && activeParts[0] !== (getCurrentPartNoFromUrl() || 1);
+    return activeParts.length === 1 && activeParts[0] !== (urlPart || 1);
   }
 
   function resetSubjectSessionState(nextSubjectId) {
@@ -15965,13 +15970,9 @@
   function getCurrentVideoPartContext(nodes = getVideoPartListNodes()) {
     const bvid = String(getBvIdFromUrl() || "").toUpperCase();
     if (!bvid) return null;
-    const activeNode = nodes.find(isActiveVideoPartNode) || null;
-    const activeIndex = activeNode ? nodes.indexOf(activeNode) : -1;
     const urlPartNo = getCurrentPartNoFromUrl();
-    const partNo = urlPartNo || (activeIndex >= 0 ? activeIndex + 1 : 1);
-    const urlNode = urlPartNo != null && urlPartNo > 0 && urlPartNo <= nodes.length ? nodes[urlPartNo - 1] : null;
-    const selectedNode = urlNode || activeNode || (partNo > 0 && partNo <= nodes.length ? nodes[partNo - 1] : null);
-    const title = getVideoPartNodeTitle(selectedNode);
+    const partNo = urlPartNo || Math.max(1, nodes.findIndex(isActiveVideoPartNode) + 1);
+    const title = getVideoPartNodeTitle(nodes[partNo - 1] || null);
     const parsed = parseLongVideoPartTitle(title) || {};
     return {
       bvid,
@@ -17008,6 +17009,11 @@
   }
 
   function getActiveEpisodeText() {
+    const urlPart = getCurrentPartNoFromUrl();
+    if (urlPart && getBvIdFromUrl()) {
+      const parts = getVideoPartListNodes();
+      if (parts.length) return getActiveEpisodeNodeText(parts[urlPart - 1] || null, false);
+    }
     const selectors = [
       ".video-pod__item.active",
       ".video-pod [class*='video-pod__item'][class*='active']",

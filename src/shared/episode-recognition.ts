@@ -26,6 +26,7 @@ declare const getCurrentCollectionPartContext: typeof import("./collection-layou
 declare const isCurrentOrdinaryEpisodeCollection: typeof import("./collection-layout").isCurrentOrdinaryEpisodeCollection;
 declare const getCollectionMappingRule: typeof import("./collection-layout").getCollectionMappingRule;
 declare const isActiveVideoPartNode: typeof import("./parts").isActiveVideoPartNode;
+declare const getVideoPartListNodes: typeof import("./parts").getVideoPartListNodes;
 declare const getCurrentPartNoFromUrl: typeof import("./episodes").getCurrentPartNoFromUrl;
 declare const refreshCurrentEpisodeRecognitionState: typeof import("./long-video").refreshCurrentEpisodeRecognitionState;
 declare const loadSubjectBundle: Platform["loadSubjectBundle"];
@@ -98,12 +99,17 @@ declare const showError: typeof import("./relay").showError;
     )).map((node) => node.closest(".video-pod__item[data-key]")).filter((item): item is Element => Boolean(item));
     const selectedBvids = new Set(selectedItems.map((item) => String(item.getAttribute("data-key") || "").toUpperCase())
       .filter((value) => /^BV[\w]+$/i.test(value)));
-    if (selectedBvids.size !== 1) return false;
-    if (!selectedBvids.has(routeBvid)) return true;
+    if (selectedBvids.size > 1) return false;
+    if (selectedBvids.size && !selectedBvids.has(routeBvid)) return true;
+    const urlPart = getCurrentPartNoFromUrl();
+    if (!selectedBvids.size && !urlPart) return false;
     const selectedItem = selectedItems.find((item) => String(item.getAttribute("data-key") || "").toUpperCase() === routeBvid);
-    const parts = selectedItem && Array.from(selectedItem.querySelectorAll(".page-list .page-item")) || [];
+    // Ordinary multi-P uploads can have a sidebar or player menu without
+    // a video-pod header. Only consult lists belonging to the current BV.
+    const parts = selectedItem ? Array.from(selectedItem.querySelectorAll(".page-list .page-item")) : getVideoPartListNodes();
+    if (urlPart && parts.length && urlPart > parts.length) return true;
     const activeParts = parts.map((node, index) => isActiveVideoPartNode(node) ? index + 1 : 0).filter(Boolean);
-    return activeParts.length === 1 && activeParts[0] !== (getCurrentPartNoFromUrl() || 1);
+    return activeParts.length === 1 && activeParts[0] !== (urlPart || 1);
   }
 
   function resetSubjectSessionState(nextSubjectId: number | null): void {
