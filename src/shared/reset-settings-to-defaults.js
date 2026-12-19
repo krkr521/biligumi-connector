@@ -79,6 +79,11 @@
       await persistDialogSettings(changes, field => { delete defaults[field]; });
     });
     if (settings !== document.getElementById(SETTINGS_ID)) return;
+    finishSettingsReset(settings, snapshot);
+  }
+
+  function finishSettingsReset(settings, snapshot, edited = false) {
+    const { subjectId } = snapshot.pendingReset;
     delete snapshot.pendingReset;
     const skipMode = settings.querySelector("[data-role='settings-oped-skip-mode']");
     if (skipMode && subjectId === state.subjectId) skipMode.textContent = "跟随全局默认时长";
@@ -90,7 +95,7 @@
     state.longVideoDetectionKeyMemo = null;
     resetAutoWatchObservationState();
 
-    state.message = "已恢复默认设置。";
+    state.message = edited ? "已保存设置。" : "已恢复默认设置。";
     state.error = "";
     syncSubjectInfoPanel();
     syncCharacterStrip();

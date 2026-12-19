@@ -95,6 +95,10 @@
       .then(() => persistDialogSettings({ apiRelayAutoFallbackEnabled: false }))
       .catch((error) => {
         if (isSettingsDialogOpen()) showSettingsSaveError(error);
+        else if (state.apiRelayRevocationPending) {
+          state.error = "自动回退关闭失败。本页已暂停自动回退，请打开设置重试保存。";
+          render();
+        }
       });
     return settingsPersistQueue;
   }

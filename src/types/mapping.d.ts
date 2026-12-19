@@ -8,6 +8,7 @@ export interface PartLabel {
   fragmentCount: number;
   hierarchical?: boolean;
   explicitFragment?: boolean;
+  spacedLetter?: boolean;
   label?: string;
 }
 

@@ -15,9 +15,10 @@ declare const GM_setValueAsync: typeof import("./runtime").GM_setValueAsync;
       const value = GM_getValue(key, fallback);
       if (typeof value === "string") return value;
       return typeof fallback === "number" && typeof value === "number" ? String(value) : invalid ?? fallback;
-    } catch (error) {
-      if (invalid !== undefined) return invalid;
-      throw new Error(`扩展存储不可用，请刷新页面后重试：${error && typeof error === "object" && "message" in error && error.message ? error.message : error}`);
+    } catch (_error) {
+      // Match the userscript's display-only fallback. Read-modify-write
+      // operations use readValueFresh and must still propagate read failures.
+      return invalid ?? fallback;
     }
   }
 

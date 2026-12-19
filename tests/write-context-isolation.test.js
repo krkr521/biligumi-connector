@@ -3,7 +3,7 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 const vm = require("node:vm");
-const { USERSCRIPT_PATH, EXTENSION_PATH, readSource, extractFunction, extractObjectConstant } = require("./_source");
+const { USERSCRIPT_PATH, EXTENSION_PATH, readSource, extractFunction, extractObjectConstant, extractConstants } = require("./_source");
 
 const noop = () => {};
 function deferred() {
@@ -36,7 +36,7 @@ function sandbox(source, extension, names, extra = {}) {
   const functions = [...new Set([
     "captureCollectionOperationContext", "isCollectionOperationContextCurrent", "setAccessTokenState", "getCollectionWriteState", "trackCollectionWrite",
     "writeCollectionEdit", "handleCollectionOperationFailure", "applyProgressTarget", "ensureToken", "hasCollection", "getCollectionType", "ensureCollectionForEpisodeSync",
-    "getNormalEpisodes", "getEpisodeCollectionType", "collectionMatchesPatch", "setBusy", "applySingleEpisodeProgress", "isEpisodeWriteUncertain",
+    "getNormalEpisodes", "getEpisodeCollectionType", "collectionMatchesPatch", "setBusy", "applySingleEpisodeProgress", "isEpisodeWriteUncertain", "acknowledgeEpisodeWrites", "readEpisodeWriteResult",
     "captureRouteContext", "isRouteContextCurrent", "ensureRouteContext",
     ...names,
   ])];
@@ -372,7 +372,7 @@ async function testTokenPersistence(source, extension) {
     assert.equal(typeof b.tokenStorageChangeHandler, "function");
     listener({ [key]: { newValue: "ignored" } }, "sync");
     assert.equal(b.state.token, "B".repeat(40), "events from other storage areas cannot replace the account");
-    remoteToken = (value) => listener({ [key]: { newValue: value } }, "local");
+    remoteToken = (value) => listener({ [key]: { oldValue: b.storageCache[key], newValue: value } }, "local");
     listener({ [key]: { newValue: "" } }, "local");
     assert.equal(b.storageCache[key], "");
   } else {
@@ -782,7 +782,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
           assert.equal(path, "/v0/users/-/collections/101/episodes?episode_type=0");
           assert.equal(options.authToken, "TOKEN_A");
           assert.equal(options.dedup, false);
-          assert.equal(options.relayScope.choice, "official");
+          assert.equal(options.relayScope.choice, reads === 0 ? "" : "official");
           reads++;
           if (failure === "stale read" && reads === 1) return { data: [] };
           return { data: remote ? [{ episode: { id: 1001 }, type: remote }] : [] };
@@ -800,6 +800,168 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       assert.equal(scope.state.busy, false);
       assert.equal(scope.state.manualProgressWrites.size, 0);
     }
+  });
+
+  test(label + ": a manual verification can use an authorized relay but cancellation never forwards a token", async () => {
+    for (const choice of ["cancel", "api.bgmapi.com", "auto"]) {
+      const requests = [];
+      let prompts = 0;
+      const scope = progressSandbox(source, extension, {
+        ...extractConstants(source, ["BGM_API_AUTO_FALLBACK_PROBE_TIMEOUT_MS"]),
+        API_BASE: "https://api.bgm.tv", BGM_API_RELAYS: { "api.bgmapi.com": "https://api.bgmapi.com" },
+        getCurrentRouteSelectionKey: () => "page-A", bgmApiRetryRequests: new Map(),
+        requestBgmApiFallbackChoice: async () => { prompts++; return choice; },
+        hasAutomaticRelayConsent: async () => choice === "auto",
+        bgmRequestWithRetry: async (method, url, _data, options) => {
+          requests.push([method, new URL(url).hostname, options.authToken]);
+          if (url.startsWith("https://api.bgm.tv/")) {
+            throw Object.assign(new Error("offline"), { isTransportFailure: true, transportKind: "connection" });
+          }
+          return { data: [{ episode: { id: 1001 }, type: 2 }], total: 1, offset: 0 };
+        },
+      }, ["bgmRequest", "bgmRequestPagedData", "readEpisodePages", "isEpisodePage", "appendQuery",
+        "buildBgmApiUrl", "isRelayEligibleTransportError", "isBgmApiRelayScopeActive", "createBgmApiRelayScope",
+        "finishBgmApiRelayScope", "captureBgmApiRetryContext", "isBgmApiRetryContextCurrent", "applyBgmApiRequestScope"]);
+      scope.state.apiRelayAutoFallbackEnabled = choice === "auto";
+      const writes = scope.api.getCollectionWriteState(101);
+      writes.unverifiedEpisodes = new Map([[1001, 2]]);
+      const save = scope.api.saveProgressFromInput();
+      if (choice === "cancel") await assert.rejects(save, /无法确认/);
+      else await save;
+      assert.equal(prompts, choice === "auto" ? 0 : 1);
+      const expected = [["GET", "api.bgm.tv", "TOKEN_A"]];
+      if (choice !== "cancel") expected.push(["GET", "api.bgmapi.com", "TOKEN_A"]);
+      assert.deepEqual(requests, expected);
+      assert.equal(writes.unverifiedEpisodes.size, choice === "cancel" ? 1 : 0);
+      assert.equal(scope.state.busy, false);
+      assert.equal(scope.state.syncHistory["101_1"]?.episodeId, choice === "cancel" ? undefined : 1001);
+    }
+  });
+
+  test(label + ": automatic retry after a 503 verifies even when relay probing has disabled immediate retries", async () => {
+    for (const result of ["saved", "missing", "unavailable", "token-changed"]) {
+      let clock = 10000;
+      let histories = 0;
+      const requests = [];
+      const scope = progressSandbox(source, extension, {
+        ...extractConstants(source, ["BGM_API_AUTO_FALLBACK_PROBE_TIMEOUT_MS", "AUTO_WATCH_FAILURE_COOLDOWN_BASE_MS",
+          "AUTO_WATCH_MAX_FAILURE_ROUNDS", "AUTO_WATCH_FAILURE_RECORD_MAX_KEYS"]),
+        API_BASE: "https://api.bgm.tv", BGM_API_RELAYS: { "api.bgmapi.com": "https://api.bgmapi.com" },
+        getCurrentRouteSelectionKey: () => "page-A", bgmApiRetryRequests: new Map(),
+        Date: { now: () => clock }, getCurrentNormalEpisode: () => scope.state.episodes[0],
+        readValueFresh: async () => result === "token-changed" ? "TOKEN_B" : "TOKEN_A",
+        writeJsonValue: () => { histories++; },
+        bgmRequestOnce: async (method, url, _data, options) => {
+          requests.push(method);
+          assert.equal(options.authToken, "TOKEN_A");
+          assert.equal(options.maxRetries, 0);
+          if (requests.length === 1 || result === "unavailable") throw Object.assign(new Error("gateway"), { status: 503 });
+          if (method === "GET") {
+            assert.match(url, /\/episodes\?episode_type=0&limit=200&offset=0$/);
+            return { data: result === "saved" ? [{ episode: { id: 1001 }, type: 2 }] : [] };
+          }
+          return null;
+        },
+      }, ["bgmRequest", "bgmRequestWithRetry", "beginCollectionWrite", "bgmRequestPagedData", "readEpisodePages",
+        "isEpisodePage", "appendQuery", "buildBgmApiUrl", "isRelayEligibleTransportError", "isBgmApiRelayScopeActive",
+        "createBgmApiRelayScope", "finishBgmApiRelayScope", "captureBgmApiRetryContext", "isBgmApiRetryContextCurrent",
+        "applyBgmApiRequestScope", "handleAutoWatchSyncFailure", "isRetryableApiError", "getAutoWatchFailureRecord",
+        "writeAutoWatchFailureRecord", "clearAutoWatchFailureRecord", "showAutoWatchSyncNotice"]);
+      scope.state.apiRelayAutoFallbackEnabled = true;
+      await scope.api.checkAutoWatchProgress();
+      await scope.api.checkAutoWatchProgress();
+      assert.deepEqual(requests, ["PATCH"]);
+      assert.equal(scope.api.getCollectionWriteState(101).unverifiedEpisodes.get(1001), 2);
+      clock += scope.AUTO_WATCH_FAILURE_COOLDOWN_BASE_MS;
+      await scope.api.checkAutoWatchProgress();
+      assert.deepEqual(requests, result === "missing" ? ["PATCH", "GET", "PATCH"] : ["PATCH", "GET"], result);
+      const confirmed = result === "saved" || result === "missing";
+      assert.equal(histories, confirmed ? 1 : 0);
+      assert.equal(scope.api.getEpisodeCollectionType(1001), confirmed ? 2 : 0);
+      assert.equal(scope.api.getCollectionWriteState(101).unverifiedEpisodes.size, confirmed ? 0 : 1);
+    }
+  });
+
+  test(label + ": a pending automatic retry cannot supersede a manual verification or follow a stale subject", async () => {
+    for (const change of ["manual", "route", "token", "deleted"]) {
+      const gate = deferred();
+      const entered = deferred();
+      let reads = 0;
+      const patches = [];
+      const scope = progressSandbox(source, extension, {
+        getCurrentUsername: async () => "account_A", requestBangumiFirstPartyDelete: async () => {},
+        getCurrentNormalEpisode: () => scope.state.episodes[0],
+        createBgmApiRelayScope: () => ({}), finishBgmApiRelayScope: noop,
+        bgmRequestPagedData: async () => {
+          if (++reads === 1) { entered.resolve(); return gate.promise; }
+          return { data: [] };
+        },
+        bgmRequest: async (_path, { body }) => patches.push(body.type),
+      }, ["deleteCollection"]);
+      scope.api.getCollectionWriteState(101).unverifiedEpisodes = new Map([[1001, 2]]);
+      const retry = scope.api.checkAutoWatchProgress();
+      await entered.promise;
+      if (change === "manual") await scope.api.saveProgressFromInput();
+      else if (change === "deleted") await scope.api.deleteCollection(101);
+      else changeContext(scope, change);
+      gate.resolve({ data: [] });
+      await retry;
+      assert.deepEqual(patches, change === "manual" ? [2] : [], change);
+      assert.equal(reads, change === "manual" ? 2 : 1);
+      assert.equal(Object.keys(scope.state.syncHistory).length, change === "manual" ? 1 : 0);
+    }
+  });
+
+  test(label + ": a full refresh acknowledges only matching writes and records confirmed history once", async () => {
+    let histories = 0;
+    const scope = bundleSandbox(source, extension, {
+      writeJsonValue: () => { histories++; },
+      bgmRequestPagedData: async path => ({ data: path.startsWith("/v0/episodes?") ? scope.state.episodes
+        : [{ episode: { id: 1001 }, type: 2 }, { episode: { id: 1002 }, type: 2 }] }),
+    }, ["recordEpisodeSync", "pruneSyncHistory"]);
+    const writes = scope.api.getCollectionWriteState(101);
+    writes.unverifiedEpisodes = new Map([[1001, 2], [1002, 0]]);
+    await scope.api.loadSubjectBundle();
+    await scope.api.loadSubjectBundle();
+    assert.deepEqual([...writes.unverifiedEpisodes], [[1002, 0]]);
+    assert.deepEqual(Object.keys(scope.state.syncHistory), ["101_1"]);
+    assert.equal(histories, 1);
+  });
+
+  test(label + ": immediate verification after a lost episode reply records only newly confirmed watches", async () => {
+    const scope = progressSandbox(source, extension, {
+      createBgmApiRelayScope: () => ({}), finishBgmApiRelayScope: noop,
+      bgmRequest: async () => { throw Object.assign(new Error("lost"), { transportKind: "ipc" }); },
+      bgmRequestPagedData: async () => ({ data: [{ episode: { id: 1001 }, type: 2 }] }),
+    });
+    await scope.api.saveProgressFromInput();
+    assert.match(scope.state.message, /进度已提交/);
+    assert.equal(scope.state.syncHistory["101_1"].episodeId, 1001);
+    assert.equal(scope.api.getCollectionWriteState(101).unverifiedEpisodes.size, 0);
+  });
+
+  test(label + ": verification owns the manual queue and cannot be silently superseded by automatic progress", async () => {
+    const gate = deferred();
+    const patches = [];
+    const scope = progressSandbox(source, extension, {
+      getCurrentNormalEpisode: () => scope.state.episodes[1],
+      createBgmApiRelayScope: () => ({}), finishBgmApiRelayScope: noop,
+      bgmRequestPagedData: () => gate.promise,
+      bgmRequest: async (_path, { body }) => patches.push([...body.episode_id]),
+    });
+    scope.api.getCollectionWriteState(101).unverifiedEpisodes = new Map([[1001, 0]]);
+    const manual = scope.api.saveProgressFromInput();
+    assert.equal(scope.state.busy, true);
+    assert.match(scope.state.message, /正在核对/);
+    await scope.api.checkAutoWatchProgress();
+    assert.deepEqual(patches, []);
+    gate.resolve({ data: [] });
+    await manual;
+    assert.deepEqual(patches, [[1001]]);
+    assert.equal(scope.state.busy, false);
+    assert.equal(scope.state.manualProgressWrites.size, 0);
+    await scope.api.checkAutoWatchProgress();
+    assert.deepEqual(patches, [[1001], [1002]]);
   });
 
   test(label + ": a rejected undo stays rejected even if the previous lost write still has a stale read", async () => {
@@ -861,7 +1023,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
   });
 
   test(label + ": failed or stale verification cannot authorize a progress diff or erase a later change", async () => {
-    for (const outcome of ["failed", "token", "route", "write", "newer read", "superseded"]) {
+    for (const outcome of ["failed", "token", "route", "write", "newer read", "superseded", "context"]) {
       const gate = deferred();
       const input = { value: "0" };
       const patches = [];
@@ -877,6 +1039,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       if (outcome === "token" || outcome === "route") changeContext(scope, outcome);
       if (outcome === "write") writes.version++;
       if (outcome === "newer read") writes.publishedRead++;
+      if (outcome === "context") scope.state.collectionRefreshContext = {};
       let latest;
       if (outcome === "superseded") {
         input.value = "1";
@@ -884,7 +1047,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       }
       if (outcome === "failed") gate.reject(new Error("malformed page"));
       else gate.resolve({ data: [{ episode: { id: 1001 }, type: 2 }] });
-      if (["failed", "write", "newer read"].includes(outcome)) {
+      if (["failed", "write", "newer read", "context"].includes(outcome)) {
         await assert.rejects(save, /无法确认/);
       } else {
         await Promise.all([save, latest]);
@@ -1184,7 +1347,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       b.storageCache = {};
       b.storageCacheRevisions = new Map();
       b.isChromeStorageAvailable = () => true;
-      b.chrome = { storage: { onChanged: { addListener: (listener) => { update = (next) => listener({ [key]: { newValue: next } }, "local"); } } } };
+      b.chrome = { storage: { onChanged: { addListener: (listener) => { update = (next) => listener({ [key]: { oldValue: b.storageCache[key], newValue: next } }, "local"); } } } };
       b.api.bindAccessTokenChanges();
       b.api.bindStorageMirrorUpdates();
     } else {
@@ -1308,6 +1471,111 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a failed refresh followed by a failed delete leaves the confirmed rating visible", async () => {
+    for (const saved of [true, false]) {
+      const rating = deferred();
+      const scope = bundleSandbox(source, extension, {
+        getRateLevel: () => "", getCurrentUsername: async () => "account_A",
+        requestBangumiFirstPartyDelete: async () => { throw new Error("login closed"); },
+        bgmRequest: async (_path, options) => {
+          if (options.method === "PATCH") return rating.promise;
+          throw new Error("refresh failed");
+        },
+      }, ["rateSubject", "showCollectionDeleteConfirmation", "confirmDeleteCollection", "deleteCollection"]);
+      scope.document.querySelector = () => null;
+      const edit = scope.api.rateSubject(9);
+      assert.equal(scope.state.collection.rate, 9);
+      await scope.api.loadSubjectBundle().catch(scope.api.showError);
+      assert.equal(scope.state.busy, false);
+      scope.api.showCollectionDeleteConfirmation();
+      const deleting = scope.api.confirmDeleteCollection().catch(scope.api.showError);
+      if (saved) rating.resolve();
+      else rating.reject(new Error("rating failed"));
+      await Promise.all([edit, deleting]);
+      assert.match(scope.state.error, /login closed/);
+      assert.equal(scope.state.collection.rate, saved ? 9 : 4);
+      assert.equal(scope.state.pendingCollection?.rate ?? null, saved ? 9 : null);
+      assert.equal(scope.state.ratingWrite, null);
+    }
+  });
+
+  test(label + ": a delete cancelled before opening its tab leaves prior progress to verify", async () => {
+    for (const stage of ["read", "write"]) {
+      const scope = sandbox(source, extension, ["deleteCollection", "requestBangumiFirstPartyDelete"], {
+        getCurrentUsername: async () => "account_A", createDeleteBridgeNonce: () => "nonce",
+        withBindingsLock: async callback => callback(), isActiveDeleteBridgeTask: () => false,
+        readJsonValueFresh: async () => { if (stage === "read") changeContext(scope, "route"); return null; },
+        writeJsonValueAsync: async () => { if (stage === "write") changeContext(scope, "route"); },
+        clearDeleteBridgeTask: async () => true,
+      });
+      const writes = scope.api.getCollectionWriteState(101);
+      writes.unverifiedEpisodes = new Map([[1001, 2]]);
+      await scope.api.deleteCollection(101);
+      assert.equal(scope.state.subjectId, 202);
+      assert.deepEqual([...writes.unverifiedEpisodes], [[1001, 2]]);
+    }
+  });
+
+  test(label + ": a progress retry already waiting on backoff cannot write through a deletion", async () => {
+    const gate = deferred();
+    const entered = deferred();
+    const sent = [];
+    const scope = progressSandbox(source, extension, {
+      ...extractConstants(source, ["REQUEST_MAX_RETRIES", "REQUEST_RETRY_BASE_MS"]),
+      API_BASE: "https://api.bgm.tv", BGM_API_RELAYS: {}, URL,
+      getCurrentUsername: async () => "account_A", requestBangumiFirstPartyDelete: async () => {},
+      getCurrentRouteSelectionKey: () => "page-A", bgmApiRetryRequests: new Map(),
+      readValueFresh: async () => "TOKEN_A", sleep: async () => { entered.resolve(); await gate.promise; },
+      bgmRequestOnce: async method => {
+        sent.push(method);
+        if (sent.length === 1) throw Object.assign(new Error("gateway"), { status: 503 });
+        return method === "GET" ? { data: [] } : null;
+      },
+    }, ["deleteCollection", "bgmRequest", "bgmRequestWithRetry", "beginCollectionWrite", "assertBgmReplayAllowed",
+      "verifyTimedOutCollectionWrite", "readEpisodePages", "isEpisodePage", "buildBgmApiUrl", "isRelayEligibleTransportError",
+      "isBgmApiRelayScopeActive", "captureBgmApiRetryContext", "isBgmApiRetryContextCurrent", "applyBgmApiRequestScope",
+      "isRetryableApiError"]);
+    const save = scope.api.saveProgressFromInput();
+    await entered.promise;
+    await scope.api.deleteCollection(101);
+    gate.resolve();
+    await save;
+    assert.deepEqual(sent, ["PATCH"]);
+    assert.equal(scope.state.collection, null);
+    assert.match(scope.state.message, /已删除/);
+  });
+
+  test(label + ": deleted collections reject late progress and queued saves even after recreation", async () => {
+    for (const mode of ["manual", "recreated", "toggle", "automatic", "lost"]) {
+      const patch = deferred();
+      const entered = deferred();
+      const input = { value: "1" };
+      let sent = 0;
+      const scope = progressSandbox(source, extension, {
+        getCurrentUsername: async () => "account_A", requestBangumiFirstPartyDelete: async () => {},
+        getCurrentNormalEpisode: () => scope.state.episodes[0],
+        document: { querySelector: () => input },
+        bgmRequest: () => { sent++; entered.resolve(); return patch.promise; },
+      }, ["deleteCollection", "showError"]);
+      const action = mode === "automatic" ? scope.api.checkAutoWatchProgress()
+        : mode === "toggle" ? scope.api.toggleEpisode(1001, false) : scope.api.saveProgressFromInput();
+      await entered.promise;
+      input.value = "2";
+      const queued = mode === "recreated" ? scope.api.saveProgressFromInput() : null;
+      scope.api.showError(new Error("foreground refresh failed"));
+      await scope.api.deleteCollection(101);
+      if (queued) scope.state.collection = { type: 3, rate: 5 };
+      if (mode === "lost") patch.reject(Object.assign(new Error("lost reply"), { transportKind: "ipc" }));
+      else patch.resolve();
+      await Promise.all([action, queued]);
+      assert.equal(sent, 1, mode);
+      assert.equal(scope.state.episodeCollections.length, 0, mode);
+      assert.deepEqual(Object.keys(scope.state.syncHistory), [], mode);
+      assert.equal(scope.api.getCollectionWriteState(101).unverifiedEpisodes?.size ?? 0, 0, mode);
+      assert.match(scope.state.message, /已删除/, mode);
+    }
+  });
+
   test(label + ": deletion blocks conflicting controls and writes until verification succeeds or fails", async () => {
     for (const success of [true, false]) {
       const entered = deferred();
@@ -1324,10 +1592,21 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
           return success ? null : { type: 3, rate: 4 };
         },
       }, ["rateSubject", "deleteCollection", "confirmDeleteCollection", "openCollectionEditor",
-        "renderCollectionSection", "getRate", "updateCollection"]);
+        "renderCollectionSection", "getRate", "updateCollection", "unbindSubject", "handlePanelClick"]);
       scope.state.collectionDeleteConfirmContext = scope.api.captureCollectionOperationContext();
       const removal = scope.api.confirmDeleteCollection().catch(scope.api.showError);
       await entered.promise;
+      scope.state.message = "等待登录";
+      const owner = scope.state.busyOwner;
+      Object.assign(scope, { API_RELAY_ID: "relay", blockPanelEvent: noop, shouldHandleModalAction: () => true });
+      scope.document.getElementById = id => id === "panel" ? { contains: () => true } : null;
+      for (const action of ["refresh", "unbind"]) {
+        scope.api.handlePanelClick({ isTrusted: true, target: { closest: () => ({ dataset: { action } }) } });
+      }
+      await scope.api.unbindSubject();
+      await scope.api.loadSubjectBundle();
+      assert.equal(scope.state.busyOwner, owner);
+      assert.equal(scope.state.message, "等待登录");
       const section = scope.api.renderCollectionSection();
       for (const action of ["rate-star", "rate-clear", "edit-collection", "delete-collection"]) {
         assert.match(section, new RegExp('data-action="' + action + '"[^>]*disabled'));

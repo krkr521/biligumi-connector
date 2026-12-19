@@ -3,7 +3,7 @@ import type { CollectionWriteScope, CollectionWriteState, ManualProgressQueue } 
 import type { ConnectorState } from "../types/initial-state";
 import type { BindingEvidence } from "../types/storage";
 
-export type { normalizeBindingEpisodeTotal, normalizeBindingSubjects };
+export type { isUsableBindingEvidence, normalizeBindings, normalizeBindingEpisodeTotal, normalizeBindingSubjects };
 
 declare const readValue: Platform["readValue"];
 
@@ -43,6 +43,29 @@ declare const normalizeAnimeMovieClassifications: typeof import("./long-video").
     return typeof total === "number" && Number.isSafeInteger(total) && total >= 0 ? total : null;
   }
 
+  function normalizeBindings(stored: unknown): Record<string, number> {
+    const entries: [string, number][] = [];
+    if (stored && typeof stored === "object" && !Array.isArray(stored)) {
+      for (const [key, value] of Object.entries(stored)) {
+        const id = typeof value === "string" && /^\d+$/.test(value.trim()) ? Number(value) : value;
+        if (typeof id === "number" && Number.isSafeInteger(id) && id > 0) entries.push([key, id]);
+      }
+    }
+    return Object.fromEntries(entries);
+  }
+
+  // Legacy caches can have an unknown (null) total. Malformed evidence must
+  // not be interpreted as an absent record when migrating or updating a key.
+  function isUsableBindingEvidence(value: unknown): boolean {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+    const entry = value as Record<string, unknown>;
+    if (Object.hasOwn(entry, "names") && (!Array.isArray(entry.names) || entry.names.some(name => typeof name !== "string"))) return false;
+    if (entry.totalEpisodes != null && normalizeBindingEpisodeTotal(entry.totalEpisodes) === null) return false;
+    if (!Object.hasOwn(entry, "updatedAt")) return true;
+    const time = typeof entry.updatedAt === "string" && /^\d+$/.test(entry.updatedAt) ? Number(entry.updatedAt) : entry.updatedAt;
+    return typeof time === "number" && Number.isSafeInteger(time) && time >= 0;
+  }
+
   function normalizeBindingSubjects(stored: unknown): Record<string, BindingEvidence> {
     return normalizeStoredMap(stored, (value) => {
       if (!isInitialRecord(value)) return;
@@ -79,10 +102,7 @@ declare const normalizeAnimeMovieClassifications: typeof import("./long-video").
     accountId: null,
     accountVersion: 0,
     token: readValue(STORAGE.token, ""),
-    bindings: readInitialMap(STORAGE.bindings, (value) => {
-      const id = initialNumber(value);
-      return id !== undefined && id > 0 && Number.isSafeInteger(id) ? id : undefined;
-    }),
+    bindings: normalizeBindings(readJsonValue(STORAGE.bindings, {})),
     bindingSubjects: normalizeBindingSubjects(readJsonValue(STORAGE.bindingSubjects, {})),
     collectionMappings: normalizeCollectionMappings(readJsonValue(STORAGE.collectionMappings, {})),
     collectionSegmentProgress: normalizeCollectionSegmentProgress(readJsonValue(STORAGE.collectionSegmentProgress, {})),

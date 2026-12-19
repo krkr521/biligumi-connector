@@ -17,6 +17,7 @@ declare const refreshStandaloneEpisodeInference: typeof import("./inference").re
 declare const isCurrentVideoAutoProgressDisabled: typeof import("./long-video").isCurrentVideoAutoProgressDisabled;
 declare const getLongVideoEpisodeModeDecision: typeof import("./long-video").getLongVideoEpisodeModeDecision;
 declare const detectCurrentEpisodeNo: typeof import("./titles").detectCurrentEpisodeNo;
+declare const resolveCurrentPageTitle: typeof import("./titles").resolveCurrentPageTitle;
 declare const normalizeTitleText: typeof import("./titles").normalizeTitleText;
 declare const isNonMainEpisodeTitle: typeof import("./titles").isNonMainEpisodeTitle;
 declare const getCurrentRouteSelectionKey: typeof import("./api").getCurrentRouteSelectionKey;
@@ -75,12 +76,16 @@ declare const showError: typeof import("./relay").showError;
       // The subtitle may arrive after the ordinal. Remember it while both
       // pieces of evidence still refer to the same official EP.
       if (officialOrdinal && state.routeSelectionKey === getCurrentRouteSelectionKey()
-        && rawTitle.trim() && !isNonMainEpisodeTitle(rawTitle)) {
+        && rawTitle !== state.rawTitle && rawTitle.trim() && !isNonMainEpisodeTitle(rawTitle)) {
         state.rawTitle = rawTitle;
+        state.pageTitle = resolveCurrentPageTitle(rawTitle);
       }
       return;
     }
     state.rawTitle = rawTitle;
+    if (state.currentEpisodeNumberSource === "ordinal" && /^\/bangumi\/play\/ep\d+$/i.test(state.routeSelectionKey)) {
+      state.pageTitle = resolveCurrentPageTitle(rawTitle);
+    }
     state.currentEpisodeNo = safeNextEpisodeNo;
     render(true);
   }

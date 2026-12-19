@@ -132,6 +132,12 @@
 
   function retryLongVideoBindingWait() {
     const pending = state.longVideoBindingPrompt;
+    if (!pending && state.longVideoIdentifyDismissedKey && state.longVideoIdentifyDismissedKey === getLongVideoIdentifyDismissKey()) {
+      state.longVideoIdentifyDismissedKey = "";
+      checkAutoWatchProgress().catch(showError);
+      render();
+      return;
+    }
     if (!pending || !pending.bindingContext) return;
     if (!isRouteContextCurrent(pending.bindingContext) || (pending.isCurrentRequest && !pending.isCurrentRequest())) {
       clearLongVideoBindingPrompt({ render: true });

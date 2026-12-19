@@ -14,6 +14,7 @@ declare const isCollectionOperationContextCurrent: Platform["isCollectionOperati
 declare const loadSubjectBundle: Platform["loadSubjectBundle"];
 declare const loadSubjectBundlePreservingLocal: Platform["loadSubjectBundlePreservingLocal"];
 declare const trackCollectionWrite: typeof import("./api").trackCollectionWrite;
+declare const getCollectionWriteState: typeof import("./api").getCollectionWriteState;
 declare const bgmRequest: typeof import("./relay").bgmRequest;
 
   async function getCollectionReadPath(subjectId = state.subjectId, tokenSnapshot = state.token || "", relayScope: RelayScope | null = null): Promise<string> {
@@ -233,10 +234,30 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
     setBusy("正在删除 Bangumi 收藏记录...", deleting);
     const subjectId = context.subjectId;
     try {
+      // A failed refresh can release the busy indicator while an edit is still
+      // optimistic. Let the edit settle before the delete takes effect.
+      const edit = state.ratingWrite;
+      if (edit?.confirmed && isCollectionOperationContextCurrent(edit.context)) {
+        const saved = await edit.confirmed;
+        if (!isCollectionOperationContextCurrent(context) || state.collectionEditContext !== deleting) return;
+        state.collection = saved.collection;
+        state.pendingCollection = saved.pendingCollection;
+      }
       const tokenUsername = await getCurrentUsername(context.token);
       if (!isCollectionOperationContextCurrent(context)) return;
       if (!tokenUsername) throw new Error("无法读取 Access Token 对应的 Bangumi 账号，已停止删除。");
+      // A previous save may still be in backoff. Let a sent request settle
+      // but do not dispatch any queued retries across the deletion.
+      for (const scope of state.collectionWriteScopes.values()) {
+        if (scope.origin.subjectId === subjectId && scope.origin.accountVersion === context.accountVersion) scope.closed = true;
+      }
+      const writes = getCollectionWriteState(subjectId, context.accountVersion);
       await trackCollectionWrite(requestBangumiFirstPartyDelete(subjectId, tokenUsername, context.token, context), subjectId, context.accountVersion);
+      // Invalidate outstanding chapter writes even if this subject has already
+      // been reopened or a replacement collection is created before they finish.
+      writes.deletionVersion = (writes.deletionVersion || 0) + 1;
+      writes.unverifiedEpisodes?.clear();
+      state.manualProgressWrites?.delete(`${context.accountVersion}:${subjectId}`);
     } catch (error) {
       if (isCollectionOperationContextCurrent(context)) throw error;
       return;

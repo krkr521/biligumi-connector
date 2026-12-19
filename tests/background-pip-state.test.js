@@ -97,6 +97,7 @@ test("queued leave-PiP event clears PiP without a later tab update resurrecting 
   await worker.executeSkipCommand();
 
   assert.equal(worker.getState().lastPiPTabId, null);
+  assert.equal(worker.getState().lastPiPAt, undefined);
   assert.deepEqual(worker.sentTargets, [recentTab.id]);
 });
 

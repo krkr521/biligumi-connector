@@ -111,6 +111,8 @@ module.exports = async function requestsRegression({
     await panel.getByText(/请在已打开的 Bangumi 页面完成登录/).first().waitFor();
   }
   await page.bringToFront();
+  log("等待登录删除时禁用刷新和解绑", [true, true],
+    [await action("refresh").isDisabled(), await action("unbind").isDisabled()]);
   await switchBV(other, "另一部动画 第2集");
   await panel.locator(".biligumi-title").filter({ hasText: "另一部动画" }).waitFor({ timeout: 8500 });
   await action("edit-collection").click();

@@ -81,6 +81,7 @@ const bindingReuseSandbox = {
 runInSandbox([
   functionSource("getCollectionLogicalEpisodeCount"),
   functionSource("isOrdinaryEpisodeCollectionForTotal"),
+  functionSource("normalizeBindings"), functionSource("isUsableBindingEvidence"), functionSource("normalizeBindingEpisodeTotal"),
   functionSource("getCurrentBinding"),
   "globalThis.readCurrentBinding = getCurrentBinding;",
 ].join("\n"), bindingReuseSandbox);
@@ -230,6 +231,7 @@ const delayedLayoutSandbox = {
 };
 runInSandbox(
   [
+    functionSource("normalizeBindings"), functionSource("isUsableBindingEvidence"), functionSource("normalizeBindingEpisodeTotal"),
     functionSource("getCurrentBinding"),
     functionSource("resetSubjectSessionState"),
     functionSource("refreshCurrentBindingIfChanged"),
@@ -793,6 +795,11 @@ assert.equal(sandbox.api.getCollectionMappingResolution({ bvid, seasonKey: "defa
   const collectionDomSandbox = {
     ...collectionConstants,
     ...nonMainConstants,
+    MutationObserver: class {
+      observe() {}
+      disconnect() {}
+      takeRecords() { return []; }
+    },
     getPageTitle: () => "测试合集",
     getPageInitialState: () => ({}),
     document: {

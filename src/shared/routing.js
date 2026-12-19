@@ -155,10 +155,7 @@
   function getCurrentBinding() {
     if (state.message === state.bindingGuardMessage) state.message = "";
     state.bindingGuardMessage = "";
-    const latestBindings = readJsonValue(STORAGE.bindings, {});
-    if (latestBindings && typeof latestBindings === "object" && !Array.isArray(latestBindings)) {
-      state.bindings = latestBindings;
-    }
+    state.bindings = normalizeBindings(readJsonValue(STORAGE.bindings, {}));
     // Missing metadata is normal on first use. A damaged cache must not let a
     // title match silently create a new direct binding without its evidence.
     const subjectCache = readJsonValue(STORAGE.bindingSubjects, {}, null);
@@ -166,8 +163,7 @@
     const hasUsableCache = (id) => {
       if (subjectCache === null) return false;
       if (!subjectCache || !Object.hasOwn(subjectCache, id)) return true;
-      const entry = subjectCache[id];
-      return entry !== null && typeof entry === "object" && !Array.isArray(entry);
+      return isUsableBindingEvidence(subjectCache[id]);
     };
     state.collectionMappings = normalizeCollectionMappings(readJsonValue(STORAGE.collectionMappings, {}));
     const collectionContext = getCurrentCollectionPartContext();
@@ -190,6 +186,9 @@
       const raw = state.bindings[key];
       const directSubjectId = typeof raw === "string" ? Number(raw) : raw;
       if (!Number.isSafeInteger(directSubjectId) || directSubjectId <= 0 || !canReuseOfficialDirectBinding(directSubjectId, key)) continue;
+      // A later exact key (for example ss after md) can still be valid.
+      if (state.message === state.bindingGuardMessage) state.message = "";
+      state.bindingGuardMessage = "";
       if (hasUsableCache(directSubjectId) && !/^bili:BV[\w]+:range:s\d+:\d+-\d+$/i.test(key)) migrateCurrentBindingKeys(directSubjectId, key);
       return directSubjectId;
     }
@@ -230,7 +229,7 @@
     return null;
   }
 
-  function canReuseOfficialDirectBinding(subjectId, bindingKey = "") {
+  function canReuseOfficialDirectBinding(subjectId, bindingKey = "", reportConflict = true) {
     if (!isOfficialBangumiPage()) return true;
     // A distinct section is an independently bound work. Its parent media's
     // season number must not invalidate the exact binding for that section.
@@ -240,6 +239,7 @@
     if (!names.length) return true;
     const titleInfo = getTitleBindingInfo();
     if (hasTitleSubdivisionConflict(titleInfo.subdivisionTitles || titleInfo.sourceTitle, names)) {
+      if (!reportConflict) return false;
       state.bindingGuardMessage = "检测到官方番剧已切换季度或篇章，旧绑定缺少一致的 Part / cour / 分部证据；请重新选择 Bangumi 条目。";
       state.message = state.bindingGuardMessage;
       return false;
@@ -253,6 +253,7 @@
     const knownSeasonsDisagree = evidenceSeasons.length > 0 && currentSeason > 0 && !hasCurrentSeason;
     const laterSeasonWithoutMatchingEvidence = currentSeason > 1 && !hasCurrentSeason;
     if (knownSeasonsDisagree || laterSeasonWithoutMatchingEvidence) {
+      if (!reportConflict) return false;
       state.bindingGuardMessage = "检测到官方番剧已切换季度，旧绑定与当前季度不一致；请为当前季度重新选择 Bangumi 条目。";
       state.message = state.bindingGuardMessage;
       return false;
@@ -593,12 +594,13 @@
     const bangumiUrl = safeSubjectId ? `${BGM_WEB_BASE}/subject/${safeSubjectId}` : `${BGM_WEB_BASE}/`;
     const subjectName = state.subject ? displaySubjectName(state.subject) : "Bangumi";
 
+    const deleting = state.collectionEditContext?.deleting ? " disabled" : "";
     const headerHtml = `
       <div class="biligumi-head" data-action="toggle-panel" title="${state.panelCollapsed ? "展开 Bangumi 面板" : "折叠 Bangumi 面板"}">
         <div class="biligumi-title" title="${escapeHtml(subjectName)}">${escapeHtml(subjectName)}</div>
         <div class="biligumi-actions" data-action="noop">
-          ${state.subjectId ? `<button class="biligumi-icon-btn" data-action="unbind" title="解绑当前 B站页面">解绑</button>` : `<button class="biligumi-icon-btn" disabled title="当前页面未绑定">未绑</button>`}
-          <button class="biligumi-icon-btn" data-action="refresh" title="刷新">↻</button>
+          ${state.subjectId ? `<button class="biligumi-icon-btn" data-action="unbind" title="解绑当前 B站页面"${deleting}>解绑</button>` : `<button class="biligumi-icon-btn" disabled title="当前页面未绑定">未绑</button>`}
+          <button class="biligumi-icon-btn" data-action="refresh" title="刷新"${deleting}>↻</button>
           <button class="biligumi-icon-btn" data-action="settings" title="设置 Access Token / 白名单">⚙</button>
         </div>
       </div>

@@ -128,6 +128,43 @@ test("type erasure keeps code after line comments, overloads and nested non-null
   }
 });
 
+test("type-only statements keep ASI boundaries before expressions and labels", async () => {
+  const { eraseTypes } = await import("../scripts/erase-types.mjs");
+  const examples = [
+    "function f() { return\ntype T = 1; foo(); } f()",
+    "const arr = []; const x = arr // keep\ntype T = 1; [0].map(foo); x === arr",
+    "const x = foo\ntype T = 1; (foo)(); x === foo",
+    "const x = foo as unknown\n(foo)(); x === foo",
+    "const x = foo satisfies unknown\n[0].map(foo); x === foo",
+    "outer: while (true) { break\ntype T = 1; outer(); }",
+    "let x = 1\ntype T = 1; +x; x",
+    "function* g() { yield\ntype T = 1; 42; } g().next().value",
+    "let x = 1\ninterface T {}\n+foo(); x",
+    "function f(ok) { if (ok) return\ntype T = number; 7; } f(true)",
+    "if (true) foo()\ntype T = 1; [0].map(foo).join();",
+    "function f() { loop: while (true) if (false) foo(); else break\ntype T = 1; foo(); } f()",
+    "const x = foo\nfunction f(n: number): number; function f(n: number) {return n;} f(x())",
+  ];
+  for (const input of examples) {
+    const code = eraseTypes("fixture.ts", input);
+    const baseline = ts.transpileModule(input, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+    const run = output => vm.runInNewContext(output, { foo: () => 7 });
+    assert.equal(run(code), run(baseline), code);
+  }
+});
+
+test("assertions keep token boundaries after regexes and preserve adjacent comments", async () => {
+  const { eraseTypes } = await import("../scripts/erase-types.mjs");
+  const code = eraseTypes("fixture.ts", [
+    "function f(this: object, /* input */ x: number) {",
+    "  return x /* one */ ! /* two */ as /* three */ number /* four */ satisfies number;",
+    "}",
+    "f(1) + (/a/!in {'/a/': 1}) + (/b/!instanceof RegExp)",
+  ].join("\n"));
+  for (const comment of ["input", "one", "two", "three", "four"]) assert.ok(code.includes("/* " + comment + " */"), code);
+  assert.equal(vm.runInNewContext(code), 3);
+});
+
 test("type erasure rejects runtime namespaces, inline type specifiers and angle-bracket assertions", async () => {
   const { eraseTypes } = await import("../scripts/erase-types.mjs");
   for (const input of [
@@ -190,24 +227,24 @@ test("AST extraction stops at the closing brace and handles a final declaration"
   }
 });
 
-test("check rejects a content script global in the separately loaded options page", t => {
-  const { root, build } = fixture(t);
-  fs.appendFileSync(path.join(root, "src/worker/options.ts"), "\nvoid STORAGE;\n");
-  const first = build();
-  assert.equal(first.status, 0, first.stderr);
-  const result = build("--check");
-  assert.equal(result.status, 1, result.stderr);
-  assert.match(result.stderr, /options\.js.*Cannot find name 'STORAGE'/);
-});
+for (const file of ["options", "background"]) {
+  test("checks the proposed " + file + " script even with no generated file", t => {
+    const { root, build } = fixture(t);
+    fs.appendFileSync(path.join(root, "src/worker/" + file + ".ts"), "\nvoid STORAGE;\n");
+    const result = build("--check");
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, new RegExp(file + "\\.js.*Cannot find name 'STORAGE'"));
+    for (const output of outputs) assert.equal(fs.existsSync(path.join(root, output)), false);
+  });
+}
 
 test("check resolves JS names against the assembled platform and granted APIs", t => {
   const { root, build } = fixture(t);
   fs.appendFileSync(path.join(root, "src/shared/routing.js"),
     "\n  function fixtureUnknown() { chrome.runtime.sendMessage(); GM_withoutGrant(); missingHelper(); }\n");
-  const first = build();
-  assert.equal(first.status, 0, first.stderr);
-  const result = build("--check");
+  const result = build();
   assert.equal(result.status, 1);
+  for (const output of outputs) assert.equal(fs.existsSync(path.join(root, output)), false);
   for (const name of ["chrome", "GM_withoutGrant", "missingHelper"]) {
     assert.ok(result.stderr.includes("Cannot find name '" + name + "'"), result.stderr);
   }
@@ -288,7 +325,22 @@ test("the userscript has exactly one complete version tag in metadata", (t) => {
   }
 });
 
+test("guard script initialization through parentheses, void, initializers and immediate calls", t => {
+  const { root, build } = fixture(t);
+  const startup = path.join(root, "src/userscript/startup.js");
+  const body = read(root, "src/userscript/startup.js");
+  for (const replacement of [
+    "void (init)(); let late = 1;",
+    "const start = init(), late = 1;",
+    "(() => init())(); let late = 1;",
+  ]) {
+    fs.writeFileSync(startup, body.replace("  init();", "  " + replacement));
+    assert.match(build().stderr, /before init\(\)/, replacement);
+  }
+});
+
 for (const [description, addition, error] of [
+  ["duplicate switch bindings", "switch (1) { case 0: function dup() {} case 1: function dup() {} }", /Duplicate function dup|already been declared/],
   ["duplicate adapter", "// @platform storage.ts", /Duplicate source slot userscript\/storage\.ts/],
   ["unresolved line slot", "// @platform not-a-valid-file", /Unresolved source slot/],
   ["unresolved block slot", "/* @platform forgotten.css */", /Unresolved source slot/],

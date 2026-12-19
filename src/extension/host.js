@@ -5,7 +5,36 @@
   const STORAGE_PREFIX = "";
   const HTTP_REQUEST_MESSAGE = "biligumi-http-request";
   const PAGE_STATE_MESSAGE = "biligumi-read-page-state-v1";
-  const DELETE_BRIDGE_STORAGE_KEY = "biligumi.deleteBridge";
+  const STORAGE = {
+    token: "biligumi.token",
+    apiRelayAutoFallback: "biligumi.apiRelayAutoFallback",
+    bindings: "biligumi.bindings",
+    bindingSubjects: "biligumi.bindingSubjects",
+    collectionMappings: "biligumi.collectionMappings",
+    collectionSegmentProgress: "biligumi.collectionSegmentProgress",
+    whitelist: "biligumi.whitelist",
+    whitelistLabels: "biligumi.whitelistLabels",
+    panelCollapsed: "biligumi.panelCollapsed",
+    scoreDetailMode: "biligumi.scoreDetailMode",
+    syncHistory: "biligumi.syncHistory",
+    nonMainPreview: "biligumi.nonMainPreview",
+    autoWatchThresholds: "biligumi.autoWatchThresholds",
+    opedSkips: "biligumi.opedSkips",
+    opedSkipSeconds: "biligumi.opedSkipSeconds",
+    opedSkipHotkey: "biligumi.opedSkipHotkey",
+    subjectInfoPanel: "biligumi.subjectInfoPanel",
+    characterStrip: "biligumi.characterStrip",
+    danmakuFavorites: "biligumi.danmakuFavorites",
+    longVideoEpisodeGuess: "biligumi.longVideoEpisodeGuess",
+    longVideoEpisodeOffsets: "biligumi.longVideoEpisodeOffsets",
+    longVideoEpisodeVideoOffsets: "biligumi.longVideoEpisodeVideoOffsets",
+    longVideoEpisodeModes: "biligumi.longVideoEpisodeModes",
+    animeMovieClassifications: "biligumi.animeMovieClassifications.v2",
+    disabledAutoProgressVideos: "biligumi.disabledAutoProgressVideos",
+    extensionUpdateDismissedVersion: "biligumi.extensionUpdateDismissedVersion",
+    deleteBridge: "biligumi.deleteBridge",
+  };
+
   const storageCache = Object.create(null);
   let tokenStorageChangeHandler = null;
   let relayStorageChangeHandler = null;
@@ -18,7 +47,7 @@
   bootstrapConnector();
 
   function bootstrapConnector() {
-    const storageKeys = location.hostname === "bgm.tv" ? [DELETE_BRIDGE_STORAGE_KEY] : null;
+    const storageKeys = location.hostname === "bgm.tv" ? [STORAGE.deleteBridge] : null;
     preloadChromeStorage(storageKeys, (ready) => {
       if (!ready) return;
       bindStorageMirrorUpdates();
@@ -58,36 +87,6 @@
   const SCRIPT_VERSION = "__BUILD_VERSION__";
   const EXTENSION_UPDATE_CHECK_MESSAGE = "biligumi-check-extension-update";
   const EXTENSION_UPDATE_OPEN_MESSAGE = "biligumi-open-extension-update";
-  const STORAGE = {
-    token: "biligumi.token",
-    apiRelayAutoFallback: "biligumi.apiRelayAutoFallback",
-    bindings: "biligumi.bindings",
-    bindingSubjects: "biligumi.bindingSubjects",
-    collectionMappings: "biligumi.collectionMappings",
-    collectionSegmentProgress: "biligumi.collectionSegmentProgress",
-    whitelist: "biligumi.whitelist",
-    whitelistLabels: "biligumi.whitelistLabels",
-    panelCollapsed: "biligumi.panelCollapsed",
-    scoreDetailMode: "biligumi.scoreDetailMode",
-    syncHistory: "biligumi.syncHistory",
-    nonMainPreview: "biligumi.nonMainPreview",
-    autoWatchThresholds: "biligumi.autoWatchThresholds",
-    opedSkips: "biligumi.opedSkips",
-    opedSkipSeconds: "biligumi.opedSkipSeconds",
-    opedSkipHotkey: "biligumi.opedSkipHotkey",
-    subjectInfoPanel: "biligumi.subjectInfoPanel",
-    characterStrip: "biligumi.characterStrip",
-    danmakuFavorites: "biligumi.danmakuFavorites",
-    longVideoEpisodeGuess: "biligumi.longVideoEpisodeGuess",
-    longVideoEpisodeOffsets: "biligumi.longVideoEpisodeOffsets",
-    longVideoEpisodeVideoOffsets: "biligumi.longVideoEpisodeVideoOffsets",
-    longVideoEpisodeModes: "biligumi.longVideoEpisodeModes",
-    animeMovieClassifications: "biligumi.animeMovieClassifications.v2",
-    disabledAutoProgressVideos: "biligumi.disabledAutoProgressVideos",
-    extensionUpdateDismissedVersion: "biligumi.extensionUpdateDismissedVersion",
-    deleteBridge: "biligumi.deleteBridge",
-  };
-
   const BINDINGS_LOCK_NAME = "biligumi-connector-bindings-v1";
   let bindingsUpdateQueue = Promise.resolve();
 

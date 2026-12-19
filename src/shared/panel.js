@@ -33,7 +33,7 @@
 
   function renderSearchOrSubject() {
     if (!state.subjectId || !state.subject || state.subjectSearchOpen) {
-      if (state.subjectId && !state.subjectSearchOpen && !state.error) {
+      if (state.subjectId && !state.subjectSearchOpen && !state.error && !state.longVideoBindingPrompt) {
         return `${renderPanelNoticeSlot()}${renderSubjectLoadingSkeleton()}`;
       }
       return `
@@ -59,6 +59,7 @@
     return `
       <div class="biligumi-card-body ${scoreMode === "simple" ? "biligumi-score-simple" : ""}">
         ${renderPanelNoticeSlot()}
+        ${renderLongVideoBindingPrompt()}
         ${renderInlineConfirm()}
         ${renderCollectionSection()}
         <div class="biligumi-row biligumi-score-row ${scoreMode}">

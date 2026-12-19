@@ -213,9 +213,15 @@ for (const [label, source] of sources) {
   test(`${label}: web requests distinguish a timeout and safely parse escaped deletion tokens`, async () => {
     const api = runInSandbox(["bgmWebRequest", "makeNetworkError", "decodeJsString", "parseSubjectRemoveHash"]
       .map((name) => extractFunction(source, name)).join("\n"), {
-      SCRIPT_VERSION: "test", BGM_WEB_BASE: "https://bgm.tv", GM_xmlhttpRequest: (request) => request.ontimeout(),
+      URL, SCRIPT_VERSION: "test", BGM_WEB_BASE: "https://bgm.tv", GM_xmlhttpRequest: (request) => request.ontimeout(),
     });
     await assert.rejects(api.bgmWebRequest("/subject/1"), { transportKind: "timeout" });
+    for (const finalUrl of ["https://bgm.tv/subject/1/", "https://bgm.tv/login?next=1",
+      "https://bgm.tv/subject/2", "https://other.example/subject/1", "not an address"]) {
+      api.GM_xmlhttpRequest = request => request.onload({ status: 200, finalUrl, responseText: "web" });
+      if (finalUrl.endsWith("/1/") || finalUrl.includes("/login")) assert.equal(await api.bgmWebRequest("/subject/1"), "web");
+      else await assert.rejects(api.bgmWebRequest("/subject/1"), /意外地址/);
+    }
     assert.equal(api.decodeJsString("\\u0041\\x42\\'\\\"\\\\"), "AB'\"\\");
     assert.equal(api.decodeJsString("\\u005cx41"), "\\x41", "a decoded backslash must not start a second escape");
     assert.equal(api.decodeJsString("\\\\u0041"), "\\u0041");
@@ -407,6 +413,47 @@ for (const [label, source] of sources) {
     assert.equal(api.calls.at(-1).options.retryContext.pageKey, "video:A");
     gate.resolve();
     await request;
+  });
+
+  test(`${label}: a short automatic fallback probe is reserved for reads`, async () => {
+    const api = setup(source);
+    api.state.apiRelayAutoFallbackEnabled = true;
+    await api.bgmRequest("/v0/users/-/collections/100", { method: "PATCH", auth: true, body: { rate: 8 } });
+    assert.equal(api.calls[0].options.requestTimeoutMs, undefined);
+    assert.equal(api.calls[0].options.maxRetries, 0);
+    await api.bgmRequest("/v0/users/-/collections/100", { auth: true });
+    assert.equal(api.calls[1].options.requestTimeoutMs, 2000);
+  });
+
+  test(`${label}: entering search invalidates a collapsed subject retry`, async () => {
+    const api = setupRelayPanel(source);
+    await keepCollapsedWarning(api);
+    api.respond = async () => ({ data: [{ id: 777 }] });
+    await api.searchSubjects({ keyword: "new series" });
+    assert.equal(api.state.subjectSearchOpen, true);
+    assert.equal(api.getCurrentBgmApiRelayRetryNotice(), null);
+    await api.retryBgmApiRelayNotice("api.bgmapi.com");
+    assert.equal(api.state.subjectSearchOpen, true);
+    assert.equal(api.calls.some(call => call.url.includes("bgmapi.com")), false);
+  });
+
+  test(`${label}: collapsed search and preview have separate retries, a generic request does not invent a search`, async () => {
+    const api = setupRelayPanel(source);
+    api.state.subjectId = null;
+    api.state.panelCollapsed = true;
+    await api.bgmRequest("/v0/me", { maxRetries: 0 }).catch(() => {});
+    assert.equal(api.getCurrentBgmApiRelayRetryNotice(), null);
+    api.ensureNonMainPreviewSearch("auto title");
+    await api.searchSubjects({ keyword: "manual title" }).catch(() => {});
+    await flushPanel();
+    assert.equal(api.getCurrentBgmApiRelayRetryNotice().keyword, "manual title");
+    api.state.panelCollapsed = false;
+    api.respond = async () => ({ data: [] });
+    await api.retryBgmApiRelayNotice("official");
+    assert.equal(api.getCurrentBgmApiRelayRetryNotice().keyword, "auto title");
+    await api.retryBgmApiRelayNotice("official");
+    await flushPanel();
+    assert.equal(api.getCurrentBgmApiRelayRetryNotice(), null);
   });
 
   test(`${label}: header refresh recovers a subject load waiting for a relay decision`, async () => {
@@ -913,6 +960,32 @@ for (const [label, source] of sources) {
   const path = "/v0/users/-/collections/100";
   const rating = (rate) => ({ method: "PATCH", body: { type: 3, rate }, auth: true });
   const episodes = (ids, type) => ({ method: "PATCH", body: { episode_id: ids, type }, auth: true });
+
+  test(label + ": a 5xx collection write needs a fresh read before any replay", async () => {
+    for (const status of [500, 502, 503, 504, 599]) {
+      for (const request of [{ method: "POST", auth: true, body: { type: 3 } }, rating(6), episodes([1001], 2)]) {
+        for (const result of ["saved", "not saved", "unavailable"]) {
+          const api = setup(source);
+          api.state.username = "account";
+          const progress = Boolean(request.body.episode_id);
+          api.respond = async ({ method }) => {
+            if (api.calls.length === 1 || result === "unavailable") throw Object.assign(new Error("gateway"), { status });
+            if (method !== "GET") return null;
+            const saved = result === "saved";
+            if (progress) return { data: saved ? [{ episode: { id: 1001 }, type: 2 }] : [], total: saved ? 1 : 0 };
+            return saved ? { type: 3, rate: 6 } : null;
+          };
+          const call = api.bgmRequest(progress ? path + "/episodes" : path, request);
+          if (result === "unavailable") await assert.rejects(call, /gateway/);
+          else await call;
+          assert.deepEqual(api.calls.map(entry => entry.method), result === "unavailable"
+            ? [request.method, "GET", "GET", "GET"] : result === "saved"
+              ? [request.method, "GET"] : [request.method, "GET", request.method], status + " " + result);
+          assert.ok(api.calls.every(entry => entry.options.authToken === "test-token"));
+        }
+      }
+    }
+  });
 
   test(label + ": returning to the same token cannot replay or display an older account's retry", async () => {
     for (const scoped of [true, false]) {

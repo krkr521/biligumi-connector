@@ -41,6 +41,7 @@ function fixture(file, additionalNames = []) {
     "readValue", "readValueFresh", "readJsonValueFresh", "parseStoredJsonForUpdate", "tryParseJson",
     "withBindingsLock", "normalizeCollectionMappingRule", "normalizeCollectionMappings",
     "isInitialRecord", "initialNumber", "normalizeStoredMap", "normalizeBindingSubjects", "normalizeBindingEpisodeTotal",
+    "normalizeBindings", "isUsableBindingEvidence", "readJsonValue",
     ...additionalNames,
     "normalizeCollectionSegmentProgress", "updateStoredBindingSubjects", "updateStoredCollectionMappings",
     "updateStoredCollectionSegmentProgress", "migrateCurrentBindingKeys",
@@ -57,6 +58,34 @@ function fixture(file, additionalNames = []) {
 
 for (const [platform, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
   const updateBindings = "updateBindings";
+  test(platform + ": binding rereads publish numeric IDs and protect invalid stored entries", async () => {
+    const api = fixture(file);
+    const key = api.STORAGE.bindings;
+    api.store[key] = '{"s1":"101"}';
+    await api.updateBindings(next => { assert.equal(next.s1, 101); return false; });
+    assert.equal(api.state.bindings.s1, 101);
+    api.store[key] = '{"s1":"101","s2":[2]}';
+    await assert.rejects(api.updateBindings(next => { next.s2 = 222; }), /格式异常/);
+    assert.deepEqual(api.writes, []);
+    await api.updateBindings(next => { next.s3 = 333; });
+    assert.deepEqual(structuredClone(api.state.bindings), { s1: 101, s3: 333 });
+    assert.deepEqual(JSON.parse(api.store[key]), { s1: 101, s2: [2], s3: 333 });
+    assert.equal(api.readJsonValue("missing", null, "invalid"), null);
+    api.store.missing = api.storageCache.missing = "{";
+    assert.equal(api.readJsonValue("missing", null, "invalid"), "invalid");
+  });
+
+  test(platform + ": invalid binding evidence cannot be silently overwritten", async () => {
+    const api = fixture(file, ["getDeclaredTotalEpisodeCount", "rememberBindingSubject",
+      "extractSubjectBindingNames", "uniqueSubjectBindingNames", "normalizeTitleMatchToken"]);
+    const key = api.STORAGE.bindingSubjects;
+    for (const evidence of [{ names: "bad" }, { names: ["title", 7] }, { totalEpisodes: "bad" }, { updatedAt: [] }]) {
+      const raw = api.store[key] = JSON.stringify({ 101: evidence });
+      await assert.rejects(api.rememberBindingSubject({ id: 101, name: "new" }), /缓存记录格式异常/);
+      assert.equal(api.store[key], raw);
+    }
+    assert.deepEqual(api.writes, []);
+  });
   test(platform + ": updating names never turns malformed stored episode totals into zero", async () => {
     const api = fixture(file, ["getDeclaredTotalEpisodeCount", "rememberBindingSubject",
       "extractSubjectBindingNames", "uniqueSubjectBindingNames", "normalizeTitleMatchToken"]);

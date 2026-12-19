@@ -1,6 +1,7 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const test = require("node:test");
 const {
   USERSCRIPT_PATH,
   readSource,
@@ -174,3 +175,47 @@ const remountSettingsDialog = extractFunction(source, "remountSettingsDialog");
 assert.match(remountSettingsDialog, /syncSettingsUpdateUi\(\)/);
 
 console.log("script update check tests passed");
+
+test("userscript: GitCode branch commit.id and commit.sha both select an exact revision", async () => {
+  const gitcode = constants.SCRIPT_UPDATE_SOURCES[1];
+  for (const name of ["id", "sha"]) {
+    const commit = "a".repeat(40);
+    const api = runInSandbox(resolveScriptUpdateSource, {
+      requestScriptUpdateText: async () => JSON.stringify({ commit: { [name]: commit } }),
+    });
+    const selected = await api.resolveScriptUpdateSource(gitcode);
+    assert.equal(selected.url, gitcode.rawUrlPrefix + commit + gitcode.rawUrlSuffix);
+    api.requestScriptUpdateText = async () => JSON.stringify({ commit: { [name]: "broken" } });
+    await assert.rejects(api.resolveScriptUpdateSource(gitcode), /有效提交/);
+  }
+});
+
+test("userscript: overlapping forced checks never discard a previous valid result or restore a checking state", async () => {
+  for (const status of ["current", "available"]) {
+    const previous = { status, remoteVersion: status === "current" ? "1.0" : "2.0", source: { id: "github" } };
+    const reads = [];
+    const api = runInSandbox(checkScriptUpdate, {
+      scriptUpdateState: previous, scriptUpdateCheckPromise: null, scriptUpdateCheckSeq: 0,
+      SCRIPT_UPDATE_SOURCES: [{ id: "github" }], SCRIPT_VERSION: "1.0",
+      isScriptUpdateCheckActive: () => true, syncSettingsUpdateUi() {}, render() {},
+      resolveScriptUpdateSource: async source => source, parseUserscriptVersion: value => value,
+      compareScriptVersions: pureSandbox.updatePure.compareScriptVersions,
+      cacheScriptUpdateState() { throw new Error("unavailable"); },
+      fetchScriptSource() { const pending = Promise.withResolvers(); reads.push(pending); return pending.promise; },
+    });
+    const first = api.checkScriptUpdate({ force: true });
+    await new Promise(setImmediate);
+    const second = api.checkScriptUpdate({ force: true });
+    await new Promise(setImmediate);
+    reads[1].reject(new Error("offline"));
+    await second;
+    reads[0].resolve("3.0");
+    await first;
+    assert.equal(api.scriptUpdateState, previous);
+    assert.equal(api.scriptUpdateCheckPromise, null);
+    const next = api.checkScriptUpdate({ force: true });
+    await new Promise(setImmediate);
+    reads[2].resolve("4.0");
+    assert.equal((await next).remoteVersion, "4.0", "cache failure cannot invalidate a fresh response");
+  }
+});

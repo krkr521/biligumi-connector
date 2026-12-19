@@ -11,6 +11,7 @@ declare const isRouteContextCurrent: typeof import("./binding-store").isRouteCon
 declare const bgmRequest: typeof import("./relay").bgmRequest;
 declare const bgmRequestPagedData: typeof import("./api").bgmRequestPagedData;
 declare const getCollectionWriteState: typeof import("./api").getCollectionWriteState;
+declare const acknowledgeEpisodeWrites: typeof import("./deletion").acknowledgeEpisodeWrites;
 declare const isBgmApiRelayScopeActive: typeof import("./relay").isBgmApiRelayScopeActive;
 declare const getCollectionReadPath: typeof import("./collection").getCollectionReadPath;
 declare const rememberBindingSubject: typeof import("./video-page").rememberBindingSubject;
@@ -28,6 +29,8 @@ declare const refreshSubjectInfoLinksInBackground: typeof import("./subject-data
 declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWatchProgress;
 
   async function loadSubjectBundle(relayScope: RelayScope | null = null): Promise<void> {
+    const deleting = state.collectionEditContext;
+    if (deleting?.deleting && deleting.subjectId === Number(state.subjectId) && deleting.accountVersion === state.accountVersion) return;
     state.subjectSearchOpen = false;
     if (!state.subjectId) {
       state.message = "还没有绑定 Bangumi 条目。";
@@ -39,12 +42,14 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
     const routeContext = captureRouteContext();
     const requestKey = `${state.accountVersion}|${subjectId}|${state.token || ""}|${routeContext.pageKey}|${routeContext.routeSeq}|${routeContext.href}`;
     const existing = subjectBundleRequests.get(requestKey);
+    const automatic = state.apiRelayAutoFallbackEnabled;
     const writes = getCollectionWriteState(subjectId);
     const collectionWriteVersion = writes.count ? null : writes.version;
-    if (existing && existing.collectionRefreshContext === state.collectionRefreshContext
+    if (existing && existing.automatic === automatic && existing.collectionRefreshContext === state.collectionRefreshContext
       && collectionWriteVersion !== null && existing.collectionWriteVersion === collectionWriteVersion
       && isBgmApiRelayScopeActive(existing.relayScope)
-      && (!relayScope || existing.relayScope.choice === relayScope.choice)) {
+      && (relayScope ? existing.relayScope.choice === relayScope.choice
+        : !existing.relayScope.choice || existing.relayScope.choice === "official")) {
       // A second direct-ID lookup has its own loading status, but subscribes
       // to the same request. Let that request finish the new lookup's status.
       if (existing.uiContext.searchSeq !== subjectSearchSeq && state.busy && !state.busyOwner) {
@@ -55,14 +60,18 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
     }
     const uiContext = { searchSeq: subjectSearchSeq };
     const scope = relayScope || createBgmApiRelayScope();
-    if (existing) replaceBgmApiRelayScope(existing.relayScope, scope);
+    if (existing) {
+      // A change in consent invalidates even the reservations for pending GETs.
+      if (existing.automatic !== automatic) finishBgmApiRelayScope(existing.relayScope);
+      else replaceBgmApiRelayScope(existing.relayScope, scope);
+    }
     const promise = loadSubjectBundleFresh(subjectId, state.token || "", routeContext, uiContext, scope)
       .finally(() => {
         if (subjectBundleRequests.get(requestKey)?.promise === promise) subjectBundleRequests.delete(requestKey);
       });
     subjectBundleRequests.set(requestKey, {
       promise, uiContext, relayScope: scope, collectionRefreshContext: state.collectionRefreshContext,
-      collectionWriteVersion,
+      collectionWriteVersion, automatic,
     });
     return promise;
   }
@@ -164,6 +173,7 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
         if ((!writes.progressReadBarrier || readSeq > writes.progressReadBarrier)
           && (collection || !state.collection || episodeCollections?.data.length)) {
           state.episodeCollections = episodeCollections?.data ?? [];
+          if (collection && episodeCollections && writes.unverifiedEpisodes?.size) acknowledgeEpisodeWrites(writes);
         }
         writes.publishedRead = readSeq;
       }

@@ -38,7 +38,8 @@ function setup(source) {
     captureRouteContext() { return { pageKey: api.state.pageKey, routeSeq: api.routeRefreshSeq }; },
     isRouteContextCurrent(context) { return context.pageKey === api.state.pageKey && context.routeSeq === api.routeRefreshSeq; },
     requestBgmApiFallbackChoice() { return Promise.resolve("api.bgmapi.com"); },
-    STORAGE: { apiRelayAutoFallback: "relay" },
+    STORAGE: { apiRelayAutoFallback: "relay" }, SETTINGS_ID: "settings",
+    document: { getElementById: () => null }, subjectBundleRequests: new Map(),
     readValueFresh: () => api.state.apiRelayAutoFallbackEnabled ? "1" : "0",
     bgmRequestWithRetry(method, url, data, options) {
       const call = { method, url, data, options };
@@ -68,6 +69,7 @@ function setup(source) {
     "bgmRequest", "hasAutomaticRelayConsent", "applyBgmApiRequestScope", "buildBgmApiUrl", "isRelayEligibleTransportError",
     "captureBgmApiRetryContext", "isBgmApiRetryContextCurrent",
     "createBgmApiRelayScope", "isBgmApiRelayScopeActive", "finishBgmApiRelayScope",
+    "loadSubjectBundle", "replaceBgmApiRelayScope", "syncApiRelayAutoFallbackFromStorage",
     "getBgmImageUrl", "getBestCharacterImage", "getBgmCharacterCoverUrl",
     "normalizeBgmImageUrl", "getBestSubjectCover", "renderCharacterCard", "loadSubjectCharacters",
     "getCollectionWriteState", "loadSubjectBundleFresh", "loadSubjectBundlePreservingLocal", "ensureOfficialCharacterStripPreview",
@@ -153,6 +155,53 @@ for (const [label, source] of sources) {
     assert.equal(api.calls.length, 2, "one official attempt and one shared relay attempt");
     for (const scope of [firstScope, secondScope, cachedScope]) assert.equal(scope.imageRelayBase, RELAY);
     assert.equal(api.state.subjectImageRelayBase, "", "transport completion alone must not change the active panel");
+  });
+
+  for (const timing of ["in flight", "cached", "automatic revoked"]) {
+    test(`${label}: an independent load cannot inherit relay consent (${timing})`, async () => {
+      const api = setup(source);
+      const gate = deferred(), contacted = deferred();
+      const first = {}, fresh = {};
+      api.state.apiRelayAutoFallbackEnabled = timing === "automatic revoked";
+      api.respond = call => {
+        if (call.url.startsWith(RELAY)) { contacted.resolve(); return gate.promise; }
+        return api.calls.length === 1 ? Promise.reject(transportError()) : "official";
+      };
+      const load = api.bgmRequest("/v0/subjects/253", { relayScope: first });
+      await contacted.promise;
+      if (timing !== "in flight") { gate.resolve("relay"); await load; }
+      api.state.apiRelayAutoFallbackEnabled = false;
+      const next = api.bgmRequest("/v0/subjects/253", { relayScope: fresh });
+      gate.resolve("relay");
+      assert.deepEqual(await Promise.all([load, next]), ["relay", "official"]);
+      assert.deepEqual(api.calls.map(call => new URL(call.url).origin), [api.API_BASE, RELAY, api.API_BASE]);
+      assert.equal(first.imageRelayBase, RELAY);
+      assert.equal(fresh.imageRelayBase, undefined);
+    });
+  }
+
+  test(`${label}: refreshing after automatic relay revocation detaches the in-flight subject bundle`, async () => {
+    const api = setup(source);
+    const gate = deferred(), contacted = deferred();
+    const respond = api.respond;
+    const destinations = [];
+    api.syncApiRelayAutoFallbackFromStorage("1");
+    api.respond = call => {
+      if (!call.url.endsWith("/v0/subjects/253")) return respond(call);
+      destinations.push(new URL(call.url).origin);
+      if (call.url.startsWith(RELAY)) { contacted.resolve(); return gate.promise; }
+      if (destinations.length === 1) throw transportError();
+      return api.subject;
+    };
+    const first = api.loadSubjectBundle();
+    await contacted.promise;
+    api.syncApiRelayAutoFallbackFromStorage("0");
+    const refreshed = api.loadSubjectBundle();
+    gate.resolve({ ...api.subject, name: "stale" });
+    await Promise.all([first, refreshed]);
+    assert.deepEqual(destinations, [api.API_BASE, RELAY, api.API_BASE]);
+    assert.equal(api.state.subject.name, api.subject.name);
+    assert.equal(api.state.subjectImageRelayBase, "");
   });
 
   test(`${label}: explicit official and relay choices cannot reuse each other's cached result`, async () => {

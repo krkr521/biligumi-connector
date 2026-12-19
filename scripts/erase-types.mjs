@@ -19,6 +19,25 @@ function isTypeDeclaration(node) {
   return false;
 }
 
+function isErasedDeclaration(node) {
+  return isTypeDeclaration(node) || ts.isIndexSignatureDeclaration(node)
+    || ts.isPropertyDeclaration(node) && node.modifiers?.some(token => token.kind === ts.SyntaxKind.AbstractKeyword)
+    || (ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node) || ts.isConstructorDeclaration(node)
+      || ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node)) && !node.body
+    || ts.isHeritageClause(node) && node.token === ts.SyntaxKind.ImplementsKeyword;
+}
+
+function needsTerminator(node) {
+  if (ts.isIfStatement(node)) return needsTerminator(node.elseStatement || node.thenStatement);
+  if (ts.isIterationStatement(node, false) || ts.isLabeledStatement(node) || ts.isWithStatement(node)) {
+    return ts.isDoStatement(node) || needsTerminator(node.statement);
+  }
+  return ts.isExpressionStatement(node) || ts.isVariableStatement(node)
+    || ts.isReturnStatement(node) || ts.isThrowStatement(node)
+    || ts.isBreakStatement(node) || ts.isContinueStatement(node)
+    || ts.isPropertyDeclaration(node);
+}
+
 // Only the type syntax is removed. Preserve source indentation, comments,
 // literal contents and the connector's insertion points. All offsets come
 // from the locked TypeScript parser, in UTF-16 like String.prototype.slice.
@@ -28,18 +47,27 @@ export function eraseTypes(path, text) {
     throw new Error(path + ": " + ts.flattenDiagnosticMessageText(file.parseDiagnostics[0].messageText, "\n"));
   }
   const ranges = [];
+  // Erasing a declaration or a trailing assertion can join statements
+  // even across a newline (for example, "arr as unknown" then "[0]"). Place
+  // the missing terminator before any trailing comment on the prior line.
   function visit(node) {
-    if (isTypeDeclaration(node) || ts.isIndexSignatureDeclaration(node)
-      || ts.isPropertyDeclaration(node) && node.modifiers?.some(token => token.kind === ts.SyntaxKind.AbstractKeyword)
-      || (ts.isFunctionDeclaration(node) || ts.isMethodDeclaration(node) || ts.isConstructorDeclaration(node)
-        || ts.isGetAccessorDeclaration(node) || ts.isSetAccessorDeclaration(node)) && !node.body
-      || ts.isHeritageClause(node) && node.token === ts.SyntaxKind.ImplementsKeyword) {
+    const siblings = node.statements || (ts.isClassLike(node) && node.members);
+    if (siblings) {
+      for (let i = 1; i < siblings.length; i++) {
+        const previous = siblings[i - 1];
+        if (text[previous.end - 1] !== ";" && !isErasedDeclaration(previous) && needsTerminator(previous)) {
+          ranges.push([previous.end, previous.end, false, ";"]);
+        }
+      }
+    }
+    if (isErasedDeclaration(node)) {
       // Keep the newline after a leading // comment if another token follows
       // on the declaration's last line. Otherwise drop redundant blank lines.
       const trivia = text.slice(node.pos, node.getStart(file));
       const comments = trivia.trimEnd();
       const keepGap = comments && node.end < text.length && !/[\r\n]/.test(text[node.end]);
-      ranges.push([node.pos + (keepGap ? trivia.length : comments.length), node.end]);
+      const start = node.pos + (keepGap ? trivia.length : comments.length);
+      ranges.push([start, node.end]);
       return;
     }
     if (ts.isModuleDeclaration(node) || ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
@@ -48,7 +76,14 @@ export function eraseTypes(path, text) {
     if (ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isNonNullExpression(node)) {
       let operand = node.expression;
       while (ts.isNonNullExpression(operand)) operand = operand.expression;
-      ranges.push([node.expression.end, node.end, ts.isNumericLiteral(operand)]);
+      // Leading trivia on the operator and on its type can carry independent
+      // comments. Keep both, including line breaks following a // comment.
+      const [, assertion] = node.getChildren(file);
+      const before = text.slice(node.expression.end, assertion.getStart(file));
+      const after = node.type ? text.slice(assertion.end, node.type.getStart(file)) : "";
+      const start = before.trim() ? assertion.getStart(file) : node.expression.end;
+      if (after.trim()) ranges.push([start, assertion.end], [node.type.getStart(file), node.end]);
+      else ranges.push([start, node.end, ts.isNumericLiteral(operand)]);
       visit(node.expression);
       return;
     }
@@ -73,7 +108,8 @@ export function eraseTypes(path, text) {
     }
     if (node.parameters?.[0]?.name.text === "this") {
       const [first, next] = node.parameters;
-      ranges.push([first.getStart(file), next ? next.getStart(file) : node.parameters.end]);
+      const end = next && text.slice(next.pos, next.getStart(file)).trim() ? next.pos : next?.getStart(file);
+      ranges.push([first.getStart(file), end ?? node.parameters.end]);
     }
     if (ts.isParameter(node) || ts.isPropertyDeclaration(node) || ts.isMethodDeclaration(node)
         || ts.isVariableDeclaration(node)) {
@@ -91,14 +127,18 @@ export function eraseTypes(path, text) {
 
   let result = "";
   let cursor = 0;
-  for (const [start, end, numeric] of ranges.sort(([a], [b]) => a - b)) {
+  for (const [start, end, numeric, replacement] of ranges.sort(([a], [b]) => a - b)) {
     result += text.slice(cursor, start);
     cursor = end;
+    if (replacement) {
+      result += replacement;
+      continue;
+    }
     // Consume only redundant horizontal space. Never rewrite the text of
     // strings/templates, or join identifiers in expressions such as key!in(obj).
     if (!result || /[ \t\r\n]$/.test(result)) {
       while (/[ \t]/.test(text.charAt(cursor))) cursor++;
-    } else if (/[$\p{ID_Continue}]$/u.test(result) && /^[$\p{ID_Continue}]/u.test(text.slice(cursor))
+    } else if (/[$/\p{ID_Continue}]$/u.test(result) && /^[$\p{ID_Continue}]/u.test(text.slice(cursor))
       || numeric && text[cursor] === ".") {
       result += " ";
     }

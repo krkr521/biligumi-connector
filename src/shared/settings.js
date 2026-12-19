@@ -236,12 +236,22 @@
 
   function renderLongVideoBindingPrompt() {
     const pending = state.longVideoBindingPrompt;
-    if (!pending) return "";
-    const subjectText = pending.subjectName ? `准备绑定「${pending.subjectName}」。` : "";
+    if (!pending) {
+      if (!state.longVideoIdentifyDismissedKey || state.longVideoIdentifyDismissedKey !== getLongVideoIdentifyDismissKey()) return "";
+      return `
+        <div class="biligumi-row biligumi-long-video-bind-prompt">
+          <div class="biligumi-long-video-bind-prompt-text">确认视频时长前，自动标记已暂停。</div>
+          <div class="biligumi-long-video-bind-prompt-actions">
+            <button class="biligumi-button" data-action="retry-long-video-bind-wait">重新识别</button>
+          </div>
+        </div>
+      `;
+    }
+    const isIdentify = pending.mode === "identify";
+    const subjectText = pending.subjectName ? `${isIdentify ? "已绑定" : "准备绑定"}「${pending.subjectName}」。` : "";
     const partText = pending.partTitle ? `当前分P为「${pending.partTitle}」。` : "";
     const phase = pending.phase || "prompt";
     const settingsHint = "勾选设置中的「遇到长视频时自动识别」后，将不再询问并直接按多集处理。";
-    const isIdentify = pending.mode === "identify";
     if (phase === "waiting") {
       return `
       <div class="biligumi-row biligumi-long-video-bind-prompt">

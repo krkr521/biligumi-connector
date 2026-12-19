@@ -291,7 +291,7 @@ test("Bangumi API fallback, shared consent, and scoped retries", async () => {
     method: "GET",
     headers: { Authorization: "Bearer secret", Cookie: "forbidden", Origin: "forbidden" },
   });
-  assert.equal(normalized.redirect, "error");
+  assert.equal(normalized.redirect, "manual");
   assert.equal(normalized.credentials, "omit");
   assert.equal(normalized.headers.Authorization, "Bearer secret");
   assert.equal(Object.prototype.hasOwnProperty.call(normalized.headers, "Cookie"), false);

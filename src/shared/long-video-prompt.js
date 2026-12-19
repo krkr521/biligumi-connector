@@ -9,8 +9,14 @@
     classifyAnimeMovieSubject(state.subjectId).catch(() => {});
     if (isOfficialBangumiPage() || !/\/video\//i.test(location.pathname)) return false;
     const readiness = getLongVideoBindReadiness(video);
-    if (state.longVideoIdentifyDismissedKey === key) return readiness.action !== "bind";
     if (state.busy && readiness.action !== "bind") return true;
+    // Cancelling a wait suppresses repeated spinners while metadata is
+    // unavailable. Once it arrives, resume the normal decision for this part.
+    if (state.longVideoIdentifyDismissedKey === key) {
+      if (readiness.action === "wait") return true;
+      state.longVideoIdentifyDismissedKey = "";
+      if (readiness.action === "bind") render();
+    }
     if (readiness.action === "auto") {
       // The key includes the part and subject. A stale route may finish after
       // the new one starts, but cannot release its guard or refresh its player.

@@ -189,7 +189,8 @@
     // An older tab can still display a row another tab just removed.
     await withBindingsLock(async () => {
       const { items, labels } = await prepareWhitelistUpdate("", candidate);
-      if (label && items.includes(candidate)) labels[candidate] = label;
+      if (!items.includes(candidate)) throw new Error("当前页面标识无效，未加入白名单。");
+      if (label) labels[candidate] = label;
       await persistDialogSettings({ whitelist: items, whitelistLabels: labels });
     });
     if (!isRouteContextCurrent(context)) return;

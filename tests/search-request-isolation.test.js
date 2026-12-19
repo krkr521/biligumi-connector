@@ -101,7 +101,7 @@ function loadBindingSearch(file, pauseStage) {
     resetSubjectSessionState(id) { api.state.subjectId = id; }, refreshCurrentEpisodeRecognitionState() {}, loadSubjectBundle: async () => {},
   });
   api.state.bindings = {};
-  const names = ["bindSubject", "resolveLongVideoBindingSubject", "withBindingsLock", "updateBindings", "captureRouteContext", "isRouteContextCurrent", "ensureRouteContext"];
+  const names = ["bindSubject", "resolveLongVideoBindingSubject", "withBindingsLock", "updateBindings", "normalizeBindings", "captureRouteContext", "isRouteContextCurrent", "ensureRouteContext"];
   runInSandbox(names.map((name) => extractFunction(source, name, { async: source.includes(`  async function ${name}(`) })).join("\n"), api);
   harness.readiness.resolve({ action: "bind" });
   return { ...harness, entered, gate, storage, writes, bindingKey };

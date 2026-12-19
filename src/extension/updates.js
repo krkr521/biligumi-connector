@@ -36,6 +36,10 @@
         return;
       }
       chrome.runtime.sendMessage({ type: EXTENSION_UPDATE_CHECK_MESSAGE, force: Boolean(force) }, (result) => {
+        if (!isExtensionRuntimeAvailable()) {
+          reject(new Error("扩展上下文已失效，请刷新页面后重试。"));
+          return;
+        }
         if (chrome.runtime.lastError) {
           reject(new Error(chrome.runtime.lastError.message));
           return;
@@ -71,7 +75,7 @@
       try {
         const result = await requestExtensionUpdateCheck(Boolean(options.force));
         if (checkSeq !== extensionUpdateCheckSeq) return extensionUpdateState;
-        extensionUpdateState = result;
+        extensionUpdateState = canPreservePrevious && result.status === "error" ? previousState : result;
       } catch (_error) {
         if (checkSeq === extensionUpdateCheckSeq) {
           extensionUpdateState = canPreservePrevious
@@ -128,7 +132,7 @@
       message = `正在重新检查…${message}`;
     }
     status.append(document.createTextNode(message));
-    if (extensionUpdateState.status === "error") {
+    if (extensionUpdateState.status === "error" && !extensionUpdateChecking) {
       const retry = document.createElement("button");
       retry.type = "button";
       retry.dataset.action = "check-extension-update";

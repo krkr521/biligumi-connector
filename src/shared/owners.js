@@ -30,14 +30,10 @@
 
   function getPreferredWhitelistCandidate() {
     const owner = getPageOwnerInfo();
-    return String(
-      owner.mid
-      || owner.uid
+    return sanitizeWhitelistToken(owner.mid || owner.uid)
       || sanitizeWhitelistToken(owner.name)
-      || getStableBiliSubjectKey()
-      || getCurrentRouteKey()
-      || ""
-    ).trim();
+      || sanitizeWhitelistToken(getStableBiliSubjectKey())
+      || sanitizeWhitelistToken(getCurrentRouteKey());
   }
 
   function getAutoWatchScopeKey() {
@@ -144,6 +140,7 @@
   }
 
   function updateCurrentWhitelistLabel(preferredToken = "") {
+    if (!state.whitelist.length) return;
     const owner = getPageOwnerInfo();
     const label = cleanOwnerName(owner.name || owner.username || getOfficialBangumiWhitelistLabel());
     if (!label) return;
@@ -151,21 +148,28 @@
       .map((value) => String(value || "").trim())
       .filter(Boolean);
     if (!ownerTokens.length) return;
-    let changed = false;
-    const nextLabels = { ...state.whitelistLabels };
-    for (const entry of state.whitelist) {
-      const entryToken = normalizeWhitelistToken(stripWhitelistComment(entry));
-      if (!entryToken) continue;
-      const matched = ownerTokens.some((token) => normalizeWhitelistToken(token) === entryToken);
-      if (matched && nextLabels[entry] !== label) {
-        nextLabels[entry] = label;
-        changed = true;
-      }
-    }
-    if (changed) {
-      state.whitelistLabels = pruneWhitelistLabels(nextLabels, state.whitelist);
-      writeJsonValue(STORAGE.whitelistLabels, state.whitelistLabels);
-    }
+    const tokens = new Set(ownerTokens.map(normalizeWhitelistToken));
+    const updates = state.whitelist.filter(entry => tokens.has(normalizeWhitelistToken(entry))
+      && state.whitelistLabels[entry] !== label);
+    if (!updates.length) return;
+    const context = captureRouteContext();
+    const key = JSON.stringify([context.href, context.routeSeq, updates, label]);
+    if (updateCurrentWhitelistLabel.pending === key) return;
+    updateCurrentWhitelistLabel.pending = key;
+    return withBindingsLock(async () => {
+      const { text, labels } = await readWhitelistForUpdate();
+      if (!isRouteContextCurrent(context) || updateCurrentWhitelistLabel.pending !== key) return;
+      const items = parseList(text);
+      const changed = updates.filter(entry => items.includes(entry) && labels[entry] !== label);
+      for (const entry of changed) labels[entry] = label;
+      if (changed.length) await writeJsonValueAsync(STORAGE.whitelistLabels, labels);
+      state.whitelist = items;
+      state.whitelistLabels = labels;
+    }).catch(() => {
+      // Rendering must still work when optional labels cannot be refreshed.
+    }).finally(() => {
+      if (updateCurrentWhitelistLabel.pending === key) updateCurrentWhitelistLabel.pending = "";
+    });
   }
 
   function getOfficialBangumiWhitelistLabel() {
@@ -455,7 +459,9 @@
 
   function stripOfficialBangumiProgressSuffix(value) {
     return String(value || "")
-      .replace(/[（(]\s*\d+(?:\.\d+)?\s*\/\s*\d+(?:\.\d+)?\s*[）)]/g, "")
+      .replace(/[（(]\s*(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)\s*[）)]\s*$/, (suffix, current, total) => (
+        Number.isFinite(Number(total)) && Number(current) > 0 && Number(current) <= Number(total) ? "" : suffix
+      ))
       .replace(/\s+/g, " ")
       .trim();
   }

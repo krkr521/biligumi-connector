@@ -12,6 +12,7 @@ const constants = [
   "WHITELIST_NEWS_NON_MAIN_PATTERN",
 ];
 const functions = [
+  "normalizeBindings", "isUsableBindingEvidence", "normalizeBindingEpisodeTotal", "getCurrentDirectBindingSubjectId",
   "getCurrentBinding", "getTitleBindingKey", "getTitleBindingTitleToken",
   "getTitleBindingInfo", "canReuseTitleBinding", "canReuseOfficialDirectBinding",
   "doesCurrentTitleMatchSubjectEvidence", "isTitleEvidenceMatch", "hasTitleSeasonConflict",
@@ -62,7 +63,8 @@ function setup(source) {
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
   const source = readSource(file);
   test(label + ": damaged metadata leaves exact bindings readable without authorizing title migration", () => {
-    for (const raw of ["{", "[]", "null", "", null, 42, {}, [], '{"111":"bad"}', '{"111":null}', new Error("unavailable")]) {
+    for (const raw of ["{", "[]", "null", "", null, 42, {}, [], '{"111":"bad"}', '{"111":null}',
+      '{"111":{"names":"bad"}}', '{"111":{"names":[3]}}', '{"111":{"totalEpisodes":"?"}}', new Error("unavailable")]) {
       const api = setup(source);
       api.rawTitle = "葬送的芙莉莲 第1集";
       const records = { bindingSubjects: raw, bindings: JSON.stringify({ "title:42|葬送的芙莉莲": 111 }) };
@@ -80,6 +82,20 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       records.bindings = JSON.stringify({ "title:42|葬送的芙莉莲": 111 });
       assert.equal(api.getCurrentBinding(), 111, "an absent cache still permits a confident match");
     }
+  });
+
+  test(label + ": a rejected first official key cannot shadow the active direct binding during cache recovery", () => {
+    const api = setup(source);
+    api.official = true;
+    api.state.bindings = { "bili:md100": "111", "bili:ss200": "222" };
+    api.state.bindingSubjects[222] = { names: "damaged" };
+    api.getDirectBindingKeysForCurrentPage = () => ["bili:md100", "bili:ss200"];
+    assert.equal(api.getCurrentBinding(), 222);
+    assert.equal(api.getCurrentDirectBindingSubjectId(), 222);
+    assert.equal(api.state.bindings["bili:ss200"], 222);
+    assert.equal(api.state.bindingGuardMessage, "");
+    assert.equal(api.state.message, "");
+    assert.deepEqual(api.migrations, []);
   });
 
   test(label + ": cross-owner and preview title bindings resolve only positive numeric IDs", () => {

@@ -5,7 +5,36 @@
   const STORAGE_PREFIX = "";
   const HTTP_REQUEST_MESSAGE = "biligumi-http-request";
   const PAGE_STATE_MESSAGE = "biligumi-read-page-state-v1";
-  const DELETE_BRIDGE_STORAGE_KEY = "biligumi.deleteBridge";
+  const STORAGE = {
+    token: "biligumi.token",
+    apiRelayAutoFallback: "biligumi.apiRelayAutoFallback",
+    bindings: "biligumi.bindings",
+    bindingSubjects: "biligumi.bindingSubjects",
+    collectionMappings: "biligumi.collectionMappings",
+    collectionSegmentProgress: "biligumi.collectionSegmentProgress",
+    whitelist: "biligumi.whitelist",
+    whitelistLabels: "biligumi.whitelistLabels",
+    panelCollapsed: "biligumi.panelCollapsed",
+    scoreDetailMode: "biligumi.scoreDetailMode",
+    syncHistory: "biligumi.syncHistory",
+    nonMainPreview: "biligumi.nonMainPreview",
+    autoWatchThresholds: "biligumi.autoWatchThresholds",
+    opedSkips: "biligumi.opedSkips",
+    opedSkipSeconds: "biligumi.opedSkipSeconds",
+    opedSkipHotkey: "biligumi.opedSkipHotkey",
+    subjectInfoPanel: "biligumi.subjectInfoPanel",
+    characterStrip: "biligumi.characterStrip",
+    danmakuFavorites: "biligumi.danmakuFavorites",
+    longVideoEpisodeGuess: "biligumi.longVideoEpisodeGuess",
+    longVideoEpisodeOffsets: "biligumi.longVideoEpisodeOffsets",
+    longVideoEpisodeVideoOffsets: "biligumi.longVideoEpisodeVideoOffsets",
+    longVideoEpisodeModes: "biligumi.longVideoEpisodeModes",
+    animeMovieClassifications: "biligumi.animeMovieClassifications.v2",
+    disabledAutoProgressVideos: "biligumi.disabledAutoProgressVideos",
+    extensionUpdateDismissedVersion: "biligumi.extensionUpdateDismissedVersion",
+    deleteBridge: "biligumi.deleteBridge",
+  };
+
   const storageCache = Object.create(null);
   let tokenStorageChangeHandler = null;
   let relayStorageChangeHandler = null;
@@ -18,7 +47,7 @@
   bootstrapConnector();
 
   function bootstrapConnector() {
-    const storageKeys = location.hostname === "bgm.tv" ? [DELETE_BRIDGE_STORAGE_KEY] : null;
+    const storageKeys = location.hostname === "bgm.tv" ? [STORAGE.deleteBridge] : null;
     preloadChromeStorage(storageKeys, (ready) => {
       if (!ready) return;
       bindStorageMirrorUpdates();
@@ -58,36 +87,6 @@
   const SCRIPT_VERSION = "0.3.36";
   const EXTENSION_UPDATE_CHECK_MESSAGE = "biligumi-check-extension-update";
   const EXTENSION_UPDATE_OPEN_MESSAGE = "biligumi-open-extension-update";
-  const STORAGE = {
-    token: "biligumi.token",
-    apiRelayAutoFallback: "biligumi.apiRelayAutoFallback",
-    bindings: "biligumi.bindings",
-    bindingSubjects: "biligumi.bindingSubjects",
-    collectionMappings: "biligumi.collectionMappings",
-    collectionSegmentProgress: "biligumi.collectionSegmentProgress",
-    whitelist: "biligumi.whitelist",
-    whitelistLabels: "biligumi.whitelistLabels",
-    panelCollapsed: "biligumi.panelCollapsed",
-    scoreDetailMode: "biligumi.scoreDetailMode",
-    syncHistory: "biligumi.syncHistory",
-    nonMainPreview: "biligumi.nonMainPreview",
-    autoWatchThresholds: "biligumi.autoWatchThresholds",
-    opedSkips: "biligumi.opedSkips",
-    opedSkipSeconds: "biligumi.opedSkipSeconds",
-    opedSkipHotkey: "biligumi.opedSkipHotkey",
-    subjectInfoPanel: "biligumi.subjectInfoPanel",
-    characterStrip: "biligumi.characterStrip",
-    danmakuFavorites: "biligumi.danmakuFavorites",
-    longVideoEpisodeGuess: "biligumi.longVideoEpisodeGuess",
-    longVideoEpisodeOffsets: "biligumi.longVideoEpisodeOffsets",
-    longVideoEpisodeVideoOffsets: "biligumi.longVideoEpisodeVideoOffsets",
-    longVideoEpisodeModes: "biligumi.longVideoEpisodeModes",
-    animeMovieClassifications: "biligumi.animeMovieClassifications.v2",
-    disabledAutoProgressVideos: "biligumi.disabledAutoProgressVideos",
-    extensionUpdateDismissedVersion: "biligumi.extensionUpdateDismissedVersion",
-    deleteBridge: "biligumi.deleteBridge",
-  };
-
   const BINDINGS_LOCK_NAME = "biligumi-connector-bindings-v1";
   let bindingsUpdateQueue = Promise.resolve();
 
@@ -198,7 +197,6 @@
   const COLLECTION_SEGMENT_PROGRESS_MAX_ENTRIES = 200;
   const DEFAULT_AUTO_WATCH_THRESHOLD = 50;
   const DEFAULT_OPED_SKIP_SECONDS = 85;
-  const DEFAULT_OPED_SKIP_HOTKEY = "Alt+Shift+ArrowRight";
   const DEFAULT_CHARACTER_STRIP_ENABLED = true;
   const DEFAULT_SUBJECT_INFO_PANEL_ENABLED = false;
   // Bangumi chii_oauth_access_tokens.access_token is varchar(40).
@@ -249,6 +247,29 @@
     return typeof total === "number" && Number.isSafeInteger(total) && total >= 0 ? total : null;
   }
 
+  function normalizeBindings(stored) {
+    const entries = [];
+    if (stored && typeof stored === "object" && !Array.isArray(stored)) {
+      for (const [key, value] of Object.entries(stored)) {
+        const id = typeof value === "string" && /^\d+$/.test(value.trim()) ? Number(value) : value;
+        if (typeof id === "number" && Number.isSafeInteger(id) && id > 0) entries.push([key, id]);
+      }
+    }
+    return Object.fromEntries(entries);
+  }
+
+  // Legacy caches can have an unknown (null) total. Malformed evidence must
+  // not be interpreted as an absent record when migrating or updating a key.
+  function isUsableBindingEvidence(value) {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+    const entry = value;
+    if (Object.hasOwn(entry, "names") && (!Array.isArray(entry.names) || entry.names.some(name => typeof name !== "string"))) return false;
+    if (entry.totalEpisodes != null && normalizeBindingEpisodeTotal(entry.totalEpisodes) === null) return false;
+    if (!Object.hasOwn(entry, "updatedAt")) return true;
+    const time = typeof entry.updatedAt === "string" && /^\d+$/.test(entry.updatedAt) ? Number(entry.updatedAt) : entry.updatedAt;
+    return typeof time === "number" && Number.isSafeInteger(time) && time >= 0;
+  }
+
   function normalizeBindingSubjects(stored) {
     return normalizeStoredMap(stored, (value) => {
       if (!isInitialRecord(value)) return;
@@ -285,10 +306,7 @@
     accountId: null,
     accountVersion: 0,
     token: readValue(STORAGE.token, ""),
-    bindings: readInitialMap(STORAGE.bindings, (value) => {
-      const id = initialNumber(value);
-      return id !== undefined && id > 0 && Number.isSafeInteger(id) ? id : undefined;
-    }),
+    bindings: normalizeBindings(readJsonValue(STORAGE.bindings, {})),
     bindingSubjects: normalizeBindingSubjects(readJsonValue(STORAGE.bindingSubjects, {})),
     collectionMappings: normalizeCollectionMappings(readJsonValue(STORAGE.collectionMappings, {})),
     collectionSegmentProgress: normalizeCollectionSegmentProgress(readJsonValue(STORAGE.collectionSegmentProgress, {})),
@@ -3524,10 +3542,7 @@
   function getCurrentBinding() {
     if (state.message === state.bindingGuardMessage) state.message = "";
     state.bindingGuardMessage = "";
-    const latestBindings = readJsonValue(STORAGE.bindings, {});
-    if (latestBindings && typeof latestBindings === "object" && !Array.isArray(latestBindings)) {
-      state.bindings = latestBindings;
-    }
+    state.bindings = normalizeBindings(readJsonValue(STORAGE.bindings, {}));
     // Missing metadata is normal on first use. A damaged cache must not let a
     // title match silently create a new direct binding without its evidence.
     const subjectCache = readJsonValue(STORAGE.bindingSubjects, {}, null);
@@ -3535,8 +3550,7 @@
     const hasUsableCache = (id) => {
       if (subjectCache === null) return false;
       if (!subjectCache || !Object.hasOwn(subjectCache, id)) return true;
-      const entry = subjectCache[id];
-      return entry !== null && typeof entry === "object" && !Array.isArray(entry);
+      return isUsableBindingEvidence(subjectCache[id]);
     };
     state.collectionMappings = normalizeCollectionMappings(readJsonValue(STORAGE.collectionMappings, {}));
     const collectionContext = getCurrentCollectionPartContext();
@@ -3559,6 +3573,9 @@
       const raw = state.bindings[key];
       const directSubjectId = typeof raw === "string" ? Number(raw) : raw;
       if (!Number.isSafeInteger(directSubjectId) || directSubjectId <= 0 || !canReuseOfficialDirectBinding(directSubjectId, key)) continue;
+      // A later exact key (for example ss after md) can still be valid.
+      if (state.message === state.bindingGuardMessage) state.message = "";
+      state.bindingGuardMessage = "";
       if (hasUsableCache(directSubjectId) && !/^bili:BV[\w]+:range:s\d+:\d+-\d+$/i.test(key)) migrateCurrentBindingKeys(directSubjectId, key);
       return directSubjectId;
     }
@@ -3599,7 +3616,7 @@
     return null;
   }
 
-  function canReuseOfficialDirectBinding(subjectId, bindingKey = "") {
+  function canReuseOfficialDirectBinding(subjectId, bindingKey = "", reportConflict = true) {
     if (!isOfficialBangumiPage()) return true;
     // A distinct section is an independently bound work. Its parent media's
     // season number must not invalidate the exact binding for that section.
@@ -3609,6 +3626,7 @@
     if (!names.length) return true;
     const titleInfo = getTitleBindingInfo();
     if (hasTitleSubdivisionConflict(titleInfo.subdivisionTitles || titleInfo.sourceTitle, names)) {
+      if (!reportConflict) return false;
       state.bindingGuardMessage = "检测到官方番剧已切换季度或篇章，旧绑定缺少一致的 Part / cour / 分部证据；请重新选择 Bangumi 条目。";
       state.message = state.bindingGuardMessage;
       return false;
@@ -3622,6 +3640,7 @@
     const knownSeasonsDisagree = evidenceSeasons.length > 0 && currentSeason > 0 && !hasCurrentSeason;
     const laterSeasonWithoutMatchingEvidence = currentSeason > 1 && !hasCurrentSeason;
     if (knownSeasonsDisagree || laterSeasonWithoutMatchingEvidence) {
+      if (!reportConflict) return false;
       state.bindingGuardMessage = "检测到官方番剧已切换季度，旧绑定与当前季度不一致；请为当前季度重新选择 Bangumi 条目。";
       state.message = state.bindingGuardMessage;
       return false;
@@ -3973,12 +3992,13 @@
     const bangumiUrl = safeSubjectId ? `${BGM_WEB_BASE}/subject/${safeSubjectId}` : `${BGM_WEB_BASE}/`;
     const subjectName = state.subject ? displaySubjectName(state.subject) : "Bangumi";
 
+    const deleting = state.collectionEditContext?.deleting ? " disabled" : "";
     const headerHtml = `
       <div class="biligumi-head" data-action="toggle-panel" title="${state.panelCollapsed ? "展开 Bangumi 面板" : "折叠 Bangumi 面板"}">
         <div class="biligumi-title" title="${escapeHtml(subjectName)}">${escapeHtml(subjectName)}</div>
         <div class="biligumi-actions" data-action="noop">
-          ${state.subjectId ? `<button class="biligumi-icon-btn" data-action="unbind" title="解绑当前 B站页面">解绑</button>` : `<button class="biligumi-icon-btn" disabled title="当前页面未绑定">未绑</button>`}
-          <button class="biligumi-icon-btn" data-action="refresh" title="刷新">↻</button>
+          ${state.subjectId ? `<button class="biligumi-icon-btn" data-action="unbind" title="解绑当前 B站页面"${deleting}>解绑</button>` : `<button class="biligumi-icon-btn" disabled title="当前页面未绑定">未绑</button>`}
+          <button class="biligumi-icon-btn" data-action="refresh" title="刷新"${deleting}>↻</button>
           <button class="biligumi-icon-btn" data-action="settings" title="设置 Access Token / 白名单">⚙</button>
         </div>
       </div>
@@ -4981,7 +5001,7 @@
 
   function renderSearchOrSubject() {
     if (!state.subjectId || !state.subject || state.subjectSearchOpen) {
-      if (state.subjectId && !state.subjectSearchOpen && !state.error) {
+      if (state.subjectId && !state.subjectSearchOpen && !state.error && !state.longVideoBindingPrompt) {
         return `${renderPanelNoticeSlot()}${renderSubjectLoadingSkeleton()}`;
       }
       return `
@@ -5007,6 +5027,7 @@
     return `
       <div class="biligumi-card-body ${scoreMode === "simple" ? "biligumi-score-simple" : ""}">
         ${renderPanelNoticeSlot()}
+        ${renderLongVideoBindingPrompt()}
         ${renderInlineConfirm()}
         ${renderCollectionSection()}
         <div class="biligumi-row biligumi-score-row ${scoreMode}">
@@ -5531,12 +5552,22 @@
 
   function renderLongVideoBindingPrompt() {
     const pending = state.longVideoBindingPrompt;
-    if (!pending) return "";
-    const subjectText = pending.subjectName ? `准备绑定「${pending.subjectName}」。` : "";
+    if (!pending) {
+      if (!state.longVideoIdentifyDismissedKey || state.longVideoIdentifyDismissedKey !== getLongVideoIdentifyDismissKey()) return "";
+      return `
+        <div class="biligumi-row biligumi-long-video-bind-prompt">
+          <div class="biligumi-long-video-bind-prompt-text">确认视频时长前，自动标记已暂停。</div>
+          <div class="biligumi-long-video-bind-prompt-actions">
+            <button class="biligumi-button" data-action="retry-long-video-bind-wait">重新识别</button>
+          </div>
+        </div>
+      `;
+    }
+    const isIdentify = pending.mode === "identify";
+    const subjectText = pending.subjectName ? `${isIdentify ? "已绑定" : "准备绑定"}「${pending.subjectName}」。` : "";
     const partText = pending.partTitle ? `当前分P为「${pending.partTitle}」。` : "";
     const phase = pending.phase || "prompt";
     const settingsHint = "勾选设置中的「遇到长视频时自动识别」后，将不再询问并直接按多集处理。";
-    const isIdentify = pending.mode === "identify";
     if (phase === "waiting") {
       return `
       <div class="biligumi-row biligumi-long-video-bind-prompt">
@@ -6029,6 +6060,7 @@
 
     blockPanelEvent(event);
 
+    if (state.collectionEditContext?.deleting && (action === "refresh" || action === "unbind")) return;
     if (state.collectionDeleteConfirmContext !== null && action !== "confirm-delete-collection" && action !== "cancel-delete-collection") {
       state.collectionDeleteConfirmContext = null;
     }
@@ -6298,7 +6330,8 @@
     // Keep replacement controls mounted when setBusy clears an earlier load error,
     // even if the old subject data arrives after the search.
     if (state.subjectId && !state.subject) state.subjectSearchOpen = true;
-    if (state.apiRelayRetryNotice?.mode === "search") state.apiRelayRetryNotice = null;
+    if (state.apiRelayRetryNotice?.mode === "search") state.apiRelayRetryNotice = state.apiRelayRetryNotice.next || null;
+    if (state.apiRelayRetryNotice?.mode === "subject") state.apiRelayRetryNotice = null;
     if (options.openWeb) openBangumiSearch(keyword);
 
     const directSubjectId = parseBangumiSubjectId(keyword);
@@ -6381,7 +6414,7 @@
     if (!searchKeyword) return;
     if (state.nonMainKeyword === searchKeyword && (state.nonMainBusy || state.nonMainSearched || state.nonMainError)) return;
     const seq = ++state.nonMainSearchSeq;
-    if (state.apiRelayRetryNotice?.mode === "preview") state.apiRelayRetryNotice = null;
+    if (state.apiRelayRetryNotice?.mode === "preview") state.apiRelayRetryNotice = state.apiRelayRetryNotice.next || null;
     state.nonMainKeyword = searchKeyword;
     state.nonMainBusy = true;
     state.nonMainError = "";
@@ -6553,8 +6586,14 @@
     classifyAnimeMovieSubject(state.subjectId).catch(() => {});
     if (isOfficialBangumiPage() || !/\/video\//i.test(location.pathname)) return false;
     const readiness = getLongVideoBindReadiness(video);
-    if (state.longVideoIdentifyDismissedKey === key) return readiness.action !== "bind";
     if (state.busy && readiness.action !== "bind") return true;
+    // Cancelling a wait suppresses repeated spinners while metadata is
+    // unavailable. Once it arrives, resume the normal decision for this part.
+    if (state.longVideoIdentifyDismissedKey === key) {
+      if (readiness.action === "wait") return true;
+      state.longVideoIdentifyDismissedKey = "";
+      if (readiness.action === "bind") render();
+    }
     if (readiness.action === "auto") {
       // The key includes the part and subject. A stale route may finish after
       // the new one starts, but cannot release its guard or refresh its player.
@@ -6836,6 +6875,12 @@
 
   function retryLongVideoBindingWait() {
     const pending = state.longVideoBindingPrompt;
+    if (!pending && state.longVideoIdentifyDismissedKey && state.longVideoIdentifyDismissedKey === getLongVideoIdentifyDismissKey()) {
+      state.longVideoIdentifyDismissedKey = "";
+      checkAutoWatchProgress().catch(showError);
+      render();
+      return;
+    }
     if (!pending || !pending.bindingContext) return;
     if (!isRouteContextCurrent(pending.bindingContext) || (pending.isCurrentRequest && !pending.isCurrentRequest())) {
       clearLongVideoBindingPrompt({ render: true });
@@ -7031,6 +7076,7 @@
   }
 
   async function unbindSubject() {
+    if (state.collectionEditContext?.deleting) return;
     if (!state.subjectId) {
       state.message = "当前页面没有绑定 Bangumi 条目。";
       state.error = "";
@@ -7059,7 +7105,7 @@
         : "只解除当前 B站页面和 Bangumi 条目的绑定，不会删除 Bangumi 记录。确定解绑吗？",
     });
     if (!ok || !isRouteContextCurrent(routeContext)) return;
-    if (state.routeRefreshPending || Number(state.subjectId) !== subjectId) return;
+    if (state.routeRefreshPending || Number(state.subjectId) !== subjectId || state.collectionEditContext?.deleting) return;
     let applied = false;
     if (collectionRule) {
       const progressBvid = collectionContext.bvid;
@@ -7183,6 +7229,8 @@
   }
 
   async function loadSubjectBundle(relayScope = null) {
+    const deleting = state.collectionEditContext;
+    if (deleting?.deleting && deleting.subjectId === Number(state.subjectId) && deleting.accountVersion === state.accountVersion) return;
     state.subjectSearchOpen = false;
     if (!state.subjectId) {
       state.message = "还没有绑定 Bangumi 条目。";
@@ -7194,12 +7242,14 @@
     const routeContext = captureRouteContext();
     const requestKey = `${state.accountVersion}|${subjectId}|${state.token || ""}|${routeContext.pageKey}|${routeContext.routeSeq}|${routeContext.href}`;
     const existing = subjectBundleRequests.get(requestKey);
+    const automatic = state.apiRelayAutoFallbackEnabled;
     const writes = getCollectionWriteState(subjectId);
     const collectionWriteVersion = writes.count ? null : writes.version;
-    if (existing && existing.collectionRefreshContext === state.collectionRefreshContext
+    if (existing && existing.automatic === automatic && existing.collectionRefreshContext === state.collectionRefreshContext
       && collectionWriteVersion !== null && existing.collectionWriteVersion === collectionWriteVersion
       && isBgmApiRelayScopeActive(existing.relayScope)
-      && (!relayScope || existing.relayScope.choice === relayScope.choice)) {
+      && (relayScope ? existing.relayScope.choice === relayScope.choice
+        : !existing.relayScope.choice || existing.relayScope.choice === "official")) {
       // A second direct-ID lookup has its own loading status, but subscribes
       // to the same request. Let that request finish the new lookup's status.
       if (existing.uiContext.searchSeq !== subjectSearchSeq && state.busy && !state.busyOwner) {
@@ -7210,14 +7260,18 @@
     }
     const uiContext = { searchSeq: subjectSearchSeq };
     const scope = relayScope || createBgmApiRelayScope();
-    if (existing) replaceBgmApiRelayScope(existing.relayScope, scope);
+    if (existing) {
+      // A change in consent invalidates even the reservations for pending GETs.
+      if (existing.automatic !== automatic) finishBgmApiRelayScope(existing.relayScope);
+      else replaceBgmApiRelayScope(existing.relayScope, scope);
+    }
     const promise = loadSubjectBundleFresh(subjectId, state.token || "", routeContext, uiContext, scope)
       .finally(() => {
         if (subjectBundleRequests.get(requestKey)?.promise === promise) subjectBundleRequests.delete(requestKey);
       });
     subjectBundleRequests.set(requestKey, {
       promise, uiContext, relayScope: scope, collectionRefreshContext: state.collectionRefreshContext,
-      collectionWriteVersion,
+      collectionWriteVersion, automatic,
     });
     return promise;
   }
@@ -7319,6 +7373,7 @@
         if ((!writes.progressReadBarrier || readSeq > writes.progressReadBarrier)
           && (collection || !state.collection || episodeCollections?.data.length)) {
           state.episodeCollections = episodeCollections?.data ?? [];
+          if (collection && episodeCollections && writes.unverifiedEpisodes?.size) acknowledgeEpisodeWrites(writes);
         }
         writes.publishedRead = readSeq;
       }
@@ -7813,10 +7868,30 @@
     setBusy("正在删除 Bangumi 收藏记录...", deleting);
     const subjectId = context.subjectId;
     try {
+      // A failed refresh can release the busy indicator while an edit is still
+      // optimistic. Let the edit settle before the delete takes effect.
+      const edit = state.ratingWrite;
+      if (edit?.confirmed && isCollectionOperationContextCurrent(edit.context)) {
+        const saved = await edit.confirmed;
+        if (!isCollectionOperationContextCurrent(context) || state.collectionEditContext !== deleting) return;
+        state.collection = saved.collection;
+        state.pendingCollection = saved.pendingCollection;
+      }
       const tokenUsername = await getCurrentUsername(context.token);
       if (!isCollectionOperationContextCurrent(context)) return;
       if (!tokenUsername) throw new Error("无法读取 Access Token 对应的 Bangumi 账号，已停止删除。");
+      // A previous save may still be in backoff. Let a sent request settle
+      // but do not dispatch any queued retries across the deletion.
+      for (const scope of state.collectionWriteScopes.values()) {
+        if (scope.origin.subjectId === subjectId && scope.origin.accountVersion === context.accountVersion) scope.closed = true;
+      }
+      const writes = getCollectionWriteState(subjectId, context.accountVersion);
       await trackCollectionWrite(requestBangumiFirstPartyDelete(subjectId, tokenUsername, context.token, context), subjectId, context.accountVersion);
+      // Invalidate outstanding chapter writes even if this subject has already
+      // been reopened or a replacement collection is created before they finish.
+      writes.deletionVersion = (writes.deletionVersion || 0) + 1;
+      writes.unverifiedEpisodes?.clear();
+      state.manualProgressWrites?.delete(`${context.accountVersion}:${subjectId}`);
     } catch (error) {
       if (isCollectionOperationContextCurrent(context)) throw error;
       return;
@@ -7855,15 +7930,36 @@
     };
     await withBindingsLock(async () => {
       const existing = await readJsonValueFresh(STORAGE.deleteBridge, null);
-      if (isActiveDeleteBridgeTask(existing)) {
+      if (isActiveDeleteBridgeTask(existing) || (existing?.status === "processing"
+        && Number.isSafeInteger(existing.createdAt) && createdAt >= existing.createdAt
+        && createdAt - existing.createdAt <= DELETE_BRIDGE_TTL_MS + DELETE_BRIDGE_GRACE_MS)) {
         throw new Error("已有一项 Bangumi 删除操作正在等待处理，请先完成或关闭已打开的 Bangumi 页面。");
       }
-      if (operationContext && !isCollectionOperationContextCurrent(operationContext)) return;
-      await writeJsonValueAsync(STORAGE.deleteBridge, task);
+      const install = async () => {
+        if (operationContext && !isCollectionOperationContextCurrent(operationContext)) {
+          throw new Error("当前番剧或账号已切换，已停止删除。");
+        }
+        await writeJsonValueAsync(STORAGE.deleteBridge, task);
+        return true;
+      };
+      if (existing?.nonce && existing.status !== "success" && existing.status !== "error") {
+        // An expired task can still have a claim or result being flushed.
+        const replaced = await withDeleteBridgeIntent(existing.nonce, "replace", async valid => {
+          const current = await readJsonValueFresh(STORAGE.deleteBridge, null);
+          if (!valid() || current?.nonce !== existing.nonce || current.createdAt !== existing.createdAt
+            || current.status !== existing.status || isActiveDeleteBridgeTask(current)) return false;
+          return install();
+        });
+        if (!replaced) throw new Error("上一项 Bangumi 删除操作正在更新，请稍后重试。");
+      } else {
+        await install();
+      }
     });
     if (operationContext && !isCollectionOperationContextCurrent(operationContext)) {
       await clearDeleteBridgeTask(nonce);
-      return;
+      // A skipped bridge must not settle as a verified deletion and discard
+      // the previous subject's outstanding progress checks.
+      throw new Error("当前番剧或账号已切换，已停止删除。");
     }
 
     const bridgeUrl = `${BGM_WEB_BASE}/subject/${task.subjectId}?${DELETE_BRIDGE_PARAM}=${encodeURIComponent(nonce)}`;
@@ -8020,19 +8116,59 @@
     return Array.from(bytes, (value) => value.toString(16).padStart(2, "0")).join("");
   }
 
+  // Web Locks serialize tabs within each origin. Before either origin changes
+  // a task, publish its intent and check the other origin's slot.
+  // If they overlap, cancellation retries on the next poll. The task itself
+  // is always read again after acquiring the slot, before mutating storage.
+  async function withDeleteBridgeIntent(
+    nonce, intent,
+    change,
+  ) {
+    const bridge = intent === "claim" || intent === "finish";
+    const key = STORAGE.deleteBridge + (bridge ? ".claim" : ".cancel");
+    const other = STORAGE.deleteBridge + (bridge ? ".cancel" : ".claim");
+    const createdAt = Date.now();
+    const valid = () => Math.abs(Date.now() - createdAt) <= DELETE_BRIDGE_GRACE_MS;
+    await writeJsonValueAsync(key, { nonce, intent, createdAt });
+    try {
+      const peer = await readJsonValueFresh(other, null);
+      // A tab may close between publishing its intent and releasing the slot.
+      // Bound the lifetime of this short storage operation, not of the fetch.
+      // A stale login cancellation cannot clear processing, so it must not
+      // suppress the final result of a deletion that has already been sent.
+      if (peer?.nonce === nonce && Number.isSafeInteger(peer.createdAt)
+        && !(intent === "finish" && peer.intent === "cancel")
+        && Math.abs(Date.now() - peer.createdAt) <= DELETE_BRIDGE_GRACE_MS) return false;
+      return valid() && await change(valid) && valid();
+    } finally {
+      try {
+        await deleteValueAsync(key);
+      } catch (_) {
+        await writeJsonValueAsync(key, null);
+      }
+    }
+  }
+
   async function clearDeleteBridgeTask(nonce, requiredStatus = "") {
-    const matches = (task) => task?.nonce === nonce && (!requiredStatus || task.status === requiredStatus);
-    return withBindingsLock(async () => {
+    const matches = (task) => task?.nonce === nonce && task.status !== "processing"
+      && (!requiredStatus || task.status === requiredStatus);
+    const clear = async (valid = () => true) => {
       const current = await readJsonValueFresh(STORAGE.deleteBridge, null);
-      if (!matches(current)) return false;
+      if (!valid() || !matches(current)) return false;
       try {
         await deleteValueAsync(STORAGE.deleteBridge);
       } catch (_) {
         const latest = await readJsonValueFresh(STORAGE.deleteBridge, null);
-        if (!matches(latest)) return false;
+        if (!valid() || !matches(latest)) return false;
         await writeJsonValueAsync(STORAGE.deleteBridge, null);
       }
       return true;
+    };
+    return withBindingsLock(async () => {
+      const observed = await readJsonValueFresh(STORAGE.deleteBridge, null);
+      if (!matches(observed)) return false;
+      if (observed.status === "success" || observed.status === "error") return clear();
+      return withDeleteBridgeIntent(nonce, "cancel", clear);
     });
   }
 
@@ -8106,6 +8242,11 @@
     const claim = { status: "processing", processingAt: Date.now() };
     if (!await updateDeleteBridgeTask(task, claim)) return;
     const claimed = { ...task, ...claim };
+    // Storage may have completed after the authorization window closed.
+    if (!isActiveDeleteBridgeTask(claimed)) {
+      await updateDeleteBridgeTask(claimed, { status: "error", errorCode: "task-expired", completedAt: Date.now() });
+      return;
+    }
     let responseHtml;
     try {
       const response = await fetch(`/subject/${subjectId}/remove?gh=${encodeURIComponent(gh)}`, {
@@ -8149,11 +8290,9 @@
   }
 
   async function updateDeleteBridgeTask(task, patch) {
-    // Serialize claims from multiple bgm.tv pages. The opener runs on a
-    // different origin, so also verify the saved nonce before each transition.
-    return withBindingsLock(async () => {
+    const transition = async (valid) => {
       const current = await readJsonValueFresh(STORAGE.deleteBridge, null);
-      if (!current || current.nonce !== task.nonce || current.subjectId !== task.subjectId
+      if (!valid() || !current || current.nonce !== task.nonce || current.subjectId !== task.subjectId
         || current.expectedUsername !== task.expectedUsername || current.createdAt !== task.createdAt
         || current.version !== task.version || current.status !== task.status) return false;
       if (current.status === "success" || current.status === "error") return false;
@@ -8171,7 +8310,9 @@
       // Flush before navigation or close so the opener sees the result.
       await writeJsonValueAsync(STORAGE.deleteBridge, { ...current, ...patch });
       return true;
-    });
+    };
+    // Even a terminal result can race with replacement after the task TTL.
+    return withBindingsLock(() => withDeleteBridgeIntent(task.nonce, task.status === "processing" ? "finish" : "claim", transition));
   }
 
   async function failBangumiDeleteBridgeFromPage(errorCode) {
@@ -8213,13 +8354,13 @@
     const queue = queues.get(key) ?? { latest: context, tail: null };
     queue.latest = context;
     queues.set(key, queue);
-    const run = () => applyProgressTarget(count, context, queue);
+    const run = () => queues.get(key) === queue ? applyProgressTarget(count, context, queue) : Promise.resolve();
     const current = queue.tail ? queue.tail.then(run, run) : run();
     queue.tail = current;
     try {
       await current;
     } finally {
-      if (queue.tail === current) queues.delete(key);
+      if (queue.tail === current && queues.get(key) === queue) queues.delete(key);
     }
   }
 
@@ -8228,46 +8369,78 @@
     return Boolean(failure?.writeUncertain || failure?.transportKind || Number(failure?.status) >= 500);
   }
 
+  // A stable full read can confirm a lost PATCH just as a direct reply can.
+  // Never infer a sync from another episode that happened to be watched.
+  function acknowledgeEpisodeWrites(writes) {
+    const confirmed = [];
+    writes.unverifiedEpisodes?.forEach((type, id, pending) => {
+      if (getEpisodeCollectionType(id) !== type) return;
+      pending.delete(id);
+      if (type === 2) confirmed.push(id);
+    });
+    if (confirmed.length) recordEpisodeSync(confirmed);
+  }
+
+  async function readEpisodeWriteResult(context, allowFallback) {
+    const scope = createBgmApiRelayScope(allowFallback ? "" : "official");
+    try {
+      const page = await bgmRequestPagedData(`/v0/users/-/collections/${context.subjectId}/episodes?episode_type=0`, {
+        auth: true, authToken: context.token, dedup: false, pageSize: 200, relayScope: scope, maxRetries: 0,
+      });
+      return page.data;
+    } finally {
+      finishBgmApiRelayScope(scope);
+    }
+  }
+
   async function applyProgressTarget(count, context, queue) {
     if (queue.latest !== context || !isCollectionOperationContextCurrent(context) || state.collectionEditContext?.deleting) return;
     ensureCollectionForEpisodeSync();
     const writes = getCollectionWriteState(context.subjectId, context.accountVersion);
+    const deletionVersion = writes.deletionVersion;
+    const active = () => isCollectionOperationContextCurrent(context) && hasCollection()
+      && deletionVersion === writes.deletionVersion && !state.collectionEditContext?.deleting;
     // A lost reply can leave either batch committed. Never use the old snapshot
     // for a queued target, even if the previous queue has already drained.
-    const readBack = async () => {
+    const readBack = async (manual = false) => {
       const version = writes.version;
       const publishedRead = writes.publishedRead;
-      const scope = createBgmApiRelayScope("official");
+      // An immediate check after a failed write never prompts again. A new
+      // manual save may use the normal, explicitly authorized fallback.
+      queue.verifying = true;
       try {
-        const page = await bgmRequestPagedData(`/v0/users/-/collections/${context.subjectId}/episodes?episode_type=0`, {
-          auth: true, authToken: context.token, dedup: false, pageSize: 200, relayScope: scope, maxRetries: 0,
-        });
-        if (!isCollectionOperationContextCurrent(context) || queue.latest !== context) return false;
+        const progress = await readEpisodeWriteResult(context, manual);
+        if (!active() || queue.latest !== context) return false;
         if (writes.count || version !== writes.version || publishedRead !== writes.publishedRead
-          || state.collectionRefreshContext !== context || state.collectionEditContext?.deleting) return false;
-        state.episodeCollections = page.data;
+          || state.collectionRefreshContext !== context) return false;
+        state.episodeCollections = progress;
         writes.progressReadBarrier = writes.readSeq;
         // Keep an unacknowledged batch if the read could still predate it.
         // Only a new, explicit target may supersede those outstanding IDs.
-        writes.unverifiedEpisodes?.forEach((type, id, pending) => {
-          if (getEpisodeCollectionType(id) === type) pending.delete(id);
-        });
+        acknowledgeEpisodeWrites(writes);
         return true;
       } catch (_) {
         return false;
       } finally {
-        finishBgmApiRelayScope(scope);
+        queue.verifying = false;
       }
     };
     if (writes.unverifiedEpisodes?.size) {
       state.collectionRefreshContext = context;
-      if (!await readBack()) {
-        if (queue.latest === context && isCollectionOperationContextCurrent(context) && state.collectionRefreshContext === context) {
-          handleCollectionOperationFailure(context, "", new Error("上次章节进度提交结果无法确认，请刷新后重试。"));
+      const checking = "正在核对上次提交的章节进度...";
+      setBusy(checking, context);
+      const verified = await readBack(true);
+      if (state.busyOwner === context) {
+        state.busy = false;
+        state.busyOwner = null;
+        if (state.message === checking) state.message = "";
+      }
+      if (!verified || state.collectionRefreshContext !== context || queue.latest !== context || !active()) {
+        if (queue.latest === context && active()) {
+          handleCollectionOperationFailure(context, checking, new Error("上次章节进度提交结果无法确认，请刷新后重试。"));
         }
         return;
       }
-      ensureCollectionForEpisodeSync();
     }
     const episodes = getNormalEpisodes();
     if (count > episodes.length) throw new Error("章节列表已变化，请重新输入观看进度。");
@@ -8298,20 +8471,20 @@
     try {
       if (toDone.length) {
         setBusy(message, context);
-        if (!await patchEpisodes(toDone, 2, "", false, context) || !isCollectionOperationContextCurrent(context)) return;
+        if (!await patchEpisodes(toDone, 2, "", false, context) || !active()) return;
         applyLocalEpisodeProgress(toDone, 2);
       }
       if (toUndone.length && queue.latest === context) {
         message = "正在取消多余章节...";
         setBusy(message, context);
-        if (!await patchEpisodes(toUndone, 0, "", false, context) || !isCollectionOperationContextCurrent(context)) return;
+        if (!await patchEpisodes(toUndone, 0, "", false, context) || !active()) return;
         applyLocalEpisodeProgress(toUndone, 0);
       }
     } catch (error) {
       // A final lost response is also recoverable if a complete read confirms
       // the requested target. Never replay an ambiguous PATCH on its own.
       const verified = isEpisodeWriteUncertain(error) && queue.latest === context && await readBack();
-      if (!isCollectionOperationContextCurrent(context)) return;
+      if (!active()) return;
       if (queue.latest === context && (!verified || episodes.some(ep =>
         wantedDone.has(ep.id) !== (getEpisodeCollectionType(ep.id) === 2)))) {
         handleCollectionOperationFailure(context, message, error);
@@ -8349,6 +8522,36 @@
       if (reload) await loadSubjectBundle();
       return isCollectionOperationContextCurrent(context);
     }
+    const writes = getCollectionWriteState(context.subjectId, context.accountVersion);
+    const deletionVersion = writes.deletionVersion;
+    // Automatic retries run in a new request after the cooldown. A lost
+    // previous reply still needs verification, without blocking a manual save.
+    const id = episodeIds[0];
+    if (state.autoEpisodeSyncing === context && episodeIds.length === 1 && writes.unverifiedEpisodes?.get(id) === type) {
+      const owner = state.collectionRefreshContext;
+      const version = writes.version;
+      const published = writes.publishedRead;
+      const current = () => state.autoEpisodeSyncing === context && isCollectionOperationContextCurrent(context)
+        && !state.collectionEditContext?.deleting && hasCollection() && state.collectionRefreshContext === owner
+        && !state.manualProgressWrites?.has(`${context.accountVersion}:${context.subjectId}`)
+        && !writes.count && writes.version === version && writes.publishedRead === published && writes.deletionVersion === deletionVersion;
+      if (!current()) return false;
+      try {
+        const progress = await readEpisodeWriteResult(context, true);
+        const token = await readValueFresh(STORAGE.token, "");
+        if (token !== context.token || !current()) return false;
+        if (progress.some(row => row.episode.id === id && row.type === type)) {
+          writes.unverifiedEpisodes.delete(id);
+          writes.progressReadBarrier = writes.readSeq;
+          state.collectionRefreshContext = context;
+          if (type === 2) recordEpisodeSync(episodeIds);
+          return true;
+        }
+      } catch (error) {
+        if (!current()) return false;
+        throw error;
+      }
+    }
     state.collectionRefreshContext = context;
     if (message) setBusy(message, context);
     try {
@@ -8360,8 +8563,8 @@
         expectNoContent: true,
       });
     } catch (error) {
+      if (deletionVersion !== writes.deletionVersion) return false;
       if (isEpisodeWriteUncertain(error)) {
-        const writes = getCollectionWriteState(context.subjectId, context.accountVersion);
         const pending = writes.unverifiedEpisodes ??= new Map();
         for (const id of episodeIds) pending.set(id, type);
       }
@@ -8369,8 +8572,8 @@
       if (message) return handleCollectionOperationFailure(context, message, error);
       throw error;
     }
-    if (!isCollectionOperationContextCurrent(context)) return false;
-    const pending = getCollectionWriteState(context.subjectId, context.accountVersion).unverifiedEpisodes;
+    if (!isCollectionOperationContextCurrent(context) || !hasCollection() || deletionVersion !== writes.deletionVersion) return false;
+    const pending = writes.unverifiedEpisodes;
     if (pending) for (const id of episodeIds) pending.delete(id);
     if (type === 2) recordEpisodeSync(episodeIds);
     if (reload) {
@@ -8489,9 +8692,10 @@
   }
 
   async function checkAutoWatchProgress() {
-    if (state.routeRefreshPending || isVideoCollectionSelectionAheadOfRoute()) return;
-    if (!isSupportedWatchPage()) return;
-    if (isCurrentVideoAutoProgressDisabled()) return;
+    if (state.routeRefreshPending || isVideoCollectionSelectionAheadOfRoute() || !isSupportedWatchPage() || isCurrentVideoAutoProgressDisabled()) {
+      state.autoWatchBoundary = null;
+      return;
+    }
     const video = getActiveVideoElement();
     // A connected player can temporarily lose its layout in a hidden tab.
     // Only replacement or detachment invalidates the original seek position.
@@ -8508,11 +8712,18 @@
     }
     // A pending decision must not let a whole-video percentage mark the
     // episode named in the title. Confirmation samples the current player again.
-    if (maybeOfferLongVideoAutoIdentify(video)) return;
+    if (maybeOfferLongVideoAutoIdentify(video)) {
+      state.autoWatchBoundary = null;
+      return;
+    }
     let longVideoGuess = video ? refreshLongVideoEpisodeGuess(video) : null;
     const longVideoModeEnabled = getLongVideoEpisodeModeDecision() === true;
-    if (!video || !state.token || !state.subjectId || !hasCollection() || state.collectionEditContext?.deleting || state.autoEpisodeSyncing) return;
-    if (video.seeking || state.autoWatchSeekStartTime != null) return;
+    if (!video) return;
+    if (!state.token || !state.subjectId || !hasCollection() || state.collectionEditContext?.deleting
+      || video.seeking || state.autoWatchSeekStartTime != null) {
+      state.autoWatchBoundary = null;
+      return;
+    }
     const previous = state.autoWatchBoundary;
     const threshold = getAutoWatchThreshold();
     const trackBoundary = longVideoModeEnabled && threshold === 100 && longVideoGuess?.active
@@ -8521,18 +8732,21 @@
     // complete the previous episode on a continuous advance in the same timeline.
     let finishedEpisode = null;
     if (trackBoundary && longVideoGuess && previous && previous.video === video && previous.guess.timeline === longVideoGuess.timeline
-        && previous.guess.episode !== longVideoGuess.episode && previous.syncKey === state.autoWatchLastVideoKey) {
-      const advance = longVideoGuess.currentTime - previous.guess.currentTime;
+        && previous.guess.episode !== longVideoGuess.episode && previous.syncKey === state.autoWatchLastVideoKey
+        && isCollectionOperationContextCurrent(previous.context)) {
+      // After a proven crossing the player can be stationary (including at
+      // the outro) for the entire retry delay. Compare to the latest sample.
+      const advance = longVideoGuess.currentTime - state.autoWatchLastVideoTime;
       const elapsed = Math.max(0, (Date.now() - state.autoWatchLastObservedAt) / 1000);
-      if (advance > 0 && advance < AUTO_WATCH_LARGE_FORWARD_JUMP_SECONDS && advance <= elapsed * 4 + 2) {
-        if (getEpisodeCollectionType(previous.guess.episode.id) === 2) {
-          state.autoWatchBoundary = null;
-        } else {
-          finishedEpisode = previous.guess.episode;
-          longVideoGuess = { ...previous.guess, episodeElapsed: previous.guess.episodeDuration };
-        }
+      if ((advance > 0 || (previous.completed && advance === 0))
+        && advance < AUTO_WATCH_LARGE_FORWARD_JUMP_SECONDS && advance <= elapsed * 4 + 2
+        && getEpisodeCollectionType(previous.guess.episode.id) !== 2) {
+        previous.completed = true;
+        finishedEpisode = previous.guess.episode;
+        longVideoGuess = { ...previous.guess, episodeElapsed: previous.guess.episodeDuration };
       }
     }
+    if (!finishedEpisode) state.autoWatchBoundary = null;
     if (!isCurrentCollectionPartAutoMarkEligible(longVideoGuess)) return;
     if (longVideoModeEnabled && (!longVideoGuess || !longVideoGuess.active || !longVideoGuess.episode || !longVideoGuess.autoMarkSafe)) return;
     const currentEpisode = finishedEpisode || getCurrentNormalEpisode();
@@ -8543,20 +8757,34 @@
     const watchedPercent = progress.watchedPercent;
     const context = captureCollectionOperationContext();
     const syncKey = `${state.subjectId}:${Number(currentEpisode.id)}:${getAutoWatchScopeKey()}`;
-    if (finishedEpisode && previous?.syncKey !== syncKey) return;
-    state.autoWatchBoundary = null;
-    updateAutoWatchJumpState(video, syncKey, watchedPercent);
-    if (state.autoWatchBlockedKey === syncKey) return;
-    if (watchedPercent < threshold) {
-      if (trackBoundary && longVideoGuess?.episode) state.autoWatchBoundary = { video, guess: longVideoGuess, syncKey };
+    if (finishedEpisode && previous?.syncKey !== syncKey) {
+      state.autoWatchBoundary = null;
       return;
     }
+    updateAutoWatchJumpState(video, syncKey, watchedPercent);
+    if (state.autoWatchBlockedKey === syncKey) {
+      state.autoWatchBoundary = null;
+      return;
+    }
+    if (watchedPercent < threshold) {
+      if (trackBoundary && longVideoGuess?.episode) state.autoWatchBoundary = { video, guess: longVideoGuess, syncKey, context, completed: false };
+      return;
+    }
+    const verifyingProgress = () => state.manualProgressWrites?.get(`${state.accountVersion}:${state.subjectId}`)?.verifying;
+    if (state.autoEpisodeSyncing || verifyingProgress()) return;
     if (!(await recordCurrentCollectionSegmentProgressIfNeeded())) return;
-    if (!isCollectionOperationContextCurrent(context) || !hasCollection() || state.collectionEditContext?.deleting || state.autoEpisodeSyncing) return;
-    if (state.autoEpisodeSyncLastKey === syncKey) return;
-    if (state.autoWatchAuthBlocked) return;
+    if (!isCollectionOperationContextCurrent(context) || !hasCollection() || state.collectionEditContext?.deleting
+      || state.autoEpisodeSyncing || verifyingProgress() || getEpisodeCollectionType(currentEpisode.id) === 2) return;
+    if (finishedEpisode && (state.autoWatchBoundary !== previous || video.seeking || getActiveVideoElement() !== video)) return;
+    const clearCompletedBoundary = () => {
+      if (finishedEpisode && state.autoWatchBoundary === previous) state.autoWatchBoundary = null;
+    };
     const failure = getAutoWatchFailureRecord(syncKey);
-    if (failure && failure.circuitOpen) return;
+    if (state.autoEpisodeSyncLastKey === syncKey || failure?.circuitOpen) {
+      clearCompletedBoundary();
+      return;
+    }
+    if (state.autoWatchAuthBlocked) return;
     const now = Date.now();
     if (state.autoWatchRateLimitRetryAt && now < state.autoWatchRateLimitRetryAt) return;
     if (failure && failure.retryAt && now < failure.retryAt) return;
@@ -8568,7 +8796,10 @@
     const ownsSync = () => state.autoEpisodeSyncing === context && isCollectionOperationContextCurrent(context);
     try {
       try {
-        if (!(await patchEpisodes([Number(currentEpisode.id)], 2, "", false, context))) return;
+        if (!(await patchEpisodes([Number(currentEpisode.id)], 2, "", false, context))) {
+          if (ownsSync()) state.autoEpisodeSyncLastKey = "";
+          return;
+        }
       } catch (error) {
         if (!ownsSync()) return;
         state.autoEpisodeSyncLastKey = "";
@@ -8576,6 +8807,11 @@
         return;
       }
       if (!ownsSync()) return;
+      clearCompletedBoundary();
+      if (!hasCollection() || state.collectionEditContext?.deleting) {
+        state.autoEpisodeSyncLastKey = "";
+        return;
+      }
       applySingleEpisodeProgress(Number(currentEpisode.id), 2);
       clearAutoWatchFailureRecord(syncKey);
       let cleanupFailed = false;
@@ -9762,6 +9998,10 @@
         return;
       }
       chrome.runtime.sendMessage({ type: EXTENSION_UPDATE_CHECK_MESSAGE, force: Boolean(force) }, (result) => {
+        if (!isExtensionRuntimeAvailable()) {
+          reject(new Error("扩展上下文已失效，请刷新页面后重试。"));
+          return;
+        }
         if (chrome.runtime.lastError) {
           reject(new Error(chrome.runtime.lastError.message));
           return;
@@ -9797,7 +10037,7 @@
       try {
         const result = await requestExtensionUpdateCheck(Boolean(options.force));
         if (checkSeq !== extensionUpdateCheckSeq) return extensionUpdateState;
-        extensionUpdateState = result;
+        extensionUpdateState = canPreservePrevious && result.status === "error" ? previousState : result;
       } catch (_error) {
         if (checkSeq === extensionUpdateCheckSeq) {
           extensionUpdateState = canPreservePrevious
@@ -9854,7 +10094,7 @@
       message = `正在重新检查…${message}`;
     }
     status.append(document.createTextNode(message));
-    if (extensionUpdateState.status === "error") {
+    if (extensionUpdateState.status === "error" && !extensionUpdateChecking) {
       const retry = document.createElement("button");
       retry.type = "button";
       retry.dataset.action = "check-extension-update";
@@ -9996,6 +10236,8 @@
     state.collectionEditorOpen = false;
     state.collectionEditorContext = null;
     pendingRequests.clear();
+    state.apiRelayRetryNotice = null;
+    if (state.apiRelayPrompt) removeBgmApiRelayPrompt();
     return true;
   }
 
@@ -10004,7 +10246,7 @@
     const settings = document.getElementById(SETTINGS_ID);
     const snapshot = settingsDialogSnapshots.get(settings);
     if (snapshot) delete snapshot.pendingTokenClear;
-    refreshSettingsTokenHelp(settings);
+    refreshSettingsTokenHelp(settings, { draftToken: settings?.querySelector("[data-role='settings-token']")?.value });
     render();
     if (shouldRenderFullPanel() && state.subjectId) loadSubjectBundle().catch(showError);
   }
@@ -10157,7 +10399,9 @@
         });
         return true;
       });
-      if (!saved) return false;
+      if (!saved || settings !== document.getElementById(SETTINGS_ID)) return false;
+      const reset = snapshot.pendingReset;
+      if (reset && !reset.checkRelay && !Object.keys(reset.defaults).length) finishSettingsReset(settings, snapshot, true);
     }
     if (closing && snapshot.pendingReset) {
       await persistSettingsReset(settings, snapshot);
@@ -10169,7 +10413,9 @@
       state.longVideoDetectionCache = null;
       state.longVideoDetectionKeyMemo = null;
       resetAutoWatchObservationState();
-      if (state.longVideoEpisodeGuessEnabled) {
+      // A manual bind may target a different subject. Keep its prompt and
+      // request guard intact when the user changes the automatic default.
+      if (state.longVideoEpisodeGuessEnabled && state.longVideoBindingPrompt?.mode !== "bind") {
         state.longVideoIdentifyDismissedKey = "";
         clearLongVideoBindingPrompt();
         maybeOfferLongVideoAutoIdentify();
@@ -10294,6 +10540,11 @@
       await persistDialogSettings(changes, field => { delete defaults[field]; });
     });
     if (settings !== document.getElementById(SETTINGS_ID)) return;
+    finishSettingsReset(settings, snapshot);
+  }
+
+  function finishSettingsReset(settings, snapshot, edited = false) {
+    const { subjectId } = snapshot.pendingReset;
     delete snapshot.pendingReset;
     const skipMode = settings.querySelector("[data-role='settings-oped-skip-mode']");
     if (skipMode && subjectId === state.subjectId) skipMode.textContent = "跟随全局默认时长";
@@ -10305,7 +10556,7 @@
     state.longVideoDetectionKeyMemo = null;
     resetAutoWatchObservationState();
 
-    state.message = "已恢复默认设置。";
+    state.message = edited ? "已保存设置。" : "已恢复默认设置。";
     state.error = "";
     syncSubjectInfoPanel();
     syncCharacterStrip();
@@ -10487,6 +10738,7 @@
     row.remove();
     syncSettingsWhitelistInput(settings);
     const saved = await queueApplySettingsFromDialog();
+    if (settings !== document.getElementById(SETTINGS_ID)) return;
     // GM may already have committed the removal before a later key failed.
     // Restoring that row would turn a label retry into an unintended addition.
     if (!saved && state.whitelist.includes(stripWhitelistComment(value))) {
@@ -10804,6 +11056,10 @@
       .then(() => persistDialogSettings({ apiRelayAutoFallbackEnabled: false }))
       .catch((error) => {
         if (isSettingsDialogOpen()) showSettingsSaveError(error);
+        else if (state.apiRelayRevocationPending) {
+          state.error = "自动回退关闭失败。本页已暂停自动回退，请打开设置重试保存。";
+          render();
+        }
       });
     return settingsPersistQueue;
   }
@@ -10989,7 +11245,8 @@
     // An older tab can still display a row another tab just removed.
     await withBindingsLock(async () => {
       const { items, labels } = await prepareWhitelistUpdate("", candidate);
-      if (label && items.includes(candidate)) labels[candidate] = label;
+      if (!items.includes(candidate)) throw new Error("当前页面标识无效，未加入白名单。");
+      if (label) labels[candidate] = label;
       await persistDialogSettings({ whitelist: items, whitelistLabels: labels });
     });
     if (!isRouteContextCurrent(context)) return;
@@ -11181,7 +11438,7 @@
     const needsRender = !previous || (request.authenticated && !pending.authenticated);
     const result = new Promise((resolve) => pending.waiters.set(request, resolve));
     if (!previous) {
-      state.apiRelayRetryNotice = null;
+      if (!state.panelCollapsed) state.apiRelayRetryNotice = null;
       state.apiRelayPrompt = pending;
       document.addEventListener("keydown", handleBgmApiRelayKeydown, true);
     }
@@ -11218,11 +11475,12 @@
   }
 
   function getCurrentBgmApiRelayRetryNotice() {
-    const notice = state.apiRelayRetryNotice;
-    if (notice && !isBgmApiRetryContextCurrent(notice.context, notice.mode)) {
-      state.apiRelayRetryNotice = null;
-      return null;
+    let notice = state.apiRelayRetryNotice;
+    while (notice && (!isBgmApiRetryContextCurrent(notice.context, notice.mode)
+      || notice.mode === "subject" && (!state.subjectId || state.subjectSearchOpen))) {
+      notice = notice.next || null;
     }
+    state.apiRelayRetryNotice = notice;
     return notice;
   }
 
@@ -11235,7 +11493,8 @@
     return [
       '<div id="' + API_RELAY_ID + '" class="biligumi-api-relay-inline"><div class="biligumi-api-relay-card" data-action="noop" role="alert" aria-labelledby="biligumi-api-relay-title" aria-describedby="biligumi-api-relay-warning">',
       '<div id="biligumi-api-relay-title" class="biligumi-api-relay-title">官方 Bangumi API 连接失败</div>',
-      '<div class="biligumi-api-relay-text">面板折叠时已取消上一批等待中的请求。你可以重新尝试官方接口，或明确选择第三方中继重新加载当前面板数据。</div>',
+      '<div class="biligumi-api-relay-text">面板折叠时已取消请求。可用官方接口或选定的第三方中继重新加载'
+        + ({ search: "搜索结果", preview: "轻量候选", subject: "当前条目" })[notice.mode] + '。</div>',
       '<div id="biligumi-api-relay-warning" class="biligumi-api-relay-warning">危险：第三方服务器可能读取或记录 Token、Authorization 请求头、收藏、评分和进度等请求内容。' + escapeHtml(authDetail) + ' 请只在你信任该站点时继续。</div>',
       '<div class="biligumi-api-relay-actions">',
       '<button type="button" class="biligumi-button" data-action="dismiss-api-relay-retry">不再提示</button>',
@@ -11255,7 +11514,7 @@
   async function retryBgmApiRelayNotice(choice = "") {
     const notice = getCurrentBgmApiRelayRetryNotice();
     if (!notice || (choice && choice !== "official" && !Object.prototype.hasOwnProperty.call(BGM_API_RELAYS, choice))) return;
-    state.apiRelayRetryNotice = null;
+    state.apiRelayRetryNotice = notice.next || null;
     render();
     const relayScope = createBgmApiRelayScope(choice);
     if (notice.mode === "preview") {
@@ -11288,24 +11547,32 @@
     const pending = pruneBgmApiRelayPrompt();
     if (!pending) return;
     const allowed = choice === "official" || Object.prototype.hasOwnProperty.call(BGM_API_RELAYS, choice);
+    const previous = state.apiRelayRetryNotice;
     state.apiRelayRetryNotice = null;
     if (options.preserveNotice) {
-      const consumers = Array.from(pending.waiters.keys()).flatMap((request) => request.consumers.filter(isBgmApiRelayConsumerCurrent));
-      const failed = consumers.find((consumer) => consumer.mode === "search")
-        || consumers.find((consumer) => consumer.mode === "preview") || consumers[0];
-      if (failed) {
-        state.apiRelayRetryNotice = {
-          authenticated: pending.authenticated,
-          mode: failed.mode || (state.subjectId ? "subject" : (state.nonMainBusy || state.nonMainKeyword ? "preview" : "search")),
-          keyword: failed.keyword,
-          context: failed.context,
-        };
+      // Keep one retry per visible operation. An unscoped background request
+      // must never turn into a search, or resurrect a subject behind a search.
+      const notices = new Map();
+      for (let old = previous; old; old = old.next || null) notices.set(old.mode, old);
+      for (const request of pending.waiters.keys()) {
+        if (!request.readOnly) continue;
+        for (const consumer of request.consumers) {
+          if (consumer.reserved || !isBgmApiRelayConsumerCurrent(consumer)) continue;
+          const mode = consumer.mode || "subject";
+          if (mode === "subject" && (!state.subjectId || state.subjectSearchOpen)) continue;
+          notices.set(mode, { mode, authenticated: pending.authenticated, keyword: consumer.keyword, context: consumer.context });
+        }
+      }
+      for (const mode of ["subject", "preview", "search"]) {
+        const notice = notices.get(mode);
+        if (notice) state.apiRelayRetryNotice = { ...notice, next: state.apiRelayRetryNotice };
       }
     }
     for (const [request, resolve] of pending.waiters) {
       // A header refresh must not replay a pending collection write.
       const decision = allowed && (!options.readsOnly || request.readOnly) ? choice : "cancel";
       request.cancelled = decision === "cancel";
+      if (decision !== "official") request.stopSharing?.();
       for (const consumer of request.consumers) {
         // Only a load that has actually requested these data inherits consent.
         if (!consumer.reserved && consumer.relayScope && isBgmApiRelayConsumerCurrent(consumer)) consumer.relayScope.choice = decision;
@@ -11385,7 +11652,8 @@
     if (retryScope && !retryScope.origin) retryScope.origin = retryContext;
     if (!isBgmApiRelayScopeActive(retryScope)) return Promise.reject(new Error("这批 Bangumi API 请求已结束。"));
     const forcedRetryChoice = retryScope?.choice || "";
-    const dedupKey = JSON.stringify([method, url, authKey, forcedRetryChoice, Boolean(options.allow404), Boolean(options.expectNoContent), data]);
+    const automatic = state.apiRelayAutoFallbackEnabled;
+    const dedupKey = JSON.stringify([method, url, authKey, forcedRetryChoice, automatic, Boolean(options.allow404), Boolean(options.expectNoContent), data]);
     const consumer = {
       context: retryContext, relayScope: retryScope,
       mode: options.relayMode, keyword: options.relayKeyword,
@@ -11406,8 +11674,8 @@
     };
     const requestOptions = { ...options, authToken, writeScope, retryContext: consumer.context, relayConsumers: request.consumers };
     let requestBase = forcedRetryChoice && forcedRetryChoice !== "official" ? BGM_API_RELAYS[forcedRetryChoice] : API_BASE;
-    const officialRequestOptions = !forcedRetryChoice && state.apiRelayAutoFallbackEnabled
-      ? { ...requestOptions, maxRetries: 0, requestTimeoutMs: BGM_API_AUTO_FALLBACK_PROBE_TIMEOUT_MS }
+    const officialRequestOptions = !forcedRetryChoice && automatic
+      ? { ...requestOptions, maxRetries: 0, ...(request.readOnly ? { requestTimeoutMs: BGM_API_AUTO_FALLBACK_PROBE_TIMEOUT_MS } : {}) }
       : requestOptions;
     const promise = (forcedRetryChoice && forcedRetryChoice !== "official"
       ? bgmRequestWithRetry(method, buildBgmApiUrl(path, BGM_API_RELAYS[forcedRetryChoice]), data, requestOptions)
@@ -11418,6 +11686,9 @@
       if (choice === "cancel" || !request.consumers.some((item) => isBgmApiRelayScopeActive(item.relayScope))) throw error;
       const retryBase = choice === "official" ? API_BASE : BGM_API_RELAYS[choice];
       if (!retryBase) throw error;
+      // Consent to this batch cannot be inherited by later independent loads,
+      // either in flight or during the short GET cache window.
+      if (retryBase !== API_BASE && !(automatic && automaticRelay)) request.stopSharing?.();
       requestBase = retryBase;
       return bgmRequestWithRetry(method, buildBgmApiUrl(path, retryBase), data, { ...requestOptions, replay: true, automaticRelay });
     }).then((response) => {
@@ -11430,6 +11701,7 @@
       const forget = () => {
         if (pendingRequests.get(dedupKey) === request) pendingRequests.delete(dedupKey);
       };
+      request.stopSharing = forget;
       promise.then(() => window.setTimeout(forget, REQUEST_DEDUP_TTL), forget);
     }
     const result = applyBgmApiRequestScope(request, retryScope);
@@ -11636,9 +11908,13 @@
           if (write) write.transport = transport;
           return await transport;
         } catch (error) {
-          const kind = (error)?.transportKind;
-          if (write && (kind === "timeout" || kind === "ipc")) write.uncertain = true;
-          // An error reading back a timed-out write can mask its original cause.
+          const failure = error;
+          const kind = failure?.transportKind;
+          const status = Number(failure?.status);
+          // A gateway can fail after the origin has committed the write.
+          // Check the saved fields before any retry, including a relay replay.
+          if (write && (kind === "timeout" || kind === "ipc" || (status >= 500 && status < 600))) write.uncertain = true;
+          // An error during verification can mask the original failure.
           if (write?.uncertain && error instanceof Error) (error).writeUncertain = true;
           if (!isRetryableApiError(error) || attempt >= maxRetries || !canRetry()) throw error;
           const message = kind === "timeout"
@@ -11726,6 +12002,20 @@
         withCredentials: true,
         timeout: 30000,
         onload: (response) => {
+          // The extension validates before reading the body. GM adapters can
+          // report the final URL only after following a web redirect.
+          if (response.finalUrl) {
+            try {
+              const target = new URL(response.finalUrl);
+              if (target.origin !== BGM_WEB_BASE || target.username || target.password || target.hash
+                || ![path, "/login"].includes(target.pathname.replace(/\/$/, ""))) {
+                throw new Error();
+              }
+            } catch (_) {
+              reject(new Error("Bangumi 网页请求返回了意外地址，已停止读取。"));
+              return;
+            }
+          }
           if (response.status < 200 || response.status >= 400) {
             reject(new Error(`Bangumi 网页请求返回 ${response.status}`));
             return;
@@ -12159,7 +12449,7 @@
     await updateStoredBindingSubjects((subjects) => {
       const key = String(subjectId);
       const stored = subjects[key];
-      if (Object.hasOwn(subjects, key) && (!stored || typeof stored !== "object" || Array.isArray(stored))) {
+      if (Object.hasOwn(subjects, key) && !isUsableBindingEvidence(stored)) {
         throw new Error("本地条目缓存记录格式异常，已保留原有数据。");
       }
       const previous = stored ?? {};
@@ -12304,14 +12594,10 @@
 
   function getPreferredWhitelistCandidate() {
     const owner = getPageOwnerInfo();
-    return String(
-      owner.mid
-      || owner.uid
+    return sanitizeWhitelistToken(owner.mid || owner.uid)
       || sanitizeWhitelistToken(owner.name)
-      || getStableBiliSubjectKey()
-      || getCurrentRouteKey()
-      || ""
-    ).trim();
+      || sanitizeWhitelistToken(getStableBiliSubjectKey())
+      || sanitizeWhitelistToken(getCurrentRouteKey());
   }
 
   function getAutoWatchScopeKey() {
@@ -12427,6 +12713,7 @@
   }
 
   function updateCurrentWhitelistLabel(preferredToken = "") {
+    if (!state.whitelist.length) return;
     const owner = getPageOwnerInfo();
     const label = cleanOwnerName(owner.name || owner.username || getOfficialBangumiWhitelistLabel());
     if (!label) return;
@@ -12434,21 +12721,28 @@
       .map((value) => String(value || "").trim())
       .filter(Boolean);
     if (!ownerTokens.length) return;
-    let changed = false;
-    const nextLabels = { ...state.whitelistLabels };
-    for (const entry of state.whitelist) {
-      const entryToken = normalizeWhitelistToken(stripWhitelistComment(entry));
-      if (!entryToken) continue;
-      const matched = ownerTokens.some((token) => normalizeWhitelistToken(token) === entryToken);
-      if (matched && nextLabels[entry] !== label) {
-        nextLabels[entry] = label;
-        changed = true;
-      }
-    }
-    if (changed) {
-      state.whitelistLabels = pruneWhitelistLabels(nextLabels, state.whitelist);
-      writeJsonValue(STORAGE.whitelistLabels, state.whitelistLabels);
-    }
+    const tokens = new Set(ownerTokens.map(normalizeWhitelistToken));
+    const updates = state.whitelist.filter(entry => tokens.has(normalizeWhitelistToken(entry))
+      && state.whitelistLabels[entry] !== label);
+    if (!updates.length) return;
+    const context = captureRouteContext();
+    const key = JSON.stringify([context.href, context.routeSeq, updates, label]);
+    if (updateCurrentWhitelistLabel.pending === key) return;
+    updateCurrentWhitelistLabel.pending = key;
+    return withBindingsLock(async () => {
+      const { text, labels } = await readWhitelistForUpdate();
+      if (!isRouteContextCurrent(context) || updateCurrentWhitelistLabel.pending !== key) return;
+      const items = parseList(text);
+      const changed = updates.filter(entry => items.includes(entry) && labels[entry] !== label);
+      for (const entry of changed) labels[entry] = label;
+      if (changed.length) await writeJsonValueAsync(STORAGE.whitelistLabels, labels);
+      state.whitelist = items;
+      state.whitelistLabels = labels;
+    }).catch(() => {
+      // Rendering must still work when optional labels cannot be refreshed.
+    }).finally(() => {
+      if (updateCurrentWhitelistLabel.pending === key) updateCurrentWhitelistLabel.pending = "";
+    });
   }
 
   function getOfficialBangumiWhitelistLabel() {
@@ -12738,7 +13032,9 @@
 
   function stripOfficialBangumiProgressSuffix(value) {
     return String(value || "")
-      .replace(/[（(]\s*\d+(?:\.\d+)?\s*\/\s*\d+(?:\.\d+)?\s*[）)]/g, "")
+      .replace(/[（(]\s*(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)\s*[）)]\s*$/, (suffix, current, total) => (
+        Number.isFinite(Number(total)) && Number(current) > 0 && Number(current) <= Number(total) ? "" : suffix
+      ))
       .replace(/\s+/g, " ")
       .trim();
   }
@@ -13233,8 +13529,21 @@
   }
 
   function detectCurrentEpisodeNo(rawTitle) {
+    const routeKey = typeof state !== "undefined" ? state.routeSelectionKey : "";
+    if (typeof state !== "undefined" && state.officialEpisodeOrdinal && state.officialEpisodeOrdinal.routeKey !== routeKey) {
+      delete state.officialEpisodeOrdinal;
+    }
     const recognized = (value, source = "label") => {
-      if (value != null && typeof state !== "undefined") state.currentEpisodeNumberSource = source;
+      if (value == null || typeof state === "undefined") return value;
+      // The virtual list can unmount while playing or while marking is
+      // paused. A title label cannot replace a confirmed position on this EP.
+      const confirmed = state.officialEpisodeOrdinal;
+      if (source === "label" && confirmed) {
+        if (confirmed.routeKey !== getCurrentRouteSelectionKey() || isNonMainEpisodeTitle(rawTitle)) return null;
+        value = confirmed.position;
+        source = "ordinal";
+      }
+      state.currentEpisodeNumberSource = source;
       return value;
     };
     const collectionContext = getCurrentCollectionPartContext();
@@ -13253,7 +13562,12 @@
     // such as "(2/13)". Prefer that ordinal over a visible label such as
     // "第1集": a season with a real episode 0 uses label 1 for item 2.
     const officialProgressNo = getOfficialBangumiProgressEpisodeNo();
-    if (officialProgressNo) return recognized(officialProgressNo, "ordinal");
+    if (officialProgressNo) {
+      if (/^\/bangumi\/play\/ep\d+$/i.test(routeKey) && routeKey === getCurrentRouteSelectionKey()) {
+        state.officialEpisodeOrdinal = { routeKey, position: officialProgressNo };
+      }
+      return recognized(officialProgressNo, "ordinal");
+    }
     const titleEpisodeNo = detectEpisodeNo(rawTitle, { allowZero: true });
     if (titleEpisodeNo != null) return recognized(titleEpisodeNo);
     if (hasEpisodeRangeMarker(rawTitle)) return recognized(detectEpisodeNo(getActiveEpisodeText(), { allowBare: true, allowZero: true }) ?? getCurrentVideoPartEpisodeNo());
@@ -13334,12 +13648,16 @@
       // The subtitle may arrive after the ordinal. Remember it while both
       // pieces of evidence still refer to the same official EP.
       if (officialOrdinal && state.routeSelectionKey === getCurrentRouteSelectionKey()
-        && rawTitle.trim() && !isNonMainEpisodeTitle(rawTitle)) {
+        && rawTitle !== state.rawTitle && rawTitle.trim() && !isNonMainEpisodeTitle(rawTitle)) {
         state.rawTitle = rawTitle;
+        state.pageTitle = resolveCurrentPageTitle(rawTitle);
       }
       return;
     }
     state.rawTitle = rawTitle;
+    if (state.currentEpisodeNumberSource === "ordinal" && /^\/bangumi\/play\/ep\d+$/i.test(state.routeSelectionKey)) {
+      state.pageTitle = resolveCurrentPageTitle(rawTitle);
+    }
     state.currentEpisodeNo = safeNextEpisodeNo;
     render(true);
   }
@@ -13553,6 +13871,7 @@
       .trim();
     if (!text || isNonMainEpisodeTitle(text)) return null;
 
+    let spacedLetter = false;
     const makeResult = (seasonNo, episodeNo, fragmentIndex = null, hierarchical = false) => {
       if (seasonNo != null && (!Number.isInteger(seasonNo) || seasonNo <= 0 || seasonNo > 99)) return null;
       if (!Number.isInteger(episodeNo) || episodeNo < 0 || episodeNo > 999) return null;
@@ -13565,6 +13884,7 @@
         fragmentCount: fragmentIndex == null ? 1 : Math.max(2, fragmentIndex),
       };
       if (hierarchical) result.hierarchical = true;
+      if (spacedLetter) result.spacedLetter = true;
       result.label = text;
       return result;
     };
@@ -13583,6 +13903,9 @@
       if (!allowEnglishSplit && /^\s+[AB]\s+\p{Script=Latin}/iu.test(rest)) return { episodeNo, fragmentIndex: null };
       const fragment = rest.match(/^\s*(?:[._]\s*0*([1-8])|[-_.]?\s*((?:上|下|前|后|後)(?:半(?:部分|段|部|集)?|篇|部分|部)?|A|B)|[-_.]?\s*(?:(?:第\s*)?([\d零〇一二两兩三四五六七八九十百]+)\s*(?:段|部分)|(?:PART|PT\.?)\s*0*(\d+)))(.*)$/i);
       if (fragment && hasDescriptionBoundary(fragment[5])) {
+        // Test the separator right after the episode token. An article
+        // elsewhere in a subtitle ("E1【A】Find a way") is not evidence.
+        spacedLetter = /^\s+[AB]\s+\S/iu.test(rest);
         const fragmentIndex = fragment[1] ? Number(fragment[1]) : fragment[4] ? Number(fragment[4])
           : fragment[3] ? parseChineseNumber(fragment[3]) : parseCollectionFragment(fragment[2].charAt(0)).index;
         return { episodeNo, fragmentIndex, explicitFragment: !fragment[1] };
@@ -13739,32 +14062,29 @@
     const now = Date.now();
     const bvid = String(getBvIdFromUrl() || "").toUpperCase();
     const cache = getCollectionPartRows.cache;
-    if (cache
+    // Virtualized lists can reuse the same nodes. takeRecords also catches
+    // mutations in this task, before the observer callback has run.
+    const observer = getCollectionPartRows.observer;
+    if (cache && observer
       && cache.bvid === bvid
-      && cache.count === nodes.length
-      && cache.firstNode === nodes[0]
-      && cache.lastNode === nodes[nodes.length - 1]
-      && now - cache.updatedAt < COLLECTION_PART_ROWS_CACHE_MS) {
+      && cache.nodes.length === nodes.length
+      && now - cache.updatedAt < COLLECTION_PART_ROWS_CACHE_MS
+      && nodes.every((node, index) => node === cache.nodes[index])
+      && !observer.takeRecords().length) {
       return cache.rows;
     }
+    observer?.disconnect();
     const spacedCandidates = new Map();
     const pairedSeasons = new Set();
+    const lastEpisodeBySeason = new Map();
     const rows = nodes.map((node, index) => {
       const title = getVideoPartNodeTitle(node);
-      const structuredParsed = parseCollectionPartTitle(title);
-      if (/\s[AB]\s+\S/iu.test(title.normalize("NFKC"))) {
-        const candidate = structuredParsed && structuredParsed.fragmentCount > 1
-          ? structuredParsed : parseCollectionPartTitle(title, true);
-        if (candidate && candidate.fragmentCount > 1) {
-          spacedCandidates.set(index, candidate);
-          const previous = spacedCandidates.get(index - 1);
-          if (candidate.fragmentIndex === 2 && previous?.fragmentIndex === 1
-            && previous.seasonKey === candidate.seasonKey && previous.episodeNo === candidate.episodeNo) {
-            pairedSeasons.add(candidate.seasonKey);
-          }
-        }
-      }
+      const candidate = parseCollectionPartTitle(title, true);
+      const structuredParsed = candidate?.spacedLetter ? parseCollectionPartTitle(title) : candidate;
       const bareNumericParsed = structuredParsed ? null : parseBareCollectionEpisodeTitle(title);
+      if (candidate?.spacedLetter) spacedCandidates.set(index, candidate);
+      const episode = candidate || bareNumericParsed;
+      if (episode) lastEpisodeBySeason.set(episode.seasonKey, Math.max(lastEpisodeBySeason.get(episode.seasonKey) ?? 0, episode.episodeNo));
       return {
         partNo: index + 1,
         title,
@@ -13774,19 +14094,33 @@
         active: isActiveVideoPartNode(node),
       };
     });
+    spacedCandidates.forEach((candidate, index) => {
+      const previous = spacedCandidates.get(index - 1);
+      if (candidate.fragmentIndex === 2 && previous?.fragmentIndex === 1
+        && previous.seasonKey === candidate.seasonKey && previous.episodeNo === candidate.episodeNo) {
+        rows[index - 1].parsed = previous;
+        rows[index].parsed = candidate;
+        pairedSeasons.add(candidate.seasonKey);
+      }
+    });
     // Apply the same notation to an unfinished A at the end of this season.
     // Bracketed markers and other seasons do not disambiguate English titles.
     spacedCandidates.forEach((candidate, index) => {
-      if (pairedSeasons.has(candidate.seasonKey)) rows[index].parsed = candidate;
+      if (candidate.fragmentIndex === 1 && pairedSeasons.has(candidate.seasonKey)
+        && candidate.episodeNo === lastEpisodeBySeason.get(candidate.seasonKey)) rows[index].parsed = candidate;
     });
-    getCollectionPartRows.cache = {
-      bvid,
-      count: nodes.length,
-      firstNode: nodes[0],
-      lastNode: nodes[nodes.length - 1],
-      rows,
-      updatedAt: now,
-    };
+    if (nodes.length && typeof MutationObserver === "function" && COLLECTION_PART_ROWS_CACHE_MS > 0) {
+      const watcher = getCollectionPartRows.observer ||= new MutationObserver((_, instance) => {
+        instance.disconnect();
+        getCollectionPartRows.cache = null;
+      });
+      nodes.forEach(node => watcher.observe(node, {
+        subtree: true, childList: true, characterData: true, attributeFilter: ["class", "title", "aria-label"],
+      }));
+      getCollectionPartRows.cache = { bvid, nodes: nodes.slice(), rows, updatedAt: now };
+    } else {
+      getCollectionPartRows.cache = null;
+    }
     return rows;
   }
 
@@ -14054,7 +14388,7 @@
     for (const key of getDirectBindingKeysForCurrentPage()) {
       const raw = bindings[key];
       const subjectId = typeof raw === "string" ? Number(raw) : raw;
-      if (Number.isSafeInteger(subjectId) && subjectId > 0) return subjectId;
+      if (Number.isSafeInteger(subjectId) && subjectId > 0 && canReuseOfficialDirectBinding(subjectId, key, false)) return subjectId;
     }
     return null;
   }
@@ -15963,10 +16297,19 @@
 
   async function updateBindings(update) {
     return withBindingsLock(async () => {
-      const latest = await readJsonValueFresh(STORAGE.bindings, {});
+      const stored = await readJsonValueFresh(STORAGE.bindings, {});
+      const latest = normalizeBindings(stored);
       const next = { ...latest };
       const changed = update(next) !== false;
-      if (changed) await writeJsonValueAsync(STORAGE.bindings, next);
+      if (changed) {
+        // Do not let an unrelated damaged entry block edits or disappear
+        // when saving the normalized snapshot. Never replace that key.
+        const invalid = Object.entries(stored).filter(([key]) => !Object.hasOwn(latest, key));
+        if (invalid.some(([key]) => Object.hasOwn(next, key))) {
+          throw new Error("本地绑定编号格式异常，已取消操作以保留原有数据。");
+        }
+        await writeJsonValueAsync(STORAGE.bindings, { ...Object.fromEntries(invalid), ...next });
+      }
       state.bindings = changed ? next : latest;
       return state.bindings;
     });
@@ -15989,7 +16332,7 @@
     return withBindingsLock(async () => {
       const stored = await readJsonValueFresh(STORAGE.collectionMappings, {});
       const next = normalizeCollectionMappings(stored);
-      const bindings = await readJsonValueFresh(STORAGE.bindings, {});
+      const bindings = normalizeBindings(await readJsonValueFresh(STORAGE.bindings, {}));
       const changed = update(next, bindings) !== false;
       if (changed) await writeJsonValueAsync(STORAGE.collectionMappings, next);
       state.collectionMappings = changed ? next : normalizeCollectionMappings(stored);
@@ -16082,7 +16425,7 @@
   }
 
   function parseOfficialBangumiProgressEpisodeNo(text) {
-    const match = String(text || "").match(/[（(]\s*(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)\s*[）)]/);
+    const match = String(text || "").match(/[（(]\s*(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)\s*[）)]\s*$/);
     if (!match) return null;
     const current = Number(match[1]);
     const total = Number(match[2]);
@@ -16435,9 +16778,10 @@
       const value = GM_getValue(key, fallback);
       if (typeof value === "string") return value;
       return typeof fallback === "number" && typeof value === "number" ? String(value) : invalid ?? fallback;
-    } catch (error) {
-      if (invalid !== undefined) return invalid;
-      throw new Error(`扩展存储不可用，请刷新页面后重试：${error && typeof error === "object" && "message" in error && error.message ? error.message : error}`);
+    } catch (_error) {
+      // Match the userscript's display-only fallback. Read-modify-write
+      // operations use readValueFresh and must still propagate read failures.
+      return invalid ?? fallback;
     }
   }
 
@@ -16473,6 +16817,7 @@
     // non-string values and read errors in both storage adapters.
     const value = invalid === fallback ? readValue(key, "") : readValue(key, JSON.stringify(fallback), "");
     if (!value) return invalid;
+    if (fallback === null && value.trim() === "null") return null;
     const parsed = tryParseJson(value);
     return parsed && typeof parsed === "object" && Array.isArray(parsed) === Array.isArray(fallback)
       ? parsed : invalid;
@@ -16505,40 +16850,53 @@
   function readListValue(key, fallback) {
     const value = readValue(key, "");
     if (!value) return fallback;
-    const parsed = tryParseJson(value);
-    if (Array.isArray(parsed)) return parseList(parsed.join("\n"));
-    return parseList(value);
+    try {
+      return parseList(storedWhitelistText(value));
+    } catch (_) {
+      return fallback;
+    }
   }
 
-  function writeListValue(key, value) {
-    writeValue(key, JSON.stringify(parseList(value.join("\n"))));
+  function storedWhitelistText(raw) {
+    // Older installations stored plain names or newline-separated UIDs.
+    const parsed = tryParseJson(raw);
+    if (Array.isArray(parsed) && parsed.every(item => typeof item === "string")) return parsed.join("\n");
+    if (/^\d+$/.test(raw.trim())) return raw;
+    if (parsed === null && raw.trim() !== "null" && !/^\s*[\[{"\]}]/.test(raw)) {
+      // Legacy plain lists allowed a new entry after a commented UID on
+      // the same line. The dialog and JSON arrays use one row per entry.
+      return raw.replace(/[,，;；]/g, "\n");
+    }
+    throw new Error("白名单数据格式异常，已取消操作以保留原有数据。");
+  }
+
+  async function readWhitelistForUpdate() {
+    const text = storedWhitelistText(await readValueFresh(STORAGE.whitelist, "[]"));
+    const labels = await readJsonValueFresh(STORAGE.whitelistLabels, {});
+    if (Object.values(labels).some(label => typeof label !== "string")) {
+      throw new Error("白名单标签格式异常，已取消操作以保留原有数据。");
+    }
+    return { text, labels };
   }
 
   // Called under the settings lock. Apply only the displayed rows' changes to
   // a fresh list. A labels-only retry must also preserve newly added rows.
   async function prepareWhitelistUpdate(displayed, draft) {
-    const raw = await readValueFresh(STORAGE.whitelist, "[]");
-    const parsed = tryParseJson(raw);
-    // Older versions also stored newline-separated IDs without JSON encoding.
-    if (/^\s*[\[{]/.test(raw) && !Array.isArray(parsed)) {
-      throw new Error("白名单数据格式异常，已取消操作以保留原有数据。");
-    }
-    const latest = parseList(Array.isArray(parsed) ? parsed.join("\n") : raw);
-    const labels = await readJsonValueFresh(STORAGE.whitelistLabels, {});
+    const { text, labels } = await readWhitelistForUpdate();
+    const latest = parseWhitelistInput(text);
     const before = new Set(parseWhitelistInput(displayed).items);
     const next = parseWhitelistInput(draft);
     const kept = new Set(next.items);
-    const items = latest.filter(item => !before.has(item) || kept.has(item));
+    const items = latest.items.filter(item => !before.has(item) || kept.has(item));
     for (const item of next.items) {
       if (!before.has(item) && !items.includes(item)) items.push(item);
     }
-    return { items, labels: pruneWhitelistLabels({ ...next.labels, ...labels }, items) };
+    return { items, labels: pruneWhitelistLabels({ ...latest.labels, ...next.labels, ...labels }, items) };
   }
 
   function parseList(value) {
     return String(value || "")
-      .split(/[\n,，;；]+/)
-      .map(stripWhitelistComment)
+      .split(/\r?\n/).flatMap(line => stripWhitelistComment(line).split(/[,，;；]+/))
       .map(sanitizeWhitelistToken)
       .filter(Boolean)
       .filter((item, index, list) => list.indexOf(item) === index);
@@ -16547,7 +16905,13 @@
   function parseWhitelistInput(value) {
     const labels = {};
     const items = String(value || "")
-      .split(/[\n,，;；]+/)
+      .split(/\r?\n/).flatMap(line => {
+        const comment = line.indexOf("#");
+        if (comment < 0) return line.split(/[,，;；]+/);
+        const tokens = line.slice(0, comment).split(/[,，;；]+/);
+        tokens[tokens.length - 1] += line.slice(comment);
+        return tokens;
+      })
       .map((rawItem) => {
         const raw = String(rawItem || "").trim();
         const item = sanitizeWhitelistToken(stripWhitelistComment(raw));
@@ -16573,24 +16937,31 @@
   function isSuspiciousWhitelistToken(value) {
     const token = String(value || "").trim();
     return token.length > 120
-      || /[{};]/.test(token)
+      || /[{},，;；#\r\n]/.test(token)
       || /\b(?:window|document|function|var|let|const|performance|playerInfo|embedPlayer)\b/i.test(token);
   }
 
-  function normalizeStoredWhitelist() {
-    const rawWhitelist = readValue(STORAGE.whitelist, "");
-    const parsedRaw = tryParseJson(rawWhitelist);
-    const rawWhitelistText = Array.isArray(parsedRaw) ? parsedRaw.join("\n") : rawWhitelist;
-    const migrated = parseWhitelistInput(rawWhitelistText);
-    const cleanedWhitelist = parseList([...state.whitelist, ...migrated.items].join("\n"));
-    const changedWhitelist = cleanedWhitelist.join("\n") !== state.whitelist.join("\n");
-    state.whitelist = cleanedWhitelist;
-    const previousLabels = state.whitelistLabels;
-    state.whitelistLabels = pruneWhitelistLabels({ ...previousLabels, ...migrated.labels }, state.whitelist);
-    if (changedWhitelist || Object.keys(migrated.labels).length) writeListValue(STORAGE.whitelist, state.whitelist);
-    if (Object.keys(previousLabels).length !== Object.keys(state.whitelistLabels).length
-      || Object.entries(state.whitelistLabels).some(([key, label]) => previousLabels[key] !== label)) {
-      writeJsonValue(STORAGE.whitelistLabels, state.whitelistLabels);
+  async function normalizeStoredWhitelist() {
+    const previous = state.whitelistLabels;
+    if (!readValue(STORAGE.whitelist, "").includes("#")
+      && Object.keys(previous).every(key => state.whitelist.includes(key))) return;
+    try {
+      await withBindingsLock(async () => {
+        const { text, labels } = await readWhitelistForUpdate();
+        const migrated = parseWhitelistInput(text);
+        const merged = { ...labels };
+        for (const [key, name] of Object.entries(migrated.labels)) {
+          if (labels[key] === previous[key]) merged[key] = name;
+        }
+        const cleaned = pruneWhitelistLabels(merged, migrated.items);
+        // Save labels before removing the only legacy copy of a comment.
+        if (JSON.stringify(cleaned) !== JSON.stringify(labels)) await writeJsonValueAsync(STORAGE.whitelistLabels, cleaned);
+        if (Object.keys(migrated.labels).length) await writeJsonValueAsync(STORAGE.whitelist, migrated.items);
+        state.whitelist = migrated.items;
+        state.whitelistLabels = cleaned;
+      });
+    } catch (_) {
+      // Optional startup cleanup must never replace unreadable storage.
     }
   }
 
@@ -16835,6 +17206,10 @@
       videos: Number.isInteger(snapshot.pageCount) && snapshot.pageCount > 0 && snapshot.pageCount <= 500 ? snapshot.pageCount : 0,
       owner: normalizedOwner,
     };
+    // Legacy AV paths have no BV or episode identity to check. Do not turn
+    // an empty MAIN-world snapshot into a successful preload on those paths.
+    if (!videoData.bvid && !videoData.duration && !videoData.videos
+      && ![mediaInfo, epInfo, normalizedOwner].some(fields => Object.values(fields).some(Boolean))) return {};
     return {
       season_id: mediaInfo.season_id,
       media_id: mediaInfo.media_id,
@@ -16854,14 +17229,32 @@
     chrome.storage.onChanged.addListener((changes, areaName) => {
       if (areaName !== "local") return;
       Object.entries(changes).forEach(([key, change]) => {
-        if (location.hostname === "bgm.tv" && key !== DELETE_BRIDGE_STORAGE_KEY) return;
+        if (location.hostname === "bgm.tv" && key !== STORAGE.deleteBridge) return;
+        const notify = (value) => {
+          if (key === STORAGE.token) tokenStorageChangeHandler?.(value);
+          if (key === STORAGE.apiRelayAutoFallback) relayStorageChangeHandler?.(value);
+        };
+        // Delivery order alone cannot tell whether this event predates an
+        // outstanding operation. Resolve disagreements with a new snapshot.
+        const current = storageCacheRevisions.get(key);
+        if (current?.issued !== current?.committed
+          || (change.oldValue !== storageCache[key] && change.newValue !== storageCache[key])) {
+          const task = GM_getValueFresh(key, undefined);
+          const revisions = storageCacheRevisions.get(key);
+          if (revisions) revisions.refresh = { revision: revisions.issued, task };
+          task.then(() => {
+            if (revisions?.refresh?.task !== task) return;
+            delete revisions.refresh;
+            notify(storageCache[key]);
+          }).catch(() => {
+            // Keep a failed check attached to older in-flight reads, even if
+            // their callbacks arrive last. A later successful read replaces it.
+            if (revisions?.refresh?.task === task) revisions.refresh.failed = true;
+          });
+          return;
+        }
         beginStorageCacheUpdate(key)(change.newValue);
-        if (key === "biligumi.token" && tokenStorageChangeHandler) {
-          tokenStorageChangeHandler(change.newValue);
-        }
-        if (key === "biligumi.apiRelayAutoFallback" && relayStorageChangeHandler) {
-          relayStorageChangeHandler(change.newValue);
-        }
+        notify(change.newValue);
       });
     });
   }
@@ -16879,10 +17272,15 @@
     storageCacheRevisions.set(key, revisions);
     const revision = ++revisions.issued;
     return (value) => {
-      if (revision <= revisions.committed) return;
-      revisions.committed = revision;
-      if (value === undefined) delete storageCache[key];
-      else storageCache[key] = value;
+      if (revision > revisions.committed) {
+        revisions.committed = revision;
+        if (revisions.refresh?.failed && revisions.refresh.revision < revision) delete revisions.refresh;
+        if (value === undefined) delete storageCache[key];
+        else storageCache[key] = value;
+      }
+      // A conflicting notification started a later read. Join it before
+      // exposing this value to a caller holding a read-modify-write lock.
+      if (revisions.refresh && revisions.refresh.revision > revision) return revisions.refresh.task;
     };
   }
 
@@ -16902,8 +17300,9 @@
             reject(new Error(chrome.runtime.lastError.message || "读取扩展存储失败"));
             return;
           }
-          publish(items && Object.prototype.hasOwnProperty.call(items, storageKey) ? items[storageKey] : undefined);
-          resolve(GM_getValue(key, fallback));
+          const refresh = publish(items && Object.prototype.hasOwnProperty.call(items, storageKey) ? items[storageKey] : undefined);
+          if (refresh) refresh.then(() => resolve(GM_getValue(key, fallback)), reject);
+          else resolve(GM_getValue(key, fallback));
         });
       } catch (error) {
         showExtensionReloadRequired();
@@ -16933,8 +17332,10 @@
         else console.warn("[Biligumi Connector] Failed to update chrome.storage.local:", error.message);
         return;
       }
-      publishers.forEach((publish, index) => publish(entries[index][1]));
-      done?.();
+      const refreshes = publishers.map((publish, index) => publish(entries[index][1])).filter(Boolean);
+      // An optional mirror refresh cannot undo an acknowledged platform write.
+      if (refreshes.length) Promise.allSettled(refreshes).then(() => done?.());
+      else done?.();
     };
     try {
       if ("remove" in change) chrome.storage.local.remove(entries[0][0], complete);
@@ -17105,10 +17506,11 @@
     return style;
   }
 
+  // Worker fetches own their timeout. There is no cancellation protocol on
+  // this one-shot message channel, so do not expose a local-only abort handle.
   function GM_xmlhttpRequest(details) {
     const request = normalizeHttpRequestDetails(details);
     let settled = false;
-    const handle = { abort() { settled = true; } };
     const unavailable = () => {
       if (settled) return;
       settled = true;
@@ -17116,7 +17518,7 @@
     };
     if (!isExtensionRuntimeAvailable()) {
       unavailable();
-      return handle;
+      return;
     }
 
     // Only the worker may issue HTTP requests. An absent reply is an IPC
@@ -17141,7 +17543,6 @@
     } catch (_error) {
       unavailable();
     }
-    return handle;
   }
 
   function normalizeHttpRequestDetails(details) {

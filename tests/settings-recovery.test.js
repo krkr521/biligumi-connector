@@ -43,7 +43,9 @@ function settingsFixture(source, store = new Map()) {
     "readSettingsHotkey", "getAutoWatchThreshold", "normalizeAutoWatchThreshold", "formatWhitelistForSettings",
     "parseWhitelistInput", "sanitizeWhitelistToken", "stripWhitelistComment", "getWhitelistComment",
     "prepareWhitelistUpdate", "parseList", "getWhitelistLabel", "deleteWhitelistSettingItem", "syncSettingsWhitelistInput",
-    "persistSettingsReset", "stageDefaultSettingsHotkey", "applyOpedSkipDefaults",
+    "persistSettingsReset", "stageDefaultSettingsHotkey", "applyOpedSkipDefaults", "finishSettingsReset",
+    "storedWhitelistText", "readWhitelistForUpdate", "getPreferredWhitelistCandidate", "updateCurrentWhitelistLabel",
+    "writeJsonValueAsync",
     "normalizeWhitelistToken", "isSuspiciousWhitelistToken", "cleanOwnerName", "isSuspiciousOwnerName",
     "pruneWhitelistLabels", "readJsonValueFresh", "tryParseJson", "parseStoredJsonForUpdate",
     "queueClearSavedAccessToken", "clearSavedAccessToken", "setAccessTokenState", "syncAccessTokenFromStorage",
@@ -223,6 +225,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     api.removeModal();
     await revoke;
     assert.equal(api.state.apiRelayRevocationPending, true);
+    assert.match(api.state.error, /本页已暂停自动回退/);
     api.syncApiRelayAutoFallbackFromStorage("1");
     assert.equal(await api.hasAutomaticRelayConsent(), false);
     reopen();
@@ -679,6 +682,90 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": an automatic UP rename merges under lock and leaves unreadable labels intact", async () => {
+    const { api, store, writes } = settingsFixture(source);
+    const { whitelist, whitelistLabels } = api.STORAGE;
+    api.state.whitelist = ["12345", "67890"];
+    api.state.whitelistLabels = { 12345: "old", 67890: "old" };
+    store.set(whitelist, '["12345","67890"]');
+    const gate = Promise.withResolvers();
+    let locks = 0;
+    Object.assign(api, {
+      getPageOwnerInfo: () => ({ mid: "12345", name: "changed" }),
+      getStableBiliSubjectKey: () => "", getCurrentRouteKey: () => "",
+      captureRouteContext: () => ({}), isRouteContextCurrent: () => true,
+      withBindingsLock: run => { locks++; return gate.promise.then(run); },
+    });
+    const updating = api.updateCurrentWhitelistLabel();
+    api.updateCurrentWhitelistLabel();
+    assert.equal(locks, 1);
+    store.set(whitelistLabels, '{"12345":"old","67890":"newer"}');
+    gate.resolve();
+    await updating;
+    assert.deepEqual(JSON.parse(store.get(whitelistLabels)), { 12345: "changed", 67890: "newer" });
+    api.state.whitelistLabels["12345"] = "old";
+    for (const bad of ["{", "[]", '{"12345":null}']) {
+      store.set(whitelistLabels, bad);
+      await api.updateCurrentWhitelistLabel();
+      assert.equal(store.get(whitelistLabels), bad);
+    }
+    store.set(whitelist, '["67890"]');
+    store.set(whitelistLabels, '{"67890":"newer"}');
+    await api.updateCurrentWhitelistLabel();
+    assert.deepEqual([...api.state.whitelist], ["67890"]);
+    assert.deepEqual(writes, [whitelistLabels]);
+  });
+
+  test(label + ": whitelist edits protect malformed JSON, preserve UID text and reject split owner names", async () => {
+    const { api, store } = settingsFixture(source);
+    for (const raw of ["null", "true", "false", '"name"', "[{}]", "[null]", "[123]", "{", "[not valid"]) {
+      store.set(api.STORAGE.whitelist, raw);
+      await assert.rejects(api.prepareWhitelistUpdate("", "other"), /白名单数据格式异常/);
+    }
+    store.set(api.STORAGE.whitelist, "12345");
+    const result = await api.prepareWhitelistUpdate("", "other # one,two");
+    assert.deepEqual([...result.items], ["12345", "other"]);
+    assert.equal(result.labels.other, "one,two");
+    store.set(api.STORAGE.whitelist, "12345 # first，67890 # second");
+    const migrated = await api.prepareWhitelistUpdate("", "other");
+    assert.deepEqual([...migrated.items], ["12345", "67890", "other"]);
+    assert.equal(migrated.labels["67890"], "second");
+    api.getStableBiliSubjectKey = () => "bili:BVTEST";
+    for (const name of ["甲,乙", "甲，乙", "甲;乙", "甲；乙", "甲#乙"]) {
+      api.getPageOwnerInfo = () => ({ name });
+      assert.equal(api.getPreferredWhitelistCandidate(), "bili:BVTEST");
+    }
+  });
+
+  test(label + ": a pending whitelist removal never changes messages in another dialog", async () => {
+    const { api, reopen } = settingsFixture(source);
+    const queued = Promise.withResolvers();
+    const row = { dataset: { value: "a" }, closest: () => row, remove() {} };
+    api.syncSettingsWhitelistInput = noop;
+    api.queueApplySettingsFromDialog = () => queued.promise;
+    const removing = api.deleteWhitelistSettingItem(row);
+    await new Promise(setImmediate);
+    reopen();
+    api.state.message = "new route";
+    queued.resolve(true);
+    await removing;
+    assert.equal(api.state.message, "new route");
+  });
+
+  test(label + ": a remote account change preserves invalid draft feedback and cancels relay UI", () => {
+    const { api, inputs } = settingsFixture(source);
+    inputs["token-help"] = { classList: { add: noop, remove: noop } };
+    inputs.token.value = "abc";
+    api.state.apiRelayRetryNotice = { mode: "subject" };
+    api.state.apiRelayPrompt = {};
+    api.removeBgmApiRelayPrompt = () => { api.state.apiRelayPrompt = null; };
+    runInSandbox(functions(source, ["refreshSettingsTokenHelp"]), api);
+    api.syncAccessTokenFromStorage("Z".repeat(40));
+    assert.match(inputs["token-help"].textContent, /当前 3 位/);
+    assert.equal(api.state.apiRelayPrompt, null);
+    assert.equal(api.state.apiRelayRetryNotice, null);
+  });
+
   test(label + ": adding from a stale tab does not restore a deleted entry or overwrite other labels", async () => {
     const { api, store } = settingsFixture(source);
     const { whitelist, whitelistLabels } = api.STORAGE;
@@ -795,6 +882,30 @@ test("userscript: retrying a label failure keeps the deleted row removed and hon
   assert.deepEqual(JSON.parse(store.get(whitelist)), ["67890", "99999"]);
   assert.deepEqual([...api.state.whitelist], ["67890", "99999"]);
   assert.deepEqual(JSON.parse(store.get(whitelistLabels)), { 67890: "新名称", 99999: "外部新增" });
+});
+
+test("userscript: manually saving the last failed reset field clears the retry state", async () => {
+  const { api, inputs, store } = settingsFixture(readSource(USERSCRIPT_PATH));
+  const keys = api.STORAGE;
+  store.set(keys.autoWatchThresholds, "{}");
+  store.set(keys.opedSkips, "{}");
+  inputs["oped-skip-mode"] = { textContent: "custom" };
+  const write = api.GM_setValue;
+  api.GM_setValue = (key, value) => {
+    if (key === keys.opedSkipHotkey) throw new Error("quota");
+    write(key, value);
+  };
+  await assert.rejects(api.resetSettingsToDefaults(), /油猴存储不可用/);
+  const snapshot = api.getSettingsDialogSnapshot(api.document.getElementById("settings"));
+  assert.deepEqual(Object.keys(snapshot.pendingReset.defaults), ["opedSkipHotkey"]);
+  inputs["save-error"].hidden = false;
+  api.GM_setValue = write;
+  inputs["oped-skip-hotkey"].dataset.hotkey = "Ctrl+Shift+L";
+  assert.equal(await api.queueApplySettingsFromDialog(), true);
+  assert.equal(snapshot.pendingReset, undefined);
+  assert.equal(inputs["save-error"].hidden, true);
+  assert.match(inputs["oped-skip-mode"].textContent, /跟随全局默认/);
+  assert.equal(store.get(keys.opedSkipHotkey), "Ctrl+Shift+L");
 });
 
 test("userscript: a partial reset retries only uncommitted preferences", async () => {

@@ -137,7 +137,7 @@ test("extension status requests use only the two public GET endpoints", () => {
       url, method: "GET", withCredentials: true, headers: { Accept: "*/*", Authorization: "test", Cookie: "test" },
     });
     assert.equal(request.credentials, "omit");
-    assert.equal(request.redirect, "error");
+    assert.equal(request.redirect, "manual");
     assert.deepEqual(Object.keys(request.headers), ["Accept"]);
     assert.throws(() => scope.normalizeHttpRequest({ url, method: "POST" }), /method/);
   }

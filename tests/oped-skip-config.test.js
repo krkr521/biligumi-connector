@@ -257,7 +257,8 @@ for (const [label, source] of [["userscript", userscriptSource], ["extension", e
     const write = (key, value) => { store[key] = snapshot(value); };
     Object.assign(sandbox, {
       STORAGE: extractObjectConstant(source, "STORAGE"), SETTINGS_ID: "settings",
-      ...extractConstants(source, ["DEFAULT_CHARACTER_STRIP_ENABLED", "DEFAULT_SUBJECT_INFO_PANEL_ENABLED", "DEFAULT_AUTO_WATCH_THRESHOLD", "DEFAULT_OPED_SKIP_HOTKEY"]),
+      ...extractConstants(source, ["DEFAULT_CHARACTER_STRIP_ENABLED", "DEFAULT_SUBJECT_INFO_PANEL_ENABLED", "DEFAULT_AUTO_WATCH_THRESHOLD",
+        ...(label === "userscript" ? ["DEFAULT_OPED_SKIP_HOTKEY"] : [])]),
       document: { getElementById: () => settings }, isSettingsDialogOpen: () => true,
       normalizeAccessTokenInput: () => "", isValidAccessToken: () => false,
       getApiRelayAutoFallbackSetting: () => false, getLongVideoSettingsContext: () => ({ ownerKey: "" }),
@@ -290,6 +291,7 @@ for (const [label, source] of [["userscript", userscriptSource], ["extension", e
       + extractFunction(source, "readSettingsHotkey")
       + extractFunction(source, "stageDefaultSettingsHotkey")
       + extractFunction(source, "applyOpedSkipDefaults")
+      + extractFunction(source, "finishSettingsReset")
       + extractFunction(source, "resetSettingsToDefaults", { async: true })
       + extractFunction(source, "persistSettingsReset", { async: true }), sandbox,
     );

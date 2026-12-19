@@ -73,6 +73,55 @@ function setup(source, format = (episode, fragment) => `4.${episode}.${fragment}
 for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
   const source = readSource(path);
 
+  test(label + ": only actual spaced pairs and an unfinished final A disambiguate English subtitles", async () => {
+    for (const [prefix, following] of [
+      [["S1E1【A】Find a way", "S1E1【B】Make a wish"], "S1E3 Next"],
+      [["S1E1【A】Find a way", "S1E1【B】Make a wish"], "S2E1 Next"],
+      [["S1E1-A Find a way", "S1E1-B Make a wish"], "S2E1 Next"],
+      [["S1E1.1 Find a way", "S1E1.2 Make a wish"], "S2E1 Next"],
+      [["S1E1 A First", "S1E1 B Second"], "S1E3 Next"],
+    ]) {
+      const { api, progress } = setup(source);
+      const nodes = [...prefix, "S1E2 A New World", following].map(title => ({ title }));
+      api.getVideoPartListNodes = () => nodes;
+      api.isActiveVideoPartNode = node => node === nodes[2];
+      api.getCurrentVideoPartContext = () => ({ bvid: "BVTEST", partCount: 4, partNo: 3, title: nodes[2].title });
+      api.putCollectionMappingRule(api.state.collectionMappings, {
+        seasonKey: "season:1", sourceStart: 1, sourceEnd: 3, targetStart: 1, subjectId: 200, segmentCount: 2,
+      });
+      assert.equal(api.getCurrentCollectionPartContext().segmentCount, 1, prefix.join(" "));
+      assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), true);
+      assert.deepEqual(progress, {});
+    }
+  });
+
+  test(label + ": middle title and selection mutations invalidate the row cache without waiting for its TTL", () => {
+    const { api, move } = setup(source);
+    api.COLLECTION_PART_ROWS_CACHE_MS = 1500;
+    const records = [];
+    let changed;
+    api.MutationObserver = class {
+      constructor(notify) { changed = () => notify([], this); }
+      observe() {}
+      disconnect() { records.length = 0; }
+      takeRecords() { return records.splice(0); }
+    };
+    const nodes = api.getVideoPartListNodes();
+    const first = api.getCollectionPartRows();
+    assert.equal(api.getCollectionPartRows(), first, "unchanged inputs reuse the parsed rows");
+    move(2);
+    records.push({ attributeName: "class" });
+    const selected = api.getCollectionPartRows();
+    assert.equal(selected[1].active, true);
+    assert.equal(selected[31].active, false);
+    nodes[1].title = "S3E2【A】正片";
+    changed();
+    const renamed = api.getCollectionPartRows();
+    assert.equal(renamed[1].parsed.fragmentCount, 2);
+    nodes[1] = { title: "S3E2【B】正片" };
+    assert.equal(api.getCollectionPartRows()[1].parsed.fragmentIndex, 2);
+  });
+
   test(`${label}: a rejected hierarchical list stays unmapped instead of falling back to ordinary-video progress`, async () => {
     const { api, progress } = setup(source);
     const nodes = ["4.1.1", "4.1.2", "4.2.1", "4.2.2", "4.3.1", "4.3.2", "4.4.1", "4.4.3"]

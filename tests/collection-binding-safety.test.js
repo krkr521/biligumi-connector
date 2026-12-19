@@ -141,7 +141,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       "getCollectionBindingSourceSignature", "ensureCollectionBindingSourceCurrent",
       "getCollectionBindingStartOptions", "reviseCollectionRangeBindingProposal", "buildCollectionRangeBindingProposal",
       "normalizeCollectionMappingRule", "normalizeCollectionMappings", "putCollectionMappingRule",
-      "sameCollectionMappingRule", "validateCollectionRangeBindingWrite", "updateStoredCollectionMappings",
+      "sameCollectionMappingRule", "validateCollectionRangeBindingWrite", "updateStoredCollectionMappings", "normalizeBindings",
       "requestInlineConfirm", "settleInlineConfirm", "handleCollectionBindingStartChange",
       "requestBindSubject", "resetSubjectSessionState", "bindSubject",
     ], api);

@@ -112,6 +112,7 @@
   }
 
   async function unbindSubject() {
+    if (state.collectionEditContext?.deleting) return;
     if (!state.subjectId) {
       state.message = "当前页面没有绑定 Bangumi 条目。";
       state.error = "";
@@ -140,7 +141,7 @@
         : "只解除当前 B站页面和 Bangumi 条目的绑定，不会删除 Bangumi 记录。确定解绑吗？",
     });
     if (!ok || !isRouteContextCurrent(routeContext)) return;
-    if (state.routeRefreshPending || Number(state.subjectId) !== subjectId) return;
+    if (state.routeRefreshPending || Number(state.subjectId) !== subjectId || state.collectionEditContext?.deleting) return;
     let applied = false;
     if (collectionRule) {
       const progressBvid = collectionContext.bvid;

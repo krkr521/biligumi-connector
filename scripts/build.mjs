@@ -49,12 +49,18 @@ function userscriptVersion(host) {
 // tsc checks each TS module strictly. This additional link check resolves
 // names and calls across the actual JS + TS fragments in each classic script.
 // Only the userscript may refer to the GM globals granted by its header.
-function checkConnectorGlobals(path, extension) {
-  const program = ts.createProgram([path], {
+function checkConnectorGlobals(path, code, extension) {
+  const options = {
     target: ts.ScriptTarget.ES2022, allowJs: true, checkJs: true, noEmit: true,
     types: extension ? ["chrome"] : [], skipLibCheck: true,
     typeRoots: extension ? [fileURLToPath(new URL("../node_modules/@types", import.meta.url))] : undefined,
-  });
+  };
+  // Check the proposed script, including on a first build or a stale --check.
+  // Each output runs in its own environment and cannot supply another's names.
+  const host = ts.createCompilerHost(options);
+  const readFile = host.readFile;
+  host.readFile = name => resolve(name) === path ? code : readFile(name);
+  const program = ts.createProgram([path], options, host);
   const file = program.getSourceFile(path);
   const header = extension ? "" : file.text.split("// ==/UserScript==")[0];
   const grants = new Set(Array.from(header.matchAll(/^\/\/\s*@grant\s+(GM_\w+)\s*$/gm), match => match[1]));
@@ -126,6 +132,19 @@ function checkDeclarations(path, code) {
   const file = ts.createSourceFile(path, code, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
   const scriptNames = new Map();
   const lineAt = node => file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1;
+  function startupCall(node) {
+    if (ts.isFunctionLike(node)) return;
+    if (ts.isCallExpression(node)) {
+      const target = ts.skipParentheses(node.expression);
+      if (ts.isIdentifier(target) && ["init", "bootstrapConnector"].includes(target.text)) return target.text;
+      // A directly invoked function runs now, unlike a callback passed to a call.
+      if (ts.isFunctionExpression(target) || ts.isArrowFunction(target)) {
+        const nested = ts.forEachChild(target, startupCall);
+        if (nested) return nested;
+      }
+    }
+    return ts.forEachChild(node, startupCall);
+  }
   function addBinding(names, binding, kind) {
     if (!ts.isIdentifier(binding)) {
       for (const item of binding.elements) {
@@ -144,27 +163,29 @@ function checkDeclarations(path, code) {
     if (ts.isVariableDeclarationList(node) && !(node.flags & ts.NodeFlags.BlockScoped)) {
       throw new Error("Use let or const instead of var in " + path + " at line " + lineAt(node));
     }
-    if (ts.isSourceFile(node) || ts.isBlock(node)) {
+    if (ts.isSourceFile(node) || ts.isBlock(node) || ts.isCaseBlock(node)) {
       const scriptScope = isScriptScope(node);
       const names = scriptScope ? scriptNames : new Map();
       for (const parameter of node.parent?.parameters || []) addBinding(names, parameter.name, "parameter");
       let startup = "";
-      for (const statement of node.statements) {
-        if (scriptScope && ts.isExpressionStatement(statement) && ts.isCallExpression(statement.expression)
-          && ["init", "bootstrapConnector"].includes(statement.expression.expression.text)) {
-          startup = statement.expression.expression.text;
-        }
+      const statements = ts.isCaseBlock(node) ? node.clauses.flatMap(clause => clause.statements) : node.statements;
+      for (const statement of statements) {
         const lexical = ts.isVariableStatement(statement) && (statement.declarationList.flags & ts.NodeFlags.BlockScoped);
-        if (startup && (lexical || ts.isClassDeclaration(statement))) {
-          throw new Error("Initialize script variables before " + startup + "() in " + path + " at line " + lineAt(statement));
-        }
         if (lexical) {
-          for (const declaration of statement.declarationList.declarations) addBinding(names, declaration.name, "variable");
-        } else if (ts.isFunctionDeclaration(statement) && statement.name) {
+          for (const declaration of statement.declarationList.declarations) {
+            if (startup) throw new Error("Initialize script variables before " + startup + "() in " + path + " at line " + lineAt(declaration));
+            addBinding(names, declaration.name, "variable");
+            if (scriptScope) startup ||= startupCall(declaration);
+          }
+          continue;
+        }
+        if (ts.isFunctionDeclaration(statement) && statement.name) {
           addBinding(names, statement.name, "function");
         } else if (ts.isClassDeclaration(statement) && statement.name) {
+          if (startup) throw new Error("Initialize script variables before " + startup + "() in " + path + " at line " + lineAt(statement));
           addBinding(names, statement.name, "class");
         }
+        if (scriptScope) startup ||= startupCall(statement);
       }
     }
     ts.forEachChild(node, visit);
@@ -181,6 +202,9 @@ for (const [path, code] of Object.entries(outputs)) {
   checkDeclarations(path, code);
 }
 for (const [path, code] of Object.entries(outputs)) {
+  checkConnectorGlobals(resolve(root, path), code, path.startsWith("extension/"));
+}
+for (const [path, code] of Object.entries(outputs)) {
   if (existsSync(resolve(root, path)) && code === read(path)) continue;
   if (check) {
     console.error("Out of date: " + path + ". Run npm run build.");
@@ -190,9 +214,4 @@ for (const [path, code] of Object.entries(outputs)) {
     writeFileSync(resolve(root, path), code);
     console.log("Built " + path);
   }
-}
-if (check && !process.exitCode) {
-  checkConnectorGlobals(resolve(root, "userscript/biligumi-connector.user.js"), false);
-  checkConnectorGlobals(resolve(root, "extension/content.js"), true);
-  checkConnectorGlobals(resolve(root, "extension/options.js"), true);
 }

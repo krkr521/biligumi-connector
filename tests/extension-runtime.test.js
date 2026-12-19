@@ -3,7 +3,7 @@
 const assert = require("node:assert/strict");
 const path = require("node:path");
 const test = require("node:test");
-const { EXTENSION_PATH, repoRoot, readSource, extractFunction, runInSandbox } = require("./_source");
+const { EXTENSION_PATH, USERSCRIPT_PATH, repoRoot, readSource, extractFunction, extractObjectConstant, runInSandbox } = require("./_source");
 
 const content = readSource(EXTENSION_PATH);
 const background = readSource(path.join(repoRoot, "extension/background.js"));
@@ -35,13 +35,16 @@ function storageFixture() {
   ].map(name => extractFunction(content, name)).join("\n"), {
     chrome: { runtime, storage: { local, onChanged: { addListener(fn) { changed = fn; } } } },
     location: { hostname: "www.bilibili.com" }, STORAGE_PREFIX: "", console: { warn() {} },
+    STORAGE: extractObjectConstant(content, "STORAGE"), tokenStorageChangeHandler: null, relayStorageChangeHandler: null,
     storageCache: { key: "original" }, storageCacheRevisions: new Map(), showExtensionReloadRequired() {},
   });
   api.bindStorageMirrorUpdates();
   return {
     api, runtime, local, requests, read: () => api.GM_getValue("key", "missing"),
     complete: (index, error, value) => deliver(runtime, callbacks[index], { key: value }, error),
-    change: value => changed({ key: { newValue: value } }, "local"),
+    change: (value, oldValue = api.storageCache.key) => changed({ key: { oldValue, newValue: value } }, "local"),
+    notify: (key, oldValue, newValue) => changed({ [key]: { oldValue, newValue } }, "local"),
+    reply: (index, items) => deliver(runtime, callbacks[index], items),
   };
 }
 
@@ -61,12 +64,14 @@ test("extension: a settings batch uses one storage write and commits each still-
   values.second = "mutated after dispatch";
   change("other tab");
   await complete(1);
+  assert.equal(requests[2], "key", "only the conflicting key needs a fresh snapshot");
+  await complete(2, null, "other tab");
   await save;
   assert.equal(read(), "other tab");
   assert.equal(api.GM_getValue("second"), "enabled");
   await api.GM_setValuesAsync({});
   await assert.rejects(api.GM_setValuesAsync({ key: "bad", second: undefined }), /字符串/);
-  assert.equal(requests.length, 2, "empty or invalid batches do not reach storage");
+  assert.equal(requests.length, 3, "empty or invalid batches do not reach storage");
 });
 
 test("extension: writes and deletes publish only after success, including asynchronous lastError", async () => {
@@ -123,11 +128,109 @@ test("extension: old completions cannot revert later writes or storage.onChanged
   await complete(4, "failed");
   await failed;
   await complete(5);
+  await complete(6, null, "other tab");
   await complete(3, null, "stale snapshot");
   assert.equal(await stale, "other tab");
   assert.equal(read(), "other tab");
   change(undefined);
   assert.equal(read(), "missing");
+});
+
+test("extension: stale storage events cannot win against a fresh snapshot or a committed write", async () => {
+  for (const kind of ["get", "set", "delete"]) {
+    for (const eventFirst of [true, false]) {
+      const { api, change, read, complete, requests } = storageFixture();
+      const expected = kind === "delete" ? undefined : "V2";
+      const result = kind === "get" ? api.GM_getValueFresh("key", "missing")
+        : kind === "set" ? api.GM_setValueAsync("key", expected) : api.GM_deleteValueAsync("key");
+      if (eventFirst) change("V1", "original");
+      await complete(0, null, expected);
+      if (!eventFirst) change("V1", "original");
+      assert.equal(requests[1], "key");
+      await complete(1, null, expected);
+      if (kind === "get") assert.equal(await result, "V2");
+      else await result;
+      assert.equal(read(), expected ?? "missing");
+    }
+  }
+});
+
+test("extension: concurrent mirror refreshes settle on the newest value without notifying a stale account", async () => {
+  const { api, notify, requests, reply } = storageFixture();
+  const key = api.STORAGE.token;
+  const tokens = [];
+  api.tokenStorageChangeHandler = token => tokens.push(token);
+  api.storageCache[key] = "A";
+  const first = api.GM_getValueFresh(key, "");
+  notify(key, "A", "B");
+  notify(key, "B", "C");
+  assert.deepEqual(requests, [key, key, key]);
+  await reply(1, { [key]: "B" });
+  await reply(0, { [key]: "A" });
+  assert.deepEqual(tokens, []);
+  await reply(2, { [key]: "C" });
+  assert.equal(await first, "C");
+  assert.deepEqual(tokens, ["C"]);
+  assert.equal(api.storageCache[key], "C");
+  api.location.hostname = "bgm.tv";
+  notify(key, "C", "D");
+  notify(api.STORAGE.apiRelayAutoFallback, "0", "1");
+  assert.equal(requests.length, 3);
+  assert.deepEqual(tokens, ["C"]);
+  const bridgeKey = api.STORAGE.deleteBridge + ".claim";
+  const explicitRead = api.GM_getValueFresh(bridgeKey, "");
+  await reply(3, { [bridgeKey]: "claim" });
+  assert.equal(await explicitRead, "claim", "explicit bridge reads do not require a mirrored key");
+});
+
+test("extension: a conflicting failed refresh blocks a stale read without undoing an acknowledged write", async () => {
+  for (const failureFirst of [false, true]) {
+    const { api, read, complete, change } = storageFixture();
+    const failed = assert.rejects(api.GM_getValueFresh("key", "missing"), /read failed/);
+    change("unconfirmed");
+    if (failureFirst) await complete(1, "read failed");
+    await complete(0, null, "original");
+    if (!failureFirst) await complete(1, "read failed");
+    await failed;
+    const saved = api.GM_setValueAsync("key", "written");
+    change("another event");
+    await complete(2);
+    await complete(3, "read failed");
+    await saved;
+    assert.equal(read(), "written");
+    const latest = api.GM_getValueFresh("key", "");
+    await complete(4, null, "next");
+    assert.equal(await latest, "next");
+  }
+});
+
+test("extension: a fresh read overtaking the event read still delivers the confirmed account", async () => {
+  const { api, notify, reply } = storageFixture();
+  const key = api.STORAGE.token;
+  const tokens = [];
+  api.tokenStorageChangeHandler = value => tokens.push(value);
+  api.storageCache[key] = "A";
+  const first = api.GM_getValueFresh(key, "");
+  notify(key, "A", "B");
+  const later = api.GM_getValueFresh(key, "");
+  await reply(2, { [key]: "C" });
+  assert.equal(await later, "C");
+  await reply(1, { [key]: "B" });
+  await reply(0, { [key]: "A" });
+  assert.equal(await first, "C");
+  assert.deepEqual(tokens, ["C"]);
+});
+
+test("both adapters use the requested display fallback but never swallow a fresh storage failure", async () => {
+  for (const script of [content, readSource(USERSCRIPT_PATH)]) {
+    const fail = () => { throw new Error("read failed"); };
+    const api = runInSandbox(extractFunction(script, "readValue") + "\n"
+      + extractFunction(script, "readValueFresh", { async: true }), { GM_getValue: fail, GM_getValueFresh: fail });
+    assert.equal(api.readValue("missing", "fallback"), "fallback");
+    assert.equal(api.readValue("missing", 42), 42);
+    assert.equal(api.readValue("missing", "fallback", "invalid"), "invalid");
+    await assert.rejects(api.readValueFresh("missing", "fallback"), /read failed/);
+  }
 });
 
 test("extension: dismiss renders the banner only after the new version reaches the storage cache", async () => {
@@ -240,7 +343,7 @@ test("extension: close before ready sends exactly one close and failed opens dro
   assert.equal(failed.listeners.size, 0);
 });
 
-function workerFixture() {
+function workerFixture(fetch) {
   let send, onRemoved, pendingSave;
   const event = { addListener() {} }, stored = {}, messages = [], actions = [];
   const runtime = { onMessage: { addListener(fn) { send = fn; } }, onInstalled: event, onStartup: event };
@@ -264,7 +367,7 @@ function workerFixture() {
     sendMessage(id, message, done) { messages.push([id, message.type, message.tabId]); done(); },
   };
   runInSandbox(background, {
-    URL, chrome: {
+    URL, fetch, TextEncoder, AbortController, setTimeout, clearTimeout, chrome: {
       runtime, commands: { onCommand: event }, windows: { onFocusChanged: event },
       tabs, storage: { local: storage, session: storage },
     },
@@ -274,6 +377,79 @@ function workerFixture() {
     request: (type, options, sender = opener) => new Promise(done => send({ type, ...options }, sender, done)),
   };
 }
+
+test("worker: API and status redirects are validation failures before reading any response body", async () => {
+  const endpoints = ["https://api.bgm.tv/v0/me", "https://api.bgmapi.com/v0/me", "https://bgmstat.us/api/status"];
+  for (const url of endpoints) {
+    for (const response of [
+      { type: "opaqueredirect", status: 0, url: "" },
+      ...[301, 302, 303, 307, 308].map(status => ({ status })),
+      { status: 200, redirected: true }, { status: 200, url: "https://example.org/" },
+    ]) {
+      let calls = 0, bodyRead = false, cancelled = false;
+      const { request } = workerFixture(async (target, options) => {
+        calls++;
+        assert.equal(target, url);
+        assert.equal(options.redirect, "manual");
+        return { url, ...response, body: { cancel: async () => { cancelled = true; } },
+          text() { bodyRead = true; return "unexpected"; } };
+      });
+      const result = await request("biligumi-http-request", { request: { url } });
+      assert.equal(result.ok, false);
+      assert.equal(result.errorKind, "validation");
+      assert.equal(bodyRead, false);
+      assert.equal(cancelled, true);
+      assert.equal(calls, 1);
+    }
+  }
+});
+
+test("worker: non-redirect HTTP responses and genuine network errors retain their categories", async () => {
+  const url = "https://api.bgm.tv/v0/me";
+  for (const status of [200, 300, 304, 403, 503]) {
+    const { request } = workerFixture(async (target, options) => {
+      assert.equal(Object.hasOwn(options, "body"), false, "an empty GET payload must be omitted");
+      return { url: target, status, headers: new Map(), text: async () => "" };
+    });
+    const result = await request("biligumi-http-request", { request: { url, data: "" } });
+    assert.equal(result.ok, true);
+    assert.equal(result.response.status, status);
+  }
+  const { request } = workerFixture(async () => { throw new TypeError("offline"); });
+  assert.equal((await request("biligumi-http-request", { request: { url } })).errorKind, "network");
+});
+
+test("worker: request body limits use UTF-8 bytes and GET rejects nonempty data", async () => {
+  let calls = 0;
+  const { request } = workerFixture(async url => {
+    calls++;
+    return { url, status: 204, headers: new Map(), text: async () => "" };
+  });
+  const url = "https://api.bgm.tv/v0/users/-/collections/101";
+  const send = (method, data) => request("biligumi-http-request", { request: { url, method, data } });
+  assert.equal((await send("PATCH", "a".repeat(64 * 1024))).ok, true);
+  assert.equal((await send("PATCH", "猫".repeat(22 * 1024))).errorKind, "validation");
+  assert.equal((await send("GET", "query")).errorKind, "validation");
+  assert.equal(calls, 1);
+});
+
+test("worker: credentialed webpages validate the final URL before consuming the body", async () => {
+  const url = "https://bgm.tv/subject/101";
+  for (const finalUrl of [url, "https://bgm.tv/login?back=101", "https://bgm.tv/other",
+    "https://example.org/subject/101", "https://api.bgm.tv/v0/me", ""]) {
+    let bodyRead = false;
+    const { request } = workerFixture(async (_url, options) => {
+      assert.equal(options.redirect, "follow");
+      assert.equal(options.credentials, "include");
+      return { url: finalUrl, status: 200, headers: new Map(), text() { bodyRead = true; return "<html>"; } };
+    });
+    const result = await request("biligumi-http-request", { request: { url, withCredentials: true } });
+    const allowed = finalUrl === url || finalUrl === "https://bgm.tv/login?back=101";
+    assert.equal(result.ok, allowed, finalUrl);
+    assert.equal(bodyRead, allowed, finalUrl);
+    if (!allowed) assert.equal(result.errorKind, "validation");
+  }
+});
 
 test("worker: bridge requires a top-level opener and validates pending navigation, owner and tab ID", async () => {
   const { request, actions, target } = workerFixture();
@@ -315,5 +491,15 @@ test("worker: storage.lastError does not acknowledge the bridge or poison subseq
     await new Promise(setImmediate);
     await save(error);
     assert.equal((await update).ok, !error);
+  }
+});
+
+test("worker: PiP notifications require a top-level video sender, even with a valid payload URL", async () => {
+  const { request } = workerFixture();
+  for (const sender of [{ ...opener, frameId: 3 }, { ...opener, url: "https://bgm.tv/subject/1" },
+    { frameId: 0, tab: { id: 12, url: "https://example.org/" } }]) {
+    const reply = await request("biligumi-oped-page-state", { pip: true, url: opener.tab.url }, sender);
+    assert.equal(reply.ok, false);
+    assert.match(reply.error, /Blocked page-state sender/);
   }
 });

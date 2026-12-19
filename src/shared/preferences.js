@@ -87,6 +87,8 @@
     state.collectionEditorOpen = false;
     state.collectionEditorContext = null;
     pendingRequests.clear();
+    state.apiRelayRetryNotice = null;
+    if (state.apiRelayPrompt) removeBgmApiRelayPrompt();
     return true;
   }
 
@@ -95,7 +97,7 @@
     const settings = document.getElementById(SETTINGS_ID);
     const snapshot = settingsDialogSnapshots.get(settings);
     if (snapshot) delete snapshot.pendingTokenClear;
-    refreshSettingsTokenHelp(settings);
+    refreshSettingsTokenHelp(settings, { draftToken: settings?.querySelector("[data-role='settings-token']")?.value });
     render();
     if (shouldRenderFullPanel() && state.subjectId) loadSubjectBundle().catch(showError);
   }
@@ -212,6 +214,7 @@
     row.remove();
     syncSettingsWhitelistInput(settings);
     const saved = await queueApplySettingsFromDialog();
+    if (settings !== document.getElementById(SETTINGS_ID)) return;
     // GM may already have committed the removal before a later key failed.
     // Restoring that row would turn a label retry into an unintended addition.
     if (!saved && state.whitelist.includes(stripWhitelistComment(value))) {

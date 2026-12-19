@@ -63,9 +63,13 @@ type RequestDetails = Partial<HttpRequest> & {
 declare const STORAGE_PREFIX: string;
 declare const HTTP_REQUEST_MESSAGE: "biligumi-http-request";
 declare const PAGE_STATE_MESSAGE: "biligumi-read-page-state-v1";
-declare const DELETE_BRIDGE_STORAGE_KEY: "biligumi.deleteBridge";
 declare const storageCache: Record<string, unknown>;
-declare const storageCacheRevisions: Map<string, { issued: number; committed: number }>;
+type StorageRevision = {
+  issued: number;
+  committed: number;
+  refresh?: { revision: number; task: Promise<unknown>; failed?: boolean };
+};
+declare const storageCacheRevisions: Map<string, StorageRevision>;
 declare let tokenStorageChangeHandler: ((value: unknown) => void) | null;
 declare let relayStorageChangeHandler: ((value: unknown) => void) | null;
 declare let bridgedInitialState: BridgedPageState;
@@ -219,6 +223,10 @@ declare let cancelBridgedInitialState: (() => void) | null;
       videos: Number.isInteger(snapshot.pageCount) && snapshot.pageCount! > 0 && snapshot.pageCount! <= 500 ? snapshot.pageCount! : 0,
       owner: normalizedOwner,
     };
+    // Legacy AV paths have no BV or episode identity to check. Do not turn
+    // an empty MAIN-world snapshot into a successful preload on those paths.
+    if (!videoData.bvid && !videoData.duration && !videoData.videos
+      && ![mediaInfo, epInfo, normalizedOwner].some(fields => Object.values(fields).some(Boolean))) return {};
     return {
       season_id: mediaInfo.season_id,
       media_id: mediaInfo.media_id,
@@ -238,14 +246,32 @@ declare let cancelBridgedInitialState: (() => void) | null;
     chrome.storage.onChanged.addListener((changes, areaName) => {
       if (areaName !== "local") return;
       Object.entries(changes).forEach(([key, change]) => {
-        if (location.hostname === "bgm.tv" && key !== DELETE_BRIDGE_STORAGE_KEY) return;
+        if (location.hostname === "bgm.tv" && key !== STORAGE.deleteBridge) return;
+        const notify = (value: unknown) => {
+          if (key === STORAGE.token) tokenStorageChangeHandler?.(value);
+          if (key === STORAGE.apiRelayAutoFallback) relayStorageChangeHandler?.(value);
+        };
+        // Delivery order alone cannot tell whether this event predates an
+        // outstanding operation. Resolve disagreements with a new snapshot.
+        const current = storageCacheRevisions.get(key);
+        if (current?.issued !== current?.committed
+          || (change.oldValue !== storageCache[key] && change.newValue !== storageCache[key])) {
+          const task = GM_getValueFresh(key, undefined);
+          const revisions = storageCacheRevisions.get(key);
+          if (revisions) revisions.refresh = { revision: revisions.issued, task };
+          task.then(() => {
+            if (revisions?.refresh?.task !== task) return;
+            delete revisions.refresh;
+            notify(storageCache[key]);
+          }).catch(() => {
+            // Keep a failed check attached to older in-flight reads, even if
+            // their callbacks arrive last. A later successful read replaces it.
+            if (revisions?.refresh?.task === task) revisions.refresh.failed = true;
+          });
+          return;
+        }
         beginStorageCacheUpdate(key)(change.newValue);
-        if (key === "biligumi.token" && tokenStorageChangeHandler) {
-          tokenStorageChangeHandler(change.newValue);
-        }
-        if (key === "biligumi.apiRelayAutoFallback" && relayStorageChangeHandler) {
-          relayStorageChangeHandler(change.newValue);
-        }
+        notify(change.newValue);
       });
     });
   }
@@ -258,15 +284,20 @@ declare let cancelBridgedInitialState: (() => void) | null;
 
   // Publish only confirmed operations. An older completion cannot overwrite
   // a later successful write, fresh read, or cross-tab onChanged notification.
-  function beginStorageCacheUpdate(key: string): (value: unknown) => void {
-    const revisions = storageCacheRevisions.get(key) || { issued: 0, committed: 0 };
+  function beginStorageCacheUpdate(key: string): (value: unknown) => Promise<unknown> | undefined {
+    const revisions: StorageRevision = storageCacheRevisions.get(key) || { issued: 0, committed: 0 };
     storageCacheRevisions.set(key, revisions);
     const revision = ++revisions.issued;
     return (value) => {
-      if (revision <= revisions.committed) return;
-      revisions.committed = revision;
-      if (value === undefined) delete storageCache[key];
-      else storageCache[key] = value;
+      if (revision > revisions.committed) {
+        revisions.committed = revision;
+        if (revisions.refresh?.failed && revisions.refresh.revision < revision) delete revisions.refresh;
+        if (value === undefined) delete storageCache[key];
+        else storageCache[key] = value;
+      }
+      // A conflicting notification started a later read. Join it before
+      // exposing this value to a caller holding a read-modify-write lock.
+      if (revisions.refresh && revisions.refresh.revision > revision) return revisions.refresh.task;
     };
   }
 
@@ -286,8 +317,9 @@ declare let cancelBridgedInitialState: (() => void) | null;
             reject(new Error(chrome.runtime.lastError.message || "读取扩展存储失败"));
             return;
           }
-          publish(items && Object.prototype.hasOwnProperty.call(items, storageKey) ? items[storageKey] : undefined);
-          resolve(GM_getValue(key, fallback));
+          const refresh = publish(items && Object.prototype.hasOwnProperty.call(items, storageKey) ? items[storageKey] : undefined);
+          if (refresh) refresh.then(() => resolve(GM_getValue(key, fallback)), reject);
+          else resolve(GM_getValue(key, fallback));
         });
       } catch (error) {
         showExtensionReloadRequired();
@@ -317,8 +349,10 @@ declare let cancelBridgedInitialState: (() => void) | null;
         else console.warn("[Biligumi Connector] Failed to update chrome.storage.local:", error.message);
         return;
       }
-      publishers.forEach((publish, index) => publish(entries[index][1]));
-      done?.();
+      const refreshes = publishers.map((publish, index) => publish(entries[index][1])).filter(Boolean);
+      // An optional mirror refresh cannot undo an acknowledged platform write.
+      if (refreshes.length) Promise.allSettled(refreshes).then(() => done?.());
+      else done?.();
     };
     try {
       if ("remove" in change) chrome.storage.local.remove(entries[0][0], complete);
@@ -489,10 +523,11 @@ declare let cancelBridgedInitialState: (() => void) | null;
     return style;
   }
 
-  function GM_xmlhttpRequest(details: RequestDetails): { abort(): void } {
+  // Worker fetches own their timeout. There is no cancellation protocol on
+  // this one-shot message channel, so do not expose a local-only abort handle.
+  function GM_xmlhttpRequest(details: RequestDetails): void {
     const request = normalizeHttpRequestDetails(details);
     let settled = false;
-    const handle = { abort() { settled = true; } };
     const unavailable = () => {
       if (settled) return;
       settled = true;
@@ -500,7 +535,7 @@ declare let cancelBridgedInitialState: (() => void) | null;
     };
     if (!isExtensionRuntimeAvailable()) {
       unavailable();
-      return handle;
+      return;
     }
 
     // Only the worker may issue HTTP requests. An absent reply is an IPC
@@ -525,7 +560,6 @@ declare let cancelBridgedInitialState: (() => void) | null;
     } catch (_error) {
       unavailable();
     }
-    return handle;
   }
 
   function normalizeHttpRequestDetails(details: RequestDetails): HttpRequest {

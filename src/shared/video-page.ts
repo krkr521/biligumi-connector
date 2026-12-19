@@ -43,6 +43,7 @@ declare const extractAnimeWorkTitle: typeof import("./titles").extractAnimeWorkT
 declare const extractQuotedWorkTitle: typeof import("./titles").extractQuotedWorkTitle;
 declare const updateStoredBindingSubjects: Platform["updateStoredBindingSubjects"];
 declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").normalizeBindingEpisodeTotal;
+declare const isUsableBindingEvidence: typeof import("./initial-state").isUsableBindingEvidence;
 declare const isNonMainPreviewPage: typeof import("./titles").isNonMainPreviewPage;
 declare const getNonMainPreviewTitleToken: typeof import("./titles").getNonMainPreviewTitleToken;
 
@@ -363,7 +364,7 @@ declare const getNonMainPreviewTitleToken: typeof import("./titles").getNonMainP
     await updateStoredBindingSubjects((subjects) => {
       const key = String(subjectId);
       const stored = subjects[key];
-      if (Object.hasOwn(subjects, key) && (!stored || typeof stored !== "object" || Array.isArray(stored))) {
+      if (Object.hasOwn(subjects, key) && !isUsableBindingEvidence(stored)) {
         throw new Error("本地条目缓存记录格式异常，已保留原有数据。");
       }
       const previous = stored ?? {};

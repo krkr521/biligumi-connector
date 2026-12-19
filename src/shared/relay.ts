@@ -21,6 +21,7 @@ interface PendingRequest {
   authenticated: boolean;
   readOnly: boolean;
   cancelled?: boolean;
+  stopSharing?: () => void;
 }
 
 interface RelayPrompt {
@@ -34,6 +35,7 @@ interface RelayRetryNotice {
   mode: RelayMode;
   keyword?: string;
   context: RetryContext;
+  next?: RelayRetryNotice | null;
 }
 
 type RelayPromptOptions = { preserveNotice?: boolean; readsOnly?: boolean };
@@ -45,8 +47,7 @@ declare const state: Pick<CollectionState, "subjectId" | "token" | "collectionWr
   apiRelayAutoFallbackEnabled: boolean;
   collectionEditorOpen: boolean;
   panelCollapsed: boolean;
-  nonMainBusy: boolean;
-  nonMainKeyword: string;
+  subjectSearchOpen: boolean;
 };
 declare const pendingRequests: Map<string, PendingRequest>;
 declare const readValueFresh: Platform["readValueFresh"];
@@ -133,7 +134,7 @@ declare const trackCollectionWrite: typeof import("./api").trackCollectionWrite;
     const needsRender = !previous || (request.authenticated && !pending.authenticated);
     const result = new Promise<RelayDecision>((resolve) => pending.waiters.set(request, resolve));
     if (!previous) {
-      state.apiRelayRetryNotice = null;
+      if (!state.panelCollapsed) state.apiRelayRetryNotice = null;
       state.apiRelayPrompt = pending;
       document.addEventListener("keydown", handleBgmApiRelayKeydown, true);
     }
@@ -170,11 +171,12 @@ declare const trackCollectionWrite: typeof import("./api").trackCollectionWrite;
   }
 
   function getCurrentBgmApiRelayRetryNotice(): RelayRetryNotice | null {
-    const notice = state.apiRelayRetryNotice;
-    if (notice && !isBgmApiRetryContextCurrent(notice.context, notice.mode)) {
-      state.apiRelayRetryNotice = null;
-      return null;
+    let notice = state.apiRelayRetryNotice;
+    while (notice && (!isBgmApiRetryContextCurrent(notice.context, notice.mode)
+      || notice.mode === "subject" && (!state.subjectId || state.subjectSearchOpen))) {
+      notice = notice.next || null;
     }
+    state.apiRelayRetryNotice = notice;
     return notice;
   }
 
@@ -187,7 +189,8 @@ declare const trackCollectionWrite: typeof import("./api").trackCollectionWrite;
     return [
       '<div id="' + API_RELAY_ID + '" class="biligumi-api-relay-inline"><div class="biligumi-api-relay-card" data-action="noop" role="alert" aria-labelledby="biligumi-api-relay-title" aria-describedby="biligumi-api-relay-warning">',
       '<div id="biligumi-api-relay-title" class="biligumi-api-relay-title">官方 Bangumi API 连接失败</div>',
-      '<div class="biligumi-api-relay-text">面板折叠时已取消上一批等待中的请求。你可以重新尝试官方接口，或明确选择第三方中继重新加载当前面板数据。</div>',
+      '<div class="biligumi-api-relay-text">面板折叠时已取消请求。可用官方接口或选定的第三方中继重新加载'
+        + ({ search: "搜索结果", preview: "轻量候选", subject: "当前条目" })[notice.mode] + '。</div>',
       '<div id="biligumi-api-relay-warning" class="biligumi-api-relay-warning">危险：第三方服务器可能读取或记录 Token、Authorization 请求头、收藏、评分和进度等请求内容。' + escapeHtml(authDetail) + ' 请只在你信任该站点时继续。</div>',
       '<div class="biligumi-api-relay-actions">',
       '<button type="button" class="biligumi-button" data-action="dismiss-api-relay-retry">不再提示</button>',
@@ -207,7 +210,7 @@ declare const trackCollectionWrite: typeof import("./api").trackCollectionWrite;
   async function retryBgmApiRelayNotice(choice: RelayDecision | "" = ""): Promise<void> {
     const notice = getCurrentBgmApiRelayRetryNotice();
     if (!notice || (choice && choice !== "official" && !Object.prototype.hasOwnProperty.call(BGM_API_RELAYS, choice))) return;
-    state.apiRelayRetryNotice = null;
+    state.apiRelayRetryNotice = notice.next || null;
     render();
     const relayScope = createBgmApiRelayScope(choice);
     if (notice.mode === "preview") {
@@ -240,24 +243,32 @@ declare const trackCollectionWrite: typeof import("./api").trackCollectionWrite;
     const pending = pruneBgmApiRelayPrompt();
     if (!pending) return;
     const allowed = choice === "official" || Object.prototype.hasOwnProperty.call(BGM_API_RELAYS, choice);
+    const previous = state.apiRelayRetryNotice;
     state.apiRelayRetryNotice = null;
     if (options.preserveNotice) {
-      const consumers = Array.from(pending.waiters.keys()).flatMap((request) => request.consumers.filter(isBgmApiRelayConsumerCurrent));
-      const failed = consumers.find((consumer) => consumer.mode === "search")
-        || consumers.find((consumer) => consumer.mode === "preview") || consumers[0];
-      if (failed) {
-        state.apiRelayRetryNotice = {
-          authenticated: pending.authenticated,
-          mode: failed.mode || (state.subjectId ? "subject" : (state.nonMainBusy || state.nonMainKeyword ? "preview" : "search")),
-          keyword: failed.keyword,
-          context: failed.context,
-        };
+      // Keep one retry per visible operation. An unscoped background request
+      // must never turn into a search, or resurrect a subject behind a search.
+      const notices = new Map<RelayMode, RelayRetryNotice>();
+      for (let old = previous; old; old = old.next || null) notices.set(old.mode, old);
+      for (const request of pending.waiters.keys()) {
+        if (!request.readOnly) continue;
+        for (const consumer of request.consumers) {
+          if (consumer.reserved || !isBgmApiRelayConsumerCurrent(consumer)) continue;
+          const mode = consumer.mode || "subject";
+          if (mode === "subject" && (!state.subjectId || state.subjectSearchOpen)) continue;
+          notices.set(mode, { mode, authenticated: pending.authenticated, keyword: consumer.keyword, context: consumer.context });
+        }
+      }
+      for (const mode of ["subject", "preview", "search"] as const) {
+        const notice = notices.get(mode);
+        if (notice) state.apiRelayRetryNotice = { ...notice, next: state.apiRelayRetryNotice };
       }
     }
     for (const [request, resolve] of pending.waiters) {
       // A header refresh must not replay a pending collection write.
       const decision = allowed && (!options.readsOnly || request.readOnly) ? choice : "cancel";
       request.cancelled = decision === "cancel";
+      if (decision !== "official") request.stopSharing?.();
       for (const consumer of request.consumers) {
         // Only a load that has actually requested these data inherits consent.
         if (!consumer.reserved && consumer.relayScope && isBgmApiRelayConsumerCurrent(consumer)) consumer.relayScope.choice = decision;
@@ -337,7 +348,8 @@ declare const trackCollectionWrite: typeof import("./api").trackCollectionWrite;
     if (retryScope && !retryScope.origin) retryScope.origin = retryContext;
     if (!isBgmApiRelayScopeActive(retryScope)) return Promise.reject(new Error("这批 Bangumi API 请求已结束。"));
     const forcedRetryChoice = retryScope?.choice || "";
-    const dedupKey = JSON.stringify([method, url, authKey, forcedRetryChoice, Boolean(options.allow404), Boolean(options.expectNoContent), data]);
+    const automatic = state.apiRelayAutoFallbackEnabled;
+    const dedupKey = JSON.stringify([method, url, authKey, forcedRetryChoice, automatic, Boolean(options.allow404), Boolean(options.expectNoContent), data]);
     const consumer: RelayConsumer = {
       context: retryContext, relayScope: retryScope,
       mode: options.relayMode, keyword: options.relayKeyword,
@@ -358,8 +370,8 @@ declare const trackCollectionWrite: typeof import("./api").trackCollectionWrite;
     };
     const requestOptions: BgmTransportOptions = { ...options, authToken, writeScope, retryContext: consumer.context, relayConsumers: request.consumers };
     let requestBase = forcedRetryChoice && forcedRetryChoice !== "official" ? BGM_API_RELAYS[forcedRetryChoice] : API_BASE;
-    const officialRequestOptions = !forcedRetryChoice && state.apiRelayAutoFallbackEnabled
-      ? { ...requestOptions, maxRetries: 0, requestTimeoutMs: BGM_API_AUTO_FALLBACK_PROBE_TIMEOUT_MS }
+    const officialRequestOptions = !forcedRetryChoice && automatic
+      ? { ...requestOptions, maxRetries: 0, ...(request.readOnly ? { requestTimeoutMs: BGM_API_AUTO_FALLBACK_PROBE_TIMEOUT_MS } : {}) }
       : requestOptions;
     const promise = (forcedRetryChoice && forcedRetryChoice !== "official"
       ? bgmRequestWithRetry(method, buildBgmApiUrl(path, BGM_API_RELAYS[forcedRetryChoice]), data, requestOptions)
@@ -370,6 +382,9 @@ declare const trackCollectionWrite: typeof import("./api").trackCollectionWrite;
       if (choice === "cancel" || !request.consumers.some((item) => isBgmApiRelayScopeActive(item.relayScope))) throw error;
       const retryBase = choice === "official" ? API_BASE : BGM_API_RELAYS[choice];
       if (!retryBase) throw error;
+      // Consent to this batch cannot be inherited by later independent loads,
+      // either in flight or during the short GET cache window.
+      if (retryBase !== API_BASE && !(automatic && automaticRelay)) request.stopSharing?.();
       requestBase = retryBase;
       return bgmRequestWithRetry(method, buildBgmApiUrl(path, retryBase), data, { ...requestOptions, replay: true, automaticRelay });
     }).then((response) => {
@@ -382,6 +397,7 @@ declare const trackCollectionWrite: typeof import("./api").trackCollectionWrite;
       const forget = () => {
         if (pendingRequests.get(dedupKey) === request) pendingRequests.delete(dedupKey);
       };
+      request.stopSharing = forget;
       promise.then(() => window.setTimeout(forget, REQUEST_DEDUP_TTL), forget);
     }
     const result = applyBgmApiRequestScope(request, retryScope);

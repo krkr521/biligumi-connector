@@ -218,8 +218,14 @@
       return true;
     }
 
-    if (!message || message.type !== MSG_PAGE_STATE || !sender.tab || !sender.tab.id) return false;
-    recordBilibiliTab(sender.tab, message).then(
+    if (!message || message.type !== MSG_PAGE_STATE) return false;
+    const senderUrl = sender.url || sender.tab?.url;
+    if (sender.frameId !== 0 || !sender.tab?.id || !isBilibiliVideoUrl(senderUrl)
+      || (sender.tab.url && !isBilibiliVideoUrl(sender.tab.url))) {
+      sendResponse({ ok: false, error: "Blocked page-state sender" });
+      return false;
+    }
+    recordBilibiliTab({ ...sender.tab, url: senderUrl }, message).then(
       () => sendResponse({ ok: true }),
       (error: Error) => sendResponse({ ok: false, error: String(error && error.message || error) }),
     );
@@ -234,6 +240,7 @@
     }
     const createProperties: chrome.tabs.CreateProperties = { url, active: Boolean(active) };
     createProperties.openerTabId = sender.tab.id;
+    if (!chrome.storage.session) await runtimeStateUpdateQueue;
     const tab = await tabsCreate(createProperties);
     if (!tab || !Number.isInteger(tab.id)) throw new Error("Failed to open delete bridge tab");
     // Wait for persistence on an immediate close, then use the same stored
@@ -315,6 +322,8 @@
     const mediaInfo = initial.mediaInfo || initial.media_info || {};
     const epInfo = initial.epInfo || initial.ep_info || initial.epInfoV2 || {};
     const videoData = initial.videoData || initial.videoInfo || {};
+    const declared = Number(videoData.videos);
+    const pages = Array.isArray(videoData.pages) ? videoData.pages.length : 0;
     const ownerCandidates = [
       videoData.owner,
       initial.owner,
@@ -350,7 +359,7 @@
         username: owner.username || "",
       },
       durationSeconds: videoData.duration || initial.duration || 0,
-      pageCount: Math.max(Array.isArray(videoData.pages) ? videoData.pages.length : 0, Number(videoData.videos) || 0),
+      pageCount: Math.max(pages <= 500 ? pages : 0, Number.isInteger(declared) && declared <= 500 ? declared : 0),
     };
   }
 
@@ -564,6 +573,7 @@
   async function readBoundedExtensionUpdateText(response: Response) {
     const declaredLength = Number(response.headers && response.headers.get("content-length"));
     if (Number.isFinite(declaredLength) && declaredLength > EXTENSION_UPDATE_MAX_RESPONSE_BYTES) {
+      await response.body?.cancel().catch(() => {});
       throw new Error("Update source response is too large");
     }
 
@@ -644,19 +654,25 @@
       const response = await fetch(normalized.url, {
         method: normalized.method,
         headers: normalized.headers,
-        body: normalized.body,
+        ...(normalized.body === undefined ? {} : { body: normalized.body }),
         credentials: normalized.credentials,
         redirect: normalized.redirect,
         signal: controller.signal,
       });
+      // redirect: "error" produces the same TypeError as a connection failure.
+      // A blocked redirect must never qualify for a retry or relay fallback.
+      const web = normalized.redirect === "follow";
+      if (response.type === "opaqueredirect" || [301, 302, 303, 307, 308].includes(response.status)
+        || (web ? classifyHttpTarget(response.url) !== "web"
+          : response.redirected || (response.url && response.url !== normalized.url))) {
+        await response.body?.cancel().catch(() => {});
+        throw makeHttpProxyError(web ? "Blocked webpage redirect" : "Blocked API redirect", "validation");
+      }
       const responseText = await response.text();
       const responseHeaders: string[] = [];
       response.headers.forEach((value, key) => {
         responseHeaders.push(`${key}: ${value}`);
       });
-      if (normalized.redirect === "error" && response.url && response.url !== normalized.url) {
-        throw makeHttpProxyError("Blocked API redirect", "validation");
-      }
       return {
         status: response.status,
         statusText: response.statusText,
@@ -683,16 +699,16 @@
     if (!allowedMethods.has(method)) throw makeHttpProxyError("Blocked extension request method", "validation");
     const body = request && request.data != null ? String(request.data) : undefined;
     if (method === "GET" && body) throw makeHttpProxyError("Blocked GET request body", "validation");
-    if (body && body.length > 64 * 1024) throw makeHttpProxyError("Blocked oversized request body", "validation");
+    if (body && new TextEncoder().encode(body).byteLength > 64 * 1024) throw makeHttpProxyError("Blocked oversized request body", "validation");
     const headers = filterRequestHeaders(request && request.headers, target);
     return {
       url,
       method,
       headers,
-      body,
+      body: method === "GET" ? undefined : body,
       responseType: String(request && request.responseType || ""),
       credentials: target === "web" && request && request.withCredentials ? "include" : "omit",
-      redirect: target === "web" ? "follow" : "error",
+      redirect: target === "web" ? "follow" : "manual",
       timeout: Math.max(1000, Math.min(120000, Number(request && request.timeout) || 30000)),
     };
   }
@@ -852,11 +868,11 @@
     }
     if (!state.tabs.some((entry) => entry.id === tabId)) return;
     const tab = await tabsGet(tabId);
-    if (!tab || !isBilibiliVideoUrl(tab.url) || tab.status === "loading") {
+    if (!tab || !isBilibiliVideoUrl(tab.url) || tab.status === "loading" || tab.discarded) {
       await removePendingUpdateTab(tabId);
       return;
     }
-    if (!tab.active || tab.status !== "complete" || tab.discarded) return;
+    if (!tab.active || tab.status !== "complete") return;
     // Consume before reload so overlapping activation and focus events cannot reload twice.
     await removePendingUpdateTab(tabId);
     await tabsReload(tabId);
@@ -868,6 +884,18 @@
 
   chrome.runtime.onStartup.addListener(() => {
     queuePendingUpdateTask(clearPendingUpdateTabs).catch(() => {});
+    // Older Chrome versions fall back to local storage for session-only tab
+    // IDs. Clear them on browser startup, not on MV3 worker reactivation.
+    if (!chrome.storage.session) {
+      runtimeStateUpdateQueue = runtimeStateUpdateQueue.then(() => new Promise<void>((resolve) => {
+        chrome.storage.local.get(null, (items) => {
+          if (chrome.runtime.lastError) return resolve();
+          const keys = Object.keys(items).filter(key => key === RUNTIME_STATE_KEY || key.startsWith(DELETE_BRIDGE_OPENER_PREFIX));
+          if (!keys.length) return resolve();
+          chrome.storage.local.remove(keys, () => { void chrome.runtime.lastError; resolve(); });
+        });
+      })).catch(() => {});
+    }
   });
 
   chrome.commands.onCommand.addListener((command) => {
@@ -887,9 +915,10 @@
   });
 
   chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-    if (changeInfo.status === "loading") {
+    if (changeInfo.status === "loading" || changeInfo.discarded || tab.discarded) {
       queuePendingUpdateTask(() => removePendingUpdateTab(tabId)).catch(() => {});
     }
+    if (changeInfo.discarded || tab.discarded) return;
     const nextUrl = changeInfo.url || tab.url;
     if (!isBilibiliVideoUrl(nextUrl)) return;
     recordBilibiliTab({ ...tab, id: tabId, url: nextUrl }, { reason: "tab-updated" }).catch(() => {});
@@ -903,7 +932,7 @@
       storage.remove(key, () => { void chrome.runtime.lastError; });
       tabsSendMessage(items[key], { type: "biligumi-delete-bridge-closed", tabId }).catch(() => {});
     });
-    const pending = openingDeleteBridges.get(tabId);
+    const pending = openingDeleteBridges.get(tabId) || (!chrome.storage.session && runtimeStateUpdateQueue);
     if (pending) pending.then(notifyOpener).catch(() => {});
     else notifyOpener();
     queuePendingUpdateTask(() => removePendingUpdateTab(tabId)).catch(() => {});
@@ -989,6 +1018,7 @@
       } else if (pageState.pip === false && state.lastPiPTabId === tab.id) {
         nextState.lastPiPTabId = null;
         nextState.lastPiPUrl = "";
+        delete nextState.lastPiPAt;
       }
 
       await setRuntimeValue(RUNTIME_STATE_KEY, nextState);

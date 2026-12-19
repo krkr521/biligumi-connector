@@ -442,6 +442,85 @@ function rejectWith(status, extra = {}) {
   }
 
   // Sample actual inferred episode boundaries, including the outro with no active episode.
+  for (const end of [1440, 8640]) {
+    for (const reason of ["503", "429", "auth", "segment", "declined", "manual", "manual during segment"]) {
+      const { sandbox, writes } = createLongPlayback(100);
+      const { state } = sandbox;
+      let now = 100000;
+      sandbox.Date = { now: () => now };
+      const original = sandbox.patchImpl;
+      const manual = () => state.manualProgressWrites.set("1:7", { verifying: true });
+      state.accountVersion = 1;
+      state.manualProgressWrites = new Map();
+      await playTo(sandbox, [end - 1]);
+      if (reason === "503") sandbox.patchImpl = rejectWith(503);
+      if (reason === "429") sandbox.patchImpl = rejectWith(429, { retryAfterSeconds: 5 });
+      if (reason === "auth") state.autoWatchAuthBlocked = true;
+      if (reason === "segment") sandbox.recordCurrentCollectionSegmentProgressIfNeeded = async () => false;
+      if (reason === "declined") sandbox.patchImpl = async () => false;
+      if (reason === "manual") manual();
+      if (reason === "manual during segment") sandbox.recordCurrentCollectionSegmentProgressIfNeeded = async () => {
+        manual();
+        return true;
+      };
+      await playTo(sandbox, [end]);
+      assert.equal(state.autoEpisodeSyncLastKey, "", reason);
+      assert.equal(sandbox.patchCalls, ["503", "429", "declined"].includes(reason) ? 1 : 0, reason);
+      if (reason === "manual") assert.equal(sandbox.segmentRecordCalls, 0);
+      if (reason !== "declined") await playTo(sandbox, [end]);
+      assert.deepEqual(writes, []);
+      now += 6500;
+      state.autoWatchAuthBlocked = false;
+      state.manualProgressWrites.clear();
+      sandbox.recordCurrentCollectionSegmentProgressIfNeeded = async () => true;
+      sandbox.patchImpl = original;
+      const resumed = Math.min(end + 6.5, sandbox.video.duration);
+      await playTo(sandbox, [resumed, resumed]);
+      assert.deepEqual(writes, [end === 1440 ? 11 : 16], "retry exactly the completed episode after " + reason);
+      assert.notEqual(state.autoWatchBoundary?.completed, true);
+    }
+  }
+  for (const reason of ["seek", "route", "route pending", "subject", "account", "video", "timeline", "watched", "deleted", "jump"]) {
+    const { sandbox, writes, listeners, detection } = createLongPlayback(100);
+    const { state } = sandbox;
+    let now = 100000;
+    sandbox.Date = { now: () => now };
+    const original = sandbox.patchImpl;
+    sandbox.patchImpl = rejectWith(503);
+    await playTo(sandbox, [1439, 1440]);
+    assert.equal(state.autoWatchBoundary.completed, true);
+    sandbox.patchImpl = original;
+    if (reason === "route") sandbox.routeRefreshSeq++;
+    if (reason === "route pending") state.routeRefreshPending = true;
+    if (reason === "subject") state.subjectId = 99;
+    if (reason === "account") state.accountVersion = 9;
+    if (reason === "video") sandbox.video = { ...sandbox.video };
+    if (reason === "timeline") detection.timeline = { ...detection.timeline };
+    if (reason === "seek") {
+      listeners.seeking({ target: sandbox.video });
+      listeners.seeked({ target: sandbox.video });
+    }
+    if (reason === "watched") sandbox.getEpisodeCollectionType = id => id === 11 ? 2 : 0;
+    if (reason === "deleted") sandbox.hasCollection = () => false;
+    now += 6500;
+    const resumed = reason === "jump" ? 1800 : 1446.5;
+    await playTo(sandbox, [resumed]);
+    state.routeRefreshPending = false;
+    sandbox.hasCollection = () => true;
+    await playTo(sandbox, [resumed]);
+    assert.deepEqual(writes, [], "discard stale retry on " + reason);
+  }
+  {
+    const { sandbox, listeners, writes } = createLongPlayback(100);
+    await playTo(sandbox, [1439]);
+    sandbox.recordCurrentCollectionSegmentProgressIfNeeded = async () => {
+      listeners.seeking({ target: sandbox.video });
+      return true;
+    };
+    await playTo(sandbox, [1440]);
+    assert.deepEqual(writes, [], "seeking during a segment check invalidates the pending write");
+  }
+
   for (const threshold of [90, 100]) {
     const { sandbox, writes } = createLongPlayback(threshold);
     for (let second = 0; second <= sandbox.video.duration; second += 1) {

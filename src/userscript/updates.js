@@ -130,7 +130,7 @@
     if (source.id !== "gitcode") return source;
     const branchText = await requestScriptUpdateText(`${source.branchUrl}?_biligumi_update=${Date.now()}`, { headers: { Accept: "application/json" } });
     const branch = JSON.parse(branchText);
-    const commit = String(branch && branch.commit && branch.commit.id || "").trim();
+    const commit = String(branch && branch.commit && (branch.commit.id || branch.commit.sha) || "").trim();
     if (!/^[a-f0-9]{40}$/i.test(commit)) throw new Error("GitCode 未返回有效提交版本");
     const url = `${source.rawUrlPrefix}${commit}${source.rawUrlSuffix}`;
     return { ...source, url, checkUrl: url, commit };
@@ -148,12 +148,15 @@
       return scriptUpdateState;
     }
     const checkSeq = ++scriptUpdateCheckSeq;
-    const previousState = scriptUpdateState;
-    scriptUpdateState = { status: "checking", remoteVersion: "", source: null };
+    // A second forced check can supersede a running one. Retain the last
+    // settled result, never another check's transient "checking" state.
+    const previousState = scriptUpdateState.previous || scriptUpdateState;
+    scriptUpdateState = { status: "checking", remoteVersion: "", source: null, previous: previousState };
     syncSettingsUpdateUi();
 
     const task = (async () => {
       for (const configuredSource of SCRIPT_UPDATE_SOURCES) {
+        if (checkSeq !== scriptUpdateCheckSeq) return scriptUpdateState;
         if (!isScriptUpdateCheckActive()) {
           if (checkSeq === scriptUpdateCheckSeq) {
             scriptUpdateState = previousState;
@@ -164,6 +167,7 @@
         }
         try {
           const source = await resolveScriptUpdateSource(configuredSource);
+          if (checkSeq !== scriptUpdateCheckSeq) return scriptUpdateState;
           const scriptSource = await fetchScriptSource(source);
           const remoteVersion = parseUserscriptVersion(scriptSource);
           if (!remoteVersion) throw new Error("更新源未返回有效用户脚本");
@@ -180,7 +184,11 @@
             source,
             checkedAt: Date.now(),
           };
-          cacheScriptUpdateState(scriptUpdateState);
+          try {
+            cacheScriptUpdateState(scriptUpdateState);
+          } catch (_error) {
+            // Storage failure does not invalidate an already checked source.
+          }
           syncSettingsUpdateUi();
           render();
           return scriptUpdateState;

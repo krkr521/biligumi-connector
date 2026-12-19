@@ -28,6 +28,7 @@
 
     blockPanelEvent(event);
 
+    if (state.collectionEditContext?.deleting && (action === "refresh" || action === "unbind")) return;
     if (state.collectionDeleteConfirmContext !== null && action !== "confirm-delete-collection" && action !== "cancel-delete-collection") {
       state.collectionDeleteConfirmContext = null;
     }
@@ -283,7 +284,8 @@
     // Keep replacement controls mounted when setBusy clears an earlier load error,
     // even if the old subject data arrives after the search.
     if (state.subjectId && !state.subject) state.subjectSearchOpen = true;
-    if (state.apiRelayRetryNotice?.mode === "search") state.apiRelayRetryNotice = null;
+    if (state.apiRelayRetryNotice?.mode === "search") state.apiRelayRetryNotice = state.apiRelayRetryNotice.next || null;
+    if (state.apiRelayRetryNotice?.mode === "subject") state.apiRelayRetryNotice = null;
     if (options.openWeb) openBangumiSearch(keyword);
 
     const directSubjectId = parseBangumiSubjectId(keyword);
@@ -366,7 +368,7 @@
     if (!searchKeyword) return;
     if (state.nonMainKeyword === searchKeyword && (state.nonMainBusy || state.nonMainSearched || state.nonMainError)) return;
     const seq = ++state.nonMainSearchSeq;
-    if (state.apiRelayRetryNotice?.mode === "preview") state.apiRelayRetryNotice = null;
+    if (state.apiRelayRetryNotice?.mode === "preview") state.apiRelayRetryNotice = state.apiRelayRetryNotice.next || null;
     state.nonMainKeyword = searchKeyword;
     state.nonMainBusy = true;
     state.nonMainError = "";

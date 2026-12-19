@@ -188,6 +188,12 @@ async function runAsyncAssertions() {
   assert.equal(await boundedSandbox.readBounded(makeResponse("small")), "small");
   await assert.rejects(boundedSandbox.readBounded(makeResponse("x".repeat(17))), /too large/);
   await assert.rejects(boundedSandbox.readBounded(makeResponse("small", "17")), /too large/);
+  let cancelledBeforeRead = false;
+  await assert.rejects(boundedSandbox.readBounded({
+    ...makeResponse("small", "17"),
+    body: { cancel: async () => { cancelledBeforeRead = true; } },
+  }), /too large/);
+  assert.equal(cancelledBeforeRead, true);
 
   let readerIndex = 0;
   let readerCancelled = false;

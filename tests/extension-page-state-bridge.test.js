@@ -124,6 +124,12 @@ test("page counts cross the bridge as bounded numbers without exposing the page 
   assert.equal(Object.hasOwn(collected, "pages"), false);
   const normalized = api.normalizeBilibiliPublicPageState(collected);
   assert.equal(content.toInitialStateCompat(normalized, href).videoData.videos, 8);
+  for (const invalid of [501, 2.5, Infinity, "invalid"]) {
+    const state = loadBackgroundApi({
+      location: { href }, __INITIAL_STATE__: { videoData: { videos: invalid, pages: [{}, {}] } },
+    }).api;
+    assert.equal(state.collectBilibiliPublicPageState().pageCount, 2, "keep a usable page count");
+  }
   for (const count of [0, -1, 1.5, 501, Infinity, "invalid", undefined]) {
     const snapshot = { ...collected, pageCount: count };
     assert.equal(api.normalizeBilibiliPublicPageState(snapshot).pageCount, 0, `background rejects ${count}`);
@@ -340,6 +346,20 @@ test("route invalidation settles the old bridge, cancels its timers and ignores 
   callbacks[1](reply("BV1SECOND"));
   await second;
   assert.equal(api.getBridgedInitialState().videoData.bvid, "BV1SECOND");
+  assert.equal(timers.size, 0);
+});
+
+test("legacy AV pages keep retrying empty bridge responses until useful data arrives", async () => {
+  const { api, timers, callbacks } = createBridge();
+  const href = api.location.href = "https://www.bilibili.com/video/av123";
+  const request = api.refreshBridgedInitialStateWithRetry();
+  const empty = loadBackgroundApi().api.normalizeBilibiliPublicPageState({ href });
+  callbacks[0]({ ok: true, state: empty });
+  timers.get(350)();
+  callbacks[1]({ ok: true, state: empty });
+  timers.get(900)();
+  callbacks[2]({ ok: true, state: { ...empty, owner: { mid: "42" } } });
+  assert.equal((await request).owner.mid, "42");
   assert.equal(timers.size, 0);
 });
 

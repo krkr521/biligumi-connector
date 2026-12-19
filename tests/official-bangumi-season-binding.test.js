@@ -230,6 +230,9 @@ function createBindingSandbox({ official, directSubjectId = null, directEvidence
   runInSandbox(extractFunction(userscriptSource, "getTitleSubdivisionInfo"), sandbox);
   runInSandbox(extractFunction(userscriptSource, "hasTitleSubdivisionConflict"), sandbox);
   runInSandbox(extractFunction(userscriptSource, "canReuseOfficialDirectBinding"), sandbox);
+  for (const name of ["normalizeBindings", "isUsableBindingEvidence", "normalizeBindingEpisodeTotal"]) {
+    runInSandbox(extractFunction(userscriptSource, name), sandbox);
+  }
   runInSandbox(
     `${extractFunction(userscriptSource, "getCurrentBinding")};globalThis.readBinding = getCurrentBinding;`,
     sandbox,

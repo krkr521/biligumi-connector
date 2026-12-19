@@ -255,9 +255,13 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
           if (write) write.transport = transport;
           return await transport;
         } catch (error) {
-          const kind = (error as BgmApiError | null)?.transportKind;
-          if (write && (kind === "timeout" || kind === "ipc")) write.uncertain = true;
-          // An error reading back a timed-out write can mask its original cause.
+          const failure = error as BgmApiError | null;
+          const kind = failure?.transportKind;
+          const status = Number(failure?.status);
+          // A gateway can fail after the origin has committed the write.
+          // Check the saved fields before any retry, including a relay replay.
+          if (write && (kind === "timeout" || kind === "ipc" || (status >= 500 && status < 600))) write.uncertain = true;
+          // An error during verification can mask the original failure.
           if (write?.uncertain && error instanceof Error) (error as BgmApiError).writeUncertain = true;
           if (!isRetryableApiError(error) || attempt >= maxRetries || !canRetry()) throw error;
           const message = kind === "timeout"
@@ -334,6 +338,20 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
         withCredentials: true,
         timeout: 30000,
         onload: (response) => {
+          // The extension validates before reading the body. GM adapters can
+          // report the final URL only after following a web redirect.
+          if (response.finalUrl) {
+            try {
+              const target = new URL(response.finalUrl);
+              if (target.origin !== BGM_WEB_BASE || target.username || target.password || target.hash
+                || ![path, "/login"].includes(target.pathname.replace(/\/$/, ""))) {
+                throw new Error();
+              }
+            } catch (_) {
+              reject(new Error("Bangumi 网页请求返回了意外地址，已停止读取。"));
+              return;
+            }
+          }
           if (response.status < 200 || response.status >= 400) {
             reject(new Error(`Bangumi 网页请求返回 ${response.status}`));
             return;

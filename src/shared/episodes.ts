@@ -73,7 +73,7 @@ declare const writeValueAsync: Platform["writeValueAsync"];
   }
 
   function parseOfficialBangumiProgressEpisodeNo(text: string | null): number | null {
-    const match = String(text || "").match(/[（(]\s*(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)\s*[）)]/);
+    const match = String(text || "").match(/[（(]\s*(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)\s*[）)]\s*$/);
     if (!match) return null;
     const current = Number(match[1]);
     const total = Number(match[2]);
@@ -428,6 +428,7 @@ declare const writeValueAsync: Platform["writeValueAsync"];
     // non-string values and read errors in both storage adapters.
     const value = invalid === fallback ? readValue(key, "") : readValue(key, JSON.stringify(fallback), "");
     if (!value) return invalid;
+    if (fallback === null && value.trim() === "null") return null;
     const parsed = tryParseJson(value);
     return parsed && typeof parsed === "object" && Array.isArray(parsed) === Array.isArray(fallback)
       ? parsed : invalid;

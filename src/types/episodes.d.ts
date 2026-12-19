@@ -21,6 +21,7 @@ export interface EpisodeListState {
   episodeCollections: EpisodeCollection[];
   currentEpisodeNo: number | null;
   currentEpisodeNumberSource: "" | "label" | "ordinal";
+  officialEpisodeOrdinal?: { routeKey: string; position: number };
 }
 
 export interface VideoPartRange {
@@ -114,7 +115,13 @@ export interface AutoWatchObservation {
   routeRefreshPending: boolean;
   message: string;
   error: string;
-  autoWatchBoundary: { video: HTMLVideoElement; guess: PlayingEpisode; syncKey: string } | null;
+  autoWatchBoundary: {
+    video: HTMLVideoElement;
+    guess: PlayingEpisode;
+    syncKey: string;
+    context: import("./collection").CollectionOperationContext;
+    completed: boolean;
+  } | null;
   autoWatchLastVideo: HTMLVideoElement | null;
   autoWatchLastPlaybackTime: number;
   autoWatchLastVideoKey: string;

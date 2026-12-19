@@ -33,6 +33,7 @@ export interface CollectionOperationContext {
 export interface ManualProgressQueue {
   latest: CollectionOperationContext;
   tail: Promise<void> | null;
+  verifying?: boolean;
 }
 
 export interface CollectionWriteState {
@@ -43,6 +44,7 @@ export interface CollectionWriteState {
   idle: Promise<void> | null;
   unverifiedEpisodes?: Map<number, 0 | 2>;
   progressReadBarrier?: number;
+  deletionVersion?: number;
 }
 
 export interface CollectionState {

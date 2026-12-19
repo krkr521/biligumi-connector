@@ -41,6 +41,7 @@ export type EditorState = Pick<CollectionState,
 
 export interface SubjectBundleRequest {
   promise: Promise<void>;
+  automatic: boolean;
   uiContext: { searchSeq: number };
   relayScope: RelayScope;
   collectionRefreshContext: CollectionOperationContext | null;
@@ -54,10 +55,11 @@ export interface SubjectCharacters {
 
 export type SubjectBundleState = Pick<CollectionState,
   "subjectId" | "token" | "collection" | "episodeCollections" | "message" | "error" | "busy"
-  | "collectionRefreshContext" | "accountVersion" | "subjectBundleContext" | "busyOwner" | "ratingWrite"
+  | "collectionRefreshContext" | "collectionEditContext" | "accountVersion" | "subjectBundleContext" | "busyOwner" | "ratingWrite"
 > & Pick<EpisodeListState, "episodes"> & {
   pageKey: string;
   subjectSearchOpen: boolean;
+  apiRelayAutoFallbackEnabled: boolean;
   subject: InferenceSubject | null;
   subjectImageRelayBase: string;
   subjectInfoLinks: Record<string, string>;

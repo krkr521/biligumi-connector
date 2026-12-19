@@ -86,7 +86,7 @@
   const COLLECTION_SEGMENT_PROGRESS_MAX_ENTRIES = 200;
   const DEFAULT_AUTO_WATCH_THRESHOLD = 50;
   const DEFAULT_OPED_SKIP_SECONDS = 85;
-  // @platform default-hotkey.js
+  // @userscript default-hotkey.js
   const DEFAULT_CHARACTER_STRIP_ENABLED = true;
   const DEFAULT_SUBJECT_INFO_PANEL_ENABLED = false;
   // Bangumi chii_oauth_access_tokens.access_token is varchar(40).

@@ -20,11 +20,10 @@ export type {
 };
 
 declare namespace getCollectionPartRows {
+  let observer: MutationObserver | undefined;
   let cache: {
     bvid: string;
-    count: number;
-    firstNode?: Element;
-    lastNode?: Element;
+    nodes: Element[];
     rows: PartRow[];
     updatedAt: number;
   } | null | undefined;
@@ -84,6 +83,7 @@ declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").nor
       .trim();
     if (!text || isNonMainEpisodeTitle(text)) return null;
 
+    let spacedLetter = false;
     const makeResult = (seasonNo: number | null, episodeNo: number, fragmentIndex: number | null = null, hierarchical = false) => {
       if (seasonNo != null && (!Number.isInteger(seasonNo) || seasonNo <= 0 || seasonNo > 99)) return null;
       if (!Number.isInteger(episodeNo) || episodeNo < 0 || episodeNo > 999) return null;
@@ -96,6 +96,7 @@ declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").nor
         fragmentCount: fragmentIndex == null ? 1 : Math.max(2, fragmentIndex),
       };
       if (hierarchical) result.hierarchical = true;
+      if (spacedLetter) result.spacedLetter = true;
       result.label = text;
       return result;
     };
@@ -114,6 +115,9 @@ declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").nor
       if (!allowEnglishSplit && /^\s+[AB]\s+\p{Script=Latin}/iu.test(rest)) return { episodeNo, fragmentIndex: null };
       const fragment = rest.match(/^\s*(?:[._]\s*0*([1-8])|[-_.]?\s*((?:上|下|前|后|後)(?:半(?:部分|段|部|集)?|篇|部分|部)?|A|B)|[-_.]?\s*(?:(?:第\s*)?([\d零〇一二两兩三四五六七八九十百]+)\s*(?:段|部分)|(?:PART|PT\.?)\s*0*(\d+)))(.*)$/i);
       if (fragment && hasDescriptionBoundary(fragment[5])) {
+        // Test the separator right after the episode token. An article
+        // elsewhere in a subtitle ("E1【A】Find a way") is not evidence.
+        spacedLetter = /^\s+[AB]\s+\S/iu.test(rest);
         const fragmentIndex = fragment[1] ? Number(fragment[1]) : fragment[4] ? Number(fragment[4])
           : fragment[3] ? parseChineseNumber(fragment[3]) : parseCollectionFragment(fragment[2].charAt(0)).index;
         return { episodeNo, fragmentIndex, explicitFragment: !fragment[1] };
@@ -270,32 +274,29 @@ declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").nor
     const now = Date.now();
     const bvid = String(getBvIdFromUrl() || "").toUpperCase();
     const cache = getCollectionPartRows.cache;
-    if (cache
+    // Virtualized lists can reuse the same nodes. takeRecords also catches
+    // mutations in this task, before the observer callback has run.
+    const observer = getCollectionPartRows.observer;
+    if (cache && observer
       && cache.bvid === bvid
-      && cache.count === nodes.length
-      && cache.firstNode === nodes[0]
-      && cache.lastNode === nodes[nodes.length - 1]
-      && now - cache.updatedAt < COLLECTION_PART_ROWS_CACHE_MS) {
+      && cache.nodes.length === nodes.length
+      && now - cache.updatedAt < COLLECTION_PART_ROWS_CACHE_MS
+      && nodes.every((node, index) => node === cache.nodes[index])
+      && !observer.takeRecords().length) {
       return cache.rows;
     }
+    observer?.disconnect();
     const spacedCandidates = new Map<number, PartLabel>();
     const pairedSeasons = new Set<string>();
+    const lastEpisodeBySeason = new Map<string, number>();
     const rows = nodes.map((node, index) => {
       const title = getVideoPartNodeTitle(node);
-      const structuredParsed = parseCollectionPartTitle(title);
-      if (/\s[AB]\s+\S/iu.test(title.normalize("NFKC"))) {
-        const candidate = structuredParsed && structuredParsed.fragmentCount > 1
-          ? structuredParsed : parseCollectionPartTitle(title, true);
-        if (candidate && candidate.fragmentCount > 1) {
-          spacedCandidates.set(index, candidate);
-          const previous = spacedCandidates.get(index - 1);
-          if (candidate.fragmentIndex === 2 && previous?.fragmentIndex === 1
-            && previous.seasonKey === candidate.seasonKey && previous.episodeNo === candidate.episodeNo) {
-            pairedSeasons.add(candidate.seasonKey);
-          }
-        }
-      }
+      const candidate = parseCollectionPartTitle(title, true);
+      const structuredParsed = candidate?.spacedLetter ? parseCollectionPartTitle(title) : candidate;
       const bareNumericParsed = structuredParsed ? null : parseBareCollectionEpisodeTitle(title);
+      if (candidate?.spacedLetter) spacedCandidates.set(index, candidate);
+      const episode = candidate || bareNumericParsed;
+      if (episode) lastEpisodeBySeason.set(episode.seasonKey, Math.max(lastEpisodeBySeason.get(episode.seasonKey) ?? 0, episode.episodeNo));
       return {
         partNo: index + 1,
         title,
@@ -305,19 +306,33 @@ declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").nor
         active: isActiveVideoPartNode(node),
       };
     });
+    spacedCandidates.forEach((candidate, index) => {
+      const previous = spacedCandidates.get(index - 1);
+      if (candidate.fragmentIndex === 2 && previous?.fragmentIndex === 1
+        && previous.seasonKey === candidate.seasonKey && previous.episodeNo === candidate.episodeNo) {
+        rows[index - 1].parsed = previous;
+        rows[index].parsed = candidate;
+        pairedSeasons.add(candidate.seasonKey);
+      }
+    });
     // Apply the same notation to an unfinished A at the end of this season.
     // Bracketed markers and other seasons do not disambiguate English titles.
     spacedCandidates.forEach((candidate, index) => {
-      if (pairedSeasons.has(candidate.seasonKey)) rows[index].parsed = candidate;
+      if (candidate.fragmentIndex === 1 && pairedSeasons.has(candidate.seasonKey)
+        && candidate.episodeNo === lastEpisodeBySeason.get(candidate.seasonKey)) rows[index].parsed = candidate;
     });
-    getCollectionPartRows.cache = {
-      bvid,
-      count: nodes.length,
-      firstNode: nodes[0],
-      lastNode: nodes[nodes.length - 1],
-      rows,
-      updatedAt: now,
-    };
+    if (nodes.length && typeof MutationObserver === "function" && COLLECTION_PART_ROWS_CACHE_MS > 0) {
+      const watcher = getCollectionPartRows.observer ||= new MutationObserver((_, instance) => {
+        instance.disconnect();
+        getCollectionPartRows.cache = null;
+      });
+      nodes.forEach(node => watcher.observe(node, {
+        subtree: true, childList: true, characterData: true, attributeFilter: ["class", "title", "aria-label"],
+      }));
+      getCollectionPartRows.cache = { bvid, nodes: nodes.slice(), rows, updatedAt: now };
+    } else {
+      getCollectionPartRows.cache = null;
+    }
     return rows;
   }
 
@@ -585,7 +600,7 @@ declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").nor
     for (const key of getDirectBindingKeysForCurrentPage()) {
       const raw = bindings[key];
       const subjectId = typeof raw === "string" ? Number(raw) : raw;
-      if (Number.isSafeInteger(subjectId) && subjectId > 0) return subjectId;
+      if (Number.isSafeInteger(subjectId) && subjectId > 0 && canReuseOfficialDirectBinding(subjectId, key, false)) return subjectId;
     }
     return null;
   }

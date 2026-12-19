@@ -281,6 +281,9 @@ for (const titles of [["S1", "S2"], ["S1 1-6", "S2 1-6"]]) {
     extractFunction(userscriptSource, "isRouteContextCurrent"),
     extractFunction(userscriptSource, "resetSubjectSessionState"),
     extractFunction(userscriptSource, "getCurrentBinding"),
+    extractFunction(userscriptSource, "normalizeBindings"),
+    extractFunction(userscriptSource, "isUsableBindingEvidence"),
+    extractFunction(userscriptSource, "normalizeBindingEpisodeTotal"),
     extractFunction(userscriptSource, "unbindSubject", { async: true }),
   ].join("\n"), fixture);
   fixture.getVideoPartListNodes = () => titles.map((textContent) => ({ textContent }));

@@ -58,6 +58,7 @@ function createSandbox(source, extension) {
     resolveCurrentPageTitle: () => `${seriesTitle} ${scope.section}`.trim(),
   });
   const names = [
+    "normalizeBindings", "isUsableBindingEvidence", "normalizeBindingEpisodeTotal",
     "getCurrentBinding", "canReuseOfficialDirectBinding", "bindSubject", "resolveLongVideoBindingSubject", "getBindingKeysForCurrentPage", "getDirectBindingKeysForCurrentPage",
     "getOfficialBangumiSectionBindingKeys", "getOfficialBangumiSectionBindingKey", "getOfficialBangumiContextTitle",
     "getTitleBindingInfo", "getTitleBindingKey", "getTitleBindingTitleToken", "doesCurrentTitleMatchSubjectEvidence",

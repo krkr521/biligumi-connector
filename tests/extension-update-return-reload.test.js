@@ -14,6 +14,7 @@ const videoB = "https://www.bilibili.com/video/BV2222222222";
 
 function createWorker({
   store = {},
+  session = true,
   tabs = [
     { id: 1, windowId: 10, url: videoA, active: false, status: "complete" },
     { id: 2, windowId: 11, url: videoB, active: false, status: "complete" },
@@ -28,7 +29,8 @@ function createWorker({
   const clone = (value) => JSON.parse(JSON.stringify(value));
   const area = {
     get(key, callback) {
-      queueMicrotask(() => callback({ [key]: Object.hasOwn(store, key) ? clone(store[key]) : undefined }));
+      queueMicrotask(() => callback(key === null ? clone(store)
+        : { [key]: Object.hasOwn(store, key) ? clone(store[key]) : undefined }));
     },
     set(items, callback) {
       queueMicrotask(() => {
@@ -38,7 +40,7 @@ function createWorker({
     },
     remove(key, callback) {
       queueMicrotask(() => {
-        delete store[key];
+        for (const name of [key].flat()) delete store[name];
         callback();
       });
     },
@@ -54,7 +56,7 @@ function createWorker({
         getManifest: () => ({ version }),
       },
       commands: { onCommand: event("command") },
-      storage: { local: area, session: area },
+      storage: { local: area, session: session ? area : undefined },
       tabs: {
         onActivated: event("activated"),
         onUpdated: event("updated"),
@@ -77,7 +79,7 @@ function createWorker({
   };
   vm.createContext(sandbox);
   vm.runInContext(source.replace(/\}\)\(\);\s*$/, `
-    globalThis.waitForPendingUpdate = () => pendingUpdateQueue;
+    globalThis.waitForPendingUpdate = () => Promise.all([pendingUpdateQueue, runtimeStateUpdateQueue]);
   })();`), sandbox);
   return {
     store,
@@ -192,4 +194,35 @@ test("browser restart, expiry, and version mismatch fail closed", async () => {
   await worker.wait();
   assert.deepEqual(worker.reloaded, []);
   assert.equal(worker.store[pendingKey], undefined);
+});
+
+test("discarded video tabs lose their update marker without a redundant reload", async () => {
+  const worker = createWorker();
+  worker.emit.installed({ reason: "update", previousVersion: "0.3.26" });
+  await worker.wait();
+  const first = worker.tabMap.get(1);
+  first.discarded = true;
+  worker.emit.updated(1, { discarded: true }, first);
+  await worker.wait();
+  assert.deepEqual(worker.store[pendingKey].tabs.map(tab => tab.id), [2]);
+  const second = worker.tabMap.get(2);
+  Object.assign(second, { discarded: true, active: true });
+  worker.emit.activated({ tabId: 2, windowId: 11 });
+  await worker.wait();
+  assert.equal(worker.store[pendingKey], undefined);
+  assert.deepEqual(worker.reloaded, []);
+});
+
+test("legacy local storage keeps runtime IDs across worker suspension but drops them on browser startup", async () => {
+  const store = {
+    __biligumiOpedRuntimeState: { lastPiPTabId: 9 },
+    "__biligumiDeleteBridgeOpener.10": 7,
+    "biligumi.bindings": '{"A":101}',
+    "biligumi.deleteBridge": "active task",
+  };
+  const worker = createWorker({ session: false, store });
+  assert.equal(store.__biligumiOpedRuntimeState.lastPiPTabId, 9);
+  worker.emit.startup();
+  await worker.wait();
+  assert.deepEqual(store, { "biligumi.bindings": '{"A":101}', "biligumi.deleteBridge": "active task" });
 });

@@ -289,7 +289,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     };
     const api = load(source, [
       ...editingNames, "validateCollectionRangeBindingWrite", "normalizeCollectionMappings",
-      "normalizeCollectionMappingRule", "updateStoredCollectionMappings",
+      "normalizeCollectionMappingRule", "updateStoredCollectionMappings", "normalizeBindings",
     ], {
       STORAGE: { collectionMappings: "mappings", bindings: "bindings" },
       state: { collectionMappings: {}, bindings: {} },

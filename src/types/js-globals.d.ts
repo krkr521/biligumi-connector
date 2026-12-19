@@ -74,6 +74,7 @@ declare global {
   function advancePanelLoad(label: string, loadId?: number): void;
   function beginLongVideoBindingWait(subjectId: number, context: RouteContext, options: { isCurrentRequest: IsCurrentRequest }): void;
   function beginPanelLoad(total: number, label: string): number;
+  function canReuseOfficialDirectBinding(subjectId: number, bindingKey?: string, reportConflict?: boolean): boolean;
   function bindSubject(subjectId: number, context?: RouteContext, isCurrentRequest?: IsCurrentRequest): Promise<void>;
   function captureBgmApiRetryContext(): RetryContext;
   function clearLongVideoBindingPrompt(): void;

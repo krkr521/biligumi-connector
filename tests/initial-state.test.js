@@ -7,6 +7,7 @@ const {
 } = require("./_source");
 
 const bindingHelpers = [
+  "normalizeBindings", "isUsableBindingEvidence",
   "isInitialRecord", "initialNumber", "normalizeStoredMap", "normalizeBindingSubjects", "normalizeBindingEpisodeTotal",
 ];
 
@@ -23,7 +24,7 @@ function readSnapshot(source, records) {
   }));
   sandbox.GM_getValue = (key, fallback) => stored.get(key) ?? fallback;
   runInSandbox([
-    "readValue", "readJsonValue", "tryParseJson", "readListValue", "parseList", "stripWhitelistComment",
+    "readValue", "readJsonValue", "tryParseJson", "readListValue", "storedWhitelistText", "parseList", "stripWhitelistComment",
     "sanitizeWhitelistToken", "isSuspiciousWhitelistToken", "readInitialMap", ...bindingHelpers,
     "initialSyncEntry", "normalizeCollectionMappings", "normalizeCollectionMappingRule",
     "normalizeCollectionSegmentProgress",
@@ -49,6 +50,7 @@ for (const [platform, path] of [["userscript", USERSCRIPT_PATH], ["extension", E
       readJsonValue: key => records[key],
       getCurrentCollectionPartContext: () => context, getCollectionMappingRule: () => null,
       getCollectionPartDirectBindingSubjectId: () => null, getDirectBindingKeysForCurrentPage: () => ["direct"],
+      canReuseOfficialDirectBinding: () => true,
     });
     for (const [raw, expected] of entries) {
       const description = JSON.stringify(raw);
@@ -124,7 +126,7 @@ for (const [platform, path] of [["userscript", USERSCRIPT_PATH], ["extension", E
     assert.equal(typeof legacy.createdAt, "number");
   });
 
-  test(platform + " only persists whitelist labels changed by startup cleanup or migration", () => {
+  test(platform + " only persists whitelist labels changed by startup cleanup or migration", async () => {
     const writes = [];
     const state = readSnapshot(source, { whitelist: ["owner"], whitelistLabels: { owner: "名字" } });
     let raw = '["owner"]';
@@ -132,18 +134,22 @@ for (const [platform, path] of [["userscript", USERSCRIPT_PATH], ["extension", E
       "normalizeStoredWhitelist", "tryParseJson", "parseWhitelistInput", "parseList", "stripWhitelistComment",
       "getWhitelistComment", "cleanOwnerName", "isSuspiciousOwnerName", "sanitizeWhitelistToken",
       "isSuspiciousWhitelistToken", "pruneWhitelistLabels", "normalizeWhitelistToken",
-    ].map((name) => extractFunction(source, name)).join("\n"), {
+      "readWhitelistForUpdate", "storedWhitelistText",
+    ].map((name) => extractFunction(source, name, { async: source.includes("async function " + name + "(") })).join("\n"), {
       state, STORAGE: extractObjectConstant(source, "STORAGE"), readValue: () => raw,
-      writeListValue: (_key, items) => { raw = JSON.stringify(items); },
-      writeJsonValue: (_key, labels) => writes.push({ ...labels }),
+      withBindingsLock: run => run(), readValueFresh: async () => raw, readJsonValueFresh: async () => ({ ...state.whitelistLabels }),
+      writeJsonValueAsync: async (key, value) => {
+        if (key === api.STORAGE.whitelist) raw = JSON.stringify(value);
+        else writes.push({ ...value });
+      },
     });
-    api.normalizeStoredWhitelist();
+    await api.normalizeStoredWhitelist();
     assert.deepEqual(writes, []);
     state.whitelistLabels.stale = "过期";
-    api.normalizeStoredWhitelist();
+    await api.normalizeStoredWhitelist();
     raw = '["owner # 新名字"]';
-    api.normalizeStoredWhitelist();
-    api.normalizeStoredWhitelist();
+    await api.normalizeStoredWhitelist();
+    await api.normalizeStoredWhitelist();
     assert.deepEqual(writes, [{ owner: "名字" }, { owner: "新名字" }]);
   });
 }

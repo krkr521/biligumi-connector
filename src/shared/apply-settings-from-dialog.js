@@ -118,7 +118,9 @@
         });
         return true;
       });
-      if (!saved) return false;
+      if (!saved || settings !== document.getElementById(SETTINGS_ID)) return false;
+      const reset = snapshot.pendingReset;
+      if (reset && !reset.checkRelay && !Object.keys(reset.defaults).length) finishSettingsReset(settings, snapshot, true);
     }
     if (closing && snapshot.pendingReset) {
       await persistSettingsReset(settings, snapshot);
@@ -130,7 +132,9 @@
       state.longVideoDetectionCache = null;
       state.longVideoDetectionKeyMemo = null;
       resetAutoWatchObservationState();
-      if (state.longVideoEpisodeGuessEnabled) {
+      // A manual bind may target a different subject. Keep its prompt and
+      // request guard intact when the user changes the automatic default.
+      if (state.longVideoEpisodeGuessEnabled && state.longVideoBindingPrompt?.mode !== "bind") {
         state.longVideoIdentifyDismissedKey = "";
         clearLongVideoBindingPrompt();
         maybeOfferLongVideoAutoIdentify();

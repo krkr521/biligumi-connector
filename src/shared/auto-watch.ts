@@ -17,7 +17,8 @@ export type AutoWatchSync = {
 };
 
 declare const window: Window & { __biligumiAutoWatchEventsBound?: boolean };
-declare const state: AutoWatchObservation & AutoWatchSync & Pick<CollectionState, "token" | "busy" | "collectionRefreshContext" | "collectionEditContext"> & {
+declare const state: AutoWatchObservation & AutoWatchSync & Pick<CollectionState,
+  "token" | "busy" | "collectionRefreshContext" | "collectionEditContext" | "accountVersion" | "manualProgressWrites"> & {
   autoWatchAuthBlocked: boolean;
   autoWatchRateLimitRetryAt: number;
   autoWatchFailures: Record<string, AutoWatchFailure>;
@@ -95,9 +96,10 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
   }
 
   async function checkAutoWatchProgress(): Promise<void> {
-    if (state.routeRefreshPending || isVideoCollectionSelectionAheadOfRoute()) return;
-    if (!isSupportedWatchPage()) return;
-    if (isCurrentVideoAutoProgressDisabled()) return;
+    if (state.routeRefreshPending || isVideoCollectionSelectionAheadOfRoute() || !isSupportedWatchPage() || isCurrentVideoAutoProgressDisabled()) {
+      state.autoWatchBoundary = null;
+      return;
+    }
     const video = getActiveVideoElement();
     // A connected player can temporarily lose its layout in a hidden tab.
     // Only replacement or detachment invalidates the original seek position.
@@ -114,11 +116,18 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     }
     // A pending decision must not let a whole-video percentage mark the
     // episode named in the title. Confirmation samples the current player again.
-    if (maybeOfferLongVideoAutoIdentify(video)) return;
+    if (maybeOfferLongVideoAutoIdentify(video)) {
+      state.autoWatchBoundary = null;
+      return;
+    }
     let longVideoGuess = video ? refreshLongVideoEpisodeGuess(video) : null;
     const longVideoModeEnabled = getLongVideoEpisodeModeDecision() === true;
-    if (!video || !state.token || !state.subjectId || !hasCollection() || state.collectionEditContext?.deleting || state.autoEpisodeSyncing) return;
-    if (video.seeking || state.autoWatchSeekStartTime != null) return;
+    if (!video) return;
+    if (!state.token || !state.subjectId || !hasCollection() || state.collectionEditContext?.deleting
+      || video.seeking || state.autoWatchSeekStartTime != null) {
+      state.autoWatchBoundary = null;
+      return;
+    }
     const previous = state.autoWatchBoundary;
     const threshold = getAutoWatchThreshold();
     const trackBoundary = longVideoModeEnabled && threshold === 100 && longVideoGuess?.active
@@ -127,18 +136,21 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     // complete the previous episode on a continuous advance in the same timeline.
     let finishedEpisode: Episode | null = null;
     if (trackBoundary && longVideoGuess && previous && previous.video === video && previous.guess.timeline === longVideoGuess.timeline
-        && previous.guess.episode !== longVideoGuess.episode && previous.syncKey === state.autoWatchLastVideoKey) {
-      const advance = longVideoGuess.currentTime - previous.guess.currentTime;
+        && previous.guess.episode !== longVideoGuess.episode && previous.syncKey === state.autoWatchLastVideoKey
+        && isCollectionOperationContextCurrent(previous.context)) {
+      // After a proven crossing the player can be stationary (including at
+      // the outro) for the entire retry delay. Compare to the latest sample.
+      const advance = longVideoGuess.currentTime - state.autoWatchLastVideoTime;
       const elapsed = Math.max(0, (Date.now() - state.autoWatchLastObservedAt) / 1000);
-      if (advance > 0 && advance < AUTO_WATCH_LARGE_FORWARD_JUMP_SECONDS && advance <= elapsed * 4 + 2) {
-        if (getEpisodeCollectionType(previous.guess.episode.id) === 2) {
-          state.autoWatchBoundary = null;
-        } else {
-          finishedEpisode = previous.guess.episode;
-          longVideoGuess = { ...previous.guess, episodeElapsed: previous.guess.episodeDuration };
-        }
+      if ((advance > 0 || (previous.completed && advance === 0))
+        && advance < AUTO_WATCH_LARGE_FORWARD_JUMP_SECONDS && advance <= elapsed * 4 + 2
+        && getEpisodeCollectionType(previous.guess.episode.id) !== 2) {
+        previous.completed = true;
+        finishedEpisode = previous.guess.episode;
+        longVideoGuess = { ...previous.guess, episodeElapsed: previous.guess.episodeDuration };
       }
     }
+    if (!finishedEpisode) state.autoWatchBoundary = null;
     if (!isCurrentCollectionPartAutoMarkEligible(longVideoGuess)) return;
     if (longVideoModeEnabled && (!longVideoGuess || !longVideoGuess.active || !longVideoGuess.episode || !longVideoGuess.autoMarkSafe)) return;
     const currentEpisode = finishedEpisode || getCurrentNormalEpisode();
@@ -149,20 +161,34 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     const watchedPercent = progress.watchedPercent;
     const context = captureCollectionOperationContext();
     const syncKey = `${state.subjectId}:${Number(currentEpisode.id)}:${getAutoWatchScopeKey()}`;
-    if (finishedEpisode && previous?.syncKey !== syncKey) return;
-    state.autoWatchBoundary = null;
-    updateAutoWatchJumpState(video, syncKey, watchedPercent);
-    if (state.autoWatchBlockedKey === syncKey) return;
-    if (watchedPercent < threshold) {
-      if (trackBoundary && longVideoGuess?.episode) state.autoWatchBoundary = { video, guess: longVideoGuess, syncKey };
+    if (finishedEpisode && previous?.syncKey !== syncKey) {
+      state.autoWatchBoundary = null;
       return;
     }
+    updateAutoWatchJumpState(video, syncKey, watchedPercent);
+    if (state.autoWatchBlockedKey === syncKey) {
+      state.autoWatchBoundary = null;
+      return;
+    }
+    if (watchedPercent < threshold) {
+      if (trackBoundary && longVideoGuess?.episode) state.autoWatchBoundary = { video, guess: longVideoGuess, syncKey, context, completed: false };
+      return;
+    }
+    const verifyingProgress = () => state.manualProgressWrites?.get(`${state.accountVersion}:${state.subjectId}`)?.verifying;
+    if (state.autoEpisodeSyncing || verifyingProgress()) return;
     if (!(await recordCurrentCollectionSegmentProgressIfNeeded())) return;
-    if (!isCollectionOperationContextCurrent(context) || !hasCollection() || state.collectionEditContext?.deleting || state.autoEpisodeSyncing) return;
-    if (state.autoEpisodeSyncLastKey === syncKey) return;
-    if (state.autoWatchAuthBlocked) return;
+    if (!isCollectionOperationContextCurrent(context) || !hasCollection() || state.collectionEditContext?.deleting
+      || state.autoEpisodeSyncing || verifyingProgress() || getEpisodeCollectionType(currentEpisode.id) === 2) return;
+    if (finishedEpisode && (state.autoWatchBoundary !== previous || video.seeking || getActiveVideoElement() !== video)) return;
+    const clearCompletedBoundary = () => {
+      if (finishedEpisode && state.autoWatchBoundary === previous) state.autoWatchBoundary = null;
+    };
     const failure = getAutoWatchFailureRecord(syncKey);
-    if (failure && failure.circuitOpen) return;
+    if (state.autoEpisodeSyncLastKey === syncKey || failure?.circuitOpen) {
+      clearCompletedBoundary();
+      return;
+    }
+    if (state.autoWatchAuthBlocked) return;
     const now = Date.now();
     if (state.autoWatchRateLimitRetryAt && now < state.autoWatchRateLimitRetryAt) return;
     if (failure && failure.retryAt && now < failure.retryAt) return;
@@ -174,7 +200,10 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     const ownsSync = () => state.autoEpisodeSyncing === context && isCollectionOperationContextCurrent(context);
     try {
       try {
-        if (!(await patchEpisodes([Number(currentEpisode.id)], 2, "", false, context))) return;
+        if (!(await patchEpisodes([Number(currentEpisode.id)], 2, "", false, context))) {
+          if (ownsSync()) state.autoEpisodeSyncLastKey = "";
+          return;
+        }
       } catch (error) {
         if (!ownsSync()) return;
         state.autoEpisodeSyncLastKey = "";
@@ -182,6 +211,11 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
         return;
       }
       if (!ownsSync()) return;
+      clearCompletedBoundary();
+      if (!hasCollection() || state.collectionEditContext?.deleting) {
+        state.autoEpisodeSyncLastKey = "";
+        return;
+      }
       applySingleEpisodeProgress(Number(currentEpisode.id), 2);
       clearAutoWatchFailureRecord(syncKey);
       let cleanupFailed = false;

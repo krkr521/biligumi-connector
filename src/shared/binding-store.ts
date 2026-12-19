@@ -15,6 +15,7 @@ declare const writeJsonValueAsync: Platform["writeJsonValueAsync"];
 declare const normalizeCollectionMappings: typeof import("./episode-recognition").normalizeCollectionMappings;
 declare const normalizeCollectionSegmentProgress: typeof import("./collection-layout").normalizeCollectionSegmentProgress;
 declare const normalizeBindingSubjects: typeof import("./initial-state").normalizeBindingSubjects;
+declare const normalizeBindings: typeof import("./initial-state").normalizeBindings;
 
   function captureRouteContext(): RouteContext {
     return {
@@ -55,10 +56,19 @@ declare const normalizeBindingSubjects: typeof import("./initial-state").normali
 
   async function updateBindings(update: Update<Bindings>): Promise<Bindings> {
     return withBindingsLock(async () => {
-      const latest = await readJsonValueFresh(STORAGE.bindings, {}) as Bindings;
+      const stored = await readJsonValueFresh(STORAGE.bindings, {}) as Record<string, unknown>;
+      const latest = normalizeBindings(stored);
       const next = { ...latest };
       const changed = update(next) !== false;
-      if (changed) await writeJsonValueAsync(STORAGE.bindings, next);
+      if (changed) {
+        // Do not let an unrelated damaged entry block edits or disappear
+        // when saving the normalized snapshot. Never replace that key.
+        const invalid = Object.entries(stored).filter(([key]) => !Object.hasOwn(latest, key));
+        if (invalid.some(([key]) => Object.hasOwn(next, key))) {
+          throw new Error("本地绑定编号格式异常，已取消操作以保留原有数据。");
+        }
+        await writeJsonValueAsync(STORAGE.bindings, { ...Object.fromEntries(invalid), ...next });
+      }
       state.bindings = changed ? next : latest;
       return state.bindings;
     });
@@ -81,7 +91,7 @@ declare const normalizeBindingSubjects: typeof import("./initial-state").normali
     return withBindingsLock(async () => {
       const stored = await readJsonValueFresh(STORAGE.collectionMappings, {});
       const next = normalizeCollectionMappings(stored);
-      const bindings = await readJsonValueFresh(STORAGE.bindings, {}) as Bindings;
+      const bindings = normalizeBindings(await readJsonValueFresh(STORAGE.bindings, {}));
       const changed = update(next, bindings) !== false;
       if (changed) await writeJsonValueAsync(STORAGE.collectionMappings, next);
       state.collectionMappings = changed ? next : normalizeCollectionMappings(stored);

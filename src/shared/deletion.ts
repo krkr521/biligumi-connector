@@ -1,5 +1,5 @@
 import type { Platform } from "../types/platform";
-import type { BgmApiError, CollectionOperationContext, CollectionState, ManualProgressQueue } from "../types/collection";
+import type { BgmApiError, CollectionOperationContext, CollectionState, CollectionWriteState, ManualProgressQueue } from "../types/collection";
 import type {
   ClaimableDeleteTask, DeleteBridgeError, DeleteBridgeNonce,
   DeleteBridgePatch, DeleteBridgeTab, DeleteBridgeTask,
@@ -7,6 +7,7 @@ import type {
 
 export type {
   SyncHistory,
+  acknowledgeEpisodeWrites,
   patchEpisodes,
 };
 
@@ -22,14 +23,17 @@ type WatchedStatus = 0 | 2;
 
 declare const state: Pick<CollectionState,
   "token" | "subjectId" | "busy" | "busyOwner" | "message" | "error" | "episodeCollections" | "collectionEditContext" | "collectionRefreshContext" | "manualProgressWrites"
-> & { subject: SubjectName | null; syncHistory: SyncHistory };
+> & Pick<import("./auto-watch").AutoWatchSync, "autoEpisodeSyncing"> & { subject: SubjectName | null; syncHistory: SyncHistory };
 declare const GM_closeTab: (() => void) | undefined;
+declare const DELETE_BRIDGE_GRACE_MS: number;
 declare function GM_openInTab(
   url: string, options: { active: boolean; insert: boolean; setParent: boolean },
 ): DeleteBridgeTab | undefined;
 declare const readJsonValue: typeof import("./episodes").readJsonValue;
 declare const readJsonValueFresh: Platform["readJsonValueFresh"];
+declare const readValueFresh: Platform["readValueFresh"];
 declare const writeJsonValueAsync: Platform["writeJsonValueAsync"];
+declare const deleteValueAsync: Platform["deleteValueAsync"];
 declare const writeJsonValue: typeof import("./episodes").writeJsonValue;
 declare const withBindingsLock: Platform["withBindingsLock"];
 declare const getCollectionReadPath: typeof import("./collection").getCollectionReadPath;
@@ -44,6 +48,7 @@ declare const sleep: typeof import("./episodes").sleep;
 declare const parseBangumiWebUsername: typeof import("./api").parseBangumiWebUsername;
 declare const parseSubjectRemoveHash: typeof import("./api").parseSubjectRemoveHash;
 declare const ensureCollectionForEpisodeSync: typeof import("./episodes").ensureCollectionForEpisodeSync;
+declare const hasCollection: typeof import("./episodes").hasCollection;
 declare const captureCollectionOperationContext: Platform["captureCollectionOperationContext"];
 declare const isCollectionOperationContextCurrent: Platform["isCollectionOperationContextCurrent"];
 declare const handleCollectionOperationFailure: typeof import("./collection").handleCollectionOperationFailure;
@@ -110,6 +115,39 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     const bytes = new Uint8Array(16);
     crypto.getRandomValues(bytes);
     return Array.from(bytes, (value) => value.toString(16).padStart(2, "0")).join("") as DeleteBridgeNonce;
+  }
+
+  // Web Locks serialize tabs within each origin. Before either origin changes
+  // a task, publish its intent and check the other origin's slot.
+  // If they overlap, cancellation retries on the next poll. The task itself
+  // is always read again after acquiring the slot, before mutating storage.
+  async function withDeleteBridgeIntent(
+    nonce: DeleteBridgeNonce, intent: "claim" | "finish" | "cancel" | "replace",
+    change: (valid: () => boolean) => Promise<boolean>,
+  ): Promise<boolean> {
+    const bridge = intent === "claim" || intent === "finish";
+    const key = STORAGE.deleteBridge + (bridge ? ".claim" : ".cancel");
+    const other = STORAGE.deleteBridge + (bridge ? ".cancel" : ".claim");
+    const createdAt = Date.now();
+    const valid = () => Math.abs(Date.now() - createdAt) <= DELETE_BRIDGE_GRACE_MS;
+    await writeJsonValueAsync(key, { nonce, intent, createdAt });
+    try {
+      const peer = await readJsonValueFresh(other, null) as { nonce: string; intent: string; createdAt: number } | null;
+      // A tab may close between publishing its intent and releasing the slot.
+      // Bound the lifetime of this short storage operation, not of the fetch.
+      // A stale login cancellation cannot clear processing, so it must not
+      // suppress the final result of a deletion that has already been sent.
+      if (peer?.nonce === nonce && Number.isSafeInteger(peer.createdAt)
+        && !(intent === "finish" && peer.intent === "cancel")
+        && Math.abs(Date.now() - peer.createdAt) <= DELETE_BRIDGE_GRACE_MS) return false;
+      return valid() && await change(valid) && valid();
+    } finally {
+      try {
+        await deleteValueAsync(key);
+      } catch (_) {
+        await writeJsonValueAsync(key, null);
+      }
+    }
   }
 
   // @shared clear-delete-bridge-task.js
@@ -184,6 +222,11 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     const claim = { status: "processing", processingAt: Date.now() } as const;
     if (!await updateDeleteBridgeTask(task, claim)) return;
     const claimed = { ...task, ...claim };
+    // Storage may have completed after the authorization window closed.
+    if (!isActiveDeleteBridgeTask(claimed)) {
+      await updateDeleteBridgeTask(claimed, { status: "error", errorCode: "task-expired", completedAt: Date.now() });
+      return;
+    }
     let responseHtml: string;
     try {
       const response = await fetch(`/subject/${subjectId}/remove?gh=${encodeURIComponent(gh)}`, {
@@ -227,11 +270,9 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
   }
 
   async function updateDeleteBridgeTask(task: DeleteBridgeTask, patch: DeleteBridgePatch): Promise<boolean> {
-    // Serialize claims from multiple bgm.tv pages. The opener runs on a
-    // different origin, so also verify the saved nonce before each transition.
-    return withBindingsLock(async () => {
+    const transition = async (valid: () => boolean) => {
       const current = await readJsonValueFresh(STORAGE.deleteBridge, null) as DeleteBridgeTask | null;
-      if (!current || current.nonce !== task.nonce || current.subjectId !== task.subjectId
+      if (!valid() || !current || current.nonce !== task.nonce || current.subjectId !== task.subjectId
         || current.expectedUsername !== task.expectedUsername || current.createdAt !== task.createdAt
         || current.version !== task.version || current.status !== task.status) return false;
       if (current.status === "success" || current.status === "error") return false;
@@ -249,7 +290,9 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       // Flush before navigation or close so the opener sees the result.
       await writeJsonValueAsync(STORAGE.deleteBridge, { ...current, ...patch });
       return true;
-    });
+    };
+    // Even a terminal result can race with replacement after the task TTL.
+    return withBindingsLock(() => withDeleteBridgeIntent(task.nonce, task.status === "processing" ? "finish" : "claim", transition));
   }
 
   async function failBangumiDeleteBridgeFromPage(errorCode: "bridge-failed"): Promise<void> {
@@ -291,13 +334,13 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     const queue = queues.get(key) ?? { latest: context, tail: null };
     queue.latest = context;
     queues.set(key, queue);
-    const run = () => applyProgressTarget(count, context, queue);
+    const run = () => queues.get(key) === queue ? applyProgressTarget(count, context, queue) : Promise.resolve();
     const current = queue.tail ? queue.tail.then(run, run) : run();
     queue.tail = current;
     try {
       await current;
     } finally {
-      if (queue.tail === current) queues.delete(key);
+      if (queue.tail === current && queues.get(key) === queue) queues.delete(key);
     }
   }
 
@@ -306,46 +349,78 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     return Boolean(failure?.writeUncertain || failure?.transportKind || Number(failure?.status) >= 500);
   }
 
+  // A stable full read can confirm a lost PATCH just as a direct reply can.
+  // Never infer a sync from another episode that happened to be watched.
+  function acknowledgeEpisodeWrites(writes: CollectionWriteState): void {
+    const confirmed: number[] = [];
+    writes.unverifiedEpisodes?.forEach((type, id, pending) => {
+      if (getEpisodeCollectionType(id) !== type) return;
+      pending.delete(id);
+      if (type === 2) confirmed.push(id);
+    });
+    if (confirmed.length) recordEpisodeSync(confirmed);
+  }
+
+  async function readEpisodeWriteResult(context: CollectionOperationContext, allowFallback: boolean) {
+    const scope = createBgmApiRelayScope(allowFallback ? "" : "official");
+    try {
+      const page = await bgmRequestPagedData(`/v0/users/-/collections/${context.subjectId}/episodes?episode_type=0`, {
+        auth: true, authToken: context.token, dedup: false, pageSize: 200, relayScope: scope, maxRetries: 0,
+      });
+      return page.data;
+    } finally {
+      finishBgmApiRelayScope(scope);
+    }
+  }
+
   async function applyProgressTarget(count: number, context: CollectionOperationContext, queue: ManualProgressQueue): Promise<void> {
     if (queue.latest !== context || !isCollectionOperationContextCurrent(context) || state.collectionEditContext?.deleting) return;
     ensureCollectionForEpisodeSync();
     const writes = getCollectionWriteState(context.subjectId, context.accountVersion);
+    const deletionVersion = writes.deletionVersion;
+    const active = () => isCollectionOperationContextCurrent(context) && hasCollection()
+      && deletionVersion === writes.deletionVersion && !state.collectionEditContext?.deleting;
     // A lost reply can leave either batch committed. Never use the old snapshot
     // for a queued target, even if the previous queue has already drained.
-    const readBack = async () => {
+    const readBack = async (manual = false) => {
       const version = writes.version;
       const publishedRead = writes.publishedRead;
-      const scope = createBgmApiRelayScope("official");
+      // An immediate check after a failed write never prompts again. A new
+      // manual save may use the normal, explicitly authorized fallback.
+      queue.verifying = true;
       try {
-        const page = await bgmRequestPagedData(`/v0/users/-/collections/${context.subjectId}/episodes?episode_type=0`, {
-          auth: true, authToken: context.token, dedup: false, pageSize: 200, relayScope: scope, maxRetries: 0,
-        });
-        if (!isCollectionOperationContextCurrent(context) || queue.latest !== context) return false;
+        const progress = await readEpisodeWriteResult(context, manual);
+        if (!active() || queue.latest !== context) return false;
         if (writes.count || version !== writes.version || publishedRead !== writes.publishedRead
-          || state.collectionRefreshContext !== context || state.collectionEditContext?.deleting) return false;
-        state.episodeCollections = page.data;
+          || state.collectionRefreshContext !== context) return false;
+        state.episodeCollections = progress;
         writes.progressReadBarrier = writes.readSeq;
         // Keep an unacknowledged batch if the read could still predate it.
         // Only a new, explicit target may supersede those outstanding IDs.
-        writes.unverifiedEpisodes?.forEach((type, id, pending) => {
-          if (getEpisodeCollectionType(id) === type) pending.delete(id);
-        });
+        acknowledgeEpisodeWrites(writes);
         return true;
       } catch (_) {
         return false;
       } finally {
-        finishBgmApiRelayScope(scope);
+        queue.verifying = false;
       }
     };
     if (writes.unverifiedEpisodes?.size) {
       state.collectionRefreshContext = context;
-      if (!await readBack()) {
-        if (queue.latest === context && isCollectionOperationContextCurrent(context) && state.collectionRefreshContext === context) {
-          handleCollectionOperationFailure(context, "", new Error("上次章节进度提交结果无法确认，请刷新后重试。"));
+      const checking = "正在核对上次提交的章节进度...";
+      setBusy(checking, context);
+      const verified = await readBack(true);
+      if (state.busyOwner === context) {
+        state.busy = false;
+        state.busyOwner = null;
+        if (state.message === checking) state.message = "";
+      }
+      if (!verified || state.collectionRefreshContext !== context || queue.latest !== context || !active()) {
+        if (queue.latest === context && active()) {
+          handleCollectionOperationFailure(context, checking, new Error("上次章节进度提交结果无法确认，请刷新后重试。"));
         }
         return;
       }
-      ensureCollectionForEpisodeSync();
     }
     const episodes = getNormalEpisodes();
     if (count > episodes.length) throw new Error("章节列表已变化，请重新输入观看进度。");
@@ -376,20 +451,20 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     try {
       if (toDone.length) {
         setBusy(message, context);
-        if (!await patchEpisodes(toDone, 2, "", false, context) || !isCollectionOperationContextCurrent(context)) return;
+        if (!await patchEpisodes(toDone, 2, "", false, context) || !active()) return;
         applyLocalEpisodeProgress(toDone, 2);
       }
       if (toUndone.length && queue.latest === context) {
         message = "正在取消多余章节...";
         setBusy(message, context);
-        if (!await patchEpisodes(toUndone, 0, "", false, context) || !isCollectionOperationContextCurrent(context)) return;
+        if (!await patchEpisodes(toUndone, 0, "", false, context) || !active()) return;
         applyLocalEpisodeProgress(toUndone, 0);
       }
     } catch (error) {
       // A final lost response is also recoverable if a complete read confirms
       // the requested target. Never replay an ambiguous PATCH on its own.
       const verified = isEpisodeWriteUncertain(error) && queue.latest === context && await readBack();
-      if (!isCollectionOperationContextCurrent(context)) return;
+      if (!active()) return;
       if (queue.latest === context && (!verified || episodes.some(ep =>
         wantedDone.has(ep.id) !== (getEpisodeCollectionType(ep.id) === 2)))) {
         handleCollectionOperationFailure(context, message, error);
@@ -427,6 +502,36 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       if (reload) await loadSubjectBundle();
       return isCollectionOperationContextCurrent(context);
     }
+    const writes = getCollectionWriteState(context.subjectId, context.accountVersion);
+    const deletionVersion = writes.deletionVersion;
+    // Automatic retries run in a new request after the cooldown. A lost
+    // previous reply still needs verification, without blocking a manual save.
+    const id = episodeIds[0];
+    if (state.autoEpisodeSyncing === context && episodeIds.length === 1 && writes.unverifiedEpisodes?.get(id) === type) {
+      const owner = state.collectionRefreshContext;
+      const version = writes.version;
+      const published = writes.publishedRead;
+      const current = () => state.autoEpisodeSyncing === context && isCollectionOperationContextCurrent(context)
+        && !state.collectionEditContext?.deleting && hasCollection() && state.collectionRefreshContext === owner
+        && !state.manualProgressWrites?.has(`${context.accountVersion}:${context.subjectId}`)
+        && !writes.count && writes.version === version && writes.publishedRead === published && writes.deletionVersion === deletionVersion;
+      if (!current()) return false;
+      try {
+        const progress = await readEpisodeWriteResult(context, true);
+        const token = await readValueFresh(STORAGE.token, "");
+        if (token !== context.token || !current()) return false;
+        if (progress.some(row => row.episode.id === id && row.type === type)) {
+          writes.unverifiedEpisodes.delete(id);
+          writes.progressReadBarrier = writes.readSeq;
+          state.collectionRefreshContext = context;
+          if (type === 2) recordEpisodeSync(episodeIds);
+          return true;
+        }
+      } catch (error) {
+        if (!current()) return false;
+        throw error;
+      }
+    }
     state.collectionRefreshContext = context;
     if (message) setBusy(message, context);
     try {
@@ -438,8 +543,8 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         expectNoContent: true,
       });
     } catch (error) {
+      if (deletionVersion !== writes.deletionVersion) return false;
       if (isEpisodeWriteUncertain(error)) {
-        const writes = getCollectionWriteState(context.subjectId, context.accountVersion);
         const pending = writes.unverifiedEpisodes ??= new Map();
         for (const id of episodeIds) pending.set(id, type);
       }
@@ -447,8 +552,8 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       if (message) return handleCollectionOperationFailure(context, message, error);
       throw error;
     }
-    if (!isCollectionOperationContextCurrent(context)) return false;
-    const pending = getCollectionWriteState(context.subjectId, context.accountVersion).unverifiedEpisodes;
+    if (!isCollectionOperationContextCurrent(context) || !hasCollection() || deletionVersion !== writes.deletionVersion) return false;
+    const pending = writes.unverifiedEpisodes;
     if (pending) for (const id of episodeIds) pending.delete(id);
     if (type === 2) recordEpisodeSync(episodeIds);
     if (reload) {

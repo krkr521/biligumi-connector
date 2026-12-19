@@ -30,6 +30,7 @@ function setup(source) {
     state: { subjectId: 111, currentEpisodeNo: null, currentEpisodeNumberSource: "", episodes: [], longVideoEpisodeRenderKey: "" },
     location: { pathname: "/video/BVTEST" }, officialOrdinal: null, collection: null, rule: null, part: null,
     episodeContextRefreshSeq: 1, rawTitle: "", getPageTitle: () => api.rawTitle,
+    resolveCurrentPageTitle: title => "series:" + title,
     refreshCurrentBindingIfChanged: () => false,
     isVideoCollectionSelectionAheadOfRoute: () => false,
     refreshStandaloneEpisodeInference: async () => null,
@@ -160,6 +161,60 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(api.state.longVideoBindingPrompt, null);
   });
 
+  test(label + ": cancelling a metadata wait resumes safely for short and automatically identified videos", async () => {
+    for (const duration of [1440, 8640]) {
+      const { api, saves, marked, sample, flush } = setupAutoIdentification(source);
+      runInSandbox(["cancelLongVideoBindingPrompt", "clearLongVideoBindingPrompt"].map(
+        name => extractFunction(source, name)).join("\n"), api);
+      const video = api.getActiveVideoElement();
+      video.duration = 0;
+      api.state.longVideoBindingPrompt = { mode: "identify", phase: "timeout" };
+      api.cancelLongVideoBindingPrompt();
+      assert.equal(api.state.longVideoBindingPrompt, null);
+      assert.equal(api.maybeOfferLongVideoAutoIdentify(video), true, "no title-based watch while duration is unknown");
+      assert.equal(api.state.longVideoBindingPrompt, null, "waiting stays cancelled");
+      video.duration = duration;
+      if (duration === 1440) {
+        assert.equal(api.maybeOfferLongVideoAutoIdentify(video), false);
+        assert.equal(saves.length, 0);
+      } else {
+        await sample(6910);
+        await sample(6913);
+        assert.equal(saves.length, 1);
+        saves[0].resolve();
+        await flush();
+        assert.equal(api.state.currentEpisodeNo, 5);
+      }
+      assert.equal(api.state.longVideoIdentifyDismissedKey, "");
+      assert.deepEqual(marked, []);
+    }
+  });
+
+  test(label + ": changing the automatic default keeps a pending manual rebind to the selected subject", async () => {
+    for (const phase of ["waiting", "timeout", "prompt"]) {
+      const pending = { mode: "bind", phase, subjectId: 202, isCurrentRequest: () => true };
+      const settings = { querySelector: selector => selector.includes("long-video-episode-guess") ? { checked: true } : null };
+      const snapshot = { longVideoEpisodeGuessEnabled: false };
+      const state = { subjectId: 101, longVideoBindingPrompt: pending };
+      const api = runInSandbox(extractFunction(source, "applySettingsFromDialog", { async: true }), {
+        state, SETTINGS_ID: "settings", document: { getElementById: () => settings },
+        isSettingsDialogOpen: () => true, getSettingsDialogSnapshot: () => snapshot,
+        readSettingsHotkey: () => undefined, normalizeAccessTokenInput: () => "",
+        parseTimecode: () => null, isValidAccessToken: () => false,
+        withBindingsLock: fn => fn(), persistDialogSettings: async (changes, committed) => {
+          Object.assign(state, changes);
+          Object.keys(changes).forEach(committed);
+        },
+        resetAutoWatchObservationState: () => {}, refreshSettingsTokenHelp: () => {}, refreshOpedSkipButton: () => {},
+        clearLongVideoBindingPrompt: () => assert.fail("cleared binding " + phase),
+        maybeOfferLongVideoAutoIdentify: () => assert.fail("started identification for old subject"),
+      });
+      assert.ok(await api.applySettingsFromDialog());
+      assert.equal(state.longVideoEpisodeGuessEnabled, true);
+      assert.equal(state.longVideoBindingPrompt, pending);
+    }
+  });
+
   test(label + ": a late first-part failure cannot clear the next part's mode guard", async () => {
     const { api, saves, marked, sample, flush } = setupAutoIdentification(source);
     api.part = { bvid: "BVTEST", partNo: 1, partCount: 2, seasonNo: 1, title: "S1" };
@@ -204,11 +259,18 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
   });
 
   test(label + ": official progress supports long-running series past episode 999", () => {
-    const api = runInSandbox(extractFunction(source, "parseOfficialBangumiProgressEpisodeNo"), {});
+    const api = runInSandbox([extractFunction(source, "parseOfficialBangumiProgressEpisodeNo"),
+      extractFunction(source, "stripOfficialBangumiProgressSuffix")].join("\n"), {});
     assert.equal(api.parseOfficialBangumiProgressEpisodeNo("正片（1024 / 1200）"), 1024);
     assert.equal(api.parseOfficialBangumiProgressEpisodeNo("正片 (999/1200)"), 999);
     assert.equal(api.parseOfficialBangumiProgressEpisodeNo("正片 (1201/1200)"), null);
     assert.equal(api.parseOfficialBangumiProgressEpisodeNo("正片 (0/1200)"), null);
+    for (const text of ["年度（2024/2025）特别篇", "季度 (1/2) 总集篇", "正片（0/6）", "正片 (7/6)"]) {
+      assert.equal(api.stripOfficialBangumiProgressSuffix(text), text);
+      assert.equal(api.parseOfficialBangumiProgressEpisodeNo(text), null);
+    }
+    assert.equal(api.stripOfficialBangumiProgressSuffix("季度 (1/2) 总集篇（3 / 6） "), "季度 (1/2) 总集篇");
+    assert.equal(api.parseOfficialBangumiProgressEpisodeNo("季度 (1/2) 总集篇（3 / 6） "), 3);
   });
 
   test(`${label}: ordinary labels and official ordinals select different EP0 positions`, () => {
@@ -321,6 +383,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       api.refreshEpisodeContextIfChanged(1);
     }
     assert.equal(api.state.rawTitle, "再会");
+    assert.equal(api.state.pageTitle, "series:再会");
     api.getCurrentRouteSelectionKey = () => "/bangumi/play/ep124";
     api.rawTitle = "下一话";
     api.refreshEpisodeContextIfChanged(1);
@@ -331,6 +394,48 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     api.refreshEpisodeContextIfChanged(1);
     assert.equal(api.state.currentEpisodeNo, 3);
     assert.deepEqual(renders, [true], "no extra refresh when only the subtitle changed");
+  });
+
+  test(label + ": virtual list removal cannot replace the playing EP's official ordinal with a label", () => {
+    for (const [title, route, expected] of [
+      ["测试动画 第2集", "ep123", 1002],
+      ["第2集 新标题", "ep123", 1002],
+      ["第2集 预告", "ep123", null],
+      ["测试动画 第2集", "ep124", null],
+    ]) {
+      const api = setup(source);
+      api.state.episodes = episodes([1, 2, 3, 4, 5, 6]);
+      api.state.routeSelectionKey = "/bangumi/play/ep123";
+      api.getCurrentRouteSelectionKey = () => api.state.routeSelectionKey;
+      api.getLongVideoEpisodeModeDecision = () => null;
+      api.rawTitle = "测试动画 第2集";
+      api.officialOrdinal = 3;
+      api.refreshEpisodeContextIfChanged(1);
+      api.officialOrdinal = null;
+      api.rawTitle = title;
+      api.getCurrentRouteSelectionKey = () => "/bangumi/play/" + route;
+      api.refreshEpisodeContextIfChanged(1);
+      api.refreshEpisodeContextIfChanged(1);
+      assert.equal(api.getCurrentNormalEpisode()?.id ?? null, expected, title + " " + route);
+      if (expected) assert.equal(api.state.currentEpisodeNumberSource, "ordinal");
+    }
+  });
+
+  test(label + ": resuming auto-watch without the list keeps the ordinal until the EP changes", () => {
+    const api = setup(source);
+    api.state.episodes = episodes([1, 2, 3, 4, 5, 6]);
+    api.state.routeSelectionKey = "/bangumi/play/ep123";
+    api.getCurrentRouteSelectionKey = () => api.state.routeSelectionKey;
+    api.rawTitle = "测试动画 第2集";
+    api.officialOrdinal = 3;
+    assert.equal(currentSort(api, api.rawTitle), 3);
+    api.officialOrdinal = null;
+    api.state.currentEpisodeNo = null;
+    assert.equal(currentSort(api, api.rawTitle), 3);
+    assert.equal(api.state.currentEpisodeNumberSource, "ordinal");
+    api.state.routeSelectionKey = "/bangumi/play/ep124";
+    assert.equal(currentSort(api, "测试动画 第4集"), 4);
+    assert.equal(api.state.currentEpisodeNumberSource, "label");
   });
 
   test(label + ": late layout and title evidence can invalidate a stale episode without losing transient blank titles", () => {

@@ -96,6 +96,7 @@
       isOpeningUpdatePage = false;
       syncUpdateButtons();
       if (checkSeq !== updateCheckSeq || (!lastError && result?.ok)) return;
+      updateStatusNode.classList.remove("available");
       updateStatusNode.classList.add("error");
       updateStatusNode.textContent = "无法打开项目页，请稍后重试。";
     });

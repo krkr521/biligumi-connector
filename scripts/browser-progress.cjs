@@ -19,7 +19,9 @@ module.exports = async function progress({ page, io, isExt, panel, action, log, 
       if (path === "/subject/101") {
         fixture.infoReads++;
         await supplement.promise;
-        return new Response('<ul id="infobox"><li><span class="tip">导演：</span>测试导演</li></ul>');
+        const response = new Response('<ul id="infobox"><li><span class="tip">导演：</span>测试导演</li></ul>');
+        Object.defineProperty(response, "url", { value: String(url) });
+        return response;
       }
       if (path === "/v0/users/-/collections/101/episodes") {
         if (init.method === "PATCH") {
@@ -74,6 +76,32 @@ module.exports = async function progress({ page, io, isExt, panel, action, log, 
   await toggleInfo(true);
   await info.getByText("测试导演").waitFor();
   log("重新开启条目信息时直接使用隐藏期间加载的补充信息", 1, await io.evaluate(() => fixture.infoReads));
+
+  // A gateway failure after a committed PATCH must lead to a read, not a
+  // second mutation. Use the same current episode list on both platforms.
+  await io.evaluate(() => {
+    const send = globalThis.fetch;
+    fixture.gatewayCalls = [];
+    fixture.restoreEpisodeApi = () => { globalThis.fetch = send; };
+    globalThis.fetch = async (url, init = {}) => {
+      if (new URL(url).pathname !== "/v0/users/-/collections/101/episodes") return send(url, init);
+      const patch = init.method === "PATCH";
+      fixture.gatewayCalls.push(patch ? JSON.parse(init.body) : "GET");
+      const response = patch
+        ? Response.json({ description: "gateway failure" }, { status: 503 })
+        : Response.json({ total: 1, offset: 0, limit: 200, data: [{ episode: { id: 1001 }, type: 2 }] });
+      Object.defineProperty(response, "url", { value: String(url) });
+      return response;
+    };
+  });
+  await input.fill("1");
+  await action("save-progress").click();
+  await panel.getByText(/章节进度已提交为 1\/2/).first().waitFor();
+  log("网关返回 503 后先核对已生效的进度，不重发写入",
+    [[{ episode_id: [1002], type: 0 }, "GET"], 1, 0],
+    [await io.evaluate(() => fixture.gatewayCalls), await panel.locator(".biligumi-episode.done").count(), await errors.count()]);
+  await panel.getByText("已同步 Bangumi 数据。").waitFor();
+  await io.evaluate(() => fixture.restoreEpisodeApi());
 
   // Both writes reach the server. Drop their worker replies in MV3, or
   // throw after the first 204 when GM tries to persist optional sync history.

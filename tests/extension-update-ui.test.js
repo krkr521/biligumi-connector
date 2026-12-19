@@ -10,7 +10,7 @@ const available = { ok: true, update: { status: "available", currentVersion: "1"
 
 function optionsFixture() {
   const node = () => ({
-    classList: { add() {}, remove() {} },
+    classList: Object.assign(new Set(), { remove(...names) { for (const name of names) this.delete(name); } }),
     addEventListener(name, handler) { this[name] = handler; },
   });
   const check = node(), open = node(), status = node();
@@ -78,6 +78,39 @@ test("options: losing the runtime cannot leave either button disabled", () => {
   open.click();
   assert.equal(open.disabled, false);
   assert.match(status.textContent, /无法打开项目页/);
+});
+
+test("options: project-page failure clears the available color while leaving the checked source retryable", () => {
+  const { open, status, requests } = optionsFixture();
+  assert.equal(status.classList.has("available"), true);
+  open.click();
+  requests[1].reply({ ok: false });
+  assert.equal(status.classList.has("available"), false);
+  assert.equal(status.classList.has("error"), true);
+  open.click();
+  assert.equal(requests[2].message.sourceId, "gitcode");
+});
+
+test("content: rechecks preserve a verified update on worker or runtime failure", async () => {
+  const source = readSource(EXTENSION_PATH);
+  for (const failure of ["result", "runtime"]) {
+    let reply;
+    const api = runInSandbox(["requestExtensionUpdateCheck", "checkExtensionUpdate", "normalizeExtensionUpdateResult",
+      "isExtensionRuntimeAvailable", "isValidExtensionVersion"]
+      .map(name => extractFunction(source, name, { async: name === "checkExtensionUpdate" })).join("\n"), {
+      EXTENSION_UPDATE_CHECK_MESSAGE: "check", SCRIPT_VERSION: "1",
+      extensionUpdateCheckSeq: 0, extensionUpdateState: available.update,
+      extensionUpdateChecking: false, extensionUpdateCheckPromise: null,
+      syncSettingsExtensionUpdateUi() {}, render() {}, isExtensionUpdateCheckActive: () => true,
+      chrome: { runtime: { id: "extension", sendMessage(_message, callback) { reply = callback; } } },
+    });
+    const pending = api.checkExtensionUpdate({ force: true });
+    assert.equal(api.extensionUpdateChecking, true);
+    if (failure === "runtime") delete api.chrome.runtime;
+    reply({ ok: true, update: { status: "error" } });
+    assert.equal(await pending, available.update);
+    assert.equal(api.extensionUpdateChecking, false);
+  }
 });
 
 test("content: a synchronous open failure releases the settings button for another attempt", async () => {

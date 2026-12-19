@@ -11,15 +11,36 @@
     };
     await withBindingsLock(async () => {
       const existing = await readJsonValueFresh(STORAGE.deleteBridge, null);
-      if (isActiveDeleteBridgeTask(existing)) {
+      if (isActiveDeleteBridgeTask(existing) || (existing?.status === "processing"
+        && Number.isSafeInteger(existing.createdAt) && createdAt >= existing.createdAt
+        && createdAt - existing.createdAt <= DELETE_BRIDGE_TTL_MS + DELETE_BRIDGE_GRACE_MS)) {
         throw new Error("已有一项 Bangumi 删除操作正在等待处理，请先完成或关闭已打开的 Bangumi 页面。");
       }
-      if (operationContext && !isCollectionOperationContextCurrent(operationContext)) return;
-      await writeJsonValueAsync(STORAGE.deleteBridge, task);
+      const install = async () => {
+        if (operationContext && !isCollectionOperationContextCurrent(operationContext)) {
+          throw new Error("当前番剧或账号已切换，已停止删除。");
+        }
+        await writeJsonValueAsync(STORAGE.deleteBridge, task);
+        return true;
+      };
+      if (existing?.nonce && existing.status !== "success" && existing.status !== "error") {
+        // An expired task can still have a claim or result being flushed.
+        const replaced = await withDeleteBridgeIntent(existing.nonce, "replace", async valid => {
+          const current = await readJsonValueFresh(STORAGE.deleteBridge, null);
+          if (!valid() || current?.nonce !== existing.nonce || current.createdAt !== existing.createdAt
+            || current.status !== existing.status || isActiveDeleteBridgeTask(current)) return false;
+          return install();
+        });
+        if (!replaced) throw new Error("上一项 Bangumi 删除操作正在更新，请稍后重试。");
+      } else {
+        await install();
+      }
     });
     if (operationContext && !isCollectionOperationContextCurrent(operationContext)) {
       await clearDeleteBridgeTask(nonce);
-      return;
+      // A skipped bridge must not settle as a verified deletion and discard
+      // the previous subject's outstanding progress checks.
+      throw new Error("当前番剧或账号已切换，已停止删除。");
     }
 
     const bridgeUrl = `${BGM_WEB_BASE}/subject/${task.subjectId}?${DELETE_BRIDGE_PARAM}=${encodeURIComponent(nonce)}`;

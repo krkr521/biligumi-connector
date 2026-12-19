@@ -20,7 +20,8 @@ type SubjectName = { id: number; name?: string; name_cn?: string };
 type EpisodeDetectionOptions = { allowBare?: boolean; allowZero?: boolean };
 type EpisodeNumberSource = Exclude<EpisodeListState["currentEpisodeNumberSource"], "">;
 
-declare const state: Pick<EpisodeListState, "currentEpisodeNumberSource"> & {
+declare const state: Pick<EpisodeListState, "currentEpisodeNumberSource" | "officialEpisodeOrdinal"> & {
+  routeSelectionKey: string;
   rawTitle: string;
   pageTitle: string;
   subjectId: number | null;
@@ -43,6 +44,7 @@ declare const isCurrentOrdinaryEpisodeCollection: typeof import("./collection-la
 declare const getCollectionMappingRule: typeof import("./collection-layout").getCollectionMappingRule;
 declare const getCollectionMappedEpisodeNo: typeof import("./collection-layout").getCollectionMappedEpisodeNo;
 declare const getOfficialBangumiProgressEpisodeNo: typeof import("./episodes").getOfficialBangumiProgressEpisodeNo;
+declare const getCurrentRouteSelectionKey: typeof import("./api").getCurrentRouteSelectionKey;
 declare const getCurrentVideoPartEpisodeNo: typeof import("./episodes").getCurrentVideoPartEpisodeNo;
 declare const parseChineseNumber: typeof import("./collection-layout").parseChineseNumber;
 declare const getActiveEpisodeText: typeof import("./timeline").getActiveEpisodeText;
@@ -477,8 +479,21 @@ declare const refreshEpisodeContextIfChanged: typeof import("./episode-recogniti
   }
 
   function detectCurrentEpisodeNo(rawTitle: string): number | null {
+    const routeKey = typeof state !== "undefined" ? state.routeSelectionKey : "";
+    if (typeof state !== "undefined" && state.officialEpisodeOrdinal && state.officialEpisodeOrdinal.routeKey !== routeKey) {
+      delete state.officialEpisodeOrdinal;
+    }
     const recognized = (value: number | null, source: EpisodeNumberSource = "label") => {
-      if (value != null && typeof state !== "undefined") state.currentEpisodeNumberSource = source;
+      if (value == null || typeof state === "undefined") return value;
+      // The virtual list can unmount while playing or while marking is
+      // paused. A title label cannot replace a confirmed position on this EP.
+      const confirmed = state.officialEpisodeOrdinal;
+      if (source === "label" && confirmed) {
+        if (confirmed.routeKey !== getCurrentRouteSelectionKey() || isNonMainEpisodeTitle(rawTitle)) return null;
+        value = confirmed.position;
+        source = "ordinal";
+      }
+      state.currentEpisodeNumberSource = source;
       return value;
     };
     const collectionContext = getCurrentCollectionPartContext();
@@ -497,7 +512,12 @@ declare const refreshEpisodeContextIfChanged: typeof import("./episode-recogniti
     // such as "(2/13)". Prefer that ordinal over a visible label such as
     // "第1集": a season with a real episode 0 uses label 1 for item 2.
     const officialProgressNo = getOfficialBangumiProgressEpisodeNo();
-    if (officialProgressNo) return recognized(officialProgressNo, "ordinal");
+    if (officialProgressNo) {
+      if (/^\/bangumi\/play\/ep\d+$/i.test(routeKey) && routeKey === getCurrentRouteSelectionKey()) {
+        state.officialEpisodeOrdinal = { routeKey, position: officialProgressNo };
+      }
+      return recognized(officialProgressNo, "ordinal");
+    }
     const titleEpisodeNo = detectEpisodeNo(rawTitle, { allowZero: true });
     if (titleEpisodeNo != null) return recognized(titleEpisodeNo);
     if (hasEpisodeRangeMarker(rawTitle)) return recognized(detectEpisodeNo(getActiveEpisodeText(), { allowBare: true, allowZero: true }) ?? getCurrentVideoPartEpisodeNo());

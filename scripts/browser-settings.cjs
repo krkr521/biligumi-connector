@@ -18,6 +18,42 @@ module.exports = async function settings({ ctx, page, io, isExt, log, panel, act
   await page.goto(url + "?case=tabs&main=1");
   await panel.locator("[data-role=progress]").waitFor();
 
+  const listKey = "biligumi.whitelist", labelsKey = "biligumi.whitelistLabels";
+  const initial = await readStorage(listKey);
+  const flushLabels = () => page.evaluate(() => navigator.locks.request("biligumi-connector-bindings-v1", () => {}));
+  await setStorage(listKey, '["123456","456789"]');
+  await setStorage(labelsKey, "{");
+  await page.reload();
+  await panel.locator("[data-role=progress]").waitFor();
+  await flushLabels();
+  log("加载已知 UP 不覆盖损坏的白名单标签", "{", await readStorage(labelsKey));
+  await setStorage(labelsKey, '{"123456":"测试UP","456789":"旧标签"}');
+  await page.reload();
+  await panel.locator("[data-role=progress]").waitFor();
+  await setStorage(labelsKey, '{"123456":"测试UP","456789":"其他页面刚更新"}');
+  await page.locator(".up-info-container a").evaluate(el => { el.textContent = "改名后的UP"; });
+  await action("toggle-panel").click();
+  await flushLabels();
+  log("自动刷新 UP 名时合并其他页面新标签", { 123456: "改名后的UP", 456789: "其他页面刚更新" },
+    JSON.parse(await readStorage(labelsKey)));
+  await action("toggle-panel").click();
+  await setStorage(listKey, initial);
+  await setStorage(labelsKey, "{}");
+  await page.reload();
+  await panel.locator("[data-role=progress]").waitFor();
+
+  await open();
+  const tokenInput = dialog.locator("[data-role=settings-token]");
+  await tokenInput.fill("abc");
+  await setStorage(tokenKey, "");
+  await dialog.locator("[data-action=clear-settings-token]:disabled").waitFor();
+  log("另一页清除账号时本页的 Token 草稿仍提示长度", ["abc", true],
+    [await tokenInput.inputValue(), /当前 3 位/.test(await dialog.locator("[data-role=settings-token-help]").textContent())]);
+  await tokenInput.press("Escape");
+  await closed();
+  await setStorage(tokenKey, "fake-account-a");
+  await panel.locator("[data-role=progress]").waitFor();
+
   // Fail only the storage boundary in the tab under test. For MV3, run the
   // hook in this extension's isolated world, leaving real onChanged events intact.
   const failStorage = async key => {
@@ -152,6 +188,20 @@ module.exports = async function settings({ ctx, page, io, isExt, log, panel, act
   await dialog.locator(consent).press("Escape");
   await closed();
   await peer.close();
+  if (!isExt) {
+    await open();
+    await failStorage("biligumi.opedSkipHotkey");
+    await dialog.locator("[data-action=settings-reset]").click();
+    await accept.click();
+    await notice.waitFor();
+    await failStorage("");
+    await dialog.locator("[data-role=settings-oped-skip-hotkey]").press("Control+Shift+L");
+    await notice.waitFor({ state: "hidden" });
+    log("手动保存最后一项失败的快捷键后移除重试提示", ["Ctrl+Shift+L", false],
+      [await readStorage("biligumi.opedSkipHotkey"), await notice.isVisible()]);
+    await tokenInput.press("Escape");
+    await closed();
+  }
   await io.evaluate(() => {
     fixture.requests.length = 0;
     fixture.scenario = "switch";

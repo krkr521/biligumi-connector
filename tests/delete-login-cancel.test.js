@@ -11,10 +11,10 @@ function setup(file) {
   const names = [
     "requestBangumiFirstPartyDelete", "isActiveDeleteBridgeTask", "bringDeleteBridgeToForeground",
     "clearDeleteBridgeTask", "runBangumiDeleteBridgePage", "isValidDeleteBridgeTask", "updateDeleteBridgeTask",
-    "withBindingsLock", "failBangumiDeleteBridgeFromPage",
+    "withBindingsLock", "withDeleteBridgeIntent", "failBangumiDeleteBridgeFromPage",
   ];
   const nonce = "a".repeat(32);
-  const db = { clock: 1000, opens: 0, checks: 0, removes: 0, task: null };
+  const db = { clock: 1000, opens: 0, checks: 0, removes: 0, task: null, intents: new Map() };
   const bridge = { closed: false, close() {}, focus() {} };
   function close() {
     bridge.closed = true;
@@ -25,9 +25,16 @@ function setup(file) {
       "DELETE_BRIDGE_PARAM", "BGM_WEB_BASE", "BINDINGS_LOCK_NAME"]),
     STORAGE: extractObjectConstant(source, "STORAGE"), state: {}, render() {}, navigator: {}, bindingsUpdateQueue: Promise.resolve(),
     Date: { now: () => db.clock }, createDeleteBridgeNonce: () => nonce,
-    readJsonValue: () => db.task, readJsonValueFresh: async () => db.task,
-    writeJsonValueAsync: async (_key, value) => { db.task = value; },
-    deleteValueAsync: async () => { db.task = null; },
+    readJsonValue: () => db.task,
+    readJsonValueFresh: async key => key === api.STORAGE.deleteBridge ? db.task : db.intents.get(key) ?? null,
+    writeJsonValueAsync: async (key, value) => {
+      if (key === api.STORAGE.deleteBridge) db.task = value;
+      else db.intents.set(key, value);
+    },
+    deleteValueAsync: async key => {
+      if (key === api.STORAGE.deleteBridge) db.task = null;
+      else db.intents.delete(key);
+    },
     GM_openInTab() {
       db.opens++;
       db.task.status = "awaiting-login";
@@ -149,6 +156,157 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     api.readJsonValue = () => ({ nonce, status: "awaiting-login" });
     await api.clearDeleteBridgeTask(nonce);
     assert.equal(db.task?.nonce, "new");
+  });
+
+  test(label + ": separate origin locks cannot cancel an active claim or delete after cancellation", async () => {
+    for (const first of ["claim", "cancel", "stale cleanup"]) {
+      const { api, db, nonce } = setup(file);
+      db.task = { version: 1, nonce, subjectId: 101, expectedUsername: "account", createdAt: db.clock, status: "awaiting-login" };
+      // Let the two origins enter their Web Locks independently and pause
+      // one immediately after reading the shared task but before writing it.
+      api.withBindingsLock = async operation => operation();
+      const read = api.readJsonValueFresh;
+      const entered = Promise.withResolvers();
+      const release = Promise.withResolvers();
+      let reads = 0;
+      api.readJsonValueFresh = async key => {
+        const value = await read(key);
+        if (key === api.STORAGE.deleteBridge && ++reads === (first === "cancel" ? 2 : 1)) {
+          entered.resolve();
+          await release.promise;
+        }
+        return value;
+      };
+      const cancel = () => api.clearDeleteBridgeTask(nonce, "awaiting-login");
+      const claim = () => api.runBangumiDeleteBridgePage();
+      const paused = first === "claim" ? claim() : cancel();
+      await entered.promise;
+      if (first === "claim") assert.equal(await cancel(), false);
+      else await claim();
+      release.resolve();
+      await paused;
+      assert.equal(db.removes, first === "cancel" ? 0 : 1, first);
+      assert.equal(db.task?.status, first === "cancel" ? undefined : "success", first);
+      assert.equal(db.intents.size, 0);
+    }
+  });
+
+  test(label + ": a suspended tab discards its snapshot when its own intent expires", async () => {
+    for (const first of ["claim", "cancel", "replace"]) {
+      const { api, db, nonce } = setup(file);
+      db.task = { version: 1, nonce, subjectId: 101, expectedUsername: "account", createdAt: db.clock, status: "awaiting-login" };
+      api.withBindingsLock = async callback => callback();
+      api.createDeleteBridgeNonce = () => "b".repeat(32);
+      if (first === "replace") db.clock += api.DELETE_BRIDGE_TTL_MS + 1;
+      const entered = Promise.withResolvers();
+      const gate = Promise.withResolvers();
+      const read = api.readJsonValueFresh;
+      let reads = 0;
+      api.readJsonValueFresh = async key => {
+        const observed = await read(key);
+        if (key === api.STORAGE.deleteBridge && ++reads === (first === "claim" ? 1 : 2)) {
+          entered.resolve();
+          await gate.promise;
+        }
+        return observed;
+      };
+      const cancel = () => api.clearDeleteBridgeTask(nonce, "awaiting-login");
+      const claim = () => api.runBangumiDeleteBridgePage();
+      const paused = first === "claim" ? claim() : first === "cancel" ? cancel()
+        : assert.rejects(api.requestBangumiFirstPartyDelete(202, "account", "token"), /删除操作正在/);
+      await entered.promise;
+      db.clock += api.DELETE_BRIDGE_GRACE_MS + 1;
+      if (first === "claim") assert.equal(await cancel(), true);
+      else await claim();
+      gate.resolve();
+      await paused;
+      assert.equal(db.opens, 0);
+      assert.equal(db.removes, first === "cancel" ? 1 : 0);
+      assert.equal(db.task?.status, { claim: undefined, cancel: "success", replace: "error" }[first]);
+      assert.equal(db.intents.size, 0);
+    }
+  });
+
+  test(label + ": an expiring claim or terminal write cannot be overtaken by a new deletion", async () => {
+    for (const phase of ["processing", "success"]) {
+      const { api, db, nonce } = setup(file);
+      db.task = { version: 1, nonce, subjectId: 101, expectedUsername: "account", createdAt: db.clock, status: "awaiting-login" };
+      api.withBindingsLock = async callback => callback();
+      api.createDeleteBridgeNonce = () => "b".repeat(32);
+      const entered = Promise.withResolvers();
+      const gate = Promise.withResolvers();
+      const write = api.writeJsonValueAsync;
+      api.writeJsonValueAsync = async (key, value) => {
+        if (key === api.STORAGE.deleteBridge && value.status === phase) {
+          entered.resolve();
+          await gate.promise;
+        }
+        return write(key, value);
+      };
+      const expires = db.clock + api.DELETE_BRIDGE_TTL_MS;
+      db.clock = expires - 1;
+      if (phase === "success") {
+        api.fetch = async () => {
+          db.removes++;
+          db.clock = expires + api.DELETE_BRIDGE_GRACE_MS;
+          return { ok: true, text: async () => "done" };
+        };
+      }
+      const old = api.runBangumiDeleteBridgePage();
+      await entered.promise;
+      db.clock += 2;
+      await assert.rejects(api.requestBangumiFirstPartyDelete(202, "account", "token"), /删除操作正在/);
+      assert.equal(db.opens, 0);
+      gate.resolve();
+      await old;
+      assert.equal(db.removes, phase === "processing" ? 0 : 1);
+      assert.equal(db.task.status, phase === "processing" ? "error" : "success");
+      assert.equal(db.intents.size, 0);
+      db.onTick = () => { assert.equal(db.task.subjectId, 202); db.task.status = "success"; };
+      await api.requestBangumiFirstPartyDelete(202, "account", "token");
+      assert.equal(db.opens, 1);
+      assert.equal(db.task, null);
+    }
+  });
+
+  test(label + ": a new deletion can replace an abandoned intent without a late result overwriting it", async () => {
+    const { api, db, nonce } = setup(file);
+    const old = db.task = { version: 1, nonce, subjectId: 101, expectedUsername: "account", createdAt: db.clock,
+      status: "processing", processingAt: db.clock };
+    db.intents.set(api.STORAGE.deleteBridge + ".claim", { nonce, createdAt: db.clock });
+    db.clock += api.DELETE_BRIDGE_TTL_MS + api.DELETE_BRIDGE_GRACE_MS + 1;
+    api.withBindingsLock = async callback => callback();
+    api.createDeleteBridgeNonce = () => "b".repeat(32);
+    const write = api.writeJsonValueAsync;
+    api.writeJsonValueAsync = async (key, value) => {
+      if (key === api.STORAGE.deleteBridge && value.subjectId === 202) {
+        assert.equal(await api.updateDeleteBridgeTask(old, { status: "success", completedAt: db.clock }), false);
+      }
+      return write(key, value);
+    };
+    db.onTick = () => { assert.equal(db.task.subjectId, 202); db.task.status = "success"; };
+    await api.requestBangumiFirstPartyDelete(202, "account", "token");
+    assert.equal(db.opens, 1);
+    assert.equal(db.task, null);
+    assert.equal(db.intents.size, 0);
+  });
+
+  test(label + ": stale login cancellation cannot suppress the result of a completed remove request", async () => {
+    const { api, db, nonce } = setup(file);
+    db.task = { version: 1, nonce, subjectId: 101, expectedUsername: "account", createdAt: db.clock, status: "pending" };
+    api.fetch = async () => {
+      db.intents.set(api.STORAGE.deleteBridge + ".cancel", { nonce, createdAt: db.clock, intent: "cancel" });
+      return { ok: true, text: async () => "done" };
+    };
+    await api.runBangumiDeleteBridgePage();
+    assert.equal(db.task.status, "success");
+  });
+
+  test(label + ": even unconditional timeout cleanup cannot remove a processing claim", async () => {
+    const { api, db, nonce } = setup(file);
+    db.task = { nonce, status: "processing", processingAt: db.clock };
+    assert.equal(await api.clearDeleteBridgeTask(nonce), false);
+    assert.equal(db.task.status, "processing");
   });
 
   test(label + ": canceled or already claimed tasks cannot send a delete from an obsolete bridge", async () => {
