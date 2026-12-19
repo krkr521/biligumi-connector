@@ -759,6 +759,8 @@ for (const [label, source] of sources) {
       ["/v0/episodes", { id: 1, type: 0, sort: 1, subject_id: 202 }],
       ["/v0/users/-/collections/100/episodes", { episode: { id: 1, subject_id: 202 }, type: 2 }],
       ["/v0/users/-/collections/100/episodes", { episode: { id: 1, type: 1 }, type: 2 }],
+      ["/v0/users/-/collections/100/episodes", { episode: { id: 1, type: 0 }, type: -1 }],
+      ["/v0/users/-/collections/100/episodes", { episode: { id: 1, type: 0 }, type: 4 }],
       ["/v0/users/-/collections/100/episodes", { episode: { id: 1 }, subject_id: 202, type: 2 }],
       ["/v0/users/-/collections/100/episodes", null],
       ["/v0/users/-/collections/100/episodes", { episode: null, type: 2 }],
@@ -1198,6 +1200,25 @@ for (const [label, source] of sources) {
       }
     });
   }
+
+  test(label + ": an unknown watch status cannot authorize a second episode PATCH", async () => {
+    for (const status of [-1, 4, 5]) {
+      for (const type of [0, 2]) {
+        const api = setup(source);
+        api.respond = async ({ method }) => {
+          if (api.calls.length === 1) throw timeout();
+          if (method === "GET") return { data: [{ episode: { id: 1001, type: 0 }, type: status }], total: 1 };
+          return null;
+        };
+        await assert.rejects(api.bgmRequest(path + "/episodes", episodes([1001], type)), /写入超时.*数据格式异常/);
+        assert.deepEqual(api.calls.map(call => call.method), ["PATCH", "GET"]);
+      }
+    }
+    const api = setup(source);
+    for (const type of [0, 1, 2, 3]) {
+      assert.ok(api.isEpisodePage({ data: [{ episode: { id: 1001, type: 0 }, type }] }, true, 100, true));
+    }
+  });
 
   test(label + ": a malformed or unrelated collection cannot confirm or replay a lost write", async () => {
     for (const collection of [{ type: 9, rate: 6 }, { type: 3, rate: 6, subject_id: 999 }, { type: 3, rate: 4, subject: { id: 999 } }]) {

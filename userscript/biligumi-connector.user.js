@@ -12704,7 +12704,9 @@
       // On progress rows the outer type describes watch status. Some API
       // versions return only the nested ID, but an explicit type must match.
       if (mainOnly && episode.type !== undefined && episode.type !== 0) return false;
-      if (progress) return true;
+      // Only the four EpisodeCollectionType values are evidence of watch
+      // status. An unknown code cannot establish that a PATCH failed.
+      if (progress) return typeof row.type === "number" && row.type >= 0 && row.type <= 3;
       const sort = episode.sort;
       return sort === null || typeof sort === "string" || Number.isFinite(sort);
     });
