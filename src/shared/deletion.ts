@@ -452,7 +452,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     // episodes. A different episode operation always takes over the owner.
     const editing = owner === state.collectionEditContext && !owner?.deleting;
     if (!snapshot || Date.now() - snapshot.createdAt > 5 * 60 * 1000
-      || (!editing && (writes.count || writes.version !== snapshot.version))
+      || (!editing && writes.version + writes.count !== snapshot.version)
       || writes.readSeq !== snapshot.readSeq || writes.publishedRead !== snapshot.publishedRead
       || !isCollectionOperationContextCurrent(owner)) return;
     return snapshot.confirmed;
@@ -461,6 +461,15 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
   function inheritPendingEpisodeProgress(queue: ManualProgressQueue, writes: CollectionWriteState): void {
     if (queue.confirmedEpisodes) return;
     const pending = getPendingEpisodeProgress(writes);
+    // An intervening collection edit can own the refresh while still sharing
+    // the automatic mark's live map. Don't copy it before the PATCH settles.
+    const automatic = state.autoEpisodeSyncing;
+    if (automatic && automatic.writing && automatic.applied && isCollectionOperationContextCurrent(automatic)
+      && (automatic === state.collectionRefreshContext || (pending && pending === automatic.confirmedEpisodes))) {
+      queue.confirmedEpisodes = automatic.confirmedEpisodes;
+      queue.verifiedEarlier = automatic.verifiedEarlier;
+      return;
+    }
     queue.confirmedEpisodes = new Map(pending);
     if (pending) queue.verifiedEarlier = state.collectionRefreshContext?.progressRefresh?.verifiedEarlier;
   }
@@ -707,12 +716,6 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     const manual = state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`);
     if (manual && state.autoEpisodeSyncing !== context) {
       manual.refreshOwner = context;
-      const automatic = state.autoEpisodeSyncing;
-      if (!manual.confirmedEpisodes && automatic && automatic.writing && automatic.applied && automatic === state.collectionRefreshContext
-        && isCollectionOperationContextCurrent(automatic)) {
-        manual.confirmedEpisodes = automatic.confirmedEpisodes;
-        manual.verifiedEarlier = automatic.verifiedEarlier;
-      }
       inheritPendingEpisodeProgress(manual, writes);
     }
     // Automatic retries run in a new request after the cooldown. A lost

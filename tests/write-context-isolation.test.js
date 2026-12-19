@@ -2292,6 +2292,68 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     });
   }
 
+  for (const order of ["auto-rating-click", "rating-auto-click", "click-rating-auto"]) {
+    test(label + ": " + order + " keeps both episode changes through a lagging refresh", async () => {
+      for (const mode of ["mark", "undo", "fresh", "route", "token"]) {
+        const input = { value: "0" }, first = deferred(), last = deferred(), patches = [];
+        const initial = mode === "undo" ? [1002] : [];
+        const remote = new Set(initial);
+        let progress = initial;
+        const scope = progressSandbox(source, extension, {
+          document: { querySelector: () => input }, getRateLevel: () => "",
+          getCurrentNormalEpisode: () => scope.state.episodes[0],
+          bgmRequest: async (path, { method, body }) => {
+            if (method !== "PATCH") return path.startsWith("/v0/subjects/") ? { id: 101 } : { type: 3, rate: 6 };
+            const stage = !body.episode_id ? "rating" : body.episode_id[0] === 1001 ? "auto" : "click";
+            const write = async () => {
+              if (order.startsWith(stage)) await first.promise;
+              if (order.endsWith(stage)) await last.promise;
+              if (!body.episode_id) return;
+              patches.push([Array.from(body.episode_id), body.type]);
+              for (const id of body.episode_id) body.type === 2 ? remote.add(id) : remote.delete(id);
+            };
+            return scope.api.trackCollectionWrite(write(), 101, scope.state.accountVersion);
+          },
+          bgmRequestPagedData: async path => ({ data: path.startsWith("/v0/episodes?") ? scope.state.episodes
+            : progress.map(id => ({ episode: { id }, type: 2 })) }),
+        }, ["rateSubject"], true);
+        if (initial.length) scope.state.episodeCollections = [{ episode: scope.state.episodes[1], type: 2 }];
+        const actions = [];
+        for (const stage of order.split("-")) {
+          actions.push(stage === "auto" ? scope.api.checkAutoWatchProgress()
+            : stage === "rating" ? scope.api.rateSubject(6) : scope.api.toggleEpisode(1002, mode === "undo"));
+          await new Promise(setImmediate);
+        }
+        const changed = mode === "route" || mode === "token";
+        if (changed) changeContext(scope, mode);
+        first.resolve();
+        await new Promise(setImmediate);
+        last.resolve();
+        await Promise.all(actions);
+        for (const timer of scope.timers.splice(0)) timer();
+        await new Promise(setImmediate);
+        assert.equal(patches.length, 2);
+        if (changed) {
+          assert.equal(scope.state.collection.comment, "B");
+          assert.equal(scope.state.episodeCollections.length, 0);
+          continue;
+        }
+        assert.equal(scope.api.getEpisodeCollectionType(1001), 2, mode);
+        assert.equal(scope.api.getEpisodeCollectionType(1002), mode === "undo" ? 0 : 2, mode);
+        if (mode === "fresh") {
+          remote.delete(1001);
+          progress = Array.from(remote);
+          await scope.api.loadSubjectBundle();
+          assert.equal(scope.api.getEpisodeCollectionType(1001), 0);
+        }
+        const expected = Array.from(remote).sort();
+        await scope.api.saveProgressFromInput();
+        assert.deepEqual(patches.slice(2), [[expected, 0]]);
+        assert.equal(remote.size, 0);
+      }
+    });
+  }
+
   test(label + ": the delayed batch refresh keeps confirmed changes without hiding unrelated progress", async () => {
     for (const initial of [0, 2]) {
       for (const lost of [false, true]) {

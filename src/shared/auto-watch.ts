@@ -387,7 +387,8 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     const shared = manual?.refreshOwner && manual.refreshOwner === state.collectionRefreshContext
       && isCollectionOperationContextCurrent(manual.refreshOwner) ? manual : undefined;
     const pending = shared?.confirmedEpisodes ? undefined : getPendingEpisodeProgress(writes);
-    const confirmed = shared?.confirmedEpisodes ?? new Map(pending);
+    // A rating or status edit may now own the same live manual queue.
+    const confirmed = shared?.confirmedEpisodes ?? (pending && pending === manual?.confirmedEpisodes ? pending : new Map(pending));
     // A previous batch may have needed an official read to confirm it.
     // Keep that evidence with its acknowledgements across the automatic mark.
     const verifiedEarlier = pending ? previousRefresh?.verifiedEarlier : shared?.verifiedEarlier;
@@ -435,7 +436,9 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
       applySingleEpisodeProgress(Number(currentEpisode.id), 2);
       confirmed.set(currentEpisode.id, 2);
       const { version, readSeq, publishedRead } = writes;
-      context.progressRefresh = { version, readSeq, publishedRead, confirmed, verifiedEarlier, createdAt: Date.now() };
+      // Each already-started transport advances the version once at settlement.
+      // An overlapping edit may finish later, but any new write must invalidate it.
+      context.progressRefresh = { version: version + writes.count, readSeq, publishedRead, confirmed, verifiedEarlier, createdAt: Date.now() };
       releaseProgress();
       delete context.applied;
       clearAutoWatchFailureRecord(syncKey);

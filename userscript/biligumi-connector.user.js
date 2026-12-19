@@ -9524,7 +9524,7 @@
     // episodes. A different episode operation always takes over the owner.
     const editing = owner === state.collectionEditContext && !owner?.deleting;
     if (!snapshot || Date.now() - snapshot.createdAt > 5 * 60 * 1000
-      || (!editing && (writes.count || writes.version !== snapshot.version))
+      || (!editing && writes.version + writes.count !== snapshot.version)
       || writes.readSeq !== snapshot.readSeq || writes.publishedRead !== snapshot.publishedRead
       || !isCollectionOperationContextCurrent(owner)) return;
     return snapshot.confirmed;
@@ -9533,6 +9533,15 @@
   function inheritPendingEpisodeProgress(queue, writes) {
     if (queue.confirmedEpisodes) return;
     const pending = getPendingEpisodeProgress(writes);
+    // An intervening collection edit can own the refresh while still sharing
+    // the automatic mark's live map. Don't copy it before the PATCH settles.
+    const automatic = state.autoEpisodeSyncing;
+    if (automatic && automatic.writing && automatic.applied && isCollectionOperationContextCurrent(automatic)
+      && (automatic === state.collectionRefreshContext || (pending && pending === automatic.confirmedEpisodes))) {
+      queue.confirmedEpisodes = automatic.confirmedEpisodes;
+      queue.verifiedEarlier = automatic.verifiedEarlier;
+      return;
+    }
     queue.confirmedEpisodes = new Map(pending);
     if (pending) queue.verifiedEarlier = state.collectionRefreshContext?.progressRefresh?.verifiedEarlier;
   }
@@ -9779,12 +9788,6 @@
     const manual = state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`);
     if (manual && state.autoEpisodeSyncing !== context) {
       manual.refreshOwner = context;
-      const automatic = state.autoEpisodeSyncing;
-      if (!manual.confirmedEpisodes && automatic && automatic.writing && automatic.applied && automatic === state.collectionRefreshContext
-        && isCollectionOperationContextCurrent(automatic)) {
-        manual.confirmedEpisodes = automatic.confirmedEpisodes;
-        manual.verifiedEarlier = automatic.verifiedEarlier;
-      }
       inheritPendingEpisodeProgress(manual, writes);
     }
     // Automatic retries run in a new request after the cooldown. A lost
@@ -10291,7 +10294,8 @@
     const shared = manual?.refreshOwner && manual.refreshOwner === state.collectionRefreshContext
       && isCollectionOperationContextCurrent(manual.refreshOwner) ? manual : undefined;
     const pending = shared?.confirmedEpisodes ? undefined : getPendingEpisodeProgress(writes);
-    const confirmed = shared?.confirmedEpisodes ?? new Map(pending);
+    // A rating or status edit may now own the same live manual queue.
+    const confirmed = shared?.confirmedEpisodes ?? (pending && pending === manual?.confirmedEpisodes ? pending : new Map(pending));
     // A previous batch may have needed an official read to confirm it.
     // Keep that evidence with its acknowledgements across the automatic mark.
     const verifiedEarlier = pending ? previousRefresh?.verifiedEarlier : shared?.verifiedEarlier;
@@ -10339,7 +10343,9 @@
       applySingleEpisodeProgress(Number(currentEpisode.id), 2);
       confirmed.set(currentEpisode.id, 2);
       const { version, readSeq, publishedRead } = writes;
-      context.progressRefresh = { version, readSeq, publishedRead, confirmed, verifiedEarlier, createdAt: Date.now() };
+      // Each already-started transport advances the version once at settlement.
+      // An overlapping edit may finish later, but any new write must invalidate it.
+      context.progressRefresh = { version: version + writes.count, readSeq, publishedRead, confirmed, verifiedEarlier, createdAt: Date.now() };
       releaseProgress();
       delete context.applied;
       clearAutoWatchFailureRecord(syncKey);
