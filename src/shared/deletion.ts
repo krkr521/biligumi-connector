@@ -335,7 +335,10 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     const queue: ManualProgressQueue = queues.get(key) ?? { latest: context, tail: null };
     queue.latest = context;
     queues.set(key, queue);
-    const run = () => queues.get(key) === queue ? applyProgressTarget(count, context, queue) : Promise.resolve();
+    // The target also clears watched episodes after the cutoff. Snapshot
+    // both sides so a pending refresh cannot silently retarget the write.
+    const episodeIds = episodes.map(ep => ep.id);
+    const run = () => queues.get(key) === queue ? applyProgressTarget(count, context, queue, episodeIds) : Promise.resolve();
     // A batch depends on every earlier toggle. Snapshot the set now so later
     // clicks can wait for this batch without creating a circular dependency.
     const earlier: Promise<unknown>[] = [...(queue.singles || [])];
@@ -384,7 +387,8 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     }
   }
 
-  async function applyProgressTarget(count: number, context: CollectionOperationContext, queue: ManualProgressQueue): Promise<void> {
+  async function applyProgressTarget(count: number, context: CollectionOperationContext, queue: ManualProgressQueue,
+    episodeIds: readonly number[]): Promise<void> {
     if (queue.latest !== context || !isCollectionOperationContextCurrent(context) || state.collectionEditContext?.deleting) return;
     ensureCollectionForEpisodeSync();
     const writes = getCollectionWriteState(context.subjectId, context.accountVersion);
@@ -437,7 +441,9 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       }
     }
     const episodes = getNormalEpisodes();
-    if (count > episodes.length) throw new Error("章节列表已变化，请重新输入观看进度。");
+    if (episodes.length !== episodeIds.length || episodes.some((ep, index) => ep.id !== episodeIds[index])) {
+      throw new Error("章节列表已变化，请重新输入观看进度。");
+    }
     const wantedDone = new Set(episodes.slice(0, count).map((ep) => Number(ep.id)));
     const toDone: number[] = [];
     const toUndone: number[] = [];
@@ -516,9 +522,13 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     const queue: ManualProgressQueue = queues.get(key) ?? { latest: context, tail: null };
     queues.set(key, queue);
     const singles = queue.singles ??= new Set();
-    const run = () => queues.get(key) === queue
-      ? patchEpisodes([episodeId], isDone ? 0 : 2, isDone ? "正在取消章节标记..." : "正在标记章节看过...", true, context)
-      : Promise.resolve(false);
+    const run = async () => {
+      if (queues.get(key) !== queue || !isCollectionOperationContextCurrent(context) || state.collectionEditContext?.deleting) return false;
+      // A refresh ahead of the batch can remove a queued toggle's target.
+      // Reordering alone is safe because the click specified an episode ID.
+      if (!getNormalEpisodes().some(ep => ep.id === episodeId)) throw new Error("章节列表已变化，请重新选择章节。");
+      return patchEpisodes([episodeId], isDone ? 0 : 2, isDone ? "正在取消章节标记..." : "正在标记章节看过...", true, context);
+    };
     const current = queue.tail ? queue.tail.then(run, run) : run();
     singles.add(current);
     try {

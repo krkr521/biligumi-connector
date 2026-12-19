@@ -1471,6 +1471,90 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a queued count cannot target different episode IDs after a toggle refresh", async () => {
+    for (const change of ["inserted", "reordered", "replaced", "appended", "renamed"]) {
+      const entered = deferred(), gate = deferred(), patches = [];
+      const scope = bundleSandbox(source, extension, {
+        document: { querySelector: () => ({ value: "1" }) },
+        bgmRequest: async (path, { method, body }) => {
+          if (method !== "PATCH") return path.startsWith("/v0/subjects/") ? { id: 101 } : { type: 3 };
+          patches.push([Array.from(body.episode_id), body.type]);
+        },
+        bgmRequestPagedData: async path => {
+          if (path.startsWith("/v0/episodes?")) {
+            const data = scope.state.episodes.map(ep => ({ ...ep, name: "updated" }));
+            if (change === "inserted") data.unshift({ id: 1000, type: 0, sort: 0 });
+            if (change === "reordered") data[1].sort = 0;
+            if (change === "replaced") data[0].id = 1003;
+            if (change === "appended") data.push({ id: 1003, type: 0, sort: 3 });
+            return { data };
+          }
+          entered.resolve();
+          await gate.promise;
+          const data = [{ episode: { id: 1001 }, type: 2 }];
+          if (change === "appended") data.push({ episode: { id: 1003 }, type: 2 });
+          return { data };
+        },
+      }, ["toggleEpisode", "patchEpisodes", "recordEpisodeSync", "pruneSyncHistory", "saveProgressFromInput"]);
+      const toggle = scope.api.toggleEpisode(1001, false);
+      await entered.promise;
+      const batch = scope.api.saveProgressFromInput();
+      gate.resolve();
+      const result = await Promise.allSettled([toggle, batch]);
+      assert.deepEqual(patches, [[[1001], 2]], change);
+      assert.equal(result[0].status, "fulfilled");
+      if (change === "renamed") assert.equal(result[1].status, "fulfilled");
+      else {
+        assert.equal(result[1].status, "rejected");
+        assert.match(result[1].reason.message, /章节列表已变化/);
+      }
+      if (change !== "replaced") assert.equal(scope.api.getEpisodeCollectionType(1001), 2);
+      if (change === "appended") assert.equal(scope.api.getEpisodeCollectionType(1003), 2);
+      assert.equal(scope.state.manualProgressWrites.size, 0);
+    }
+  });
+
+  test(label + ": a toggle queued behind a batch must still refer to a visible normal episode", async () => {
+    for (const removed of [true, false]) {
+      const gate = deferred(), entered = deferred(), patches = [];
+      const panel = { contains: () => true };
+      const scope = bundleSandbox(source, extension, {
+        API_RELAY_ID: "relay", handlePlatformAction: noop, shouldHandleModalAction: () => true,
+        document: { getElementById: id => id === "panel" ? panel : null, querySelector: () => ({ value: "1" }) },
+        bgmRequest: async (path, { method, body }) => {
+          if (method !== "PATCH") return path.startsWith("/v0/subjects/") ? { id: 101 } : { type: 3 };
+          patches.push(Array.from(body.episode_id));
+          return scope.api.trackCollectionWrite(Promise.resolve(), 101, scope.state.accountVersion);
+        },
+        bgmRequestPagedData: async path => {
+          if (path.startsWith("/v0/episodes?")) {
+            const data = [{ id: 1001, type: 0, sort: 1 }];
+            if (!removed) data.push({ id: 1002, type: 0, sort: 0 });
+            return { data };
+          }
+          entered.resolve();
+          await gate.promise;
+          return { data: [{ episode: { id: 1001 }, type: 2 }] };
+        },
+      }, ["handlePanelClick", "blockPanelEvent", "toggleEpisode", "patchEpisodes", "recordEpisodeSync", "pruneSyncHistory", "saveProgressFromInput"]);
+      const click = (action, episodeId) => scope.api.handlePanelClick({
+        target: { dataset: { action, episodeId: String(episodeId), done: "0" }, closest() { return this; } },
+        isTrusted: true, preventDefault: noop, stopPropagation: noop,
+      });
+      click("toggle-episode", 1001);
+      await entered.promise;
+      click("save-progress");
+      click("toggle-episode", 1002);
+      gate.resolve();
+      await new Promise(setImmediate);
+      assert.deepEqual(patches, removed ? [[1001]] : [[1001], [1002]]);
+      if (removed) assert.match(scope.state.error, /章节列表已变化/);
+      else assert.equal(scope.api.getEpisodeCollectionType(1002), 2);
+      assert.equal(scope.state.manualProgressWrites.size, 0);
+      assert.equal(scope.state.busy, false);
+    }
+  });
+
   test(label + ": single toggles around a batch remain independent and respect the final target", async () => {
     const gates = [deferred(), deferred(), deferred()];
     const patches = [];

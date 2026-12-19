@@ -496,6 +496,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     Object.assign(api, {
       ensureToken() {}, ensureCollectionForEpisodeSync() {},
       captureCollectionOperationContext: () => ({ accountVersion: 0, subjectId: 101 }),
+      isCollectionOperationContextCurrent: context => context.subjectId === 101,
       patchEpisodes: async (ids, type) => writes.push([Array.from(ids), type]),
     });
     runInSandbox(extractFunction(source, "toggleEpisode", { async: true }), api);
