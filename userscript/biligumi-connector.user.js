@@ -15386,6 +15386,7 @@
     if (!text || isNonMainEpisodeTitle(text) || hasMultipleEpisodeLabels(text)) return null;
 
     let spacedLetter = false;
+    let explicitFragment = false;
     const makeResult = (seasonNo, episodeNo, fragmentIndex = null, hierarchical = false) => {
       if (seasonNo != null && (!Number.isInteger(seasonNo) || seasonNo <= 0 || seasonNo > 99)) return null;
       if (!Number.isInteger(episodeNo) || episodeNo < 0 || episodeNo > 999) return null;
@@ -15399,6 +15400,7 @@
       };
       if (hierarchical) result.hierarchical = true;
       if (spacedLetter) result.spacedLetter = true;
+      if (explicitFragment) result.explicitFragment = true;
       result.label = text;
       return result;
     };
@@ -15423,7 +15425,8 @@
         spacedLetter = /^\s+[AB]\s+\S/iu.test(rest);
         const fragmentIndex = fragment[1] ? Number(fragment[1]) : fragment[4] ? Number(fragment[4])
           : fragment[3] ? parseChineseNumber(fragment[3]) : parseCollectionFragment(fragment[2].charAt(0)).index;
-        return { episodeNo, fragmentIndex, explicitFragment: !fragment[1] };
+        explicitFragment = !fragment[1];
+        return { episodeNo, fragmentIndex };
       }
       // Explicit but invalid/ambiguous fragment labels must not become free-text
       // descriptions, which would incorrectly turn a partial upload into a full episode.
@@ -15524,8 +15527,7 @@
 
     const episode = parseEpisodeTail(text);
     if (!episode || episode.fragmentIndex == null) return null;
-    const result = makeResult(null, episode.episodeNo, episode.fragmentIndex);
-    return result && episode.explicitFragment ? { ...result, explicitFragment: true } : result;
+    return makeResult(null, episode.episodeNo, episode.fragmentIndex);
   }
 
   function parseBareCollectionEpisodeTitle(value, nextFromZero = 0) {
@@ -15769,10 +15771,10 @@
       && rows.filter((row) => row.parsed && !row.bareNumeric).length >= MIN_COLLECTION_PARSED_PARTS;
     const shortList = parsedRows.length < MIN_COLLECTION_PARSED_PARTS && !rejectedStructuredList;
     if (shortList) {
-      // Two distinct fragments of one episode are enough to rule out a
-      // whole-video mark, even before there is enough evidence for mapping.
+      // An explicit half or Part label rules out a whole-episode mark
+      // immediately. Decimal suffixes need a matching pair of fragments.
       const firstFragment = new Map();
-      const split = rows.some(({ parsed }) => {
+      const split = currentRow?.parsed?.explicitFragment || rows.some(({ parsed }) => {
         if (!parsed || parsed.fragmentCount <= 1) return false;
         const key = parsed.seasonKey + ":" + parsed.episodeNo;
         if (firstFragment.has(key)) return firstFragment.get(key) !== parsed.fragmentIndex;
@@ -16962,9 +16964,10 @@
 
   function getCurrentLongVideoPartBindingKey() {
     const part = getCurrentVideoPartContext();
-    if (!part || part.partCount <= 1 || !part.seasonNo) return "";
-    // Season identity is independent of whether timeline inference is enabled.
-    // Even an unbound "S2" must not read or overwrite S1's archive binding.
+    if (!part || part.partCount <= 1) return "";
+    // Short lists can already identify the season (e.g. "Season IV EP2")
+    // before they qualify for a range mapping or a long-video timeline.
+    if (!part.seasonNo && (!part.title || !parseCollectionPartTitle(part.title)?.seasonNo)) return "";
     return `bili:${part.bvid}:p${part.partNo}`;
   }
 

@@ -27,6 +27,7 @@ type RangeGroup = {
 };
 
 declare const parseChineseNumber: typeof import("./collection-layout").parseChineseNumber;
+declare const parseCollectionPartTitle: typeof import("./collection-layout").parseCollectionPartTitle;
 declare const hasMultipleEpisodeLabels: typeof import("./titles").hasMultipleEpisodeLabels;
 declare const normalizeEpisodeSeparators: typeof import("./titles").normalizeEpisodeSeparators;
 declare const stripTrailingDurationText: typeof import("./episodes").stripTrailingDurationText;
@@ -229,9 +230,10 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
 
   function getCurrentLongVideoPartBindingKey(): string {
     const part = getCurrentVideoPartContext();
-    if (!part || part.partCount <= 1 || !part.seasonNo) return "";
-    // Season identity is independent of whether timeline inference is enabled.
-    // Even an unbound "S2" must not read or overwrite S1's archive binding.
+    if (!part || part.partCount <= 1) return "";
+    // Short lists can already identify the season (e.g. "Season IV EP2")
+    // before they qualify for a range mapping or a long-video timeline.
+    if (!part.seasonNo && (!part.title || !parseCollectionPartTitle(part.title)?.seasonNo)) return "";
     return `bili:${part.bvid}:p${part.partNo}`;
   }
 

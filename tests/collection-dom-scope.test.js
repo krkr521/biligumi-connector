@@ -476,6 +476,24 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": short uploads isolate equivalent seasonal P titles and do not turn fragments into labels", () => {
+    for (const [title, episode, isolated] of [
+      ["S4E2", 2, true], ["Season IV EP2", 2, true], ["第4期第2话", 2, true],
+      ["Season IV EP2 上半", null, true], ["第2集上", null, false],
+      ["EP2.5", 2.5, false], ["S4E2.5", 2.5, true], ["第2集", 2, false],
+    ]) {
+      const titles = ["S4E1", title];
+      const list = partList(titles, 1);
+      const api = setup(source, element("document", {}, [list.root]), { titles, urlPart: 2 });
+      loadParsingFixture(source, ["getCurrentLongVideoPartBindingKey"], api, []);
+      const key = "bili:" + CURRENT_BVID.toUpperCase() + ":p2";
+      assert.equal(api.getCurrentLongVideoPartBindingKey(), isolated ? key : "", title);
+      assert.equal(api.detectCurrentEpisodeNo("测试动画 第1集"), episode, title);
+      api.getVideoPartListNodes = () => [list.rows[0]];
+      assert.equal(api.getCurrentLongVideoPartBindingKey(), "", "missing P2 cannot take another row's season");
+    }
+  });
+
   test(label + ": quality tags preserve mapped episode fragments", () => {
     for (const suffixes of [["上 / 1080P", "下 / 1080P"], [".1 + 4K", ".2 + 4K"]]) {
       const titles = [1, 2, 3].flatMap(episode => suffixes.map(suffix => "S3E" + episode + suffix));

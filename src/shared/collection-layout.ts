@@ -17,6 +17,7 @@ export type {
   isCurrentOrdinaryEpisodeCollection,
   normalizeCollectionSegmentProgress,
   parseChineseNumber,
+  parseCollectionPartTitle,
 };
 
 declare namespace getCollectionPartRows {
@@ -80,6 +81,7 @@ declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").nor
     if (!text || isNonMainEpisodeTitle(text) || hasMultipleEpisodeLabels(text)) return null;
 
     let spacedLetter = false;
+    let explicitFragment = false;
     const makeResult = (seasonNo: number | null, episodeNo: number, fragmentIndex: number | null = null, hierarchical = false) => {
       if (seasonNo != null && (!Number.isInteger(seasonNo) || seasonNo <= 0 || seasonNo > 99)) return null;
       if (!Number.isInteger(episodeNo) || episodeNo < 0 || episodeNo > 999) return null;
@@ -93,6 +95,7 @@ declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").nor
       };
       if (hierarchical) result.hierarchical = true;
       if (spacedLetter) result.spacedLetter = true;
+      if (explicitFragment) result.explicitFragment = true;
       result.label = text;
       return result;
     };
@@ -117,7 +120,8 @@ declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").nor
         spacedLetter = /^\s+[AB]\s+\S/iu.test(rest);
         const fragmentIndex = fragment[1] ? Number(fragment[1]) : fragment[4] ? Number(fragment[4])
           : fragment[3] ? parseChineseNumber(fragment[3]) : parseCollectionFragment(fragment[2].charAt(0)).index;
-        return { episodeNo, fragmentIndex, explicitFragment: !fragment[1] };
+        explicitFragment = !fragment[1];
+        return { episodeNo, fragmentIndex };
       }
       // Explicit but invalid/ambiguous fragment labels must not become free-text
       // descriptions, which would incorrectly turn a partial upload into a full episode.
@@ -218,8 +222,7 @@ declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").nor
 
     const episode = parseEpisodeTail(text);
     if (!episode || episode.fragmentIndex == null) return null;
-    const result = makeResult(null, episode.episodeNo, episode.fragmentIndex);
-    return result && episode.explicitFragment ? { ...result, explicitFragment: true } : result;
+    return makeResult(null, episode.episodeNo, episode.fragmentIndex);
   }
 
   function parseBareCollectionEpisodeTitle(value: unknown, nextFromZero = 0): PartLabel | null {
@@ -463,10 +466,10 @@ declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").nor
       && rows.filter((row) => row.parsed && !row.bareNumeric).length >= MIN_COLLECTION_PARSED_PARTS;
     const shortList = parsedRows.length < MIN_COLLECTION_PARSED_PARTS && !rejectedStructuredList;
     if (shortList) {
-      // Two distinct fragments of one episode are enough to rule out a
-      // whole-video mark, even before there is enough evidence for mapping.
+      // An explicit half or Part label rules out a whole-episode mark
+      // immediately. Decimal suffixes need a matching pair of fragments.
       const firstFragment = new Map<string, number>();
-      const split = rows.some(({ parsed }) => {
+      const split = currentRow?.parsed?.explicitFragment || rows.some(({ parsed }) => {
         if (!parsed || parsed.fragmentCount <= 1) return false;
         const key = parsed.seasonKey + ":" + parsed.episodeNo;
         if (firstFragment.has(key)) return firstFragment.get(key) !== parsed.fragmentIndex;

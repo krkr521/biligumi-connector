@@ -292,6 +292,9 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     for (const titles of [
       ["S1", "S2"], ["第一季", "第二季"], ["S1E1", "S2E1"], ["1x1", "2x1"],
       ["S1E1", "S1E2", "S1E3", "S2E1"], ["1x1", "1x2", "1x3", "2x1"],
+      ["S3 1-12", "S4E1"], ["S3 1-12", "Season IV EP1"], ["S3", "4th Season EP1"],
+      ["S3", "Ｆｏｕｒｔｈ Ｓｅａｓｏｎ ＥＰ１"], ["S3", "シーズン4 第1話"], ["S3", "第4期第1话"],
+      ["4x1", "4x2"], ["Season Four EP1", "Season IV EP2"],
     ]) {
       const nodes = titles.map(title => ({ title }));
       const partNo = titles.length, title = titles.at(-1), key = "bili:BVTEST:p" + partNo;
@@ -307,6 +310,21 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       nodes.push({ title: "S2E2" });
       assert.equal(api.getCurrentBinding(), 200, title);
       assert.equal(bindings.BVTEST, 100);
+    }
+  });
+
+  test(label + ": a single explicit fragment cannot satisfy whole-episode progress in a short list", async () => {
+    const { api } = setup(source);
+    for (const title of ["第2集上", "EP2-B", "S4E2 上半", "4x2 Part 1", "Season IV EP2 第2段",
+      "シーズン4 第2話（下半）", "４ｔｈ Ｓｅａｓｏｎ ＥＰ２ Ｐｔ．１"]) {
+      const nodes = [{ title: "第1集" }, { title }];
+      api.getVideoPartListNodes = () => nodes;
+      api.getCurrentVideoPartContext = () => ({ bvid: "BVTEST", partCount: 2, partNo: 2, title });
+      assert.equal(api.isCurrentCollectionPartAutoMarkEligible(), false, title);
+      assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), false, title);
+      assert.equal(api.getCurrentCollectionLayoutContext()?.currentKind, "unmapped", title);
+      api.getCurrentVideoPartContext = () => ({ bvid: "BVTEST", partCount: 2, partNo: 1, title: nodes[0].title });
+      assert.equal(api.isCurrentCollectionPartAutoMarkEligible(), true, "the preceding whole episode is unaffected");
     }
   });
 
