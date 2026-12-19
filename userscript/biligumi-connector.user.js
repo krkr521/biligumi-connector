@@ -14244,10 +14244,18 @@
       }
       return recognized(officialProgressNo, "ordinal");
     }
+    if (isNonMainEpisodeTitle(rawTitle)) return null;
+    // The archive title can keep naming episode 1 while the selected P
+    // advances. A part's own marker or explicit exclusion is more specific.
+    const part = getCurrentVideoPartContext();
+    if (part && part.partCount > 1 && part.title) {
+      if (isNonMainEpisodeTitle(part.title) || hasEpisodeRangeMarker(part.title)
+        || (part.episodeStart != null && part.episodeEnd !== part.episodeStart)) return null;
+      const partEpisodeNo = detectEpisodeNo(part.title, { allowBare: true, allowZero: true });
+      if (partEpisodeNo != null) return recognized(partEpisodeNo);
+    }
     const titleEpisodeNo = detectEpisodeNo(rawTitle, { allowZero: true });
     if (titleEpisodeNo != null) return recognized(titleEpisodeNo);
-    if (hasEpisodeRangeMarker(rawTitle)) return recognized(detectEpisodeNo(getActiveEpisodeText(), { allowBare: true, allowZero: true }) ?? getCurrentVideoPartEpisodeNo());
-    if (isNonMainEpisodeTitle(rawTitle)) return null;
     return recognized(detectEpisodeNo(getActiveEpisodeText(), { allowBare: true, allowZero: true }) ?? getCurrentVideoPartEpisodeNo());
   }
 

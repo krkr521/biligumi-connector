@@ -331,8 +331,19 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
           assert.equal(api.getCurrentVideoPartContext().partNo, 2);
           assert.equal(api.isVideoCollectionSelectionAheadOfRoute(), active !== 2);
           assert.equal(api.detectCurrentEpisodeNo("测试动画 全集"), 2);
+          assert.equal(api.detectCurrentEpisodeNo("测试动画 第1集"), 2, "the archive title may still describe P1");
         }
       }
+    }
+  });
+
+  test(label + ": an ordinary multi-P title can veto the archive's stale episode without guessing from P order", () => {
+    for (const [selected, expected] of [["第2集 预告", null], ["花絮", null], ["第2-3集", null],
+      ["S1 2-4", null], ["第5集", 5], ["EP03", 3], ["无集号的副标题", 1]]) {
+      const titles = ["第1集", selected];
+      const list = partList(titles, 1);
+      const api = setup(source, element("document", {}, [list.root]), { titles, urlPart: 2 });
+      assert.equal(api.detectCurrentEpisodeNo("测试动画 第1集"), expected, selected);
     }
   });
 
