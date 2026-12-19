@@ -11,7 +11,7 @@ function createTab(file) {
     "setBusy", "showError", "searchSubjects", "clearSearchResults", "isSubjectDataLoading",
     "renderSearchOrSubject", "renderSubjectLoadingSkeleton", "renderSearchForm", "renderInlineAutoPreview",
     "renderSearchResults", "renderSearchResult", "renderNonMainCandidate", "displaySubjectName",
-    "escapeHtml", "parseBangumiSubjectId", "handlePanelClick",
+    "escapeHtml", "parseBangumiSubjectId", "getBangumiSearchUrl", "handlePanelClick",
     "captureRouteContext", "isRouteContextCurrent", "blockPanelEvent", "handlePlatformAction",
   ];
   const noop = () => {};
@@ -55,6 +55,26 @@ function clickCandidate(tab) {
 }
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
+  test(label + ": only complete Bangumi subject IDs and links can bypass candidate selection", async () => {
+    const tab = createTab(file);
+    tab.bindSubjectFromDirectInput = async id => { tab.bindings.push(id); };
+    for (const value of [" 123 ", "https://bgm.tv/subject/123/", "bangumi.tv/subject/123?from=search",
+      "//chii.in/subject/123#comments", "/subject/123/ep", "http://www.bangumi.tv/subject/123"]) {
+      assert.equal(tab.parseBangumiSubjectId(value), 123, value);
+      assert.equal(tab.getBangumiSearchUrl(value), "https://bgm.tv/subject/123");
+    }
+    for (const value of ["https://bgm.tv/subject/0000123456", "https://bgm.tv/subject/123abc",
+      "https://example.org/subject/123", "https://example.org/?next=/subject/123", "mybgm.tv/subject/123",
+      "https://bgm.tv/subject/0", "000", "1234567890"]) {
+      assert.equal(tab.parseBangumiSubjectId(value), null, value);
+      assert.match(tab.getBangumiSearchUrl(value), /\/subject_search\//);
+      await tab.searchSubjects({ keyword: value });
+      assert.deepEqual(tab.bindings, []);
+    }
+    await tab.searchSubjects({ keyword: "bgm.tv/subject/123" });
+    assert.deepEqual(tab.bindings, [123]);
+  });
+
   test(label + ": manual search after a failed bound subject request exposes a working bind button", async () => {
     const tab = createTab(file);
     await tab.loadSubjectBundle().catch(tab.showError);

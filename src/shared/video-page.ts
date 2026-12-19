@@ -459,10 +459,11 @@ declare const getNonMainPreviewTitleToken: typeof import("./titles").getNonMainP
 
   function parseBangumiSubjectId(value: string): number | null {
     const text = String(value || "").trim();
-    if (/^\d{1,9}$/.test(text)) return Number(text);
-    const match = text.match(/(?:bgm\.tv|bangumi\.tv|chii\.in)\/subject\/(\d{1,9})/i)
-      || text.match(/\/subject\/(\d{1,9})/i);
-    return match ? Number(match[1]) : null;
+    if (/^\d{1,9}$/.test(text)) return Number(text) || null;
+    // Direct input binds immediately. Never use a truncated ID or a
+    // /subject/ path embedded in another site's URL or query string.
+    const match = text.match(/^(?:(?:(?:https?:)?\/\/)?(?:www\.)?(?:bgm\.tv|bangumi\.tv|chii\.in))?\/subject\/(\d{1,9})(?:[/?#]\S*)?$/i);
+    return Number(match?.[1]) || null;
   }
 
   function matchesWhitelistEntry(entry: string, owner: VideoOwner, candidates: string[], matchPage = false): boolean {
