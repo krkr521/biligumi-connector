@@ -734,6 +734,13 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       // A waiting batch needs the acknowledged change, not an immediate GET
       // that can still reflect the pre-toggle progress.
       if (state.collectionRefreshContext === context && !queue?.tail) {
+        // A tracking rewrite can supersede this GET after the PATCH has
+        // succeeded. Publish the acknowledged IDs before the read begins.
+        const confirmed = queue?.confirmedEpisodes;
+        if (!writes.count && confirmed?.size) {
+          const { version, readSeq, publishedRead } = writes;
+          context.progressRefresh = { version, readSeq, publishedRead, confirmed, createdAt: Date.now() };
+        }
         await loadSubjectBundle();
       } else {
         if (message && state.busyOwner === context) {

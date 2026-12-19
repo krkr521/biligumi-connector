@@ -1591,6 +1591,58 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a single episode acknowledgement is available during its GET, never before its PATCH resolves", async () => {
+    for (const undo of [false, true]) {
+      const patch = deferred(), read = deferred(), entered = deferred();
+      const scope = progressSandbox(source, extension, {
+        bgmRequest: async (path, { method }) => method === "PATCH"
+          ? scope.api.trackCollectionWrite(patch.promise, 101, scope.state.accountVersion)
+          : path.startsWith("/v0/subjects/") ? { id: 101 } : { type: 3 },
+        bgmRequestPagedData: async path => {
+          if (path.startsWith("/v0/episodes?")) return { data: scope.state.episodes };
+          entered.resolve();
+          await read.promise;
+          return { data: undo ? [] : [{ episode: { id: 1001 }, type: 2 }] };
+        },
+      }, [], true);
+      if (undo) scope.state.episodeCollections = [{ episode: { id: 1001 }, type: 2 }];
+      const writes = scope.api.getCollectionWriteState(101);
+      const toggle = scope.api.toggleEpisode(1001, undo);
+      assert.equal(scope.api.getPendingEpisodeProgress(writes), undefined);
+      patch.resolve();
+      await entered.promise;
+      const acknowledged = scope.api.getPendingEpisodeProgress(writes)?.get(1001);
+      read.resolve();
+      await toggle;
+      assert.equal(acknowledged, undo ? 0 : 2);
+      assert.equal(scope.api.getPendingEpisodeProgress(writes), undefined, "a matching GET retires the acknowledgement");
+    }
+  });
+
+  test(label + ": a manual refresh started during the episode PATCH cannot replace the post-save GET", async () => {
+    const patch = deferred(), stale = deferred(), started = deferred();
+    let reads = 0;
+    const scope = progressSandbox(source, extension, {
+      bgmRequest: async (path, { method }) => method === "PATCH"
+        ? scope.api.trackCollectionWrite(patch.promise, 101, scope.state.accountVersion)
+        : path.startsWith("/v0/subjects/") ? { id: 101 } : { type: 3 },
+      bgmRequestPagedData: async path => {
+        if (path.startsWith("/v0/episodes?")) return { data: scope.state.episodes };
+        if (++reads === 1) { started.resolve(); await stale.promise; }
+        return { data: [] };
+      },
+    }, [], true);
+    const toggle = scope.api.toggleEpisode(1001, false);
+    const manual = scope.api.loadSubjectBundle();
+    await started.promise;
+    patch.resolve();
+    await new Promise(setImmediate);
+    stale.resolve();
+    await Promise.all([manual, toggle]);
+    assert.equal(scope.api.getEpisodeCollectionType(1001), 2);
+    assert.equal(reads, 2);
+  });
+
   for (const edit of ["rating", "status", "editor"]) {
     test(label + ": " + edit + " readback cannot undo a confirmed episode change", async () => {
       for (const mode of ["auto", "batch", "toggle", "undo", "matched", "expired", "manual read", "pending auto", "missing progress", "missing collection"]) {

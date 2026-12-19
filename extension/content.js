@@ -7968,7 +7968,12 @@
       // A private reread after a PATCH cannot make the original public
       // response newer. Keep the initial sequence for the subject and cache.
       const snapshot = collectionRefreshContext?.progressRefresh;
-      const confirmed = uiContext.confirmedEpisodes ?? (preserveLocal && snapshot ? getPendingEpisodeProgress(writes) : undefined);
+      // A single toggle's immediate GET must still supersede a manual GET
+      // started before the PATCH settled. Only inherit its own live queue here,
+      // after request selection, so subsequent manual refreshes stay independent.
+      const manual = snapshot && state.manualProgressWrites?.get(`${accountVersion}:${subjectId}`);
+      const toggleRead = manual && manual.refreshOwner === collectionRefreshContext && manual.confirmedEpisodes === snapshot?.confirmed;
+      const confirmed = uiContext.confirmedEpisodes ?? (snapshot && (preserveLocal || toggleRead) ? getPendingEpisodeProgress(writes) : undefined);
       const subjectRead = ++writes.readSeq;
       readSeq = subjectRead;
       // A second write can start while its predecessor's own delayed GET
@@ -9503,6 +9508,13 @@
       // A waiting batch needs the acknowledged change, not an immediate GET
       // that can still reflect the pre-toggle progress.
       if (state.collectionRefreshContext === context && !queue?.tail) {
+        // A tracking rewrite can supersede this GET after the PATCH has
+        // succeeded. Publish the acknowledged IDs before the read begins.
+        const confirmed = queue?.confirmedEpisodes;
+        if (!writes.count && confirmed?.size) {
+          const { version, readSeq, publishedRead } = writes;
+          context.progressRefresh = { version, readSeq, publishedRead, confirmed, createdAt: Date.now() };
+        }
         await loadSubjectBundle();
       } else {
         if (message && state.busyOwner === context) {

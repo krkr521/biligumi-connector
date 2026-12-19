@@ -125,7 +125,12 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
       // A private reread after a PATCH cannot make the original public
       // response newer. Keep the initial sequence for the subject and cache.
       const snapshot = collectionRefreshContext?.progressRefresh;
-      const confirmed = uiContext.confirmedEpisodes ?? (preserveLocal && snapshot ? getPendingEpisodeProgress(writes) : undefined);
+      // A single toggle's immediate GET must still supersede a manual GET
+      // started before the PATCH settled. Only inherit its own live queue here,
+      // after request selection, so subsequent manual refreshes stay independent.
+      const manual = snapshot && state.manualProgressWrites?.get(`${accountVersion}:${subjectId}`);
+      const toggleRead = manual && manual.refreshOwner === collectionRefreshContext && manual.confirmedEpisodes === snapshot?.confirmed;
+      const confirmed = uiContext.confirmedEpisodes ?? (snapshot && (preserveLocal || toggleRead) ? getPendingEpisodeProgress(writes) : undefined);
       const subjectRead = ++writes.readSeq;
       readSeq = subjectRead;
       // A second write can start while its predecessor's own delayed GET
