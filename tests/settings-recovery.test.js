@@ -1228,6 +1228,24 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(inputs.whitelist.value, "99999\n55555 # 追加");
   });
 
+  test(label + ": deleting a whitelist row keeps keyboard focus inside settings", async () => {
+    for (const fromRow of [true, false]) {
+      const { api, inputs } = settingsFixture(source);
+      const settings = api.document.getElementById("settings");
+      settings.contains = element => element === inputs.token || element === settings;
+      settings.focus = () => { api.document.activeElement = settings; };
+      const button = { closest: () => row };
+      const row = {
+        dataset: { value: "12345" },
+        remove() { if (api.document.activeElement === button) api.document.activeElement = null; },
+      };
+      api.document.activeElement = fromRow ? button : inputs.token;
+      settings.querySelectorAll = () => [];
+      await api.deleteWhitelistSettingItem(button);
+      assert.equal(api.document.activeElement, fromRow ? settings : inputs.token);
+    }
+  });
+
   test(label + ": a confirmed removal follows the same UID after the whitelist was redrawn", async () => {
     const { api, inputs, store } = settingsFixture(source);
     const settings = api.document.getElementById("settings");

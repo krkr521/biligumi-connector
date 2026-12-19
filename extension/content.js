@@ -12285,6 +12285,8 @@
     const sibling = row.nextSibling;
     const parent = row.parentNode;
     row.remove();
+    // Confirmation returned focus to the deleted button. Keep Escape and Tab in the dialog.
+    if (!settings.contains(document.activeElement)) settings.focus({ preventScroll: true });
     syncSettingsWhitelistInput(settings);
     const saved = await queueApplySettingsFromDialog();
     if (settings !== document.getElementById(SETTINGS_ID)) return;
