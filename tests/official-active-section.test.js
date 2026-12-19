@@ -73,6 +73,7 @@ function setup(source) {
     normalizeBindingToken: (value) => String(value || "").toLowerCase().replace(/\s+/g, ""),
     document: {
       querySelectorAll(selector) {
+        if (selector.includes("eplist_ep_list_progress") || selector.includes("eplist_list_title")) return api.progress || [];
         assert.equal(selector, "[class*='SectionPanel_panel'] a[href*='/bangumi/play/ep']");
         return api.panels.flatMap((panel) => panel.links);
       },
@@ -87,6 +88,7 @@ function setup(source) {
 
 function setupProgress(source) {
   const api = setup(source);
+  api.state.episodes = [];
   api.initial = { season_id: 29308, media_id: 28224078, epInfo: { id: 307454 } };
   api.state.disabledAutoProgressVideos = { "bangumi:ep307454": true };
   api.visit = path => {
@@ -95,6 +97,7 @@ function setupProgress(source) {
   };
   const names = ["getCurrentVideoProgressKey", "getLongVideoLegacyDecisionKey",
     "isCurrentVideoAutoProgressDisabled", "getOfficialBangumiPlayingEpisodeId",
+    "getNormalEpisodes", "getEpisodeSortValue", "getOfficialBangumiProgressEpisodeNo", "parseOfficialBangumiProgressEpisodeNo",
     "detectEpisodeNo", "isNonMainEpisodeTitle", "isTotalEpisodeCountMatch", "isEpisodeRangeMatch", "hasEpisodeRangeMarker",
     "normalizeEpisodeSeparators", "isSeasonMarker", "hasMultipleEpisodeLabels", "parseChineseNumber", "isCommonResolutionNumber"];
   return loadParsingFixture(source, names, api, [
@@ -164,6 +167,49 @@ for (const [label, source] of sources) {
     assert.equal(api.isCurrentVideoAutoProgressDisabled(), false);
     api.visit("ep307454");
     assert.equal(api.isCurrentVideoAutoProgressDisabled(), true);
+  });
+
+  test(label + ": a single main feature can recover from a trailer without mounting an episode row", () => {
+    const progress = (textContent, visible = true) => ({ textContent, offsetWidth: visible ? 80 : 0, getClientRects: () => [] });
+    for (const path of ["ss29308", "md28224078"]) {
+      const api = setupProgress(source);
+      api.visit(path);
+      api.rawTitle = seriesTitle + " 预告片";
+      api.initial.epInfo = { id: 307454, title: "预告片" };
+      assert.equal(api.getCurrentVideoProgressKey(), "");
+      api.rawTitle = seriesTitle;
+      api.initial.epInfo = { id: 307455, title: "正片" };
+      api.progress = [progress("正片 (1/1)")];
+      assert.equal(api.getCurrentVideoProgressKey(), "", "the bound subject's episodes have not loaded");
+      api.state.episodes = [{ id: 101, type: 0, sort: 1 }, { id: 102, type: 0, sort: 2 }];
+      assert.equal(api.getCurrentVideoProgressKey(), "", "a multi-episode list cannot use a bare heading");
+      api.state.episodes.pop();
+      api.state.subject = { total_episodes: 12 };
+      assert.equal(api.getCurrentVideoProgressKey(), "", "a partial season is not a single feature");
+      api.state.subject.total_episodes = 1;
+      for (const text of ["正片 (1/12)", "预告 (1/1)", "花絮 (1/1)", ""]) {
+        api.progress = [progress(text), progress("正片 (1/1)", false)];
+        assert.equal(api.getCurrentVideoProgressKey(), "", text);
+      }
+      api.progress = [progress("正片 (1/1)"), progress("正片 (1/12)")];
+      assert.equal(api.getCurrentVideoProgressKey(), "", "conflicting visible progress");
+      api.progress = [progress(path.startsWith("ss") ? "(1/1)" : "正片（1 / 1）")];
+      assert.equal(api.getOfficialBangumiProgressEpisodeNo(), 1, "the visible ordinal identifies the only chapter");
+      for (const title of ["1", "第0集", "预告", "第1~3集"]) {
+        api.initial.epInfo.title = title;
+        assert.equal(api.getCurrentVideoProgressKey(), "", title);
+      }
+      api.initial.epInfo.title = "正片";
+      for (const title of ["另一部作品", "", seriesTitle + " 第0集", seriesTitle + " 第1~3集", seriesTitle + " 预告片"]) {
+        api.rawTitle = title;
+        assert.equal(api.getCurrentVideoProgressKey(), "", title);
+      }
+      api.rawTitle = seriesTitle;
+      assert.equal(api.getCurrentVideoProgressKey(), "bangumi:ep307455");
+      assert.equal(api.isCurrentVideoAutoProgressDisabled(), false, "the trailer's pause belongs to the trailer");
+      api.state.disabledAutoProgressVideos["bangumi:ep307455"] = true;
+      assert.equal(api.isCurrentVideoAutoProgressDisabled(), true, "the main feature keeps its own pause");
+    }
   });
 
   test(label + ": tracking cleanup cannot undo a paused, offscreen EP on SS or MD pages", () => {

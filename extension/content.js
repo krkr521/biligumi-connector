@@ -15272,7 +15272,19 @@
     const allowBare = /^[\d０-９]+(?:[.．][\d０-９]+)?$/.test(initial.title.trim());
     const initialNo = detectEpisodeNo(initial.title, { allowBare, allowZero: true });
     if ((nextNo == null || initialNo == null) && !isNonMainEpisodeTitle(heading) && !hasEpisodeRangeMarker(heading)
-      && !isNonMainEpisodeTitle(initial.title) && !hasEpisodeRangeMarker(initial.title)) return playing ? "" : initial.id;
+      && !isNonMainEpisodeTitle(initial.title) && !hasEpisodeRangeMarker(initial.title)) {
+      if (!playing) return initial.id;
+      // A film may have no numbered label after its trailer. A bare series
+      // title alone cannot clear a conflict on a multi-episode season.
+      const series = normalizeTitleText(getSeriesTitle());
+      if (nextNo != null || initial.title.trim() !== "正片" || !series || normalizeTitleText(heading) !== series
+        || Number(state.subject?.total_episodes) > 1 || Number(state.subject?.eps) > 1 || getNormalEpisodes().length !== 1) return "";
+      const progress = Array.from(document.querySelectorAll("[class*='eplist_ep_list_progress'], [class*='eplist_list_title']"))
+        .filter(isVisible).map(node => node.textContent?.trim()).filter(text => text && text !== "正片");
+      if (!progress.length || !progress.every(text => /^(?:正片\s*)?[（(]\s*1\s*\/\s*1\s*[）)]$/.test(text))) return "";
+      state.officialBangumiPlayingSection = null;
+      return initial.id;
+    }
     // An unconfirmed first load has no cached EP. Recheck on the next
     // observation, but never bypass conflicting active rows above.
     const episodeId = nextNo != null && nextNo === initialNo ? initial.id : "";
