@@ -84,6 +84,13 @@
       // An older ID lookup can still be in flight while a candidate is visible.
       subjectSearchSeq += 1;
       const subjectId = action === "bind" ? target.dataset.subjectId : state.subjectId;
+      // Once superseded the lookup cannot clear its own status. The new
+      // binding may end early if the player switches parts before it loads.
+      if (state.busy && !state.busyOwner) {
+        state.busy = false;
+        state.message = "";
+        render();
+      }
       requestBindSubject(Number(subjectId)).catch(showError);
     }
     if (action === "inline-confirm-accept") settleInlineConfirm(true);

@@ -116,6 +116,34 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     await retry;
   });
 
+  test(label + ": a cancelled candidate selection cannot strand the previous lookup's spinner", async () => {
+    const tab = createTab(file);
+    await tab.searchSubjects();
+    const lookup = Promise.withResolvers();
+    tab.bgmRequest = () => lookup.promise;
+    const pending = tab.searchSubjects();
+    assert.equal(tab.state.busy, true);
+    // A part change can make requestBindSubject return without starting a bundle.
+    clickCandidate(tab);
+    lookup.resolve({ data: [{ id: 303 }] });
+    await pending;
+    assert.equal(tab.state.busy, false);
+    assert.equal(tab.state.message, "");
+    assert.match(tab.html, /data-subject-id="202"/);
+    assert.doesNotMatch(tab.html, /data-subject-id="303"/);
+  });
+
+  test(label + ": choosing a candidate leaves an unrelated operation's status alone", async () => {
+    const tab = createTab(file);
+    await tab.searchSubjects();
+    const owner = {};
+    tab.setBusy("正在刷新当前条目", owner);
+    clickCandidate(tab);
+    assert.equal(tab.state.busy, true);
+    assert.equal(tab.state.busyOwner, owner);
+    assert.equal(tab.state.message, "正在刷新当前条目");
+  });
+
   test(label + ": an older bound subject response cannot hide a newer search", async () => {
     const tab = createTab(file);
     let finish;
