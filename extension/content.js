@@ -16548,6 +16548,10 @@
     ));
     const groupEnd = logicalEpisodes[logicalEpisodes.length - 1];
     const knownFragmentCount = groupRows.reduce((count, row) => Math.max(count, Number(row.parsed.fragmentCount) || 1), 1);
+    // A lone ".1" can stand for a whole episode only after the next P
+    // is known or the menu really ends here. Preserve its fragment credit.
+    const lastPartNo = currentEpisodeRows.at(-1).partNo;
+    const pendingSplit = parsed.fragmentCount > 1 && lastPartNo < part.partCount && !layout.rows[lastPartNo]?.title;
     // A tail episode is still being uploaded. Do not lower an established split
     // count until a following episode establishes its end; explicit whole episodes
     // (without a fragment suffix) are unaffected.
@@ -16578,7 +16582,8 @@
       parsedPartCount: parsedRows.length,
       hasSplitEpisodes,
       fragmentSequenceValid,
-      segmentCount: Math.max(declaredFragments, actualFragments ? actualFragments.size : 1),
+      pendingSplit,
+      segmentCount: Math.max(declaredFragments, actualFragments?.size || 1, pendingSplit ? knownFragmentCount : 1),
     };
   }
 
@@ -17424,6 +17429,9 @@
   }
 
   function getCollectionSegmentCount(context, rule) {
+    // Until the following P loads, the visible fragments cannot disprove
+    // a higher count saved with this range.
+    if (context.pendingSplit) return Math.max(context.segmentCount, Number(rule.segmentCount) || 1);
     // Live lists may contain shorter episodes than the one used for binding.
     // A plain episode or an isolated seasonless ".1" can genuinely be whole.
     if (context.segmentCount > 1) return context.segmentCount;
@@ -17676,15 +17684,18 @@
     // after the new BV and title arrive. Only remember rows actually used,
     // and allow a recycled node to represent a different CID or title.
     const rowOwners = getVideoPartListNodes.rowOwners ||= new WeakMap();
-    const rowIdentity = (node) => node.getAttribute?.("data-cid") || node.textContent?.trim() || "";
+    const rowIdentity = (node, text = node.textContent?.trim()) => node.getAttribute?.("data-cid") || text || "";
     const rememberList = (nodes) => {
       if (!bvid) return nodes;
+      let partial = pageCount > nodes.length;
       for (const node of nodes) {
-        const identity = rowIdentity(node);
+        const text = node.textContent?.trim();
+        const identity = rowIdentity(node, text);
         const previous = rowOwners.get(node);
         if (previous?.bvid !== bvid || previous.identity !== identity) rowOwners.set(node, { bvid, identity });
+        if (pageCount && !partial && !text && !getVideoPartNodeTitle(node)) partial = true;
       }
-      return nodes;
+      return partial ? Object.assign(nodes, { pendingCount: pageCount }) : nodes;
     };
     let pendingCount = 0;
     const pendingRows = () => Object.assign([], { pendingCount });
@@ -17815,12 +17826,24 @@
     if (!bvid) return null;
     const urlPartNo = getCurrentPartNoFromUrl();
     const partNo = urlPartNo || Math.max(1, nodes.findIndex(isActiveVideoPartNode) + 1);
-    const title = getVideoPartNodeTitle(nodes[partNo - 1] || null);
+    let title = getVideoPartNodeTitle(nodes[partNo - 1] || null);
     let partCount = Math.max(nodes.length, nodes.pendingCount || 0, urlPartNo || 1);
     if (!nodes.length && partCount === 1) {
       // Even P1 can have a different episode number from the archive's
       // heading. Only the selected BV can establish that a menu is pending.
       partCount = Math.max(partCount, getArchivePartCount(bvid));
+    }
+    // A partial menu can expose an episode number before enough rows
+    // exist to resolve its saved offset. Wait only for an applicable range.
+    if (title && nodes.pendingCount && partCount >= MIN_COLLECTION_PARSED_PARTS) {
+      const rules = getCollectionMappingRules(bvid);
+      if (rules.length) {
+        const rows = getCollectionPartRows(nodes);
+        const label = rows[partNo - 1]?.parsed;
+        if (label && rules.some(rule => rule.seasonKey === label.seasonKey
+          && rule.sourceStart <= label.episodeNo && rule.sourceEnd >= label.episodeNo)
+          && getQualifiedCollectionPartRows(rows).length < MIN_COLLECTION_PARSED_PARTS) title = "";
+      }
     }
     const parsed = parseLongVideoPartTitle(title) || {};
     return {

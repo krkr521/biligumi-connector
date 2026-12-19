@@ -7,6 +7,8 @@ export type {
   getCollectionInferenceSeasonInfo,
   getCollectionMappedEpisodeNo,
   getCollectionPartDirectBindingSubjectId,
+  getCollectionPartRows,
+  getQualifiedCollectionPartRows,
   getCollectionMappingResolution,
   getCollectionMappingRule,
   getCollectionMappingRules,
@@ -531,6 +533,10 @@ declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").nor
     ));
     const groupEnd = logicalEpisodes[logicalEpisodes.length - 1];
     const knownFragmentCount = groupRows.reduce((count, row) => Math.max(count, Number(row.parsed.fragmentCount) || 1), 1);
+    // A lone ".1" can stand for a whole episode only after the next P
+    // is known or the menu really ends here. Preserve its fragment credit.
+    const lastPartNo = currentEpisodeRows.at(-1)!.partNo;
+    const pendingSplit = parsed.fragmentCount > 1 && lastPartNo < part.partCount && !layout.rows[lastPartNo]?.title;
     // A tail episode is still being uploaded. Do not lower an established split
     // count until a following episode establishes its end; explicit whole episodes
     // (without a fragment suffix) are unaffected.
@@ -561,7 +567,8 @@ declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").nor
       parsedPartCount: parsedRows.length,
       hasSplitEpisodes,
       fragmentSequenceValid,
-      segmentCount: Math.max(declaredFragments, actualFragments ? actualFragments.size : 1),
+      pendingSplit,
+      segmentCount: Math.max(declaredFragments, actualFragments?.size || 1, pendingSplit ? knownFragmentCount : 1),
     };
   }
 

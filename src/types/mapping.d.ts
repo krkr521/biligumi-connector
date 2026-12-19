@@ -32,6 +32,7 @@ export interface CollectionPart extends VideoPart, PartLabel {
   parsedPartCount: number;
   hasSplitEpisodes: boolean;
   fragmentSequenceValid: boolean;
+  pendingSplit: boolean;
   segmentCount: number;
 }
 

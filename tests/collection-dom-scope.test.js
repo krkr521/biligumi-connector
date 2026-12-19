@@ -272,6 +272,42 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(api.isCurrentCollectionPartAutoMarkEligible(), false);
   });
 
+  test(label + ": a partial numeric menu cannot bypass a saved episode offset", () => {
+    const titles = ["1", "2", "3", "4", "5", "6"];
+    for (const visible of [titles.slice(0, 2), ["1", "2", "", "", "", ""]]) {
+      const list = partList(visible, 1);
+      const api = setup(source, element("document", {}, [list.root]), { titles, urlPart: 2 });
+      assert.equal(api.detectCurrentEpisodeNo("第2集"), 2, "ordinary uploads keep their known row");
+      api.state.collectionMappings[CURRENT_BVID.toUpperCase()] = [{
+        seasonKey: "default", sourceStart: 2, sourceEnd: 4, targetStart: 1, subjectId: 999, autoProgress: true,
+      }];
+      api.location = new URL("https://www.bilibili.com/video/" + CURRENT_BVID + "?p=1");
+      assert.equal(api.detectCurrentEpisodeNo("第1集"), 1, "a rule for other episodes does not suspend P1");
+      api.location.search = "?p=2";
+      assert.equal(api.detectCurrentEpisodeNo("第2集"), null, "the two-row preview cannot authorize episode 2");
+      const pending = api.getLongVideoPartCacheKey();
+      api.document = element("document", {}, [partList(titles.slice(0, 4), 1).root]);
+      assert.notEqual(api.getLongVideoPartCacheKey(), pending, "late rows trigger a fresh episode lookup");
+      assert.equal(api.detectCurrentEpisodeNo("第2集"), 1, "enough context for the mapping even before P5 and P6");
+      api.document = element("document", {}, [partList(["1", "2"], 1).root]);
+      api.getPageInitialState().videoData.videos = 2;
+      api.getPageInitialState().videoData.pages.length = 2;
+      assert.equal(api.detectCurrentEpisodeNo("第2集"), 2, "an actual short archive keeps its ordinary P");
+    }
+  });
+
+  test(label + ": non-episode rows cannot make a partial numeric offset look ready", () => {
+    const titles = ["预告", "片尾", "1", "2", "3", "4"];
+    const list = partList(titles.slice(0, 4), 3);
+    const api = setup(source, element("document", {}, [list.root]), { titles, urlPart: 4 });
+    api.state.collectionMappings[CURRENT_BVID.toUpperCase()] = [{
+      seasonKey: "default", sourceStart: 2, sourceEnd: 4, targetStart: 1, subjectId: 999, autoProgress: true,
+    }];
+    assert.equal(api.detectCurrentEpisodeNo("第2集"), null);
+    api.document = element("document", {}, [partList(titles, 3).root]);
+    assert.equal(api.detectCurrentEpisodeNo("第2集"), 1);
+  });
+
   test(label + ": adjusting a saved offset does not re-enable automatic progress", async () => {
     const { api } = savedRangeFixture(6, 4, false);
     const proposal = await api.buildCollectionRangeBindingProposal(999);

@@ -372,6 +372,9 @@ declare const withBindingsLock: Platform["withBindingsLock"];
   }
 
   function getCollectionSegmentCount(context: CollectionPart, rule: MappingRule): number {
+    // Until the following P loads, the visible fragments cannot disprove
+    // a higher count saved with this range.
+    if (context.pendingSplit) return Math.max(context.segmentCount, Number(rule.segmentCount) || 1);
     // Live lists may contain shorter episodes than the one used for binding.
     // A plain episode or an isolated seasonless ".1" can genuinely be whole.
     if (context.segmentCount > 1) return context.segmentCount;

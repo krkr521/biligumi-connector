@@ -721,6 +721,55 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.deepEqual(progress, {});
   });
 
+  test(label + ": a pending second half cannot turn the first half into a whole episode", async () => {
+    for (const placeholder of [false, true]) {
+      const { api, progress } = setup(source);
+      const nodes = ["1.1", "1.2", "2.1", "2.2", "3.1"].map(title => ({ title }));
+      if (placeholder) nodes.push({ title: "" });
+      let partNo = 5;
+      api.getVideoPartListNodes = () => nodes;
+      api.getCurrentVideoPartContext = () => ({ bvid: "BVTEST", partCount: 6, partNo, title: nodes[partNo - 1].title });
+      api.putCollectionMappingRule(api.state.collectionMappings, {
+        seasonKey: "default", sourceStart: 1, sourceEnd: 3, targetStart: 1, subjectId: 200, segmentCount: 2,
+      });
+      assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), false);
+      assert.deepEqual(Array.from(Object.values(progress)[0].completed), [1], "record only the watched fragment");
+      nodes[5] = { title: "3.2" };
+      assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), false);
+      partNo = 6;
+      assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), true);
+      nodes[5] = { title: "4.1" };
+      partNo = 5;
+      assert.equal(api.getCurrentCollectionPartContext().segmentCount, 1, "a following episode closes a lone .1");
+      nodes.pop();
+      api.getCurrentVideoPartContext = () => ({ bvid: "BVTEST", partCount: 5, partNo, title: "3.1" });
+      assert.equal(api.getCurrentCollectionPartContext().segmentCount, 1, "an actual final .1 keeps its existing meaning");
+    }
+  });
+
+  test(label + ": a partial menu cannot lower a saved three-fragment requirement", async () => {
+    for (const next of ["2.3", "3.1"]) {
+      const { api } = setup(source);
+      const nodes = ["1.1", "1.2", "2.1", "2.2"].map(title => ({ title }));
+      let partNo = 1;
+      api.getVideoPartListNodes = () => nodes;
+      api.getCurrentVideoPartContext = () => ({ bvid: "BVTEST", partCount: 6, partNo, title: nodes[partNo - 1].title });
+      api.putCollectionMappingRule(api.state.collectionMappings, {
+        seasonKey: "default", sourceStart: 1, sourceEnd: 3, targetStart: 1, subjectId: 200, segmentCount: 3,
+      });
+      assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), false);
+      partNo = 2;
+      assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), true, "episode 1 has a known end");
+      for (partNo of [3, 4]) assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), false);
+      nodes.push({ title: next });
+      assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), next === "3.1");
+      if (next === "2.3") {
+        partNo = 5;
+        assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), true, "all three fragments are recorded");
+      }
+    }
+  });
+
   test(label + ": an unfinished seasonless tail respects earlier splits until the next episode arrives", async () => {
     for (const format of [(ep, part) => "第" + ep + "集第" + part + "段", (ep, part) => ep + "." + part]) {
       const { api } = setup(source);

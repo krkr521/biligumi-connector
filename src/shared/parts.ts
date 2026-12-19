@@ -36,6 +36,9 @@ type RangeGroup = {
 
 declare const parseChineseNumber: typeof import("./collection-layout").parseChineseNumber;
 declare const parseCollectionPartTitle: typeof import("./collection-layout").parseCollectionPartTitle;
+declare const getCollectionMappingRules: typeof import("./collection-layout").getCollectionMappingRules;
+declare const getCollectionPartRows: typeof import("./collection-layout").getCollectionPartRows;
+declare const getQualifiedCollectionPartRows: typeof import("./collection-layout").getQualifiedCollectionPartRows;
 declare const hasMultipleEpisodeLabels: typeof import("./titles").hasMultipleEpisodeLabels;
 declare const normalizeEpisodeSeparators: typeof import("./titles").normalizeEpisodeSeparators;
 declare const stripTrailingDurationText: typeof import("./episodes").stripTrailingDurationText;
@@ -179,15 +182,18 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
     // after the new BV and title arrive. Only remember rows actually used,
     // and allow a recycled node to represent a different CID or title.
     const rowOwners = getVideoPartListNodes.rowOwners ||= new WeakMap();
-    const rowIdentity = (node: Element) => node.getAttribute?.("data-cid") || node.textContent?.trim() || "";
+    const rowIdentity = (node: Element, text = node.textContent?.trim()) => node.getAttribute?.("data-cid") || text || "";
     const rememberList = (nodes: Element[]) => {
       if (!bvid) return nodes;
+      let partial = pageCount > nodes.length;
       for (const node of nodes) {
-        const identity = rowIdentity(node);
+        const text = node.textContent?.trim();
+        const identity = rowIdentity(node, text);
         const previous = rowOwners.get(node);
         if (previous?.bvid !== bvid || previous.identity !== identity) rowOwners.set(node, { bvid, identity });
+        if (pageCount && !partial && !text && !getVideoPartNodeTitle(node)) partial = true;
       }
-      return nodes;
+      return partial ? Object.assign(nodes, { pendingCount: pageCount }) : nodes;
     };
     let pendingCount = 0;
     const pendingRows = () => Object.assign([], { pendingCount });
@@ -318,12 +324,24 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
     if (!bvid) return null;
     const urlPartNo = getCurrentPartNoFromUrl();
     const partNo = urlPartNo || Math.max(1, nodes.findIndex(isActiveVideoPartNode) + 1);
-    const title = getVideoPartNodeTitle(nodes[partNo - 1] || null);
+    let title = getVideoPartNodeTitle(nodes[partNo - 1] || null);
     let partCount = Math.max(nodes.length, nodes.pendingCount || 0, urlPartNo || 1);
     if (!nodes.length && partCount === 1) {
       // Even P1 can have a different episode number from the archive's
       // heading. Only the selected BV can establish that a menu is pending.
       partCount = Math.max(partCount, getArchivePartCount(bvid));
+    }
+    // A partial menu can expose an episode number before enough rows
+    // exist to resolve its saved offset. Wait only for an applicable range.
+    if (title && nodes.pendingCount && partCount >= MIN_COLLECTION_PARSED_PARTS) {
+      const rules = getCollectionMappingRules(bvid);
+      if (rules.length) {
+        const rows = getCollectionPartRows(nodes);
+        const label = rows[partNo - 1]?.parsed;
+        if (label && rules.some(rule => rule.seasonKey === label.seasonKey
+          && rule.sourceStart <= label.episodeNo && rule.sourceEnd >= label.episodeNo)
+          && getQualifiedCollectionPartRows(rows).length < MIN_COLLECTION_PARSED_PARTS) title = "";
+      }
     }
     const parsed: Partial<ParsedPart> = parseLongVideoPartTitle(title) || {};
     return {
