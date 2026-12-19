@@ -50,11 +50,51 @@ function fixture(src, onWait = noop) {
   ];
   runInSandbox(functions.map(name => extractFunction(src, name, { async: src.includes("  async function " + name + "(") })).join("\n"), sandbox);
   sandbox.bindDanmakuEnhancementEvents();
-  return { events, event, sent, notices, input, draft };
+  return { events, event, sent, notices, input, draft, sandbox, tip, target };
 }
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
   const src = readSource(file);
+  test(label + ": repeat only consumes the first copy that matches the clicked comment", async () => {
+    for (const copy of ["弹幕", "+1 ★ 弹幕", "", "其他弹幕"]) {
+      let intercepted = false;
+      const f = fixture(src, ({ ms, sandbox }) => {
+        if (ms !== 60) return;
+        sandbox.currentDanmakuHoverText = "无关选区";
+        f.target.dataset.danmakuText = "无关选区";
+        sandbox.document.getSelection = () => "无关选区";
+        f.events.copy({ clipboardData: { getData: () => "" }, preventDefault: () => { intercepted = true; } });
+      });
+      f.tip.querySelector = () => ({ click() {
+        f.events.copy({ clipboardData: { getData: () => copy } });
+      } });
+      f.events.click(f.event());
+      await flush();
+      assert.equal(intercepted, false);
+      const matches = copy === "弹幕" || copy === "+1 ★ 弹幕";
+      assert.deepEqual(f.sent, matches ? ["弹幕"] : [], copy);
+      assert.equal(f.input.value, f.draft);
+      if (!matches) assert.match(f.notices[0], /无法确认/);
+    }
+  });
+  test(label + ": genuine comment prefixes survive copying, and navigation cancels a pending favorite", async () => {
+    for (const text of ["收藏 这个视频", "★ 弹幕", "+1 弹幕"]) {
+      const f = fixture(src);
+      f.target.dataset.danmakuText = text;
+      f.tip.querySelector = () => ({ click() { f.events.copy({ clipboardData: { getData: () => text } }); } });
+      f.events.click(f.event());
+      await flush();
+      assert.deepEqual(f.sent, [text]);
+    }
+    const f = fixture(src, ({ sandbox }) => { sandbox.routeRefreshSeq++; });
+    f.target.dataset.action = "danmaku-favorite";
+    const saved = [];
+    f.sandbox.addDanmakuFavorite = text => saved.push(text);
+    f.events.click(f.event());
+    await flush();
+    assert.deepEqual(saved, []);
+    assert.deepEqual(f.notices, []);
+  });
   test(label + ": a pointer press, cancellation or non-primary click must not repeat a danmaku", async () => {
     for (const button of [2, 1, 0]) {
       const f = fixture(src);

@@ -43,7 +43,7 @@ function fixture(file, favorites = [], paused = {}) {
     const api = {
       ...constants,
       Date: { now: () => 1712345678901 }, crypto: require("node:crypto").webcrypto,
-      STORAGE, BINDINGS_LOCK_NAME: "bindings", navigator: { locks }, key,
+      STORAGE, BINDINGS_LOCK_NAME: "bindings", navigator: { locks }, key, routeRefreshSeq: 1,
       state: { rawTitle: key, disabledAutoProgressVideos: read(STORAGE.disabledAutoProgressVideos),
         longVideoEpisodeVideoOffsets: {}, longVideoEpisodeModes: {}, animeMovieClassifications: {},
         danmakuFavorites: read(STORAGE.danmakuFavorites) },

@@ -9307,7 +9307,9 @@
           finishDanmakuRepeatAction(shouldKeepCooldown);
         }
       } else if (action === "danmaku-favorite") {
+        const route = routeRefreshSeq;
         const text = await getDanmakuActionText(target, action);
+        if (route !== routeRefreshSeq) return;
         await addDanmakuFavorite(text);
       } else if (action === "danmaku-send-favorite") {
         const text = await getDanmakuActionText(target, action);
@@ -9796,7 +9798,7 @@
 
   async function getDanmakuActionText(target, action) {
     if (target && target.classList && target.classList.contains(DANMAKU_OFFICIAL_ACTION_CLASS)) {
-      const text = cleanOfficialDanmakuActionText(await getOfficialCopiedDanmakuText(target));
+      const text = await getOfficialCopiedDanmakuText(target);
       if (!text) throw new Error("无法确认当前弹幕，请重新悬停后再试。");
       return text;
     }
@@ -9809,13 +9811,19 @@
   async function getOfficialCopiedDanmakuText(target) {
     const host = target && target.closest ? target.closest(".bpx-player-dm-tip") : null;
     const copyButton = host && host.querySelector ? host.querySelector(".bpx-player-dm-tip-copy") : null;
-    if (!copyButton || typeof copyButton.click !== "function") return "";
+    const expected = normalizeDanmakuText(target?.dataset?.danmakuText);
+    if (!expected || !copyButton || typeof copyButton.click !== "function") return "";
     let copiedByEvent = "";
     const captureCopy = (event) => {
+      // Copy events are document-wide. Only consume the first one matching
+      // the clicked button, even if the hover tip moves during the wait.
+      if (copiedByEvent) return;
       const clipboardText = event && event.clipboardData && event.clipboardData.getData
         ? event.clipboardData.getData("text/plain")
         : "";
-      copiedByEvent = normalizeDanmakuText(clipboardText || String(document.getSelection && document.getSelection() || ""));
+      const candidate = clipboardText || String(document.getSelection && document.getSelection() || "");
+      copiedByEvent = cleanOfficialDanmakuActionText(candidate, expected);
+      if (!copiedByEvent) return;
       if (event && event.preventDefault) event.preventDefault();
       if (event && event.stopPropagation) event.stopPropagation();
       if (event && event.stopImmediatePropagation) event.stopImmediatePropagation();
@@ -9870,11 +9878,12 @@
     return new Promise((resolve) => window.setTimeout(resolve, ms));
   }
 
-  function cleanOfficialDanmakuActionText(value) {
+  function cleanOfficialDanmakuActionText(value, expected) {
     const text = normalizeDanmakuText(value);
-    const hoverText = normalizeDanmakuText(currentDanmakuHoverText);
-    if (hoverText && text !== hoverText && text.endsWith(hoverText)) return hoverText;
-    return text.replace(/^(?:(?:\+1|★|收藏)\s+)+/, "").trim();
+    if (text === expected) return expected;
+    if (!text.endsWith(expected)) return "";
+    const prefix = text.slice(0, -expected.length);
+    return /^(?:(?:\+1|★|收藏)\s+)+$/.test(prefix) ? expected : "";
   }
 
   function normalizeDanmakuFavorites(value) {
