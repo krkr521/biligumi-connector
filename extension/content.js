@@ -15211,33 +15211,42 @@
       if (title) sectionTitles.add(title);
     }
     const previous = state.officialBangumiPlayingSection;
+    const heading = !routeEpisodeId && (episodeIds.size || previous?.episodeId) ? getPageTitle() : "";
     if (sectionTitles.size === 1 || episodeIds.size) {
       const title = sectionTitles.size === 1 ? [...sectionTitles][0] : previous?.title || "";
       const episodeId = episodeIds.size === 1 ? [...episodeIds][0] : "";
       const sameRow = previous?.episodeId === episodeId;
       if (!episodeId) episodeText = "";
       else if (sameRow) episodeText ||= previous.episodeText;
-      const initialEpisodeId = !routeEpisodeId && episodeId
-        ? (sameRow && previous.initialEpisodeId) || getOfficialBangumiInitialEpisode(liveMedia)?.id || "" : "";
       state.officialBangumiPlayingSection = {
         href, mediaIdentity, title, episodeId, episodeText, episodeConflict: episodeIds.size > 1, offscreen: false,
-        initialEpisodeId, pageTitle: routeEpisodeId ? "" : sameRow ? previous.pageTitle : getPageTitle(),
+        initialEpisodeId: sameRow ? previous.initialEpisodeId : "", pageTitle: sameRow ? previous.pageTitle : heading,
       };
-    } else if (!routeEpisodeId && previous?.episodeId) {
-      // A resumed row can disagree with the original preload indefinitely.
-      // Only a new EP from this season and its matching heading can supersede
-      // that row while it is offscreen. Don't mark either side during a switch.
-      previous.offscreen = true;
-      const heading = getPageTitle();
-      const nextNo = heading !== previous.pageTitle ? detectEpisodeNo(heading, { allowZero: true }) : null;
+    }
+    const playing = state.officialBangumiPlayingSection;
+    if (!routeEpisodeId && playing?.episodeId) {
+      // The heading and preload can catch up with a resumed row separately.
+      // Once each agrees, returning to the original episode is a real switch.
+      playing.offscreen = !episodeIds.size;
+      const initial = playing.offscreen || playing.initialEpisodeId !== playing.episodeId
+        ? getOfficialBangumiInitialEpisode(liveMedia) : null;
+      if (initial && (!playing.initialEpisodeId || initial.id === playing.episodeId)) playing.initialEpisodeId = initial.id;
+      const nextNo = heading !== playing.pageTitle ? detectEpisodeNo(heading, { allowZero: true }) : null;
       const options = { allowBare: true, allowZero: true };
-      const headingChanged = nextNo != null && nextNo !== detectEpisodeNo(previous.episodeText, options)
-        && nextNo !== detectEpisodeNo(previous.pageTitle, { allowZero: true });
-      const initial = previous.initialEpisodeId && getOfficialBangumiInitialEpisode(liveMedia);
-      const snapshotChanged = initial && initial.id !== previous.initialEpisodeId && initial.id !== previous.episodeId;
-      previous.episodeConflict = Boolean(headingChanged || snapshotChanged);
-      if (headingChanged && snapshotChanged && detectEpisodeNo(initial.title, options) === nextNo) {
-        state.officialBangumiPlayingSection = null;
+      if (nextNo != null && nextNo === detectEpisodeNo(playing.episodeText, options)) playing.pageTitle = heading;
+      if (playing.offscreen) {
+        const headingChanged = nextNo != null && nextNo !== detectEpisodeNo(playing.pageTitle, { allowZero: true });
+        const lostLabel = !playing.episodeText && heading !== playing.pageTitle && nextNo == null;
+        const snapshotChanged = initial && initial.id !== playing.initialEpisodeId;
+        playing.episodeConflict = Boolean(headingChanged || lostLabel || snapshotChanged);
+        if (headingChanged && snapshotChanged && detectEpisodeNo(initial.title, options) === nextNo) {
+          // Keep checking subsequent switches, without carrying the previous
+          // section's binding onto an episode that has no visible row yet.
+          state.officialBangumiPlayingSection = {
+            href, mediaIdentity, title: "", episodeId: initial.id, episodeText: "",
+            initialEpisodeId: initial.id, pageTitle: heading, episodeConflict: false, offscreen: true,
+          };
+        }
       }
     }
     // Virtual lists unmount the playing item when scrolled or while another tab
@@ -15252,8 +15261,26 @@
     // the same season URL. Ambiguous active items cannot identify an EP.
     getOfficialBangumiPlayingSectionTitle();
     const playing = state.officialBangumiPlayingSection;
-    if (playing) return playing.episodeConflict ? "" : playing.episodeId;
-    return getOfficialBangumiInitialEpisode()?.id || "";
+    if (playing && (!playing.offscreen || playing.episodeId)) return playing.episodeConflict ? "" : playing.episodeId;
+    // Some season players never mount a list. Track a verified heading and
+    // preload together, without treating a preload as a live episode label.
+    const initial = getOfficialBangumiInitialEpisode();
+    if (!initial?.title) return playing ? "" : initial?.id || "";
+    const heading = getPageTitle();
+    const nextNo = detectEpisodeNo(heading, { allowZero: true });
+    const allowBare = /^[\d０-９]+(?:[.．][\d０-９]+)?$/.test(initial.title.trim());
+    const initialNo = detectEpisodeNo(initial.title, { allowBare, allowZero: true });
+    if ((nextNo == null || initialNo == null) && !isNonMainEpisodeTitle(heading) && !hasEpisodeRangeMarker(heading)
+      && !isNonMainEpisodeTitle(initial.title) && !hasEpisodeRangeMarker(initial.title)) return playing ? "" : initial.id;
+    // An unconfirmed first load has no cached EP. Recheck on the next
+    // observation, but never bypass conflicting active rows above.
+    const episodeId = nextNo != null && nextNo === initialNo ? initial.id : "";
+    state.officialBangumiPlayingSection = {
+      href: location.href, mediaIdentity: `${getOfficialBangumiMediaIdFromDom()}|${getSeriesTitle()}`,
+      title: "", episodeId, episodeText: "", initialEpisodeId: episodeId,
+      pageTitle: episodeId ? heading : "", episodeConflict: !episodeId, offscreen: true,
+    };
+    return episodeId;
   }
 
   function getOfficialBangumiInitialEpisode(liveMedia = getOfficialBangumiMediaIdFromDom()) {

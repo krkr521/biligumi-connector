@@ -149,6 +149,23 @@ for (const [label, source] of sources) {
     assert.equal(api.isCurrentVideoAutoProgressDisabled(), false);
   });
 
+  test(label + ": only matching season evidence establishes an offscreen episode before the first row", () => {
+    const api = setupProgress(source);
+    api.initial.epInfo.title = "1";
+    assert.equal(api.getCurrentVideoProgressKey(), "bangumi:ep307454");
+    assert.ok(!api.state.officialBangumiPlayingSection, "a generic heading is not evidence of the first EP");
+    api.rawTitle = seriesTitle + " 第2集";
+    assert.equal(api.getCurrentVideoProgressKey(), "");
+    assert.ok(!api.state.officialBangumiPlayingSection?.episodeId);
+    api.rawTitle = seriesTitle;
+    assert.equal(api.getCurrentVideoProgressKey(), "", "a disappearing label cannot resolve a conflict");
+    api.visit("ep307455");
+    assert.equal(api.getCurrentVideoProgressKey(), "bangumi:ep307455");
+    assert.equal(api.isCurrentVideoAutoProgressDisabled(), false);
+    api.visit("ep307454");
+    assert.equal(api.isCurrentVideoAutoProgressDisabled(), true);
+  });
+
   test(label + ": tracking cleanup cannot undo a paused, offscreen EP on SS or MD pages", () => {
     for (const path of ["ss29308", "md28224078"]) {
       const api = setupProgress(source);
@@ -193,7 +210,8 @@ for (const [label, source] of sources) {
       api.rawTitle = seriesTitle + " 第3集";
       assert.equal(api.getCurrentVideoProgressKey(), "bangumi:ep307456");
       assert.equal(api.isCurrentVideoAutoProgressDisabled(), true);
-      assert.equal(api.state.officialBangumiPlayingSection, null);
+      assert.equal(api.getOfficialBangumiPlayingSectionTitle(), "", "do not borrow the prior row's section");
+      assert.equal(api.state.officialBangumiPlayingSection.offscreen, true);
       api.panels = [makePanel("正片", [{ id: 307457, active: true, text: "第4集" }])];
       assert.equal(api.getCurrentVideoProgressKey(), "bangumi:ep307457", "a live row still wins");
       assert.equal(api.isCurrentVideoAutoProgressDisabled(), false);

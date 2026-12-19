@@ -393,14 +393,15 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
   });
 
   for (const [path, title] of [["ss29308", "测试动画 第1集"], ["md28224078", "测试动画"]]) {
-    test(label + ": " + path + " keeps a resumed EP's label when the heading lags or the playing row unmounts", async () => {
+    function seasonPlayback() {
       const { api, marked, sample } = setupAutoIdentification(source);
       const route = "/bangumi/play/" + path;
       const row = (id, textContent) => ({
         textContent, matches: () => true, getAttribute: name => name === "href" ? "/bangumi/play/ep" + id : null,
         closest: () => ({ querySelector: () => ({ textContent: "正片" }) }),
       });
-      let links = [row(307454, "第1集")];
+      const links = [row(307454, "第1集")];
+      const initial = { season_id: 29308, media_id: 28224078, epInfo: { id: 307454, title: "1" } };
       api.state.routeSelectionKey = route;
       api.state.pageKey = "bili:md28224078";
       api.state.disabledAutoProgressVideos = { "bangumi:ep307454": true };
@@ -410,13 +411,18 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         getCurrentRouteSelectionKey: () => route, location: { pathname: route, href: "https://www.bilibili.com" + route },
         getBvIdFromUrl: () => "", isVisible: () => true, isOfficialBangumiPage: () => true,
         URL, getSeriesTitle: () => "测试动画", getOfficialBangumiMediaIdFromDom: () => "28224078",
-        getPageInitialState: () => ({ season_id: 29308, media_id: 28224078, epInfo: { id: 307454, title: "1" } }),
+        getPageInitialState: () => initial,
         getActiveEpisodeText: () => links[0]?.textContent || "第1集", document: { querySelectorAll: () => links },
       });
       runInSandbox(["getOfficialBangumiPlayingSectionTitle", "getOfficialBangumiPlayingEpisodeId", "getRouteHrefWithoutTracking",
         "getOfficialBangumiInitialEpisode", "getInitialBangumiIds", "stripBiliPrefix",
         "getCurrentVideoProgressKey", "getLongVideoLegacyDecisionKey", "isCurrentVideoAutoProgressDisabled",
         "stripOfficialBangumiProgressSuffix"].map(name => extractFunction(source, name)).join("\n"), api);
+      return { api, marked, sample, links, initial, row };
+    }
+
+    test(label + ": " + path + " keeps a resumed EP's label when the heading lags or the playing row unmounts", async () => {
+      const { api, marked, sample, links, row } = seasonPlayback();
       api.refreshEpisodeContextIfChanged(1);
       assert.equal(api.state.currentEpisodeNo, null, "the first EP is paused");
       links.push(row(307455, "第2集"));
@@ -425,22 +431,22 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       await sample(79);
       await sample(81);
       assert.deepEqual(marked, [], "overlapping active rows cannot enable writes for a paused EP");
-      links = [row(307455, "第2集")];
+      links.shift();
       api.refreshEpisodeContextIfChanged(1);
       assert.equal(api.getCurrentVideoProgressKey(), "bangumi:ep307455");
-      links = [];
+      links.length = 0;
       api.location.href += "?share_source=copy_web&share_medium=android";
       api.refreshEpisodeContextIfChanged(1);
       await sample(79);
       await sample(81);
       assert.deepEqual(marked, [1001], "do not write to the paused first episode");
-      links = [row(307454, "第1集")];
+      links.push(row(307454, "第1集"));
       api.refreshEpisodeContextIfChanged(1);
       assert.equal(api.state.currentEpisodeNo, null);
 
       // A grid and a list showing the same EP agree. A second ID can
       // appear during a retry, before the route observer has run.
-      links = [row(307456, "第3集"), row(307456, "3")];
+      links.splice(0, links.length, row(307456, "第3集"), row(307456, "3"));
       api.refreshEpisodeContextIfChanged(1);
       assert.equal(api.getCurrentVideoProgressKey(), "bangumi:ep307456");
       assert.equal(api.state.currentEpisodeNo, 3);
@@ -456,6 +462,136 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       await sample(81);
       assert.equal(retried, true);
       assert.deepEqual(marked, [1001], "the previous EP cannot retry during a conflict");
+    });
+
+    test(label + ": " + path + " returning to the paused opening EP cannot credit the resumed EP", async () => {
+      for (const mounted of [true, false]) {
+        const { api, marked, sample, links, initial, row } = seasonPlayback();
+        links[0] = row(307455, "第2集");
+        api.rawTitle = "测试动画 第1集";
+        api.refreshEpisodeContextIfChanged(1);
+        assert.equal(api.state.currentEpisodeNo, 2);
+        if (!mounted) links.length = 0;
+        if (mounted) api.rawTitle = "测试动画 第2集";
+        else initial.epInfo = { id: 307455, title: "2" };
+        api.refreshEpisodeContextIfChanged(1);
+        assert.equal(api.state.currentEpisodeNo, 2, "one piece of evidence has caught up");
+        initial.epInfo = { id: 307455, title: "2" };
+        api.rawTitle = "测试动画 第2集";
+        api.refreshEpisodeContextIfChanged(1);
+        assert.equal(api.state.currentEpisodeNo, 2);
+        links.length = 0;
+        api.location.href += "?spm_id_from=333.337.0.0";
+        api.rawTitle = "测试动画 第1集";
+        initial.epInfo = { id: 307454, title: "1" };
+        api.refreshEpisodeContextIfChanged(1);
+        await sample(79);
+        await sample(81);
+        assert.deepEqual(marked, []);
+        assert.equal(api.getCurrentVideoProgressKey(), "bangumi:ep307454");
+        assert.equal(api.state.currentEpisodeNo, null);
+      }
+    });
+
+    test(label + ": " + path + " successive offscreen switches cannot use the previous EP's pause setting", async () => {
+      const { api, marked, sample, links, initial, row } = seasonPlayback();
+      api.state.disabledAutoProgressVideos = { "bangumi:ep307457": true };
+      links[0] = row(307455, "第2集");
+      api.rawTitle = "测试动画 第2集";
+      initial.epInfo = { id: 307455, title: "2" };
+      api.refreshEpisodeContextIfChanged(1);
+      links.length = 0;
+      api.rawTitle = "测试动画 第3集";
+      initial.epInfo = { id: 307456, title: "3" };
+      api.refreshEpisodeContextIfChanged(1);
+      assert.equal(api.state.currentEpisodeNo, 3);
+      api.rawTitle = "测试动画 第4集";
+      api.refreshEpisodeContextIfChanged(1);
+      await sample(79);
+      await sample(81);
+      assert.deepEqual(marked, [], "the stale EP3 snapshot must not enable EP4");
+      initial.epInfo = { id: 307457, title: "4" };
+      api.refreshEpisodeContextIfChanged(1);
+      assert.equal(api.getCurrentVideoProgressKey(), "bangumi:ep307457");
+      assert.equal(api.state.currentEpisodeNo, null);
+      links.push(row(307458, "第5集"));
+      api.refreshEpisodeContextIfChanged(1);
+      await sample(79);
+      await sample(81);
+      assert.deepEqual(marked, [1004], "the live EP5 row takes precedence over the stale EP4 title");
+    });
+
+    test(label + ": " + path + " without any episode row waits for a matching title and preload on each switch", async () => {
+      for (const headingFirst of [true, false]) {
+        const { api, marked, sample, links, initial } = seasonPlayback();
+        links.length = 0;
+        api.getActiveEpisodeText = () => "";
+        api.rawTitle = "测试动画 第1集";
+        if (headingFirst) api.state.disabledAutoProgressVideos = { "bangumi:ep307455": true };
+        api.refreshEpisodeContextIfChanged(1);
+        assert.equal(api.state.currentEpisodeNo, headingFirst ? 1 : null);
+        api.location.href += "?spm_id_from=333.337.0.0";
+        if (headingFirst) api.rawTitle = "测试动画 第2集";
+        else initial.epInfo = { id: 307455, title: "2" };
+        api.refreshEpisodeContextIfChanged(1);
+        await sample(79);
+        await sample(81);
+        assert.deepEqual(marked, [], "the pause key and the episode number must come from the same EP");
+        assert.equal(api.state.currentEpisodeNo, null);
+        api.rawTitle = "测试动画 第2集";
+        initial.epInfo = { id: 307455, title: "2" };
+        api.refreshEpisodeContextIfChanged(1);
+        assert.equal(api.getCurrentVideoProgressKey(), "bangumi:ep307455");
+        assert.equal(api.state.currentEpisodeNo, headingFirst ? null : 2);
+        await sample(79);
+        await sample(81);
+        assert.deepEqual(marked, headingFirst ? [] : [1001]);
+      }
+    });
+
+    test(label + ": " + path + " rejects an ambiguous first load until a matching label or playing row appears", async () => {
+      for (const [heading, preload] of [["第2集", "1"], ["第1~3集", "1"], ["第1集", "第1~3集"],
+        ["第1集 预告", "1"], ["第1集", "第1集 预告"]]) {
+        const { api, marked, sample, links, initial } = seasonPlayback();
+        api.state.disabledAutoProgressVideos = {};
+        links.length = 0;
+        api.getActiveEpisodeText = () => "";
+        api.rawTitle = "测试动画 " + heading;
+        initial.epInfo.title = preload;
+        api.refreshEpisodeContextIfChanged(1);
+        await sample(79);
+        await sample(81);
+        assert.deepEqual(marked, [], heading + " / " + preload);
+        assert.equal(api.getCurrentVideoProgressKey(), "");
+        assert.equal(api.state.currentEpisodeNo, null);
+        api.rawTitle = "测试动画 第1集";
+        initial.epInfo.title = "1";
+        api.refreshEpisodeContextIfChanged(1);
+        assert.equal(api.state.currentEpisodeNo, 1);
+      }
+    });
+
+    test(label + ": " + path + " losing the only episode label stops writes until a playing row appears", async () => {
+      for (const rawTitle of ["测试动画", "", "测试动画 第1~3集"]) {
+        const { api, marked, sample, links, row } = seasonPlayback();
+        api.state.disabledAutoProgressVideos = {};
+        links.length = 0;
+        api.getActiveEpisodeText = () => links[0]?.textContent || "";
+        api.rawTitle = "测试动画 第1集";
+        api.refreshEpisodeContextIfChanged(1);
+        assert.equal(api.state.currentEpisodeNo, 1);
+        await sample(79);
+        api.rawTitle = rawTitle;
+        await sample(81);
+        assert.deepEqual(marked, [], "the preloaded title cannot authorize a write while recognition is pending");
+        api.refreshEpisodeContextIfChanged(1);
+        assert.equal(api.state.currentEpisodeNo, null);
+        api.rawTitle = "测试动画";
+        links.push(row(307454, "第1集"));
+        api.refreshEpisodeContextIfChanged(1);
+        assert.equal(api.getCurrentVideoProgressKey(), "bangumi:ep307454");
+        assert.equal(api.state.currentEpisodeNo, 1);
+      }
     });
   }
 
