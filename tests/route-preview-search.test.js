@@ -105,7 +105,8 @@ function harness(source, mode = "inline") {
     "getPageKey", "getCurrentRouteSelectionKey", "getCurrentRouteKey", "getCurrentPartNoFromUrl",
     "getNonMainPreviewKeyword", "getInlineAutoPreviewKeyword", "shouldAutoShowOfficialBangumiPanel",
     "suggestSearchKeyword", "getCurrentPageSearchKeyword",
-    "ensureNonMainPreviewSearch", "loadNonMainPreviewCandidates", "render", "shouldRenderFullPanel",
+    "ensureNonMainPreviewSearch", "retryNonMainPreviewSearch", "parseSubjectSearchResults", "loadNonMainPreviewCandidates",
+    "render", "shouldRenderFullPanel",
   ]), scope);
   scope.state.pageKey = scope.getPageKey();
   scope.state.routeSelectionKey = scope.getCurrentRouteSelectionKey();
@@ -129,6 +130,18 @@ async function settle(request, response, reject = false) {
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
   const source = readSource(file);
+
+  test(label + ": malformed automatic candidates leave a retryable preview instead of publishing invalid rows", async () => {
+    const scope = harness(source);
+    scope.ensureNonMainPreviewSearch("示例动画");
+    await settle(scope.requests[0], { data: [{ id: [101] }] });
+    assert.equal(scope.state.nonMainBusy, false);
+    assert.match(scope.state.nonMainError, /搜索.*异常/);
+    assert.equal(scope.state.nonMainResults.length, 0);
+    scope.retryNonMainPreviewSearch();
+    await settle(scope.requests[1], { data: [{ id: 202 }] });
+    assert.equal(scope.state.nonMainResults[0].id, 202);
+  });
 
   test(`${label}: tracking-only URL updates unlock on bridge readiness without a delayed pass or another preview search`, async () => {
     const scope = harness(source);

@@ -27,7 +27,8 @@ function load(file) {
     showError: (error) => { sandbox.state.error = error.message; },
   };
   const source = readSource(file);
-  runInSandbox(extractFunction(source, "searchSubjects", { async: true }) + extractFunction(source, "clearSearchResults"), sandbox);
+  runInSandbox(extractFunction(source, "parseSubjectSearchResults") + extractFunction(source, "searchSubjects", { async: true })
+    + extractFunction(source, "clearSearchResults"), sandbox);
   return { api: sandbox, requests };
 }
 

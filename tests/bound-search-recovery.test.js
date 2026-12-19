@@ -8,7 +8,7 @@ function createTab(file) {
   const source = readSource(file);
   const functions = [
     "getCollectionWriteState", "loadSubjectBundle", "loadSubjectBundleFresh", "createBgmApiRelayScope", "finishBgmApiRelayScope",
-    "setBusy", "showError", "searchSubjects", "clearSearchResults", "isSubjectDataLoading",
+    "setBusy", "showError", "parseSubjectSearchResults", "searchSubjects", "clearSearchResults", "isSubjectDataLoading",
     "renderSearchOrSubject", "renderSubjectLoadingSkeleton", "renderSearchForm", "renderInlineAutoPreview",
     "renderSearchResults", "renderSearchResult", "renderNonMainCandidate", "displaySubjectName",
     "escapeHtml", "parseBangumiSubjectId", "getBangumiSearchUrl", "handlePanelClick",
@@ -55,6 +55,25 @@ function clickCandidate(tab) {
 }
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
+  test(label + ": a malformed search response cannot break rendering or turn into a different binding", async () => {
+    const tab = createTab(file);
+    await tab.searchSubjects();
+    const previous = tab.state.searchResults;
+    for (const invalid of ["unavailable", { length: 1 }, [null], [{ id: [123] }], [{ id: 0 }], [{ id: 1.5 }]]) {
+      tab.candidates = invalid;
+      await tab.searchSubjects().catch(tab.showError);
+      assert.match(tab.state.error, /搜索.*异常/);
+      assert.equal(tab.state.busy, false);
+      assert.equal(tab.state.searchResults, previous);
+      assert.match(tab.html, /data-subject-id="202"/);
+      assert.doesNotMatch(tab.html, /data-subject-id="123"/);
+    }
+    tab.candidates = [{ id: 303, name: "新搜索结果" }];
+    await tab.searchSubjects();
+    assert.equal(tab.state.error, "");
+    assert.match(tab.html, /data-subject-id="303"/);
+  });
+
   test(label + ": only complete Bangumi subject IDs and links can bypass candidate selection", async () => {
     const tab = createTab(file);
     tab.bindSubjectFromDirectInput = async id => { tab.bindings.push(id); };

@@ -6358,6 +6358,14 @@
     await updateCollection({ type: next });
   }
 
+  function parseSubjectSearchResults(response) {
+    const results = response?.data;
+    if (!Array.isArray(results) || results.some(subject => !Number.isSafeInteger(subject?.id) || subject.id <= 0)) {
+      throw new Error("Bangumi 搜索结果格式异常，请重试。");
+    }
+    return results;
+  }
+
   async function searchSubjects(options = {}) {
     const searchId = ++subjectSearchSeq;
     const origin = {
@@ -6405,7 +6413,7 @@
         dedup: true,
       });
       if (!isCurrent()) return;
-      state.searchResults = response.data || [];
+      state.searchResults = parseSubjectSearchResults(response);
       state.message = state.searchResults.length ? "请选择正确的 Bangumi 条目绑定。" : "没有搜到结果，可以换个关键词。";
       state.error = "";
       state.busy = false;
@@ -6507,7 +6515,7 @@
       dedup: true,
     });
     if (seq !== state.nonMainSearchSeq) return;
-    state.nonMainResults = (response.data || []).slice(0, 2);
+    state.nonMainResults = parseSubjectSearchResults(response).slice(0, 2);
     state.nonMainBusy = false;
     state.nonMainError = "";
     state.nonMainSearched = true;

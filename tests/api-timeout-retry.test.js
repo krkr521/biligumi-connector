@@ -116,7 +116,7 @@ function setupRelayPanel(source) {
     "pruneBgmApiRelayPrompt", "getCurrentBgmApiRelayRetryNotice", "finishBgmApiRelayScope",
     "mountBgmApiRelayPrompt", "removeBgmApiRelayPrompt", "handleBgmApiRelayKeydown",
     "renderBgmApiRelayPrompt", "renderBgmApiRelayRetryNotice", "retryBgmApiRelayNotice",
-    "loadSubjectBundle", "loadSubjectBundleFresh", "setBusy", "showError", "searchSubjects",
+    "loadSubjectBundle", "loadSubjectBundleFresh", "setBusy", "showError", "parseSubjectSearchResults", "searchSubjects",
     "getSearchKeywordFromInput", "renderSearchForm", "renderNonMainPreviewStatus",
     "parseBangumiSubjectId", "bindSubjectFromDirectInput",
     "retryNonMainPreviewSearch", "ensureNonMainPreviewSearch", "loadNonMainPreviewCandidates",
@@ -685,7 +685,7 @@ for (const [label, source] of sources) {
 
       api.inputValue = "B";
       const before = api.calls.length;
-      api.respond = async ({ data }) => ({ data: [{ name: JSON.parse(data).keyword }] });
+      api.respond = async ({ data }) => ({ data: [{ id: 101, name: JSON.parse(data).keyword }] });
       api.click("search");
       await flushPanel();
       assert.equal(api.state.searchResults[0].name, "B");
