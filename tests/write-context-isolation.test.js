@@ -1471,6 +1471,92 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": the delayed batch refresh keeps confirmed changes without hiding unrelated progress", async () => {
+    for (const initial of [0, 2]) {
+      for (const lost of [false, true]) {
+        const patches = [], input = { value: initial ? "0" : "1" };
+        let remote = initial;
+        const scope = bundleSandbox(source, extension, {
+          document: { querySelector: () => input },
+          bgmRequest: async (path, { method, body }) => {
+            if (method !== "PATCH") return path.startsWith("/v0/subjects/") ? { id: 101 } : { type: 3 };
+            patches.push([Array.from(body.episode_id), body.type]);
+            remote = body.type;
+            if (lost && patches.length === 1) throw Object.assign(new Error("lost"), { transportKind: "ipc" });
+          },
+          bgmRequestPagedData: async (path, options) => {
+            if (path.startsWith("/v0/episodes?")) return { data: scope.state.episodes };
+            if (options.maxRetries === 0) return { data: [{ episode: { id: 1001 }, type: remote }] };
+            return { data: [{ episode: { id: 1001 }, type: initial }, { episode: { id: 1002 }, type: 1 }] };
+          },
+        }, ["patchEpisodes", "recordEpisodeSync", "pruneSyncHistory", "saveProgressFromInput"]);
+        scope.state.episodeCollections = [{ episode: scope.state.episodes[0], type: initial }];
+        await scope.api.saveProgressFromInput();
+        assert.equal(scope.api.getEpisodeCollectionType(1001), 2 - initial);
+        assert.equal(scope.state.manualProgressWrites.size, 0);
+        scope.timers.shift()();
+        await new Promise(setImmediate);
+        assert.equal(scope.api.getEpisodeCollectionType(1001), 2 - initial);
+        assert.equal(scope.api.getEpisodeCollectionType(1002), 1);
+        input.value = initial ? "1" : "0";
+        await scope.api.saveProgressFromInput();
+        assert.deepEqual(patches, [[[1001], 2 - initial], [[1001], initial]]);
+        assert.equal(remote, initial);
+      }
+    }
+  });
+
+  test(label + ": a manual refresh or newer write supersedes the delayed batch snapshot", async () => {
+    for (const action of ["manual", "during", "same", "other", "recreated", "token", "route"]) {
+      const gate = deferred(), entered = deferred();
+      const remote = new Set();
+      let reads = 0;
+      const scope = bundleSandbox(source, extension, {
+        getCurrentUsername: async () => "account_A", requestBangumiFirstPartyDelete: async () => remote.clear(),
+        bgmRequest: async (path, { method, body }) => {
+          if (method !== "PATCH") return path.startsWith("/v0/subjects/") ? { id: 101 } : { type: 3 };
+          for (const id of body.episode_id) body.type ? remote.add(id) : remote.delete(id);
+          return scope.api.trackCollectionWrite(Promise.resolve(), 101, scope.state.accountVersion);
+        },
+        bgmRequestPagedData: async path => {
+          if (path.startsWith("/v0/episodes?")) return { data: scope.state.episodes };
+          reads++;
+          const data = Array.from(remote, id => ({ episode: { id }, type: 2 }));
+          if (action === "during" && reads === 1) {
+            entered.resolve();
+            await gate.promise;
+          }
+          return { data };
+        },
+      }, ["toggleEpisode", "patchEpisodes", "recordEpisodeSync", "pruneSyncHistory", "saveProgressFromInput", "deleteCollection"]);
+      await scope.api.saveProgressFromInput();
+      const timer = scope.timers.shift();
+      if (action === "during") {
+        timer();
+        await entered.promise;
+      }
+      if (action === "manual" || action === "during") {
+        remote.clear();
+        remote.add(1002);
+        const manual = scope.api.loadSubjectBundle();
+        gate.resolve();
+        await manual;
+      } else if (action === "same") await scope.api.toggleEpisode(1001, true);
+      else if (action === "other") await scope.api.toggleEpisode(1002, false);
+      else if (action === "recreated") {
+        await scope.api.deleteCollection(101);
+        scope.state.collection = { type: 3 };
+      } else changeContext(scope, action);
+      if (action !== "during") timer();
+      await new Promise(setImmediate);
+      const expectedReads = { manual: 1, during: 2, same: 1, other: 1, recreated: 0, token: 0, route: 0 };
+      assert.equal(reads, expectedReads[action], action);
+      assert.equal(scope.api.getEpisodeCollectionType(1001), action === "other" ? 2 : 0, action);
+      assert.equal(scope.api.getEpisodeCollectionType(1002), ["manual", "during", "other"].includes(action) ? 2 : 0, action);
+      assert.equal(scope.state.busy, false);
+    }
+  });
+
   test(label + ": a queued count cannot target different episode IDs after a toggle refresh", async () => {
     for (const change of ["inserted", "reordered", "replaced", "appended", "renamed"]) {
       const entered = deferred(), gate = deferred(), patches = [];

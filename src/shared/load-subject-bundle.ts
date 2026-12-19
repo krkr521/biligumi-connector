@@ -30,7 +30,7 @@ declare const mergePendingCollection: typeof import("./subject-data").mergePendi
 declare const refreshSubjectInfoLinksInBackground: typeof import("./subject-data").refreshSubjectInfoLinksInBackground;
 declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWatchProgress;
 
-  async function loadSubjectBundle(relayScope: RelayScope | null = null): Promise<void> {
+  async function loadSubjectBundle(relayScope: RelayScope | null = null, confirmedEpisodes?: ReadonlyMap<number, 0 | 2>): Promise<void> {
     const deleting = state.collectionEditContext;
     if (deleting?.deleting && deleting.subjectId === Number(state.subjectId) && deleting.accountVersion === state.accountVersion) return;
     state.subjectSearchOpen = false;
@@ -47,7 +47,9 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
     const automatic = state.apiRelayAutoFallbackEnabled;
     const writes = getCollectionWriteState(subjectId);
     const collectionWriteVersion = writes.count ? null : writes.version;
-    if (existing && existing.automatic === automatic && existing.collectionRefreshContext === state.collectionRefreshContext
+    // A delayed batch refresh must neither replace nor serve a manual GET.
+    if (existing && confirmedEpisodes) return;
+    if (existing && !existing.uiContext.confirmedEpisodes && existing.automatic === automatic && existing.collectionRefreshContext === state.collectionRefreshContext
       && collectionWriteVersion !== null && existing.collectionWriteVersion === collectionWriteVersion
       && isBgmApiRelayScopeActive(existing.relayScope)
       && (relayScope ? existing.relayScope.choice === relayScope.choice
@@ -60,7 +62,7 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
       existing.uiContext.searchSeq = subjectSearchSeq;
       return existing.promise;
     }
-    const uiContext = { searchSeq: subjectSearchSeq };
+    const uiContext = { searchSeq: subjectSearchSeq, confirmedEpisodes };
     const scope = relayScope || createBgmApiRelayScope();
     if (existing) {
       // A change in consent invalidates even the reservations for pending GETs.
@@ -78,7 +80,8 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
     return promise;
   }
 
-  async function loadSubjectBundleFresh(subjectId: number, tokenSnapshot: string, routeContext = captureRouteContext(), uiContext = { searchSeq: subjectSearchSeq }, relayScope = createBgmApiRelayScope(), preserveLocal = false): Promise<void> {
+  async function loadSubjectBundleFresh(subjectId: number, tokenSnapshot: string, routeContext = captureRouteContext(),
+    uiContext: SubjectBundleRequest["uiContext"] = { searchSeq: subjectSearchSeq }, relayScope = createBgmApiRelayScope(), preserveLocal = false): Promise<void> {
     const accountVersion = state.accountVersion;
     const writes = getCollectionWriteState(subjectId, accountVersion);
     const reusableWriteVersion = writes.count ? null : writes.version;
@@ -191,10 +194,14 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
         progressUnavailable = Boolean(currentProgress && collection && episodeCollections?.notFound);
         if (currentProgress && !progressUnavailable && (collection || !state.collection || episodeCollections?.data.length)) {
           state.episodeCollections = episodeCollections?.data ?? [];
-          if (collection && episodeCollections && writes.unverifiedEpisodes?.size) acknowledgeEpisodeWrites(writes);
-          // A queued diff still needs acknowledged changes if this GET lags.
-          const confirmed = collection && state.manualProgressWrites?.get(`${accountVersion}:${subjectId}`)?.confirmedEpisodes;
-          if (confirmed) applyLocalEpisodeProgress(confirmed);
+          const queue = collection ? state.manualProgressWrites?.get(`${accountVersion}:${subjectId}`) : undefined;
+          if (collection && episodeCollections && writes.unverifiedEpisodes?.size) acknowledgeEpisodeWrites(writes, queue);
+          // Only the scheduled read may carry a finished queue's changes.
+          // A reread after an overlapping write must use the newer result.
+          if (collection && uiContext.confirmedEpisodes && reusableWriteVersion === readVersion) {
+            applyLocalEpisodeProgress(uiContext.confirmedEpisodes);
+          }
+          if (queue?.confirmedEpisodes) applyLocalEpisodeProgress(queue.confirmedEpisodes);
         }
         writes.publishedRead = readSeq;
       }

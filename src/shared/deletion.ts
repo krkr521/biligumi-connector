@@ -364,11 +364,12 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
 
   // A stable full read can confirm a lost PATCH just as a direct reply can.
   // Never infer a sync from another episode that happened to be watched.
-  function acknowledgeEpisodeWrites(writes: CollectionWriteState): void {
+  function acknowledgeEpisodeWrites(writes: CollectionWriteState, queue?: ManualProgressQueue): void {
     const confirmed: number[] = [];
     writes.unverifiedEpisodes?.forEach((type, id, pending) => {
       if (getEpisodeCollectionType(id) !== type) return;
       pending.delete(id);
+      if (queue) (queue.confirmedEpisodes ??= new Map()).set(id, type);
       if (type === 2) confirmed.push(id);
     });
     if (confirmed.length) recordEpisodeSync(confirmed);
@@ -412,7 +413,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         writes.progressReadBarrier = writes.readSeq;
         // Keep an unacknowledged batch if the read could still predate it.
         // Only a new, explicit target may supersede those outstanding IDs.
-        acknowledgeEpisodeWrites(writes);
+        acknowledgeEpisodeWrites(writes, queue);
         // A lagging read for one lost reply must not undo acknowledged
         // changes to other episodes in the same manual queue.
         if (queue.confirmedEpisodes) applyLocalEpisodeProgress(queue.confirmedEpisodes);
@@ -508,8 +509,14 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     if (queue.latest !== context) return;
     render();
     if (state.collectionRefreshContext !== context) return;
+    // This one follow-up GET may lag the acknowledged PATCH. Keep only
+    // confirmed changes and yield to any intervening read or write.
+    const confirmed = new Map(queue.confirmedEpisodes);
+    const { version, readSeq, publishedRead } = writes;
     window.setTimeout(() => {
-      if (isCollectionOperationContextCurrent(context) && state.collectionRefreshContext === context) loadSubjectBundle().catch(showError);
+      if (!active() || state.collectionRefreshContext !== context || writes.count || writes.version !== version
+        || writes.readSeq !== readSeq || writes.publishedRead !== publishedRead) return;
+      loadSubjectBundle(null, confirmed).catch(showError);
     }, 900);
   }
 

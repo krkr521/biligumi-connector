@@ -88,6 +88,7 @@
       // binding may end early if the player switches parts before it loads.
       if (state.busy && !state.busyOwner) {
         state.busy = false;
+        state.busyOwner = null;
         state.message = "";
         render();
       }

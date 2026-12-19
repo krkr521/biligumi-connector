@@ -6158,6 +6158,7 @@
       // binding may end early if the player switches parts before it loads.
       if (state.busy && !state.busyOwner) {
         state.busy = false;
+        state.busyOwner = null;
         state.message = "";
         render();
       }
@@ -7442,7 +7443,7 @@
     return "group";
   }
 
-  async function loadSubjectBundle(relayScope = null) {
+  async function loadSubjectBundle(relayScope = null, confirmedEpisodes) {
     const deleting = state.collectionEditContext;
     if (deleting?.deleting && deleting.subjectId === Number(state.subjectId) && deleting.accountVersion === state.accountVersion) return;
     state.subjectSearchOpen = false;
@@ -7459,7 +7460,9 @@
     const automatic = state.apiRelayAutoFallbackEnabled;
     const writes = getCollectionWriteState(subjectId);
     const collectionWriteVersion = writes.count ? null : writes.version;
-    if (existing && existing.automatic === automatic && existing.collectionRefreshContext === state.collectionRefreshContext
+    // A delayed batch refresh must neither replace nor serve a manual GET.
+    if (existing && confirmedEpisodes) return;
+    if (existing && !existing.uiContext.confirmedEpisodes && existing.automatic === automatic && existing.collectionRefreshContext === state.collectionRefreshContext
       && collectionWriteVersion !== null && existing.collectionWriteVersion === collectionWriteVersion
       && isBgmApiRelayScopeActive(existing.relayScope)
       && (relayScope ? existing.relayScope.choice === relayScope.choice
@@ -7472,7 +7475,7 @@
       existing.uiContext.searchSeq = subjectSearchSeq;
       return existing.promise;
     }
-    const uiContext = { searchSeq: subjectSearchSeq };
+    const uiContext = { searchSeq: subjectSearchSeq, confirmedEpisodes };
     const scope = relayScope || createBgmApiRelayScope();
     if (existing) {
       // A change in consent invalidates even the reservations for pending GETs.
@@ -7490,7 +7493,8 @@
     return promise;
   }
 
-  async function loadSubjectBundleFresh(subjectId, tokenSnapshot, routeContext = captureRouteContext(), uiContext = { searchSeq: subjectSearchSeq }, relayScope = createBgmApiRelayScope(), preserveLocal = false) {
+  async function loadSubjectBundleFresh(subjectId, tokenSnapshot, routeContext = captureRouteContext(),
+    uiContext = { searchSeq: subjectSearchSeq }, relayScope = createBgmApiRelayScope(), preserveLocal = false) {
     const accountVersion = state.accountVersion;
     const writes = getCollectionWriteState(subjectId, accountVersion);
     const reusableWriteVersion = writes.count ? null : writes.version;
@@ -7603,10 +7607,14 @@
         progressUnavailable = Boolean(currentProgress && collection && episodeCollections?.notFound);
         if (currentProgress && !progressUnavailable && (collection || !state.collection || episodeCollections?.data.length)) {
           state.episodeCollections = episodeCollections?.data ?? [];
-          if (collection && episodeCollections && writes.unverifiedEpisodes?.size) acknowledgeEpisodeWrites(writes);
-          // A queued diff still needs acknowledged changes if this GET lags.
-          const confirmed = collection && state.manualProgressWrites?.get(`${accountVersion}:${subjectId}`)?.confirmedEpisodes;
-          if (confirmed) applyLocalEpisodeProgress(confirmed);
+          const queue = collection ? state.manualProgressWrites?.get(`${accountVersion}:${subjectId}`) : undefined;
+          if (collection && episodeCollections && writes.unverifiedEpisodes?.size) acknowledgeEpisodeWrites(writes, queue);
+          // Only the scheduled read may carry a finished queue's changes.
+          // A reread after an overlapping write must use the newer result.
+          if (collection && uiContext.confirmedEpisodes && reusableWriteVersion === readVersion) {
+            applyLocalEpisodeProgress(uiContext.confirmedEpisodes);
+          }
+          if (queue?.confirmedEpisodes) applyLocalEpisodeProgress(queue.confirmedEpisodes);
         }
         writes.publishedRead = readSeq;
       }
@@ -8651,11 +8659,12 @@
 
   // A stable full read can confirm a lost PATCH just as a direct reply can.
   // Never infer a sync from another episode that happened to be watched.
-  function acknowledgeEpisodeWrites(writes) {
+  function acknowledgeEpisodeWrites(writes, queue) {
     const confirmed = [];
     writes.unverifiedEpisodes?.forEach((type, id, pending) => {
       if (getEpisodeCollectionType(id) !== type) return;
       pending.delete(id);
+      if (queue) (queue.confirmedEpisodes ??= new Map()).set(id, type);
       if (type === 2) confirmed.push(id);
     });
     if (confirmed.length) recordEpisodeSync(confirmed);
@@ -8699,7 +8708,7 @@
         writes.progressReadBarrier = writes.readSeq;
         // Keep an unacknowledged batch if the read could still predate it.
         // Only a new, explicit target may supersede those outstanding IDs.
-        acknowledgeEpisodeWrites(writes);
+        acknowledgeEpisodeWrites(writes, queue);
         // A lagging read for one lost reply must not undo acknowledged
         // changes to other episodes in the same manual queue.
         if (queue.confirmedEpisodes) applyLocalEpisodeProgress(queue.confirmedEpisodes);
@@ -8795,8 +8804,14 @@
     if (queue.latest !== context) return;
     render();
     if (state.collectionRefreshContext !== context) return;
+    // This one follow-up GET may lag the acknowledged PATCH. Keep only
+    // confirmed changes and yield to any intervening read or write.
+    const confirmed = new Map(queue.confirmedEpisodes);
+    const { version, readSeq, publishedRead } = writes;
     window.setTimeout(() => {
-      if (isCollectionOperationContextCurrent(context) && state.collectionRefreshContext === context) loadSubjectBundle().catch(showError);
+      if (!active() || state.collectionRefreshContext !== context || writes.count || writes.version !== version
+        || writes.readSeq !== readSeq || writes.publishedRead !== publishedRead) return;
+      loadSubjectBundle(null, confirmed).catch(showError);
     }, 900);
   }
 
