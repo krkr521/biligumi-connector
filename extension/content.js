@@ -6970,7 +6970,7 @@
     if (typeof subjectId === "string") subjectId = Number(subjectId);
     if (!Number.isSafeInteger(subjectId) || subjectId <= 0) throw new Error("无效的 Bangumi 条目 ID。");
     const isCurrent = () => isRouteContextCurrent(routeContext) && isCurrentRequest();
-    const legacyBindingKeys = getBindingKeysForCurrentPage();
+    const pageBindingKeys = getBindingKeysForCurrentPage();
     const collectionProposal = await buildCollectionRangeBindingProposal(subjectId, { isCurrent });
     if (!isCurrent()) return;
     const collectionContext = getCurrentCollectionPartContext();
@@ -6980,7 +6980,7 @@
       && !isOrdinaryEpisodeCollectionForTotal(collectionContext, declaredTotalEpisodes)
       ? getCollectionPartBindingKey(collectionContext)
       : "";
-    const directBindingKeys = isolatedCollectionPartKey ? [isolatedCollectionPartKey] : legacyBindingKeys;
+    const directBindingKeys = isolatedCollectionPartKey ? [isolatedCollectionPartKey] : pageBindingKeys;
     const longVideoRangeProposal = collectionProposal
       ? null
       : await buildLongVideoRangeGroupBindingProposal(subjectId);
@@ -7000,6 +7000,9 @@
     let rangeGroupWriteOutcome = "";
     if (collectionProposal) {
       ensureCollectionBindingSourceCurrent(collectionProposal);
+      // A confirmed mapping already takes precedence for its own range.
+      // Archive, title and manual part bindings can still serve other pages
+      // or be restored when the user later removes just this mapping.
       await updateStoredCollectionMappings((mappings, bindings) => {
         if (!isCurrent()) return false;
         ensureCollectionBindingSourceCurrent(collectionProposal);
@@ -7008,18 +7011,6 @@
         applied = true;
         return true;
       });
-      if (applied && isCurrent()) {
-        await updateBindings((bindings) => {
-          if (!isCurrent()) return false;
-          let changed = false;
-          for (const key of legacyBindingKeys) {
-            if (!Object.prototype.hasOwnProperty.call(bindings, key)) continue;
-            delete bindings[key];
-            changed = true;
-          }
-          return changed;
-        });
-      }
     } else {
       const checkLongVideoRange = () => {
         if (!longVideoRangeProposal) return;

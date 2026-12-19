@@ -156,6 +156,32 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     };
   }
 
+  test(label + ": saving a range leaves independent archive, title and part bindings intact", async () => {
+    for (const concurrent of [false, true]) {
+      const { api, storage, shown, chooseAndAccept, writes } = sourceBindingHarness();
+      const part = "bili:BVSAFETYSOURCE:p30";
+      const title = "title:123|sample";
+      const archive = "/video/BVSAFETYSOURCE";
+      storage.bindings = { BVSAFETYSOURCE: 400, [archive]: 400, [part]: 633836, [title]: 500 };
+      api.state.bindings = structuredClone(storage.bindings);
+      api.getBindingKeysForCurrentPage = () => concurrent ? [part] : [archive, "BVSAFETYSOURCE", title];
+      install(source, ["updateBindings"], api);
+      const write = api.writeJsonValueAsync;
+      api.writeJsonValueAsync = async (key, value) => {
+        await write(key, value);
+        if (concurrent && key === "mappings") storage.bindings[part] = 888;
+      };
+      const binding = api.requestBindSubject(633836);
+      await shown.promise;
+      chooseAndAccept();
+      await binding;
+      assert.equal(storage.mappings.BVSAFETYSOURCE[0].subjectId, 633836);
+      assert.deepEqual(storage.bindings, { BVSAFETYSOURCE: 400, [archive]: 400,
+        [part]: concurrent ? 888 : 633836, [title]: 500 });
+      assert.deepEqual(writes, ["mappings"]);
+    }
+  });
+
   function longVideoBindingHarness() {
     const harness = sourceBindingHarness({ pauseStorage: true });
     const { api, storage } = harness;
