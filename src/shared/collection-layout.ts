@@ -74,9 +74,6 @@ declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").nor
 
   function parseCollectionPartTitle(value: unknown, allowEnglishSplit = false): PartLabel | null {
     const text = stripTrailingDurationText(normalizeEpisodeSeparators(value).replace(/\s+/g, " ").trim())
-      // Retain the explicit separator in "E1【A】相遇" before removing
-      // brackets. A plain "E1 A New World" still starts a subtitle.
-      .replace(/[-_.]?\s*[【\[(「『《〈]\s*([AB])\s*[】\])」』》〉]/gi, "-$1 ")
       .replace(/[【】\[\]()「」『』《》〈〉]/g, " ")
       .replace(/\s+/g, " ")
       .trim();

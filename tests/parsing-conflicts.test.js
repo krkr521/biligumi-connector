@@ -295,6 +295,21 @@ for (const implementation of implementations) {
     assert.ok(api.parseLongVideoPartTitle("S1E1.5")?.episodeStart == null);
   });
 
+  test(label + ": an episode range with a partial endpoint cannot supply complete episodes", () => {
+    for (const title of [
+      "S1E1-E3上", "S1E1-E3 Part 1", "S1E1-E3【A】", "S1E1下-E3", "S1E1A-E3B",
+      "S1E1 Part 2 - E3", "S1E1下-3上", "第一季第1集下至第3集上", "第一季第1-3集（下）",
+      "第一季1-3上", "第一季1下-3上", "Ｓ１Ｅ１（下）－Ｅ３（上）", "S1E1-E3【A】Find a way",
+    ]) {
+      assert.equal(api.detectEpisodeNo(title), null, title);
+      assert.equal(api.parseLongVideoPartTitle(title), null, title);
+    }
+    for (const title of ["S1E1-E3 A New World", "S1E1-3 上海", "第一季第1-3集 上学路上", "S1E1-E3【合集】"]) {
+      const part = api.parseLongVideoPartTitle(title);
+      assert.deepEqual([part?.episodeStart, part?.episodeEnd], [1, 3], title);
+    }
+  });
+
   test(label + ": a resolution after a hyphen does not extend the episode range", () => {
     for (const title of ["S1E1-1080P", "S1E1-4K", "S1E1 - 720p60", "Ｓ１Ｅ１－４Ｋ超清", "S1E1—2160p", "第一季 第1集-1080p"]) {
       const part = api.parseLongVideoPartTitle(title);

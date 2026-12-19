@@ -479,13 +479,31 @@ declare const refreshEpisodeContextIfChanged: typeof import("./episode-recogniti
     // A hyphen before a resolution separates metadata from the preceding
     // label. Keep bare numbers ("E1-4", "E1-1080") as range endpoints.
     return String(value || "").normalize("NFKC").replace(/[‐‑‒–—−]/g, "-")
-      .replace(/-\s*(?=(?:[248]k|(?:144|240|360|480|540|720|1080|1440|2160|4320)[pi])(?:\d{2,3}(?:fps)?)?(?![a-z0-9]))/gi, " ");
+      .replace(/-\s*(?=(?:[248]k|(?:144|240|360|480|540|720|1080|1440|2160|4320)[pi])(?:\d{2,3}(?:fps)?)?(?![a-z0-9]))/gi, " ")
+      // Preserve explicit "【A】" before removing brackets. A plain
+      // "E1 A New World" still starts an English subtitle.
+      .replace(/[-_.]?\s*[【\[(「『《〈]\s*([AB])\s*[】\])」』》〉]/gi, "-$1 ");
   }
 
   function hasMultipleEpisodeLabels(text: string, afterEpisode = false): boolean {
     // Only join adjacent episode labels. A season translation, an English
     // subtitle or a quality tag such as "S1E1 / 1080P" is not a second label.
     const title = normalizeEpisodeSeparators(text).replace(/[【】\[\]()「」『』《》〈〉]/g, " ");
+    // A partial endpoint ("E1下-E3", "1-3集上") cannot be mapped as
+    // either one episode or a run of complete episodes. A fragment on its
+    // own still belongs to the ordinary collection split parser.
+    const fragments = /(?:^|(?<=[\d零〇一二两兩三四五六七八九十百话話集]))(?!\s+[AB]\s+\p{Script=Latin})\s*(?:[._]\s*\d+|(?:[-_.]\s*)?(?:[上中下前后後](?:半(?:部分|段|部|集)?|篇|部分|部|段|集)?|[AB]|(?:part|pt\.?)\s*\d+|(?:第\s*)?[\d零〇一二两兩三四五六七八九十百]+\s*(?:段|部分)))(?=$|[\s:~〜/、,+&至到和与及-])/giu;
+    for (const fragment of title.matchAll(fragments)) {
+      if (fragment.index === 0) {
+        if (afterEpisode) return true;
+        continue;
+      }
+      const rest = title.slice(fragment.index + fragment[0].length);
+      if (/^\s*(?:[-~〜/、,+&至到和与及]|to|and)\s*(?:(?:s(?:eason)?\s*\d+\s*)?(?:episode|ep?\.?)|第|#)?\s*[\d零〇一二两兩三四五六七八九十百]/i.test(rest)) return true;
+      // A bare numeric range after a season ("S4 1-3上") needs a distinct
+      // first episode. The 4 in "S4-14.2" only names the season.
+      if (/(?:^|季|第|episode|ep?\.?|#|s(?:eason)?\s*\d+\s+)\s*[\d零〇一二两兩三四五六七八九十百]+\s*(?:[话話集]\s*)?(?:[-~〜至到]|to)\s*(?:第\s*)?[\d零〇一二两兩三四五六七八九十百]+(?:\s*[话話集])?$/i.test(title.slice(0, fragment.index))) return true;
+    }
     const labels = /(?<![a-z])(?:(?:s(?:eason)?\s*\d+\s*)?(?:episode|ep?\.?)|#|\d{1,2}[x×])\s*[\d零〇一二两兩三四五六七八九十百]+(?:\.\d+)?|(?:第\s*)?[\d零〇一二两兩三四五六七八九十百]{1,6}\s*[话話集]/gi;
     // A second number can itself be followed by more numbers or by a
     // compilation suffix, including after a complete range ("E1-E3+4+5").

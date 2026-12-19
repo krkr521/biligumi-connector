@@ -250,6 +250,23 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": partial range endpoints block automatic marking even with a safe long-video guess", () => {
+    const { api } = setup(source);
+    runInSandbox(extractFunction(source, "parseLongVideoPartTitle"), api);
+    api.getLongVideoEpisodeModeDecision = () => true;
+    api.state.longVideoEpisodeGuess = { active: true, episode: { id: 123 }, autoMarkSafe: true };
+    for (const title of ["S1E1-E3上", "S1E1下-E3", "S1E1 Part 2 - E3", "第一季第1-3集（下）", "第一季1-3上", "第一季1下-3上", "S4 1-3上"]) {
+      for (const count of [2, 5]) {
+        const nodes = Array.from({ length: count }, (_, index) => ({ title: index ? "S1E" + (index + 3) : title }));
+        api.getVideoPartListNodes = () => nodes;
+        api.getCurrentVideoPartContext = () => ({ bvid: "BVTEST", partCount: count, partNo: 1, title });
+        assert.equal(api.isCurrentCollectionPartAutoMarkEligible(), false, title);
+        assert.equal(api.getCurrentCollectionLayoutContext()?.currentKind, "unmapped", title);
+        assert.equal(api.getCurrentCollectionPartContext(), null, title);
+      }
+    }
+  });
+
   test(label + ": the first upload of a new season cannot inherit or replace an archive binding", () => {
     const { api } = setup(source);
     runInSandbox([
