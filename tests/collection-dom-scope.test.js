@@ -148,11 +148,12 @@ function ugcFixture(currentParts = null, playerParts = null) {
 }
 
 function linkedVideoPod(titles, hrefs, activeIndex) {
-  const rows = titles.map((title, index) => element("video-pod__item simple", { href: hrefs[index] }, [
+  const links = hrefs.map(href => href ? { href } : {});
+  const rows = titles.map((title, index) => element("video-pod__item simple", links[index], [
     element(`simple-base-item${index === activeIndex ? " active" : ""}`, {}, [element("title", { title }, [], title)]),
   ]));
   const root = element("video-pod", {}, [element("video-pod__list", {}, rows)]);
-  return { document: element("document", {}, [root]), rows };
+  return { document: element("document", {}, [root]), rows, links };
 }
 
 const constants = [
@@ -929,6 +930,45 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       const api = setup(source, fixture.document, { titles: ["第1集", "第2集", "第3集", "第4集"], urlPart: 2 });
       assert.equal(api.getCurrentVideoPartContext().title, "");
       assert.equal(api.detectCurrentEpisodeNo("动画 第1集"), null);
+      api.location = new URL("https://www.bilibili.com/video/" + CURRENT_BVID);
+      api.getPageInitialState = () => ({});
+      assert.equal(api.detectCurrentEpisodeNo("动画 第3集"), null, "a rejected BV menu still rules out a single upload");
+      api.location = new URL("https://www.bilibili.com/video/" + FIRST_BVID);
+      assert.equal(api.detectCurrentEpisodeNo("动画 第3集"), 3, "a rejected foreign menu cannot block this archive");
+    }
+  });
+
+  test(label + ": delayed links in a reversed menu cannot put another episode in the selected slot", () => {
+    const href = part => part && "/video/" + CURRENT_BVID + "/" + (part === 1 ? "" : "?p=" + part);
+    for (const [reversed, pending, urlPart] of [
+      [["第2集", "第1集"], [null, 1], 2],
+      [["第4集", "预告", "片花", "第1集"], [null, 3, 2, null], 1],
+    ]) {
+      const titles = [...reversed].reverse();
+      const fixture = linkedVideoPod(reversed, pending.map(href), -1);
+      const api = setup(source, fixture.document, { titles, urlPart });
+      assert.equal(api.getCurrentVideoPartContext().title, "");
+      assert.equal(api.detectCurrentEpisodeNo("测试动画 第6集"), null);
+      api.getPageInitialState = () => ({});
+      assert.equal(api.detectCurrentEpisodeNo("测试动画 第6集"), null, "wait even when the page has no videos/pages count");
+      const player = playerPartList(titles, -1, CURRENT_BVID);
+      const fallback = setup(source, element("document", {}, [fixture.document, player.root]), { titles, urlPart });
+      assert.equal(fallback.detectCurrentEpisodeNo("测试动画 第6集"), urlPart);
+      fixture.links.forEach((link, i) => { link.href = href(titles.length - i); });
+      assert.equal(api.getVideoPartListNodes()[urlPart - 1], fixture.rows[titles.length - urlPart]);
+      assert.equal(api.detectCurrentEpisodeNo("测试动画 第6集"), urlPart);
+    }
+  });
+
+  test(label + ": a shared archive href leaves the selected row and CID order intact", () => {
+    const titles = ["第1集", "第2集"];
+    const base = "/video/" + CURRENT_BVID + "/";
+    for (const links of [[base, base], [null, "#"], [base, null]]) {
+      const fixture = linkedVideoPod(titles, links, 1);
+      fixture.links.forEach((link, i) => { link["data-cid"] = String(41896379615 + i); });
+      const api = setup(source, fixture.document, { titles });
+      assert.equal(api.getCurrentVideoPartContext().partNo, 2);
+      assert.equal(api.detectCurrentEpisodeNo("测试动画 第6集"), 2);
     }
   });
 

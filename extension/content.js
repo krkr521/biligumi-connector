@@ -17645,6 +17645,7 @@
       }
       return nodes;
     };
+    let pendingCount = 0;
     const validList = (nodes, containerSelector) => {
       if (nodes.length <= 1 || nodes.length > 500 || (pageCount && nodes.length > pageCount)) return false;
       if (containerSelector === ".video-pod__list" && nodes.some((node) => (
@@ -17659,28 +17660,38 @@
             || (typeof node.querySelector === "function" && node.querySelector(".single-p, .multi-p"));
         });
       let positions;
+      let bareLinks = 0, unlinked = 0;
       const valid = nodes.every((node, index) => {
         const href = node.getAttribute?.("href");
         const match = href && href.match(/^[^#]*?[?&]p=([^&#]*)/);
-        if (match) {
-          const part = Number(match[1]);
-          if (!/^\d+$/.test(match[1]) || part < 1 || part > nodes.length) return false;
-          (positions ??= [])[index] = part;
-        }
+        const bare = !match && href && /^(?:(?:https?:)?\/\/[^/?#]+)?\/video\/BV\w+\/?(?:[?#]|$)/i.test(href);
+        if (match || bare) {
+          const raw = match ? match[1] : "1";
+          const part = /^\d+$/.test(raw) ? Number(raw) : 0;
+          if (bare) bareLinks++;
+          if (part !== index + 1) (positions ??= [])[index] = part;
+        } else unlinked++;
         const owner = ownerBvid(node, href);
         if (owner) return owner === bvid;
         if (playerRequiresOwner) return false;
         const previous = rowOwners.get(node);
         return !previous || previous.bvid === bvid || previous.identity !== rowIdentity(node);
       });
-      if (!valid || !positions) return valid;
+      // Shared archive links carry no ordering information. A lone bare
+      // archive link, however, may identify P1 before the other hrefs arrive.
+      if (!valid || !positions || bareLinks === nodes.length) return valid;
+      // An incomplete menu for this BV still rules out a single upload.
+      // Keep that evidence local to this scan, even without page metadata.
+      pendingCount = Math.max(pendingCount, nodes.length, pageCount);
+      // Once the links contradict DOM order, two unknown positions could
+      // be swapped. Let a complete alternative menu win until they settle.
+      if (unlinked > 1) return false;
       // Linked menus can be reversed or show only a window of the archive.
       // Reorder just this local array. Reject duplicate or missing P numbers.
       const ordered = [];
       for (const [index, node] of nodes.entries()) {
-        // A bare archive link means P1. Unlinked rows retain their position.
-        const part = positions[index] ?? (node.getAttribute?.("href") ? 1 : index + 1);
-        if (ordered[part - 1]) return false;
+        const part = positions[index] ?? index + 1;
+        if (part < 1 || part > nodes.length || ordered[part - 1]) return false;
         ordered[part - 1] = node;
       }
       nodes.splice(0, nodes.length, ...ordered);
@@ -17717,7 +17728,7 @@
       if (activeList) return rememberList(activeList);
       if (lists.length === 1) return rememberList(lists[0]);
     }
-    return [];
+    return pendingCount ? Object.assign([], { pendingCount }) : [];
   }
 
   function isActiveVideoPartNode(node) {
@@ -17747,7 +17758,7 @@
     const urlPartNo = getCurrentPartNoFromUrl();
     const partNo = urlPartNo || Math.max(1, nodes.findIndex(isActiveVideoPartNode) + 1);
     const title = getVideoPartNodeTitle(nodes[partNo - 1] || null);
-    let partCount = Math.max(nodes.length, urlPartNo || 1);
+    let partCount = Math.max(nodes.length, nodes.pendingCount || 0, urlPartNo || 1);
     if (!nodes.length && partCount === 1) {
       // Even P1 can have a different episode number from the archive's
       // heading. Only the selected BV can establish that a menu is pending.
