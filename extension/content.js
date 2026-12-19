@@ -6688,7 +6688,8 @@
       if (state.inlineConfirm && state.inlineConfirm.context === "panel" && !(settings && settings.contains(event.target))) {
         event.preventDefault();
         event.stopPropagation();
-        settleInlineConfirm(false);
+        // Escape dismisses the prompt without taking its secondary action.
+        settleInlineConfirm(null);
       }
       return;
     }

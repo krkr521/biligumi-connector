@@ -207,7 +207,7 @@ function installPanelClick(file, api) {
 }
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
-  for (const action of ["Escape", "close", "reset", "part", "group"]) {
+  for (const action of ["Escape", "outside-escape", "close", "reset", "part", "group"]) {
     test(label + ": only a deliberate long-video range choice may bind after " + action, async () => {
       const { api, storage, writes, requests } = loadBindingSearch(file);
       const click = installPanelClick(file, api);
@@ -252,6 +252,15 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         click(action === "part" ? "inline-confirm-cancel" : "inline-confirm-accept");
         await new Promise(setImmediate);
         assert.deepEqual(storage.bindings, { [action === "part" ? "bili:BV1A:p1" : group.key]: 123 });
+        return;
+      }
+      if (action === "outside-escape") {
+        api.handlePanelKeydown({ key: "Escape", target: {}, isTrusted: true, preventDefault() {}, stopPropagation() {} });
+        await new Promise(setImmediate);
+        assert.equal(api.state.inlineConfirm, null);
+        assert.deepEqual(writes, []);
+        assert.equal(api.state.subjectId, null);
+        assert.equal(api.state.busy, false);
         return;
       }
       click("settings");
