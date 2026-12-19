@@ -313,6 +313,7 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     // One delayed GET can cover several consecutive marks. Carry forward
     // only the confirmed IDs from an uninterrupted series on this page.
     const writes = getCollectionWriteState(context.subjectId, context.accountVersion);
+    const previousRefresh = state.collectionRefreshContext?.progressRefresh;
     const confirmed = new Map(getPendingEpisodeProgress(writes));
 
     // Rebinding can start a new PATCH before the previous request settles.
@@ -333,6 +334,13 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
       } catch (error) {
         if (!ownsSync()) return;
         state.autoEpisodeSyncLastKey = "";
+        // A rejected automatic mark changes the refresh owner too. Preserve
+        // unrelated acknowledgements without extending their expiry.
+        if (previousRefresh && state.collectionRefreshContext === context && !writes.count) {
+          if (writes.unverifiedEpisodes?.has(currentEpisode.id)) confirmed.delete(currentEpisode.id);
+          const { version, readSeq, publishedRead } = writes;
+          if (confirmed.size) context.progressRefresh = { version, readSeq, publishedRead, confirmed, createdAt: previousRefresh.createdAt };
+        }
         if (!canAutoMark()) return;
         handleAutoWatchSyncFailure(error, syncKey);
         return;

@@ -35,6 +35,7 @@ function sandbox(source, extension, names, extra = {}) {
   };
   const functions = [...new Set([
     "captureCollectionOperationContext", "isCollectionOperationContextCurrent", "setAccessTokenState", "resetAutoWatchObservationState", "getCollectionWriteState", "trackCollectionWrite",
+    "finishManualProgressQueue",
     "writeCollectionEdit", "handleCollectionOperationFailure", "cancelPendingAutoWatch", "getPendingEpisodeProgress", "applyProgressTarget", "ensureToken", "hasCollection", "getCollectionType", "ensureCollectionForEpisodeSync",
     "getEpisodeSortValue", "getNormalEpisodes", "getEpisodeCollectionType", "collectionMatchesPatch", "setBusy", "applySingleEpisodeProgress", "isEpisodeWriteUncertain", "acknowledgeEpisodeWrites", "readEpisodeWriteResult",
     "captureRouteContext", "isRouteContextCurrent", "ensureRouteContext",
@@ -1643,6 +1644,60 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       assert.deepEqual(patches[2], [protect ? [1001, 1002] : [1002], 0], mode);
     }
   });
+
+  for (const mode of ["repeat", "limited batch", "limited toggle", "limited automatic", "matched toggle"]) {
+    test(label + ": consecutive progress targets respect earlier confirmations after a " + mode, async () => {
+      const gate = deferred(), entered = deferred(), input = { value: "1" };
+      const remote = new Set(), patches = [];
+      const matched = mode === "matched toggle";
+      let reads = 0;
+      const scope = progressSandbox(source, extension, {
+        document: { querySelector: () => input },
+        bgmRequest: async (path, { method, body }) => {
+          if (method !== "PATCH") return path.startsWith("/v0/subjects/") ? { id: 101 } : { type: 3 };
+          patches.push([Array.from(body.episode_id), body.type]);
+          const write = async () => {
+            if (mode === "repeat" && patches.length === 1) { entered.resolve(); await gate.promise; }
+            if (mode.startsWith("limited") && patches.length === 2) throw Object.assign(new Error("rate limit"), { status: 429 });
+            for (const id of body.episode_id) body.type === 2 ? remote.add(id) : remote.delete(id);
+          };
+          return scope.api.trackCollectionWrite(write(), 101, scope.state.accountVersion);
+        },
+        bgmRequestPagedData: async path => {
+          if (path.startsWith("/v0/episodes?")) return { data: scope.state.episodes };
+          if (matched && ++reads === 1) { entered.resolve(); await gate.promise; }
+          return { data: matched ? Array.from(remote, id => ({ episode: { id }, type: 2 })) : [] };
+        },
+      }, [], true);
+      const target = n => {
+        input.value = String(n);
+        return scope.api.saveProgressFromInput();
+      };
+      if (matched || mode === "repeat") {
+        const first = matched ? scope.api.toggleEpisode(1001, false) : target(1);
+        await entered.promise;
+        const next = target(matched ? 2 : 1);
+        gate.resolve();
+        await Promise.all([first, next]);
+        // Another tab can undo an episode after a GET has confirmed it.
+        if (matched) remote.delete(1001);
+      } else {
+        await target(1);
+        scope.getCurrentNormalEpisode = () => scope.state.episodes[1];
+        const limited = mode === "limited toggle" ? scope.api.toggleEpisode(1002, false)
+          : mode === "limited automatic" ? scope.api.checkAutoWatchProgress() : target(2);
+        await assert.rejects(limited, { status: 429 });
+      }
+      if (!matched) await target(2);
+      for (const timer of scope.timers.splice(0)) timer();
+      await new Promise(setImmediate);
+      assert.equal(scope.api.getEpisodeCollectionType(1001), matched ? 0 : 2);
+      assert.equal(scope.api.getEpisodeCollectionType(1002), 2);
+      await target(matched ? 2 : 0);
+      assert.deepEqual(patches.at(-1), matched ? [[1001], 2] : [[1001, 1002], 0]);
+      assert.deepEqual([...remote].sort(), matched ? [1001, 1002] : []);
+    });
+  }
 
   test(label + ": the delayed batch refresh keeps confirmed changes without hiding unrelated progress", async () => {
     for (const initial of [0, 2]) {

@@ -721,7 +721,8 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       isCollectionOperationContextCurrent: context => context.subjectId === 101,
       patchEpisodes: async (ids, type) => writes.push([Array.from(ids), type]),
     });
-    runInSandbox(extractFunction(source, "cancelPendingAutoWatch") + "\n" + extractFunction(source, "toggleEpisode", { async: true }), api);
+    runInSandbox([extractFunction(source, "cancelPendingAutoWatch"), extractFunction(source, "finishManualProgressQueue"),
+      extractFunction(source, "toggleEpisode", { async: true })].join("\n"), api);
     assert.equal(currentSort(api, "番名 第2集"), 2);
     const buttons = [...api.renderEpisodeGrid().matchAll(/class="biligumi-episode ([^"]*)"[^>]*data-episode-id="(\d+)"[^>]*>([^<]+)<\/button>/g)];
     assert.deepEqual(buttons.map((match) => match[3]), ["01", "01.5", "02", "03"]);

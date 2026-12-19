@@ -36,6 +36,7 @@ export interface CollectionOperationContext {
 
 export interface ManualProgressQueue {
   latest: CollectionOperationContext;
+  refreshOwner?: CollectionOperationContext;
   tail: Promise<void> | null;
   singles?: Set<Promise<boolean>>;
   confirmedEpisodes?: Map<number, 0 | 2>;

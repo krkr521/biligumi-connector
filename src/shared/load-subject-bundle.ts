@@ -211,7 +211,11 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
             queue?.confirmedEpisodes?.forEach((type, id) => pending.set(id, type));
             const remote = new Map(state.episodeCollections.map(row => [row.episode.id, row.type]));
             for (const [id, type] of pending) {
-              if ((remote.get(id) ?? 0) === type) pending.delete(id);
+              if ((remote.get(id) ?? 0) !== type) continue;
+              pending.delete(id);
+              // A batch queued during this toggle's GET shares the same
+              // map. A matching read retires the entry there as well.
+              queue?.confirmedEpisodes?.delete(id);
             }
             if (collectionRefreshContext && writes.readSeq === readSeq && reusableWriteVersion === readVersion) {
               collectionRefreshContext.progressRefresh = pending.size ? {

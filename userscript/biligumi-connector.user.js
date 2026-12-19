@@ -7782,7 +7782,11 @@
             queue?.confirmedEpisodes?.forEach((type, id) => pending.set(id, type));
             const remote = new Map(state.episodeCollections.map(row => [row.episode.id, row.type]));
             for (const [id, type] of pending) {
-              if ((remote.get(id) ?? 0) === type) pending.delete(id);
+              if ((remote.get(id) ?? 0) !== type) continue;
+              pending.delete(id);
+              // A batch queued during this toggle's GET shares the same
+              // map. A matching read retires the entry there as well.
+              queue?.confirmedEpisodes?.delete(id);
             }
             if (collectionRefreshContext && writes.readSeq === readSeq && reusableWriteVersion === readVersion) {
               collectionRefreshContext.progressRefresh = pending.size ? {
@@ -8855,8 +8859,22 @@
       await current;
     } finally {
       if (queue.tail === current) queue.tail = null;
-      if (!queue.tail && !queue.singles?.size && queues.get(key) === queue) queues.delete(key);
+      finishManualProgressQueue(key, queue);
     }
+  }
+
+  function finishManualProgressQueue(key, queue) {
+    const queues = state.manualProgressWrites;
+    if (queue.tail || queue.singles?.size || queues.get(key) !== queue) return;
+    queues.delete(key);
+    // The last target can be a no-op or a failed write. Both paths skip
+    // scheduling a GET but must retain earlier, still unreflected changes.
+    const owner = queue.refreshOwner;
+    const confirmed = queue.confirmedEpisodes;
+    if (!owner || owner !== state.collectionRefreshContext || owner.progressRefresh || !confirmed?.size
+      || !isCollectionOperationContextCurrent(owner) || !hasCollection()) return;
+    const { count, version, readSeq, publishedRead } = getCollectionWriteState(owner.subjectId, owner.accountVersion);
+    if (!count) owner.progressRefresh = { version, readSeq, publishedRead, confirmed, createdAt: Date.now() };
   }
 
   function isEpisodeWriteUncertain(error) {
@@ -8941,6 +8959,7 @@
     };
     if (writes.unverifiedEpisodes?.size) {
       state.collectionRefreshContext = context;
+      queue.refreshOwner = context;
       const checking = "正在核对上次提交的章节进度...";
       setBusy(checking, context);
       const verified = await readBack(true);
@@ -9061,7 +9080,7 @@
       await current;
     } finally {
       singles.delete(current);
-      if (!queue.tail && !singles.size && queues.get(key) === queue) queues.delete(key);
+      finishManualProgressQueue(key, queue);
     }
   }
 
@@ -9076,9 +9095,10 @@
     }
     const writes = getCollectionWriteState(context.subjectId, context.accountVersion);
     const deletionVersion = writes.deletionVersion;
-    if (reload) {
-      const queue = state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`);
-      if (queue) queue.confirmedEpisodes ??= new Map(getPendingEpisodeProgress(writes));
+    const manual = state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`);
+    if (manual && state.autoEpisodeSyncing !== context) {
+      manual.refreshOwner = context;
+      manual.confirmedEpisodes ??= new Map(getPendingEpisodeProgress(writes));
     }
     // Automatic retries run in a new request after the cooldown. A lost
     // previous reply still needs verification, without blocking a manual save.
@@ -9463,6 +9483,7 @@
     // One delayed GET can cover several consecutive marks. Carry forward
     // only the confirmed IDs from an uninterrupted series on this page.
     const writes = getCollectionWriteState(context.subjectId, context.accountVersion);
+    const previousRefresh = state.collectionRefreshContext?.progressRefresh;
     const confirmed = new Map(getPendingEpisodeProgress(writes));
 
     // Rebinding can start a new PATCH before the previous request settles.
@@ -9483,6 +9504,13 @@
       } catch (error) {
         if (!ownsSync()) return;
         state.autoEpisodeSyncLastKey = "";
+        // A rejected automatic mark changes the refresh owner too. Preserve
+        // unrelated acknowledgements without extending their expiry.
+        if (previousRefresh && state.collectionRefreshContext === context && !writes.count) {
+          if (writes.unverifiedEpisodes?.has(currentEpisode.id)) confirmed.delete(currentEpisode.id);
+          const { version, readSeq, publishedRead } = writes;
+          if (confirmed.size) context.progressRefresh = { version, readSeq, publishedRead, confirmed, createdAt: previousRefresh.createdAt };
+        }
         if (!canAutoMark()) return;
         handleAutoWatchSyncFailure(error, syncKey);
         return;

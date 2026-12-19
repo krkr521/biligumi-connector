@@ -370,8 +370,22 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       await current;
     } finally {
       if (queue.tail === current) queue.tail = null;
-      if (!queue.tail && !queue.singles?.size && queues.get(key) === queue) queues.delete(key);
+      finishManualProgressQueue(key, queue);
     }
+  }
+
+  function finishManualProgressQueue(key: string, queue: ManualProgressQueue): void {
+    const queues = state.manualProgressWrites;
+    if (queue.tail || queue.singles?.size || queues.get(key) !== queue) return;
+    queues.delete(key);
+    // The last target can be a no-op or a failed write. Both paths skip
+    // scheduling a GET but must retain earlier, still unreflected changes.
+    const owner = queue.refreshOwner;
+    const confirmed = queue.confirmedEpisodes;
+    if (!owner || owner !== state.collectionRefreshContext || owner.progressRefresh || !confirmed?.size
+      || !isCollectionOperationContextCurrent(owner) || !hasCollection()) return;
+    const { count, version, readSeq, publishedRead } = getCollectionWriteState(owner.subjectId, owner.accountVersion);
+    if (!count) owner.progressRefresh = { version, readSeq, publishedRead, confirmed, createdAt: Date.now() };
   }
 
   function isEpisodeWriteUncertain(error: unknown): boolean {
@@ -456,6 +470,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     };
     if (writes.unverifiedEpisodes?.size) {
       state.collectionRefreshContext = context;
+      queue.refreshOwner = context;
       const checking = "正在核对上次提交的章节进度...";
       setBusy(checking, context);
       const verified = await readBack(true);
@@ -576,7 +591,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       await current;
     } finally {
       singles.delete(current);
-      if (!queue.tail && !singles.size && queues.get(key) === queue) queues.delete(key);
+      finishManualProgressQueue(key, queue);
     }
   }
 
@@ -591,9 +606,10 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     }
     const writes = getCollectionWriteState(context.subjectId, context.accountVersion);
     const deletionVersion = writes.deletionVersion;
-    if (reload) {
-      const queue = state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`);
-      if (queue) queue.confirmedEpisodes ??= new Map(getPendingEpisodeProgress(writes));
+    const manual = state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`);
+    if (manual && state.autoEpisodeSyncing !== context) {
+      manual.refreshOwner = context;
+      manual.confirmedEpisodes ??= new Map(getPendingEpisodeProgress(writes));
     }
     // Automatic retries run in a new request after the cooldown. A lost
     // previous reply still needs verification, without blocking a manual save.
