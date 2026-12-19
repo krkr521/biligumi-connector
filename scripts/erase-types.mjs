@@ -43,7 +43,7 @@ function needsTerminator(node) {
 // literal contents and the connector's insertion points. All offsets come
 // from the locked TypeScript parser, in UTF-16 like String.prototype.slice.
 export function eraseTypes(path, text) {
-  const file = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, false, ts.ScriptKind.TS);
+  const file = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   if (file.parseDiagnostics.length) {
     throw new Error(path + ": " + ts.flattenDiagnosticMessageText(file.parseDiagnostics[0].messageText, "\n"));
   }
@@ -77,7 +77,11 @@ export function eraseTypes(path, text) {
     if (ts.isAsExpression(node) || ts.isSatisfiesExpression(node) || ts.isNonNullExpression(node)) {
       // The assertion can group a sum before a following multiplication,
       // or force left grouping even between two exponentiation operators.
-      if (ts.isBinaryExpression(node.expression)) {
+      // JS also requires parentheses around a unary exponentiation base.
+      // Check the parent so this works for nested assertions and await.
+      const powerBase = ts.isBinaryExpression(node.parent) && node.parent.left === node
+        && node.parent.operatorToken.kind === ts.SyntaxKind.AsteriskAsteriskToken;
+      if (powerBase || ts.isBinaryExpression(node.expression)) {
         const start = node.expression.getStart(file);
         const end = node.expression.end;
         ranges.push([start, start, false, "("], [end, end, false, ")"]);

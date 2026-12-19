@@ -213,6 +213,21 @@ test("erasing as and satisfies preserves binary operand precedence", async () =>
   }
 });
 
+test("erasing an assertion keeps a unary base legal on the left of exponentiation", async () => {
+  const { eraseTypes } = await import("../scripts/erase-types.mjs");
+  for (const [input, expected] of [
+    ["-2 as number ** 2", 4],
+    ["+3 satisfies number ** 2", 9],
+    ["~1 as unknown as number /* base */ ** 2", 4],
+    ["(async () => await Promise.resolve(3) as number ** 2)()", 9],
+    ["-2 as number ** 2 as number ** 3", 64],
+    ["2 ** -3 as number", 0.125],
+  ]) {
+    const code = eraseTypes("fixture.ts", input);
+    assert.equal(await vm.runInNewContext(code), expected, code);
+  }
+});
+
 test("type erasure rejects runtime namespaces, inline type specifiers and angle-bracket assertions", async () => {
   const { eraseTypes } = await import("../scripts/erase-types.mjs");
   for (const input of [
