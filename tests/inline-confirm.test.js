@@ -67,7 +67,8 @@ for (const [label, source] of [["userscript", userscriptSource], ["extension", e
     `${label} unbindSubject must capture the route context before the confirm`,
   );
   assert.ok(
-    unbindBody.includes(`if (!ok || !isRouteContextCurrent(routeContext)) return;`),
+    unbindBody.includes(`const isCurrent = () => ${routeCheck} &&`)
+      && unbindBody.indexOf("if (!ok || !isCurrent()) return;") > unbindBody.indexOf("const ok = await requestInlineConfirm"),
     `${label} unbindSubject must re-validate the route context after the confirm`,
   );
 }
