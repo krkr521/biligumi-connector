@@ -520,6 +520,15 @@ async function run(isExt, regression) {
     log("损坏存储下可直接关闭或放弃草稿，原值不变", ["{", "59"],
       [await readStorage(thresholdKey), await readStorage("biligumi.opedSkipSeconds")]);
     await setStorage(thresholdKey, thresholds);
+    await page.locator('[data-action="open-danmaku-favorites"]').click();
+    const favoritesSearch = page.locator('[data-role="danmaku-favorites-search"]');
+    await favoritesSearch.press("Tab");
+    const firstAction = await page.evaluate(() => document.activeElement.dataset.action);
+    await page.keyboard.press("Shift+Tab");
+    log("弹幕收藏焦点双向循环，不进入背后的播放器或评分按钮",
+      ["danmaku-add-current", true], [firstAction, await favoritesSearch.evaluate(input => input === document.activeElement)]);
+    await favoritesSearch.press("Escape");
+    await favoritesSearch.waitFor({ state: "detached" });
     await page.locator(".bili-danmaku-x-dm").hover();
     await page.locator('[data-action="danmaku-repeat"]').click({ button: "right" });
     await wait(460);

@@ -10275,7 +10275,9 @@
     document.addEventListener("pointerover", handleDanmakuPointerOver, true);
     document.addEventListener("pointermove", handleDanmakuPointerMove, true);
     document.addEventListener("pointerout", handleDanmakuPointerOut, true);
-    document.addEventListener("keydown", handleDanmakuEnhancementKeydown, true);
+    // A panel refresh can focus a control behind the favorites dialog.
+    // Handle the dialog before document-level panel and relay shortcuts.
+    window.addEventListener("keydown", handleDanmakuEnhancementKeydown, true);
     document.addEventListener("pointerdown", handleDanmakuEnhancementPointerDown, true);
     document.addEventListener("click", handleDanmakuEnhancementClick, true);
     window.addEventListener("scroll", () => hideDanmakuHoverBarSoon(), true);
@@ -10347,14 +10349,28 @@
   }
 
   function handleDanmakuEnhancementKeydown(event) {
-    if (event.key !== "Escape") return;
-    if (document.getElementById(DANMAKU_FAVORITES_OVERLAY_ID)) {
-      event.preventDefault();
-      event.stopPropagation();
-      closeDanmakuFavoritesDialog();
+    if (!event.isTrusted || event.isComposing || event.keyCode === 229) return;
+    if (!["Escape", "Tab", "Enter", " "].includes(event.key)) return;
+    const overlay = document.getElementById(DANMAKU_FAVORITES_OVERLAY_ID);
+    if (!overlay) {
+      if (event.key === "Escape") hideDanmakuHoverBar();
       return;
     }
-    hideDanmakuHoverBar();
+    if (document.getElementById(SETTINGS_ID)) return;
+    let next;
+    if (event.key === "Tab") {
+      const controls = overlay.querySelectorAll("button:enabled, input:enabled");
+      const first = controls[0], last = controls[controls.length - 1];
+      if (overlay.contains(event.target) && event.target !== (event.shiftKey ? first : last)) return;
+      next = event.shiftKey ? last : first;
+    } else if (event.key !== "Escape") {
+      if (overlay.contains(event.target)) return;
+      next = overlay.querySelector("[data-role='danmaku-favorites-search']");
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.key === "Escape") closeDanmakuFavoritesDialog();
+    else next?.focus();
   }
 
   function handleDanmakuEnhancementPointerDown(event) {
@@ -10404,8 +10420,12 @@
         if (route !== routeRefreshSeq) return;
         await addDanmakuFavorite(text);
       } else if (action === "danmaku-fill-favorite") {
+        const route = routeRefreshSeq;
         const text = await getDanmakuActionText(target, action);
-        setBilibiliDanmakuInputText(text);
+        if (state.routeRefreshPending || route !== routeRefreshSeq) return;
+        const input = setBilibiliDanmakuInputText(text, { focus: false });
+        closeDanmakuFavoritesDialog();
+        input.focus();
         showDanmakuToast("已填入弹幕输入框。");
       } else if (action === "danmaku-delete-favorite") {
         await deleteDanmakuFavorite(target.dataset.favoriteId);

@@ -57,6 +57,23 @@ function fixture(src, onWait = noop) {
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
   const src = readSource(file);
+  test(label + ": filling a favorite hands focus to the visible player and never carries text to a new video", async () => {
+    for (const change of ["same", "different", "pending"]) {
+      const f = fixture(src);
+      const actions = [];
+      f.target.dataset = { action: "danmaku-fill-favorite", favoriteId: "a" };
+      f.target.classList.contains = () => false;
+      f.sandbox.closeDanmakuFavoritesDialog = () => actions.push("close");
+      f.input.focus = () => actions.push("focus");
+      f.events.click(f.event());
+      if (change === "different") f.sandbox.routeRefreshSeq++;
+      if (change === "pending") f.sandbox.state.routeRefreshPending = true;
+      await flush();
+      assert.deepEqual(actions, change === "same" ? ["close", "focus"] : []);
+      assert.equal(f.input.value, change === "same" ? "收藏内容" : f.draft);
+      assert.deepEqual(f.sent, []);
+    }
+  });
   test(label + ": a double click on a favorite or a repeat in flight triggers only one send", async () => {
     for (const first of ["danmaku-send-favorite", "danmaku-repeat"]) {
       const f = fixture(src);

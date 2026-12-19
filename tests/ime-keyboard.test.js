@@ -35,6 +35,41 @@ function keyboard(source) {
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
   const source = readSource(file);
+  test(label + ": danmaku favorites contain keyboard actions without closing on IME Escape", () => {
+    const actions = [];
+    const first = { focus: () => actions.push("first") };
+    const last = { focus: () => actions.push("last") };
+    const outside = {};
+    const overlay = {
+      contains: target => target !== outside, querySelectorAll: () => [first, last],
+      querySelector: () => last,
+    };
+    const api = {
+      DANMAKU_FAVORITES_OVERLAY_ID: "favorites", SETTINGS_ID: "settings",
+      document: { getElementById: id => id === "favorites" ? overlay : null },
+      closeDanmakuFavoritesDialog: () => actions.push("close"), hideDanmakuHoverBar() {},
+    };
+    runInSandbox(extractFunction(source, "handleDanmakuEnhancementKeydown"), api);
+    const key = (target, key, extra) => api.handleDanmakuEnhancementKeydown({
+      key, target, isTrusted: true, ...extra,
+      preventDefault: () => actions.push("prevent"), stopPropagation() {}, stopImmediatePropagation() {},
+    });
+    key(last, "Escape", { isComposing: true });
+    key(last, "Escape", { keyCode: 229 });
+    key(last, "Escape", { isTrusted: false });
+    key(first, "Tab");
+    key(last, "Tab", { shiftKey: true });
+    key(last, "Enter");
+    assert.deepEqual(actions, []);
+    key(last, "Tab");
+    key(first, "Tab", { shiftKey: true });
+    assert.deepEqual(actions, ["prevent", "first", "prevent", "last"]);
+    actions.length = 0;
+    key(outside, "Enter");
+    key(outside, " ");
+    key(last, "Escape");
+    assert.deepEqual(actions, ["prevent", "last", "prevent", "last", "prevent", "close"]);
+  });
   test(label + ": Tab wraps inside the modal without landing on hidden or unchecked controls", () => {
     const { api, wrapper, actions, key } = keyboard(source);
     const control = options => ({
