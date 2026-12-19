@@ -16613,6 +16613,16 @@
     return { seasonNo, episodeStart: null, episodeEnd: null, rangeLabel: rangeLabelPrefix };
   }
 
+  function getVideoPartNodeBvid(node) {
+    if (!node || typeof node.getAttribute !== "function") return "";
+    for (const name of ["data-key", "data-bvid", "href"]) {
+      const value = String(node.getAttribute(name) || "");
+      const match = value.match(/^BV[\w]+$/i) || value.match(/\/video\/(BV[\w]+)(?:[/?#]|$)/i);
+      if (match) return String(match[1] || match[0]).toUpperCase();
+    }
+    return "";
+  }
+
   function getVideoPartListNodes() {
     if (!document || typeof document.querySelectorAll !== "function") return [];
     const bvid = String(getBvIdFromUrl() || "").toUpperCase();
@@ -16623,18 +16633,9 @@
       ? Math.max(Array.isArray(videoData.pages) ? videoData.pages.length : 0, Number(videoData.videos) || 0)
       : 0;
     if (pageCount === 1) return [];
-    const nodeBvid = (node) => {
-      if (!node || typeof node.getAttribute !== "function") return "";
-      for (const name of ["data-key", "data-bvid", "href"]) {
-        const value = String(node.getAttribute(name) || "");
-        const match = value.match(/^BV[\w]+$/i) || value.match(/\/video\/(BV[\w]+)(?:[/?#]|$)/i);
-        if (match) return String(match[1] || match[0]).toUpperCase();
-      }
-      return "";
-    };
     const ownerBvid = (node) => {
       for (let current = node; current; current = current.parentElement) {
-        const owner = nodeBvid(current);
+        const owner = getVideoPartNodeBvid(current);
         if (owner) return owner;
       }
       return "";
@@ -16662,7 +16663,7 @@
       // owner, those menus cannot be attributed to the currently playing BV.
       const playerRequiresOwner = containerSelector === ".bpx-player-ctrl-eplist-episodes-content"
         && Array.from(document.querySelectorAll(".video-pod__list .video-pod__item")).some((node) => {
-          const owner = nodeBvid(node);
+          const owner = getVideoPartNodeBvid(node);
           return (owner && owner !== bvid)
             || (typeof node.querySelector === "function" && node.querySelector(".single-p, .multi-p"));
         });
@@ -17829,10 +17830,22 @@
 
   function getActiveEpisodeText() {
     const urlPart = getCurrentPartNoFromUrl();
-    if (urlPart && getBvIdFromUrl()) {
-      const parts = getVideoPartListNodes();
-      if (parts.length) return getActiveEpisodeNodeText(parts[urlPart - 1] || null, false);
-    }
+    const bvid = String(getBvIdFromUrl() || "").toUpperCase();
+    const parts = bvid ? getVideoPartListNodes() : [];
+    if (urlPart && parts.length) return getActiveEpisodeNodeText(parts[urlPart - 1] || null, false);
+    const readActive = (selector, visible = true) => {
+      if (!bvid) return getActiveEpisodeNodeText(document.querySelector(selector), visible);
+      // A generic active selector must not revive a rejected or stale P
+      // list. UGC headers identify the current archive independently.
+      for (const el of Array.from(document.querySelectorAll(selector))) {
+        const row = el.closest(".page-item, .bpx-player-ctrl-eplist-multi-menu-item, .video-pod__item");
+        if (row && !parts.includes(row)
+          && !(row.classList.contains("video-pod__item") && getVideoPartNodeBvid(row) === bvid)) continue;
+        const text = getActiveEpisodeNodeText(el, visible);
+        if (text) return text;
+      }
+      return "";
+    };
     const selectors = [
       ".video-pod__item.active",
       ".video-pod [class*='video-pod__item'][class*='active']",
@@ -17854,8 +17867,7 @@
       "[class*='playing']",
     ];
     for (const selector of selectors) {
-      const el = document.querySelector(selector);
-      const text = getActiveEpisodeNodeText(el);
+      const text = readActive(selector);
       if (text) return text;
     }
     const officialProgressNo = getOfficialBangumiProgressEpisodeNo();
@@ -17867,8 +17879,7 @@
       "[class*='eplist'][class*='active']",
     ];
     for (const selector of hiddenPlayerSelectors) {
-      const el = document.querySelector(selector);
-      const text = getActiveEpisodeNodeText(el, false);
+      const text = readActive(selector, false);
       if (text) return text;
     }
     const initial = getPageInitialState();

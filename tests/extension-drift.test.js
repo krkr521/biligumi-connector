@@ -94,6 +94,8 @@ const IDENTICAL_FUNCTIONS = [
   "getCurrentVideoPartEpisodeNo",
   "getCurrentVideoPartContext",
   "getVideoPartListNodes",
+  "getVideoPartNodeBvid",
+  "getActiveEpisodeText",
   "isActiveVideoPartNode",
   "getCurrentLongVideoRangeGroupContext",
   "getCurrentLongVideoRangeGroupKey",

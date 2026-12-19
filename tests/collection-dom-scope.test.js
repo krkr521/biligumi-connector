@@ -161,7 +161,7 @@ const constants = [
   "MIN_COLLECTION_PARSED_PARTS", "MAX_COLLECTION_SEGMENTS", "COLLECTION_PART_ROWS_CACHE_MS",
 ];
 const functions = [
-  "getBvIdFromUrl", "getCurrentPartNoFromUrl", "getVideoPartListNodes", "isActiveVideoPartNode",
+  "getBvIdFromUrl", "getCurrentPartNoFromUrl", "getVideoPartListNodes", "getVideoPartNodeBvid", "isActiveVideoPartNode",
   "isVideoCollectionSelectionAheadOfRoute", "getActiveEpisodeText", "getActiveEpisodeNodeText", "isVisible",
   "getVideoPartNodeTitle", "getCurrentVideoPartContext", "getLongVideoPartCacheKey", "getCollectionPartRows", "getQualifiedCollectionPartRows",
   "getCurrentCollectionLayoutContext", "getCurrentCollectionPartContext", "parseCollectionPartTitle",
@@ -436,6 +436,38 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       assert.equal(api.getVideoPartListNodes().length, 2, change);
       assert.equal(api.getCurrentVideoPartContext().seasonNo, change === "title" ? 3 : 2, change);
     }
+  });
+
+  for (const [kind, makeList] of [["player", playerPartList], ["sidebar", partList]]) {
+    test(label + ": a rejected " + kind + " menu cannot supply a missing episode label on the next BV", () => {
+      const titles = ["第1集", "第2集"];
+      const list = makeList(titles, 1);
+      const api = setup(source, element("document", {}, [list.root]), { titles });
+      assert.equal(api.getActiveEpisodeText(), titles[1], "a valid active row works without a URL P");
+      assert.equal(api.getVideoPartListNodes().length, 2);
+      api.location = new URL("https://www.bilibili.com/video/" + FIRST_BVID + "/");
+      for (const initial of [{}, { videoData: { bvid: FIRST_BVID, videos: 1 } }]) {
+        api.getPageInitialState = () => initial;
+        assert.equal(api.getVideoPartListNodes().length, 0);
+        assert.equal(api.getActiveEpisodeText(), "");
+        assert.equal(api.detectCurrentEpisodeNo("另一部动画"), null);
+      }
+    });
+  }
+
+  test(label + ": active UGC headings identify only their own BV and official episode menus remain usable", () => {
+    const current = setup(source, ugcFixture().document);
+    assert.equal(current.detectCurrentEpisodeNo("动画合集"), 11);
+    const titles = ["第1集", "第2集"];
+    const links = [FIRST_BVID, CURRENT_BVID].map(bvid => "/video/" + bvid + "/");
+    for (const index of [0, 1]) {
+      const api = setup(source, linkedVideoPod(titles, links, index).document);
+      assert.equal(api.detectCurrentEpisodeNo("动画合集"), index ? 2 : null);
+    }
+    const player = playerPartList(titles, 1);
+    const official = setup(source, element("document", {}, [player.root]));
+    official.location = new URL("https://www.bilibili.com/bangumi/play/ep101");
+    assert.equal(official.getActiveEpisodeText(), titles[1]);
   });
 
   test(`${label}: a player P menu with explicit current BV ownership remains usable in UGC`, () => {

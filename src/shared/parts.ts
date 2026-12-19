@@ -9,6 +9,7 @@ export type {
   getLongVideoOwnerLabel,
   getLongVideoPartCacheKey,
   getVideoPartListNodes,
+  getVideoPartNodeBvid,
   getVideoPartNodeTitle,
   isActiveVideoPartNode,
   isExplicitLongVideoPartRange,
@@ -114,6 +115,16 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
     return { seasonNo, episodeStart: null, episodeEnd: null, rangeLabel: rangeLabelPrefix };
   }
 
+  function getVideoPartNodeBvid(node: Element): string {
+    if (!node || typeof node.getAttribute !== "function") return "";
+    for (const name of ["data-key", "data-bvid", "href"]) {
+      const value = String(node.getAttribute(name) || "");
+      const match = value.match(/^BV[\w]+$/i) || value.match(/\/video\/(BV[\w]+)(?:[/?#]|$)/i);
+      if (match) return String(match[1] || match[0]).toUpperCase();
+    }
+    return "";
+  }
+
   function getVideoPartListNodes(): Element[] {
     if (!document || typeof document.querySelectorAll !== "function") return [];
     const bvid = String(getBvIdFromUrl() || "").toUpperCase();
@@ -124,18 +135,9 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
       ? Math.max(Array.isArray(videoData.pages) ? videoData.pages.length : 0, Number(videoData.videos) || 0)
       : 0;
     if (pageCount === 1) return [];
-    const nodeBvid = (node: Element): string => {
-      if (!node || typeof node.getAttribute !== "function") return "";
-      for (const name of ["data-key", "data-bvid", "href"]) {
-        const value = String(node.getAttribute(name) || "");
-        const match = value.match(/^BV[\w]+$/i) || value.match(/\/video\/(BV[\w]+)(?:[/?#]|$)/i);
-        if (match) return String(match[1] || match[0]).toUpperCase();
-      }
-      return "";
-    };
     const ownerBvid = (node: Element): string => {
       for (let current: Element | null = node; current; current = current.parentElement) {
-        const owner = nodeBvid(current);
+        const owner = getVideoPartNodeBvid(current);
         if (owner) return owner;
       }
       return "";
@@ -163,7 +165,7 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
       // owner, those menus cannot be attributed to the currently playing BV.
       const playerRequiresOwner = containerSelector === ".bpx-player-ctrl-eplist-episodes-content"
         && Array.from(document.querySelectorAll(".video-pod__list .video-pod__item")).some((node) => {
-          const owner = nodeBvid(node);
+          const owner = getVideoPartNodeBvid(node);
           return (owner && owner !== bvid)
             || (typeof node.querySelector === "function" && node.querySelector(".single-p, .multi-p"));
         });

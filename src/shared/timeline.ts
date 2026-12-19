@@ -44,6 +44,7 @@ declare const pad2: typeof import("./episodes").pad2;
 declare const getActiveEpisodeNodeText: typeof import("./episodes").getActiveEpisodeNodeText;
 declare const getCurrentPartNoFromUrl: typeof import("./episodes").getCurrentPartNoFromUrl;
 declare const getVideoPartListNodes: typeof import("./parts").getVideoPartListNodes;
+declare const getVideoPartNodeBvid: typeof import("./parts").getVideoPartNodeBvid;
 declare const getOfficialBangumiProgressEpisodeNo: typeof import("./episodes").getOfficialBangumiProgressEpisodeNo;
 
   function buildLongVideoEpisodeTimeline(episodes: Episode[], offsetSeconds: number, firstEpisodeNo = 1): EpisodeTimeline {
@@ -299,10 +300,22 @@ declare const getOfficialBangumiProgressEpisodeNo: typeof import("./episodes").g
 
   function getActiveEpisodeText(): string {
     const urlPart = getCurrentPartNoFromUrl();
-    if (urlPart && getBvIdFromUrl()) {
-      const parts = getVideoPartListNodes();
-      if (parts.length) return getActiveEpisodeNodeText(parts[urlPart - 1] || null, false);
-    }
+    const bvid = String(getBvIdFromUrl() || "").toUpperCase();
+    const parts = bvid ? getVideoPartListNodes() : [];
+    if (urlPart && parts.length) return getActiveEpisodeNodeText(parts[urlPart - 1] || null, false);
+    const readActive = (selector: string, visible = true) => {
+      if (!bvid) return getActiveEpisodeNodeText(document.querySelector(selector), visible);
+      // A generic active selector must not revive a rejected or stale P
+      // list. UGC headers identify the current archive independently.
+      for (const el of Array.from(document.querySelectorAll(selector))) {
+        const row = el.closest(".page-item, .bpx-player-ctrl-eplist-multi-menu-item, .video-pod__item");
+        if (row && !parts.includes(row)
+          && !(row.classList.contains("video-pod__item") && getVideoPartNodeBvid(row) === bvid)) continue;
+        const text = getActiveEpisodeNodeText(el, visible);
+        if (text) return text;
+      }
+      return "";
+    };
     const selectors = [
       ".video-pod__item.active",
       ".video-pod [class*='video-pod__item'][class*='active']",
@@ -324,8 +337,7 @@ declare const getOfficialBangumiProgressEpisodeNo: typeof import("./episodes").g
       "[class*='playing']",
     ];
     for (const selector of selectors) {
-      const el = document.querySelector(selector);
-      const text = getActiveEpisodeNodeText(el);
+      const text = readActive(selector);
       if (text) return text;
     }
     const officialProgressNo = getOfficialBangumiProgressEpisodeNo();
@@ -337,8 +349,7 @@ declare const getOfficialBangumiProgressEpisodeNo: typeof import("./episodes").g
       "[class*='eplist'][class*='active']",
     ];
     for (const selector of hiddenPlayerSelectors) {
-      const el = document.querySelector(selector);
-      const text = getActiveEpisodeNodeText(el, false);
+      const text = readActive(selector, false);
       if (text) return text;
     }
     const initial = getPageInitialState();
