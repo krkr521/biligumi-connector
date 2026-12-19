@@ -421,6 +421,69 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       return { api, marked, sample, links, initial, row };
     }
 
+    function pausedSeason(headingFirst) {
+      const playback = seasonPlayback();
+      const { api, initial, links } = playback;
+      links.length = 0;
+      let stored = { "bangumi:ep307454": true, "bangumi:ep307455": true };
+      api.state.disabledAutoProgressVideos = stored;
+      api.rawTitle = headingFirst ? "测试动画 第2集" : "测试动画 第1集";
+      if (!headingFirst) initial.epInfo = { id: 307455, title: "2" };
+      Object.assign(api, {
+        getActiveEpisodeText: () => "", getPageKey: () => api.state.pageKey,
+        shouldUseRawTitleForPreview: () => false, getCurrentSeasonSearchKeyword: () => "测试动画",
+        withBindingsLock: fn => fn(), readJsonValueFresh: async () => stored,
+        writeJsonValueAsync: async (_, value) => { stored = value; },
+        render: () => { playback.toggle = api.renderAutoProgressModeToggle(); },
+      });
+      const names = ["refreshPageContext", "setCurrentVideoAutoProgressDisabled", "syncVideoAutoProgressFromStorage",
+        "refreshVideoAutoProgressMode", "refreshCurrentEpisodeRecognitionState", "tryParseJson", "renderAutoProgressModeToggle"];
+      runInSandbox(names.map(name => extractFunction(source, name, { async: name === "setCurrentVideoAutoProgressDisabled" })).join("\n"), api);
+      api.refreshPageContext();
+      api.render();
+      assert.match(playback.toggle, /data-disabled="1"/);
+      return playback;
+    }
+
+    test(label + ": " + path + " resuming a paused EP without a row cannot mark the previous heading", async () => {
+      for (const remote of [false, true]) {
+        const { api, marked, sample } = pausedSeason(false);
+        await api.setCurrentVideoAutoProgressDisabled(false);
+        assert.equal(api.state.disabledAutoProgressVideos["bangumi:ep307455"], true, "no change while the heading conflicts");
+        api.rawTitle = "测试动画 第2集";
+        // A settings event can precede the next delayed episode observation.
+        if (remote) api.syncVideoAutoProgressFromStorage('{"bangumi:ep307454":true}');
+        else {
+          api.render();
+          await api.setCurrentVideoAutoProgressDisabled(false);
+        }
+        assert.equal(api.getCurrentVideoProgressKey(), "bangumi:ep307455");
+        assert.equal(api.state.disabledAutoProgressVideos["bangumi:ep307454"], true);
+        assert.equal(api.state.disabledAutoProgressVideos["bangumi:ep307455"], undefined);
+        await sample(79);
+        await sample(81);
+        assert.deepEqual(marked, [1001], "EP1 is still paused");
+        assert.equal(api.state.currentEpisodeNo, 2);
+      }
+    });
+
+    test(label + ": " + path + " resolving a conflict re-enables the toggle even on a paused EP", async () => {
+      for (const [headingFirst, viaPlayback] of [[true, false], [false, false], [false, true]]) {
+        const playback = pausedSeason(headingFirst);
+        const { api, initial, sample, marked } = playback;
+        api.rawTitle = "测试动画 第2集";
+        initial.epInfo = { id: 307455, title: "2" };
+        if (viaPlayback) await sample(5);
+        else api.refreshEpisodeContextIfChanged(1);
+        assert.doesNotMatch(playback.toggle, /data-disabled="1"/);
+        assert.match(playback.toggle, /biligumi-auto-progress-mode paused/);
+        assert.equal(api.state.currentEpisodeNo, null);
+        await sample(79);
+        await sample(81);
+        assert.deepEqual(marked, []);
+      }
+    });
+
     test(label + ": " + path + " keeps a resumed EP's label when the heading lags or the playing row unmounts", async () => {
       const { api, marked, sample, links, row } = seasonPlayback();
       api.refreshEpisodeContextIfChanged(1);

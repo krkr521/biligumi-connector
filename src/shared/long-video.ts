@@ -56,7 +56,7 @@ export type LongVideoState = Pick<CollectionState, "subjectId" | "message" | "er
   longVideoDetectionCache: { key: string; value: ActiveDetection } | null;
   longVideoDetectionKeyMemo: { cheapKey: string; fullKey: string; stamp: number } | null;
 };
-declare const state: LongVideoState & Pick<import("../types/initial-state").ConnectorState, "officialBangumiPlayingSection">;
+declare const state: LongVideoState & Pick<import("../types/initial-state").ConnectorState, "officialBangumiPlayingSection" | "routeSelectionKey">;
 declare const normalizeStoredMap: typeof import("./initial-state").normalizeStoredMap;
 declare const isInitialRecord: typeof import("./initial-state").isInitialRecord;
 declare const tryParseJson: typeof import("./episodes").tryParseJson;
@@ -273,6 +273,9 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
   }
 
   function refreshVideoAutoProgressMode(): void {
+    // A season can advance while paused, before the episode observer runs.
+    // Resume against the same live heading used to resolve the pause key.
+    if (/^\/bangumi\/play\/(?:ss|md)\d+$/i.test(state.routeSelectionKey)) state.rawTitle = getPageTitle();
     const disabled = isCurrentVideoAutoProgressDisabled();
     if (disabled && state.longVideoEpisodeGuess) resetLongVideoEpisodeGuess(false);
     refreshCurrentEpisodeRecognitionState();

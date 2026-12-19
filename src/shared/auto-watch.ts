@@ -245,14 +245,14 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     const partKey = getLongVideoPartCacheKey();
     const previousPartKey = state.currentEpisodePartKey;
     if (previousPartKey || /^\/video\/BV/i.test(state.routeSelectionKey)) state.currentEpisodePartKey = partKey;
-    const progressPartReady = state.waitingForProgressPart && getCurrentVideoProgressKey();
-    if ((previousPartKey && previousPartKey !== partKey) || progressPartReady) {
+    const progressKeyReady = state.waitingForProgressKey && getCurrentVideoProgressKey();
+    if ((previousPartKey && previousPartKey !== partKey) || progressKeyReady) {
       resetAutoWatchObservationState();
       refreshEpisodeContextIfChanged(episodeContextRefreshSeq, previousPartKey);
       // Paused and compilation videos may keep the same subject and
       // episode, so the context refresh need not have redrawn the controls.
-      if (progressPartReady && state.waitingForProgressPart) {
-        state.waitingForProgressPart = false;
+      if (progressKeyReady && state.waitingForProgressKey) {
+        state.waitingForProgressKey = false;
         render(true);
       }
       return;

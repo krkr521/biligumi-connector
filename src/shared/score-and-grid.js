@@ -44,12 +44,13 @@
 
   function renderAutoProgressModeToggle() {
     const key = getCurrentVideoProgressKey();
-    state.waitingForProgressPart = !key && /^\/video\/BV/i.test(state.routeSelectionKey);
+    const waitingForPart = !key && /^\/video\/BV/i.test(state.routeSelectionKey);
+    state.waitingForProgressKey = waitingForPart || (!key && /^\/bangumi\/play\/(?:ss|md)\d+$/i.test(state.routeSelectionKey));
     const paused = isCurrentVideoAutoProgressDisabled();
     const modeClass = paused ? "paused" : "auto";
     const disabledAttr = key ? "" : ' data-disabled="1"';
     return `
-      <div class="biligumi-auto-progress-mode ${modeClass}" role="group" aria-label="本视频自动进度追踪"${disabledAttr} title="${key ? "按视频保存：暂停后不自动推测/高亮当前集，也不按进度自动标记看过；手动点集数不受影响" : state.waitingForProgressPart ? "正在等待当前分 P 标题" : "当前页面无法识别视频键"}">
+      <div class="biligumi-auto-progress-mode ${modeClass}" role="group" aria-label="本视频自动进度追踪"${disabledAttr} title="${key ? "按视频保存：暂停后不自动推测/高亮当前集，也不按进度自动标记看过；手动点集数不受影响" : waitingForPart ? "正在等待当前分 P 标题" : "当前页面无法识别视频键"}">
         <button type="button" class="biligumi-auto-progress-mode-btn ${paused ? "" : "active"}" data-action="set-auto-progress-mode" data-mode="auto" title="开启本视频自动进度追踪" ${key ? "" : "disabled"}>自动</button>
         <button type="button" class="biligumi-auto-progress-mode-btn ${paused ? "active" : ""}" data-action="set-auto-progress-mode" data-mode="paused" title="暂停本视频自动进度追踪" ${key ? "" : "disabled"}>暂停</button>
       </div>

@@ -15,6 +15,7 @@ declare const resetAutoWatchObservationState: typeof import("./skip-controls").r
 declare const removeBgmApiRelayPrompt: typeof import("./relay").removeBgmApiRelayPrompt;
 declare const refreshStandaloneEpisodeInference: typeof import("./inference").refreshStandaloneEpisodeInference;
 declare const isCurrentVideoAutoProgressDisabled: typeof import("./long-video").isCurrentVideoAutoProgressDisabled;
+declare const getCurrentVideoProgressKey: typeof import("./long-video").getCurrentVideoProgressKey;
 declare const getLongVideoEpisodeModeDecision: typeof import("./long-video").getLongVideoEpisodeModeDecision;
 declare const detectCurrentEpisodeNo: typeof import("./titles").detectCurrentEpisodeNo;
 declare const resolveCurrentPageTitle: typeof import("./titles").resolveCurrentPageTitle;
@@ -44,7 +45,9 @@ declare const showError: typeof import("./relay").showError;
     if (!state.subjectId && state.characterStripEnabled) ensureOfficialCharacterStripPreview();
     refreshStandaloneEpisodeInference().catch(() => {});
     if (isCurrentVideoAutoProgressDisabled()) {
-      if (state.currentEpisodeNo !== null) {
+      // A conflicting item and a confirmed paused EP both have no highlight,
+      // but only the latter can enable the resume button.
+      if (state.currentEpisodeNo !== null || (state.waitingForProgressKey && getCurrentVideoProgressKey())) {
         state.rawTitle = rawTitle;
         state.currentEpisodeNo = null;
         render(true);
