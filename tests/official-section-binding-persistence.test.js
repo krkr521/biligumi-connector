@@ -78,6 +78,22 @@ function createSandbox(source, extension) {
     assert.equal(extractFunction(extension, name), extractFunction(userscript, name), `${name}: keep both implementations aligned`);
   }
   for (const [label, source] of [["userscript", userscript], ["extension", extension]]) {
+    for (const stage of ["proposal", "lock"]) {
+      const delayed = createSandbox(source, label === "extension");
+      delayed.section = "";
+      delayed.state.pageKey = BASE_KEY;
+      if (stage === "proposal") {
+        delayed.buildCollectionRangeBindingProposal = async () => { delayed.section = "元祖迷你"; return null; };
+      } else {
+        delayed.navigator.locks = { request: async (_name, _options, callback) => {
+          delayed.section = "元祖迷你";
+          return callback();
+        } };
+      }
+      await assert.rejects(delayed.bindSubject(MINI_SUBJECT), /重新确认绑定/);
+      assert.deepEqual(delayed.storage.bindings, { [BASE_KEY]: PARENT_SUBJECT }, label + " " + stage);
+      assert.equal(delayed.state.subjectId, PARENT_SUBJECT);
+    }
     const scope = createSandbox(source, label === "extension");
     // A distinct, unbound section never borrows the parent's existing S3 binding.
     assert.equal(scope.getCurrentBinding(), null);

@@ -6990,13 +6990,16 @@
     const pageBindingKeys = getBindingKeysForCurrentPage();
     const collectionProposal = await buildCollectionRangeBindingProposal(subjectId, { isCurrent });
     if (!isCurrent()) return;
-    const collectionContext = getCurrentCollectionPartContext();
-    const declaredTotalEpisodes = getStoredSubjectDeclaredTotalEpisodeCount(subjectId);
-    const isolatedCollectionPartKey = collectionContext
-      && declaredTotalEpisodes != null
-      && !isOrdinaryEpisodeCollectionForTotal(collectionContext, declaredTotalEpisodes)
-      ? getCollectionPartBindingKey(collectionContext)
-      : "";
+    const getIsolatedPartKey = () => {
+      const collectionContext = getCurrentCollectionPartContext();
+      const declaredTotalEpisodes = getStoredSubjectDeclaredTotalEpisodeCount(subjectId);
+      return collectionContext
+        && declaredTotalEpisodes != null
+        && !isOrdinaryEpisodeCollectionForTotal(collectionContext, declaredTotalEpisodes)
+        ? getCollectionPartBindingKey(collectionContext)
+        : "";
+    };
+    const isolatedCollectionPartKey = getIsolatedPartKey();
     const directBindingKeys = isolatedCollectionPartKey ? [isolatedCollectionPartKey] : pageBindingKeys;
     const longVideoRangeProposal = collectionProposal
       ? null
@@ -7046,6 +7049,13 @@
       await updateBindings((bindings) => {
         if (!isCurrent()) return false;
         checkLongVideoRange();
+        // Section, uploader and part metadata can arrive without a URL
+        // change while the proposal or the bindings lock is pending.
+        const liveKeys = getBindingKeysForCurrentPage();
+        if (getIsolatedPartKey() !== isolatedCollectionPartKey
+          || liveKeys.length !== pageBindingKeys.length || pageBindingKeys.some(key => !liveKeys.includes(key))) {
+          throw new Error("当前分区、分P或标题已变化，请重新确认绑定。");
+        }
         if (useLongVideoRangeGroup) {
           rangeGroupWriteOutcome = applyLongVideoRangeGroupBinding(
             bindings,
