@@ -218,6 +218,7 @@ async function runAsyncAssertions() {
   const fetchOrder = [];
   let storedCache = null;
   const checkSandbox = {
+    extensionUpdateCheckSeq: 0, latestExtensionUpdate: undefined,
     chrome: { runtime: { getManifest: () => ({ version: "0.3.18" }) } },
     EXTENSION_UPDATE_SOURCES: sources,
     normalizeExtensionUpdateCache: (value) => value && value.normalized,
@@ -245,6 +246,52 @@ async function runAsyncAssertions() {
   assert.equal(storedCache.sourceId, "gitcode");
   checkSandbox.chrome.runtime.getManifest = () => ({ version: "0.3.20" });
   assert.equal((await checkSandbox.checkUpdate(true)).status, "current", "an older remote version cannot be an upgrade");
+
+  const flush = () => new Promise(setImmediate);
+  const reads = [];
+  checkSandbox.getExtensionUpdateCache = async () => null;
+  checkSandbox.fetchExtensionUpdateText = () => {
+    const pending = Promise.withResolvers();
+    reads.push(pending);
+    return pending.promise;
+  };
+  const automatic = checkSandbox.checkUpdate(false);
+  await flush();
+  const manual = checkSandbox.checkUpdate(true);
+  await flush();
+  reads[1].resolve('{"version":"0.3.21"}');
+  assert.equal((await manual).remoteVersion, "0.3.21");
+  reads[0].resolve('{"version":"0.3.20"}');
+  assert.equal((await automatic).remoteVersion, "0.3.21");
+  assert.equal(storedCache.remoteVersion, "0.3.21");
+
+  const storageGate = Promise.withResolvers();
+  const writes = [];
+  checkSandbox.setExtensionUpdateCache = async value => {
+    writes.push(value.remoteVersion);
+    if (writes.length === 1) await storageGate.promise;
+    storedCache = value;
+  };
+  const saving = checkSandbox.checkUpdate(true);
+  await flush();
+  reads[2].resolve('{"version":"0.3.22"}');
+  await flush();
+  const later = checkSandbox.checkUpdate(true);
+  await flush();
+  reads[3].resolve('{"version":"0.3.23"}');
+  await flush();
+  assert.deepEqual(writes, ["0.3.22"]);
+  storageGate.resolve();
+  await Promise.all([saving, later]);
+  assert.equal(storedCache.remoteVersion, "0.3.23");
+
+  const valid = checkSandbox.checkUpdate(true);
+  await flush();
+  checkSandbox.fetchExtensionUpdateText = async () => { throw new Error("offline"); };
+  assert.equal((await checkSandbox.checkUpdate(true)).status, "error");
+  reads[4].resolve('{"version":"0.3.24"}');
+  assert.equal((await valid).remoteVersion, "0.3.24");
+  assert.equal(storedCache.remoteVersion, "0.3.24");
 
   let openedUrl = "";
   const openSandbox = {

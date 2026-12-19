@@ -40,6 +40,8 @@
   ];
   let runtimeStateUpdateQueue = Promise.resolve();
   let pendingUpdateQueue = Promise.resolve();
+  let extensionUpdateCheckSeq = 0;
+  let latestExtensionUpdate;
   const openingDeleteBridges = new Map();
 
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -392,9 +394,14 @@
   }
 
   async function checkExtensionUpdate(force = false) {
+    const seq = ++extensionUpdateCheckSeq;
+    const supersedingResult = () => latestExtensionUpdate && latestExtensionUpdate.seq > seq ? latestExtensionUpdate.result : null;
     const currentVersion = String(chrome.runtime.getManifest().version || "");
     if (!force) {
+      await latestExtensionUpdate?.saved;
       const cached = normalizeExtensionUpdateCache(await getExtensionUpdateCache(), currentVersion);
+      const newer = supersedingResult();
+      if (newer) return newer;
       if (cached) return cached;
     }
 
@@ -403,6 +410,8 @@
         const source = await resolveExtensionUpdateSource(configuredSource);
         const manifestText = await fetchExtensionUpdateText(source.manifestUrl);
         const remote = parseExtensionUpdateManifest(manifestText);
+        const newer = supersedingResult();
+        if (newer) return newer;
         const result = {
           status: compareExtensionVersions(remote.version, currentVersion) > 0 ? "available" : "current",
           currentVersion,
@@ -410,13 +419,22 @@
           source: { id: source.id, label: source.label },
           checkedAt: Date.now(),
         };
-        await setExtensionUpdateCache({
+        // Pages and the options UI can start overlapping checks. Only a
+        // successful later check supersedes this one. Serialize storage too,
+        // since an earlier write may already be waiting for its callback.
+        const cache = {
           remoteVersion: result.remoteVersion,
           sourceId: result.source.id,
           checkedAt: result.checkedAt,
-        });
-        return result;
+        };
+        const saved = (latestExtensionUpdate?.saved ?? Promise.resolve())
+          .then(() => setExtensionUpdateCache(cache)).catch(() => {});
+        latestExtensionUpdate = { seq, result, saved };
+        await saved;
+        return supersedingResult() || result;
       } catch (_error) {
+        const newer = supersedingResult();
+        if (newer) return newer;
         // GitHub is preferred; resolve and check the GitCode commit-specific fallback next.
       }
     }
