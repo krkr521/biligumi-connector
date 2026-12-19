@@ -74,6 +74,7 @@ export type ConnectorState = CollectionState & EpisodeListState & BindingStore &
     whitelistLabels: Record<string, string>;
     scoreDetailMode: "simple" | "complex";
     panelCollapsed: boolean;
+    panelCollapseSave: { failed: boolean } | null;
     settingsOpen: boolean;
     subjectInfoPanelEnabled: boolean;
     characterStripEnabled: boolean;

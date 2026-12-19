@@ -1,5 +1,20 @@
   // @platform render-panel-notice-slot.js
 
+  async function savePanelCollapsed() {
+    // Keep rapid toggles in order without delaying UI changes or cancellation.
+    const value = state.panelCollapsed ? "1" : "0";
+    const context = captureRouteContext();
+    const save = { failed: false };
+    state.panelCollapseSave = save;
+    try {
+      await withBindingsLock(() => writeValueAsync(STORAGE.panelCollapsed, value));
+    } catch (_) {
+      if (state.panelCollapseSave !== save || !isRouteContextCurrent(context)) return;
+      save.failed = true;
+      render();
+    }
+  }
+
   function renderBgmApiRetryNotice() {
     const retry = Array.from(bgmApiRetryRequests.values()).find((item) => item.consumers
       ? item.consumers.some(isBgmApiRelayConsumerCurrent)

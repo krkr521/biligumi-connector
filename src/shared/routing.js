@@ -83,6 +83,7 @@
     invalidatePageInitialState();
     const pageInitialStateReady = refreshPageInitialState();
     state.settingsOpen = false;
+    state.panelCollapseSave = null;
     state.collectionEditorOpen = false;
     state.collectionEditorContext = null;
     state.collectionDeleteConfirmContext = null;
@@ -625,6 +626,7 @@
           <button class="biligumi-icon-btn" data-action="settings" title="设置 Access Token / 白名单">⚙</button>
         </div>
       </div>
+      ${state.panelCollapseSave?.failed ? '<div class="biligumi-notice error" role="status">面板折叠状态未保存，下次切换时会重新保存。</div>' : ""}
     `;
 
     if (state.panelCollapsed) {

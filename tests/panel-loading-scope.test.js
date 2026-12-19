@@ -82,6 +82,20 @@ function assertSlot(api, { active, indeterminate = false, width }) {
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
   const source = readSource(file);
 
+  test(label + ": a failed collapse preference is visible in either panel state", () => {
+    const api = setup(source);
+    api.whitelisted = true;
+    for (const collapsed of [true, false]) {
+      api.state.panelCollapsed = collapsed;
+      api.state.panelCollapseSave = { failed: true };
+      api.render();
+      assert.match(api.panel.innerHTML, /折叠状态未保存.*下次切换/);
+      api.state.panelCollapseSave = null;
+      api.render();
+      assert.doesNotMatch(api.panel.innerHTML, /折叠状态未保存/);
+    }
+  });
+
   test(`${label}: a non-whitelisted BV with an inherited binding renders an idle collapsed search bar`, () => {
     const api = setup(source);
     assert.equal(api.shouldRenderFullPanel(), false);

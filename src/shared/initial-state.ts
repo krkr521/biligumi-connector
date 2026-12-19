@@ -156,6 +156,7 @@ declare const normalizeAnimeMovieClassifications: typeof import("./long-video").
     busyOwner: null,
     scoreDetailMode: normalizeScoreDetailMode(readValue(STORAGE.scoreDetailMode, "simple")),
     panelCollapsed: readValue(STORAGE.panelCollapsed, "0") === "1",
+    panelCollapseSave: null,
     settingsOpen: false,
     apiRelayAutoFallbackEnabled: readValue(STORAGE.apiRelayAutoFallback, "0") === "1",
     apiRelayAutoFallbackConfirmationPending: false,

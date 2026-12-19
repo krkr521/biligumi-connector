@@ -374,6 +374,7 @@
     busyOwner: null,
     scoreDetailMode: normalizeScoreDetailMode(readValue(STORAGE.scoreDetailMode, "simple")),
     panelCollapsed: readValue(STORAGE.panelCollapsed, "0") === "1",
+    panelCollapseSave: null,
     settingsOpen: false,
     apiRelayAutoFallbackEnabled: readValue(STORAGE.apiRelayAutoFallback, "0") === "1",
     apiRelayAutoFallbackConfirmationPending: false,
@@ -3396,6 +3397,7 @@
     invalidatePageInitialState();
     const pageInitialStateReady = refreshPageInitialState();
     state.settingsOpen = false;
+    state.panelCollapseSave = null;
     state.collectionEditorOpen = false;
     state.collectionEditorContext = null;
     state.collectionDeleteConfirmContext = null;
@@ -4054,6 +4056,7 @@
           <button class="biligumi-icon-btn" data-action="settings" title="设置 Access Token / 白名单">⚙</button>
         </div>
       </div>
+      ${state.panelCollapseSave?.failed ? '<div class="biligumi-notice error" role="status">面板折叠状态未保存，下次切换时会重新保存。</div>' : ""}
     `;
 
     if (state.panelCollapsed) {
@@ -5017,6 +5020,21 @@
 
   function renderPanelNoticeSlot() {
     return `${renderBgmApiRetryNotice()}${renderBgmApiRelayPrompt()}${renderBgmApiRelayRetryNotice()}${renderScriptUpdateBanner()}`;
+  }
+
+  async function savePanelCollapsed() {
+    // Keep rapid toggles in order without delaying UI changes or cancellation.
+    const value = state.panelCollapsed ? "1" : "0";
+    const context = captureRouteContext();
+    const save = { failed: false };
+    state.panelCollapseSave = save;
+    try {
+      await withBindingsLock(() => writeValueAsync(STORAGE.panelCollapsed, value));
+    } catch (_) {
+      if (state.panelCollapseSave !== save || !isRouteContextCurrent(context)) return;
+      save.failed = true;
+      render();
+    }
   }
 
   function renderBgmApiRetryNotice() {
@@ -6393,9 +6411,10 @@
 
   function togglePanelCollapsed() {
     state.panelCollapsed = !state.panelCollapsed;
-    writeValue(STORAGE.panelCollapsed, state.panelCollapsed ? "1" : "0");
+    state.panelCollapseSave = null;
     if (state.panelCollapsed && state.apiRelayPrompt) settleBgmApiRelayPrompt("cancel", { preserveNotice: true });
     else render();
+    savePanelCollapsed();
     if (isScriptUpdateCheckActive()) checkScriptUpdate().catch(() => {});
   }
 

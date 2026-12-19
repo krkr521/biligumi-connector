@@ -4,8 +4,9 @@
 
   function togglePanelCollapsed() {
     state.panelCollapsed = !state.panelCollapsed;
-    writeValue(STORAGE.panelCollapsed, state.panelCollapsed ? "1" : "0");
+    state.panelCollapseSave = null;
     if (state.panelCollapsed && state.apiRelayPrompt) settleBgmApiRelayPrompt("cancel", { preserveNotice: true });
     else render();
+    savePanelCollapsed();
     if (isScriptUpdateCheckActive()) checkScriptUpdate().catch(() => {});
   }

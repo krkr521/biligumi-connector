@@ -78,7 +78,7 @@ function setupRelayPanel(source) {
   const panel = { contains: () => true };
   const expiryTimers = [];
   Object.assign(api, {
-    PANEL_ID: "panel", SETTINGS_ID: "settings", API_RELAY_ID: "relay", STORAGE: {}, inputValue: "",
+    PANEL_ID: "panel", SETTINGS_ID: "settings", API_RELAY_ID: "relay", STORAGE: { panelCollapsed: "biligumi.panelCollapsed" }, inputValue: "",
     location: { href: "https://www.bilibili.com/video/BVA" },
     subjectBundleRequests: new Map(), nonMainPreviewRequests: new Map(), collapsedPanelDrafts: new WeakMap(),
     document: {
@@ -97,7 +97,8 @@ function setupRelayPanel(source) {
     },
     renderScriptUpdateBanner: () => "", renderExtensionUpdateBanner: () => "",
     shouldRenderFullPanel: () => true, isScriptUpdateCheckActive: () => false,
-    isExtensionUpdateCheckActive: () => false, writeValue: noop, refreshBangumiStatus: noop,
+    isExtensionUpdateCheckActive: () => false, writeValueAsync: async () => {}, refreshBangumiStatus: noop,
+    navigator: {}, bindingsUpdateQueue: Promise.resolve(),
     beginPanelLoad: () => 1, advancePanelLoad: noop, finishPanelLoad: noop,
     bgmRequestPagedData: async () => ({ data: [] }),
     loadSubjectCharacters: async () => ({ characters: [], error: "" }),
@@ -115,7 +116,7 @@ function setupRelayPanel(source) {
     collectionDeleteConfirmContext: null,
   });
   const names = [
-    "handlePanelClick", "handlePlatformAction", "shouldHandleModalAction", "togglePanelCollapsed",
+    "handlePanelClick", "handlePlatformAction", "shouldHandleModalAction", "togglePanelCollapsed", "savePanelCollapsed", "withBindingsLock",
     "createBgmApiRelayScope", "replaceBgmApiRelayScope", "requestBgmApiFallbackChoice", "settleBgmApiRelayPrompt",
     "pruneBgmApiRelayPrompt", "getCurrentBgmApiRelayRetryNotice", "finishBgmApiRelayScope",
     "mountBgmApiRelayPrompt", "removeBgmApiRelayPrompt", "handleBgmApiRelayKeydown",
@@ -203,6 +204,70 @@ test("retry implementation and notice remain identical across both builds", () =
 });
 
 for (const [label, source] of sources) {
+  test(label + ": a storage failure cannot block collapse or leave a relay decision pending", async () => {
+    const api = setupRelayPanel(source);
+    runInSandbox([extractFunction(source, "writeValue"), extractFunction(source, "writeValueAsync", { async: true })].join("\n"), api);
+    const saved = new Map();
+    api.GM_setValue = () => { throw new Error("storage unavailable"); };
+    api.GM_setValueAsync = async (key, value) => api.GM_setValue(key, value);
+    api.loadSubjectBundle().catch(api.showError);
+    await flushPanel();
+    const prompt = api.state.apiRelayPrompt;
+    const waiters = [...prompt.waiters.keys()];
+    assert.ok(waiters.length);
+    api.click("toggle-panel");
+    assert.equal(api.state.panelCollapsed, true);
+    assert.equal(api.markup, "");
+    assert.equal(api.state.apiRelayPrompt, null);
+    assert.ok(waiters.every(request => request.cancelled));
+    await flushPanel();
+    assert.ok(api.state.panelCollapseSave?.failed);
+    api.GM_setValue = (key, value) => saved.set(key, value);
+    api.click("toggle-panel");
+    assert.match(api.markup, /data-action="retry-official-api-notice"/);
+    await flushPanel();
+    assert.equal(saved.get(api.STORAGE.panelCollapsed), "0");
+    assert.ok(!api.state.panelCollapseSave?.failed);
+    api.click("toggle-panel");
+    await flushPanel();
+    assert.equal(saved.get(api.STORAGE.panelCollapsed), "1");
+  });
+
+  test(label + ": delayed collapse saves preserve click order and never report an old page's failure", async () => {
+    const api = setupRelayPanel(source);
+    const first = deferred(), last = deferred();
+    const writes = [];
+    let stored = "0";
+    api.writeValueAsync = async (key, value) => {
+      writes.push(value);
+      if (writes.length === 1) await first.promise;
+      if (writes.length === 3) {
+        await last.promise;
+        throw new Error("quota");
+      }
+      stored = value;
+    };
+    api.click("toggle-panel");
+    await flushPanel();
+    api.click("toggle-panel");
+    assert.equal(api.state.panelCollapsed, false);
+    await flushPanel();
+    assert.deepEqual(writes, ["1"]);
+    first.resolve();
+    await flushPanel();
+    assert.deepEqual(writes, ["1", "0"]);
+    assert.equal(stored, "0");
+    api.click("toggle-panel");
+    await flushPanel();
+    api.routeRefreshSeq++;
+    api.state.error = "new page";
+    last.resolve();
+    await flushPanel();
+    assert.equal(api.state.error, "new page");
+    assert.ok(!api.state.panelCollapseSave?.failed);
+    assert.equal(api.state.panelCollapsed, true);
+  });
+
   test(label + ": only a 204 or confirmed readback acknowledges a collection write", async () => {
     for (const [status, method, target, result] of [
       [204, "PATCH", "collection", "success"],
