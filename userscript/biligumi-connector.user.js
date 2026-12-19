@@ -18250,6 +18250,10 @@
       parentOwners.set(parent, owner);
       return owner;
     };
+    // Count the same rows used for selection, including wrapped rows but
+    // excluding loading indicators and any separately nested menu.
+    const menuRows = (list) => Array.from(list.querySelectorAll(".page-item")).filter(row =>
+      row.parentElement === list || row.closest(".page-list") === list);
     // A partial pages array can agree with a stale player menu. A dedicated
     // sidebar may identify its BV on the parent and have no links at all.
     const hasLaterPart = () => {
@@ -18257,11 +18261,11 @@
         for (const menu of document.querySelectorAll(selector)) {
           if (selector === ".multi-p" && bvid) {
             for (const list of menu.querySelectorAll(".page-list")) {
-              if (list.children.length <= pageCount) continue;
+              const rows = menuRows(list);
+              if (rows.length <= pageCount) continue;
               let owned = 0;
-              for (const row of list.children) {
-                if (row.classList.contains("page-item") && ownerBvid(row, getVideoPartNodeHref(row)) === bvid
-                  && ++owned > pageCount) return true;
+              for (const row of rows) {
+                if (ownerBvid(row, getVideoPartNodeHref(row)) === bvid && ++owned > pageCount) return true;
               }
             }
           }
@@ -18389,12 +18393,7 @@
         if (!container?.children) continue;
         if (!checked.has(container)) {
           checked.add(container);
-          // A loading indicator is not a P. Including it can make a complete
-          // sidebar look too long and let a previous player's menu win.
-          let nodes = containerSelector === ".page-list"
-            ? Array.from(container.querySelectorAll(".page-item")).filter(node =>
-              node.parentElement === container || node.closest(".page-list") === container)
-            : Array.from(container.children);
+          let nodes = containerSelector === ".page-list" ? menuRows(container) : Array.from(container.children);
           if (containerSelector === ".page-list" && pageCount && nodes.length > pageCount) {
             // A recycled row is safe to discard only if every owner is known
             // and the current BV still has a full list with a selected row.

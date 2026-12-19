@@ -679,6 +679,21 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": wrapped rows contradict a stale count just like direct children", () => {
+    const menu = partList(["预告", "第3集"], 0, true);
+    const wrapper = element("list-items", {}, menu.rows.slice());
+    wrapper.parentElement = menu.list;
+    menu.list.children.splice(0, 2, wrapper);
+    const api = setup(source, ugcFixture(menu).document, { urlPart: 1 });
+    const data = api.getPageInitialState().videoData;
+    data.videos = 1;
+    assert.equal(api.detectCurrentEpisodeNo("测试动画 第1集"), null);
+    assert.equal(api.getCurrentVideoPartContext().partCount, 2);
+    data.videos = 2;
+    assert.equal(api.getCurrentVideoPartContext().title, "预告");
+    assert.equal(api.detectCurrentEpisodeNo("测试动画 第1集"), null);
+  });
+
   test(label + ": a late unlinked P3 owned by this BV invalidates the old player list", () => {
     const titles = ["预告", "第2集", "第3集"];
     const player = playerPartList(["第1集", "第2集"], 0, CURRENT_BVID);

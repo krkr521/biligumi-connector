@@ -185,10 +185,14 @@ declare let cancelBridgedInitialState: (() => void) | null;
         return matches;
       };
       for (const list of document.querySelectorAll(".multi-p .page-list")) {
-        if (list.children.length <= video.videos) continue;
+        // Follow the same wrapped rows as getVideoPartListNodes in the
+        // connector, which is initialized only after this read completes.
+        const rows = list.querySelectorAll(".page-item");
+        if (rows.length <= video.videos) continue;
         let owned = 0;
-        for (const item of list.children) {
-          if (item.classList.contains("page-item") && belongsToArchive(item) && ++owned > video.videos) return true;
+        for (const item of rows) {
+          if (item.parentElement !== list && item.closest(".page-list") !== list) continue;
+          if (belongsToArchive(item) && ++owned > video.videos) return true;
         }
       }
       const row = ":is(.multi-p .page-item, .video-pod__item, .bpx-player-ctrl-eplist-multi-menu-item)";

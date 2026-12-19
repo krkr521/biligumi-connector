@@ -539,6 +539,14 @@ function partNode(attrs, parentElement = null, className = "page-item") {
   return {
     parentElement, children: [], classList: { contains: name => name === className },
     getAttribute: name => attrs[name] || null,
+    querySelectorAll(selector) {
+      assert.equal(selector, ".page-item");
+      return this.children.flatMap(child => child.classList.contains("page-item") ? [child] : child.querySelectorAll(selector));
+    },
+    closest(selector) {
+      assert.equal(selector, ".page-list");
+      return this.classList.contains("page-list") ? this : this.parentElement?.closest(selector);
+    },
   };
 }
 
@@ -598,6 +606,33 @@ test("a loading element or a recycled row cannot hide extra parts for the curren
         assert.equal(timers.size, 0, "only this archive's own P rows count toward the total");
         assert.equal((await request).videoData.videos, total);
       }
+    }
+  }
+});
+
+test("a sidebar wrapper cannot hide a larger part count or merge separate menus", async () => {
+  for (const route of ["BV1FIRST", "av123"]) {
+    for (const nested of [false, true]) {
+      const { api, callbacks, timers, reply } = createBridge();
+      api.location.href = "https://www.bilibili.com/video/" + route;
+      const list = partNode({ "data-bvid": "BV1FIRST" }, null, "page-list");
+      const wrapper = partNode({}, list, nested ? "page-list" : "list-items");
+      list.children = [wrapper];
+      wrapper.children = [partNode({}, wrapper)];
+      if (nested) list.children.push(partNode({}, list));
+      else wrapper.children.push(partNode({}, wrapper));
+      api.document.querySelectorAll = selector => selector === ".multi-p .page-list" ? (nested ? [list, wrapper] : [list]) : [];
+      const request = api.refreshBridgedInitialStateWithRetry();
+      const current = reply("BV1FIRST");
+      if (route.startsWith("av")) current.state.identity.avMatched = true;
+      callbacks[0](current);
+      assert.equal(timers.has(350), !nested);
+      if (!nested) {
+        timers.get(350)();
+        callbacks[1]({ ok: true, state: { ...current.state, pageCount: 2 } });
+      }
+      assert.equal((await request).videoData.videos, nested ? 1 : 2);
+      assert.equal(timers.size, 0);
     }
   }
 });
