@@ -456,6 +456,21 @@ async function run(isExt, regression) {
         [2, 0],
         [ids.size, (await requests()).filter((req) => req.method !== "GET").length],
       );
+      const waiting = await openDeleteLogin();
+      await page.bringToFront();
+      await page.reload();
+      await input.waitFor();
+      await action("delete-collection").click();
+      await action("confirm-delete-collection").click();
+      await panel.getByText(/已有一项 Bangumi 删除操作正在等待处理/).first().waitFor();
+      assert.equal(waiting.login.isClosed(), false);
+      await waiting.login.close();
+      const deadline = Date.now() + 4000;
+      while (await readStorage("biligumi.deleteBridge.closed") !== waiting.bridge.nonce && Date.now() < deadline) await wait(25);
+      const retry = await openDeleteLogin();
+      log("刷新原播放页后，只有关闭旧登录页才能再次发起删除", true, retry.bridge.nonce !== waiting.bridge.nonce);
+      await retry.login.close();
+      await panel.getByText(/已取消等待登录/).first().waitFor();
       assert.deepEqual(errors, []);
       return;
     }

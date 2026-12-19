@@ -8765,7 +8765,11 @@
         throw new Error("当前账号已切换，已停止删除。请刷新后重试。");
       }
       const existing = await readJsonValueFresh(STORAGE.deleteBridge, null);
-      if (isActiveDeleteBridgeTask(existing) || (existing?.status === "processing"
+      // Only the extension worker can prove the original tab was closed
+      // after an opener reload. A missing opener alone proves nothing.
+      const closed = (existing?.status === "pending" || existing?.status === "awaiting-login")
+        && existing.nonce && await readValueFresh(STORAGE.deleteBridge + ".closed", "") === existing.nonce;
+      if ((!closed && isActiveDeleteBridgeTask(existing)) || (existing?.status === "processing"
         && Number.isSafeInteger(existing.createdAt) && createdAt >= existing.createdAt
         && createdAt - existing.createdAt <= DELETE_BRIDGE_TTL_MS + DELETE_BRIDGE_GRACE_MS)) {
         throw new Error("已有一项 Bangumi 删除操作正在等待处理，请先完成或关闭已打开的 Bangumi 页面。");
@@ -8779,11 +8783,11 @@
         return true;
       };
       if (existing?.nonce && existing.status !== "success" && existing.status !== "error") {
-        // An expired task can still have a claim or result being flushed.
+        // A closed or expired task can still have a claim being flushed.
         const replaced = await withDeleteBridgeIntent(existing.nonce, "replace", async valid => {
           const current = await readJsonValueFresh(STORAGE.deleteBridge, null);
           if (!valid() || current?.nonce !== existing.nonce || current.createdAt !== existing.createdAt
-            || current.status !== existing.status || isActiveDeleteBridgeTask(current)) return false;
+            || current.status !== existing.status || (!closed && isActiveDeleteBridgeTask(current))) return false;
           return install();
         });
         if (!replaced) throw new Error("上一项 Bangumi 删除操作正在更新，请稍后重试。");
@@ -9163,6 +9167,10 @@
   async function updateDeleteBridgeTask(task, patch) {
     let actionPending = false;
     const transition = async (valid) => {
+      // Restoring a closed tab can reopen its original URL before the next
+      // deletion has had a chance to replace the cancelled login.
+      if ((patch.status === "processing" || patch.status === "awaiting-login")
+        && await readValueFresh(STORAGE.deleteBridge + ".closed", "") === task.nonce) return false;
       const current = await readJsonValueFresh(STORAGE.deleteBridge, null);
       if (!valid() || !current || current.nonce !== task.nonce || current.subjectId !== task.subjectId
         || current.expectedUsername !== task.expectedUsername || current.createdAt !== task.createdAt

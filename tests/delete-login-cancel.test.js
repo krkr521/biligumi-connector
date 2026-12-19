@@ -682,6 +682,48 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
   });
 }
 
+test("extension: after an opener reload only a matching closed login can be replaced", async () => {
+  for (const status of ["pending", "awaiting-login", "processing"]) {
+    for (const closed of [false, true]) {
+      const { api, db, nonce } = setup(EXTENSION_PATH);
+      const task = db.task = { version: 1, nonce, subjectId: 101, expectedUsername: "account", createdAt: db.clock, status };
+      api.createDeleteBridgeNonce = () => "b".repeat(32);
+      const read = api.readValueFresh;
+      api.readValueFresh = async key => key === api.STORAGE.deleteBridge + ".closed"
+        ? closed ? nonce : "c".repeat(32) : read(key);
+      if (closed && status !== "processing") {
+        // Restoring a closed browser tab must not dispatch the old removal.
+        await api.runBangumiDeleteBridgePage();
+        assert.equal(db.removes, 0);
+        db.onTick = () => { db.task.status = "success"; };
+        await api.requestBangumiFirstPartyDelete(202, "account", "token");
+        assert.equal(db.opens, 1);
+        assert.equal(db.checks, 1);
+      } else {
+        await assert.rejects(api.requestBangumiFirstPartyDelete(202, "account", "token"), /删除操作正在/);
+        assert.equal(db.opens, 0);
+        assert.deepEqual(db.task, task);
+      }
+    }
+  }
+});
+
+test("extension: a close notification cannot overtake a claim being written", async () => {
+  const { api, db, nonce } = setup(EXTENSION_PATH);
+  db.task = { version: 1, nonce, subjectId: 101, expectedUsername: "account", createdAt: db.clock, status: "awaiting-login" };
+  api.createDeleteBridgeNonce = () => "b".repeat(32);
+  const read = api.readValueFresh;
+  api.readValueFresh = async key => {
+    if (key !== api.STORAGE.deleteBridge + ".closed") return read(key);
+    db.task = { ...db.task, status: "processing", processingAt: db.clock };
+    return nonce;
+  };
+  await assert.rejects(api.requestBangumiFirstPartyDelete(202, "account", "token"), /正在更新/);
+  assert.equal(db.opens, 0);
+  assert.equal(db.task.status, "processing");
+  assert.equal(db.task.nonce, nonce);
+});
+
 test("extension: only the opened tab can notify its opener of closure after a worker restart", async () => {
   const worker = readSource(path.join(repoRoot, "extension/background.js"));
   const source = readSource(EXTENSION_PATH);
@@ -724,12 +766,17 @@ test("extension: only the opened tab can notify its opener of closure after a wo
   const tab = api.GM_openInTab("https://bgm.tv/subject/101?biligumi_delete_bridge=" + "a".repeat(32));
   await tab.ready;
   restart();
+  const key = "biligumi.deleteBridge";
+  stored[key] = JSON.stringify({ status: "awaiting-login", nonce: "a".repeat(32) });
   onRemoved(20);
   await new Promise(setImmediate);
   assert.equal(tab.closed, false);
+  assert.equal(stored[key + ".closed"], undefined);
   onRemoved(21);
   await new Promise(setImmediate);
   assert.equal(tab.closed, true);
   assert.deepEqual(messages, [7]);
   assert.equal(events.size, 0);
+  assert.equal(stored[key + ".closed"], "a".repeat(32));
+  assert.equal(JSON.parse(stored[key]).status, "awaiting-login", "the worker cannot overwrite a changing task");
 });

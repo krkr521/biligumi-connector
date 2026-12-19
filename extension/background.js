@@ -9,6 +9,7 @@
   const MSG_FOCUS_DELETE_BRIDGE = "biligumi-focus-delete-bridge";
   const MSG_CLOSE_DELETE_BRIDGE = "biligumi-close-delete-bridge";
   const DELETE_BRIDGE_OPENER_PREFIX = "__biligumiDeleteBridgeOpener.";
+  const DELETE_BRIDGE_TASK_KEY = "biligumi.deleteBridge";
   const MSG_READ_PAGE_STATE = "biligumi-read-page-state-v1";
   const MSG_CHECK_EXTENSION_UPDATE = "biligumi-check-extension-update";
   const MSG_OPEN_EXTENSION_UPDATE = "biligumi-open-extension-update";
@@ -141,7 +142,9 @@
     // Wait for persistence on an immediate close, then use the same stored
     // association across future MV3 service-worker suspensions.
     const tabId = tab.id;
-    const saved = setRuntimeValue(DELETE_BRIDGE_OPENER_PREFIX + tabId, sender.tab.id);
+    const saved = setRuntimeValue(DELETE_BRIDGE_OPENER_PREFIX + tabId, {
+      opener: sender.tab.id, nonce: new URL(url).searchParams.get("biligumi_delete_bridge"),
+    });
     openingDeleteBridges.set(tabId, saved);
     try {
       await saved;
@@ -865,9 +868,27 @@
     const storage = getStorageArea();
     const key = DELETE_BRIDGE_OPENER_PREFIX + tabId;
     const notifyOpener = () => storage.get(key, (items) => {
-      if (chrome.runtime.lastError || !Number.isInteger(items?.[key])) return;
+      const record = items?.[key];
+      if (chrome.runtime.lastError || !record) return;
+      const opener = typeof record === "number" ? record : record.opener;
+      if (!Number.isInteger(opener)) return;
       storage.remove(key, () => { void chrome.runtime.lastError; });
-      tabsSendMessage(items[key], { type: "biligumi-delete-bridge-closed", tabId }).catch(() => {});
+      tabsSendMessage(opener, { type: "biligumi-delete-bridge-closed", tabId }).catch(() => {});
+      // A reloaded opener has lost its tab handle. Record only the exact
+      // closure, never rewrite a task the first-party page may be claiming.
+      if (typeof record === "number" || !/^[a-f0-9]{32}$/.test(record.nonce)) return;
+      chrome.storage.local.get(DELETE_BRIDGE_TASK_KEY, items => {
+        const raw = items?.[DELETE_BRIDGE_TASK_KEY];
+        if (chrome.runtime.lastError || typeof raw !== "string") return;
+        try {
+          const task = JSON.parse(raw);
+          if (task?.nonce === record.nonce && (task.status === "pending" || task.status === "awaiting-login")) {
+            chrome.storage.local.set({ [DELETE_BRIDGE_TASK_KEY + ".closed"]: record.nonce }, () => { void chrome.runtime.lastError; });
+          }
+        } catch (_) {
+          // Missing or unreadable tasks cannot establish which login closed.
+        }
+      });
     });
     const pending = openingDeleteBridges.get(tabId) || (!chrome.storage.session && runtimeStateUpdateQueue);
     if (pending) pending.then(notifyOpener).catch(() => {});

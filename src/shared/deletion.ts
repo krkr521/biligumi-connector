@@ -281,6 +281,10 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
   async function updateDeleteBridgeTask(task: DeleteBridgeTask, patch: DeleteBridgePatch): Promise<boolean> {
     let actionPending = false;
     const transition = async (valid: () => boolean) => {
+      // Restoring a closed tab can reopen its original URL before the next
+      // deletion has had a chance to replace the cancelled login.
+      if ((patch.status === "processing" || patch.status === "awaiting-login")
+        && await readValueFresh(STORAGE.deleteBridge + ".closed", "") === task.nonce) return false;
       const current = await readJsonValueFresh(STORAGE.deleteBridge, null) as DeleteBridgeTask | null;
       if (!valid() || !current || current.nonce !== task.nonce || current.subjectId !== task.subjectId
         || current.expectedUsername !== task.expectedUsername || current.createdAt !== task.createdAt
