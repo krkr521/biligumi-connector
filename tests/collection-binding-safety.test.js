@@ -336,6 +336,30 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.deepEqual(storage.mappings, {});
   });
 
+  test(label + ": cleanup failures cannot leave an already removed mapping active in the panel", async () => {
+    for (const failure of ["progress", "mode"]) {
+      const { api, storage, shown } = sourceBindingHarness();
+      const bvid = "BVSAFETYSOURCE";
+      const rule = { id: "season:4:12-19", seasonKey: "season:4", sourceStart: 12, sourceEnd: 19, targetStart: 1,
+        subjectId: 101, segmentCount: 2, autoProgress: true, targetEpisodeZero: false };
+      storage.mappings[bvid] = [{ ...rule }];
+      Object.assign(api.state, { subjectId: 101, currentEpisodeNo: 3 });
+      api.getCollectionMappingRule = () => rule;
+      api.clearLongVideoEpisodeModeDecision = async () => { if (failure === "mode") throw new Error("offline"); };
+      api.clearCollectionSegmentProgressForRule = async () => { if (failure === "progress") throw new Error("offline"); };
+      install(source, ["unbindSubject", "removeCollectionMappingRule", "formatCollectionSourceRange"], api);
+      const task = api.unbindSubject();
+      await shown.promise;
+      api.settleInlineConfirm(true);
+      await task;
+      assert.deepEqual(storage.mappings, {});
+      assert.equal(api.state.subjectId, null);
+      assert.equal(api.state.currentEpisodeNo, null);
+      assert.match(api.state.message, /已删除/);
+      assert.match(api.state.error, failure === "progress" ? /分段/ : /长视频/);
+    }
+  });
+
   test(label + ": unbinding compares the entire confirmed range under the lock before touching progress", async () => {
     const bvid = "BVSAFETYSOURCE";
     const rule = {

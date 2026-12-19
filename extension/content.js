@@ -7157,6 +7157,7 @@
     if (!ok || !isCurrent()) return;
     let applied = false;
     let conflict = false;
+    const cleanupWarnings = [];
     if (collectionRule) {
       const progressBvid = collectionContext.bvid;
       await updateStoredCollectionMappings((mappings) => {
@@ -7164,7 +7165,15 @@
         applied = removeCollectionMappingRule(mappings, progressBvid, collectionRule);
         return applied;
       });
-      if (applied) await clearCollectionSegmentProgressForRule(progressBvid, collectionRule.id, collectionRule.subjectId);
+      if (applied) {
+        try {
+          await clearCollectionSegmentProgressForRule(progressBvid, collectionRule.id, collectionRule.subjectId);
+        } catch (_) {
+          // The mapping is already gone. Retire the old subject even if
+          // separate storage for fragment history is unavailable.
+          cleanupWarnings.push("未能清除本地分段记录。");
+        }
+      }
     } else {
       await updateBindings((bindings) => {
         if (!isCurrent()) return false;
@@ -7215,17 +7224,25 @@
         : isolatedCollectionPartKey && state.bindings[isolatedCollectionPartKey] === retained
           ? "已删除当前合集范围映射，保留当前分P的独立绑定。"
           : "已解除当前覆盖，恢复整条视频的绑定。";
-      state.error = "";
+      state.error = cleanupWarnings.join("");
       render();
       return;
     }
     // Invalidate callbacks even if the next binding has the same URL and subject.
     const unbindSeq = ++routeRefreshSeq;
     resetSubjectSessionState(null);
-    await clearLongVideoEpisodeModeDecision();
+    if (collectionRule) {
+      state.currentEpisodeNo = null;
+      state.currentEpisodeNumberSource = "";
+    }
+    try {
+      await clearLongVideoEpisodeModeDecision();
+    } catch (_) {
+      cleanupWarnings.push("未能清除本地长视频模式设置。");
+    }
     if (routeRefreshSeq !== unbindSeq || state.subjectId) return;
     state.message = collectionRule ? "已删除当前合集范围映射。" : "已解除当前 B站页面和 Bangumi 条目的绑定。";
-    state.error = "";
+    state.error = cleanupWarnings.join("");
     removeSubjectInfoPanel();
     removeCharacterStrip();
     render();
