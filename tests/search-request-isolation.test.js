@@ -16,6 +16,7 @@ function load(file) {
     subjectSearchSeq: 0, subjectBindRequestSeq: 0, routeRefreshSeq: 1, keyword: "A", renders: 0,
     location: { href: "https://www.bilibili.com/video/BV1A" },
     state: { pageKey: "A", subjectId: 101, token: "token-a", accountVersion: 1, searchResults: [], busy: false, error: "" },
+    getCurrentVideoPartContext: () => null,
     clearLongVideoBindingPrompt() {},
     getSearchKeywordFromInput: () => sandbox.keyword,
     parseBangumiSubjectId: (value) => value === "123" ? 123 : null,
@@ -27,8 +28,8 @@ function load(file) {
     showError: (error) => { sandbox.state.error = error.message; },
   };
   const source = readSource(file);
-  runInSandbox(extractFunction(source, "parseSubjectSearchResults") + extractFunction(source, "searchSubjects", { async: true })
-    + extractFunction(source, "clearSearchResults"), sandbox);
+  runInSandbox([extractFunction(source, "parseSubjectSearchResults"), extractFunction(source, "searchSubjects", { async: true }),
+    extractFunction(source, "clearSearchResults"), extractFunction(source, "captureVideoPartBindingGuard")].join("\n"), sandbox);
   return { api: sandbox, requests };
 }
 
@@ -627,3 +628,99 @@ test("search request isolation through lookup, prompts and real binding storage"
   }
   console.log("search request isolation tests passed");
 });
+
+function partBindingHarness(file) {
+  const harness = loadInteractiveBindingSearch(file);
+  const { api } = harness;
+  const source = readSource(file);
+  const part = { bvid: "BV1A", partNo: 1, partCount: 2, title: "S1", seasonNo: 1 };
+  const move = () => Object.assign(part, { partNo: 2, title: "S2", seasonNo: 2 });
+  api.location.pathname = "/video/BV1A";
+  api.STORAGE.longVideoEpisodeModes = "modes";
+  Object.assign(api, {
+    getCurrentVideoPartContext: () => part,
+    isVideoCollectionSelectionAheadOfRoute: () => false,
+    resetAutoWatchObservationState() {},
+    getBindingKeysForCurrentPage: () => ["bili:BV1A:p" + part.partNo],
+  });
+  const names = ["getLongVideoDecisionKey", "getLongVideoLegacyDecisionKey", "setLongVideoEpisodeModeDecision",
+    "updateLongVideoMap", "normalizeStoredMap", "initialBoolean", "isInitialRecord", "showError"];
+  runInSandbox(names.map(name => extractFunction(source, name, {
+    async: source.includes("  async function " + name + "("),
+  })).join("\n"), api);
+  return { ...harness, part, move };
+}
+
+for (const [platform, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
+  test(platform + ": same-URL part changes invalidate long-video choices before or inside storage", async () => {
+    for (const stage of ["confirm", "title", "route-ahead", "lock", "auto-lock", "replaced", "known-late", "known-at-lock"]) {
+      const harness = partBindingHarness(file);
+      const { api, part, move, writes, storage } = harness;
+      if (stage.startsWith("known-")) Object.assign(part, { title: "", seasonNo: null });
+      if (["lock", "auto-lock", "replaced", "known-at-lock"].includes(stage)) {
+        const read = api.readJsonValueFresh;
+        api.readJsonValueFresh = async (key, fallback) => {
+          if (key === "modes") {
+            if (stage === "replaced") api.clearLongVideoBindingPrompt();
+            else if (stage === "known-at-lock") Object.assign(part, { title: "S1", seasonNo: 1 });
+            else move();
+          }
+          return read(key, fallback);
+        };
+      }
+      if (stage === "auto-lock") {
+        const task = api.requestBindSubject(123);
+        harness.readinessRequests[0].resolve({ action: "auto" });
+        await task;
+      } else {
+        await startInteractiveSearch(harness, "prompt");
+        if (stage === "confirm") move();
+        if (stage === "title") part.title = "S1 13-24";
+        if (stage === "route-ahead") api.isVideoCollectionSelectionAheadOfRoute = () => true;
+        if (stage === "known-late") Object.assign(part, { title: "S1", seasonNo: 1 });
+        await api.resolveLongVideoBindingPrompt(true);
+      }
+      if (stage.startsWith("known-")) {
+        assert.equal(storage.modes["bvid:BV1A:p1"], true, "missing metadata may arrive for the same part");
+        assert.equal(storage.bindings["bili:BV1A:p1"], 123);
+      } else {
+        assert.deepEqual(writes, [], stage);
+        assert.equal(api.state.subjectId, 101, stage);
+      }
+      assert.ok(!api.state.longVideoBindingPrompt, stage);
+    }
+  });
+
+  test(platform + ": a same-URL part switch expires direct lookup, classification, waiting and retry", async () => {
+    for (const stage of ["lookup", "classify", "poll", "retry"]) {
+      const harness = partBindingHarness(file);
+      const { api, requests, readinessRequests, move, writes } = harness;
+      if (stage === "lookup" || stage === "classify") {
+        api.keyword = "123";
+        const task = api.searchSubjects().catch(api.showError);
+        if (stage === "lookup") move();
+        requests[0].resolve({ id: 123, name: "direct candidate" });
+        await new Promise(setImmediate);
+        if (stage === "classify") move();
+        readinessRequests[0]?.resolve({ action: "auto" });
+        await task;
+        assert.equal(api.state.busy, false, "the expired lookup must release its busy state");
+      } else {
+        await startInteractiveSearch(harness, "wait");
+        if (stage === "poll") move();
+        else api.clock = 9000;
+        readinessRequests[1].resolve({ action: stage === "poll" ? "prompt" : "wait" });
+        await new Promise(setImmediate);
+        if (stage === "retry") {
+          assert.equal(api.state.longVideoBindingPrompt.phase, "timeout");
+          move();
+          api.retryLongVideoBindingWait();
+          assert.equal(readinessRequests.length, 2);
+        }
+      }
+      assert.deepEqual(writes, [], stage);
+      assert.equal(api.state.subjectId, 101, stage);
+      assert.ok(!api.state.longVideoBindingPrompt, stage);
+    }
+  });
+}

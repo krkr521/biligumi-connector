@@ -123,6 +123,7 @@ const IDENTICAL_FUNCTIONS = [
   "scheduleRouteRefresh",
   "resolveLongVideoBindingSubject",
   "buildLongVideoBindingPromptState",
+  "captureVideoPartBindingGuard",
   "showLongVideoBindingPrompt",
   "clearLongVideoBindingPrompt",
   "cancelLongVideoBindingPrompt",

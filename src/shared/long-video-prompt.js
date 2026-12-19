@@ -1,7 +1,13 @@
   function maybeOfferLongVideoAutoIdentify(video = getActiveVideoElement()) {
+    const prompt = state.longVideoBindingPrompt;
+    if (prompt) {
+      if (!isRouteContextCurrent(prompt.bindingContext) || !prompt.isCurrentRequest()) {
+        clearLongVideoBindingPrompt({ render: true });
+      }
+      return true;
+    }
     if (!state.subjectId) return false;
     if (!state.subject || !getNormalEpisodes().length) return false;
-    if (state.longVideoBindingPrompt) return true;
     const key = getLongVideoIdentifyDismissKey();
     const pending = longVideoAutoAcceptInFlight;
     if (pending && pending.key === key && isRouteContextCurrent(pending.route)
@@ -22,8 +28,9 @@
       // the new one starts, but cannot release its guard or refresh its player.
       const request = { key, route: captureRouteContext() };
       longVideoAutoAcceptInFlight = request;
+      const samePart = captureVideoPartBindingGuard(Number(state.subjectId));
       const isCurrent = () => longVideoAutoAcceptInFlight === request && getLongVideoIdentifyDismissKey() === key
-        && isRouteContextCurrent(request.route);
+        && isRouteContextCurrent(request.route) && samePart();
       applyLongVideoAutoAccept(state.subjectId, request.route, "identify", isCurrent)
         .catch((error) => {
           if (!isCurrent() || state.longVideoBindingPrompt) return;

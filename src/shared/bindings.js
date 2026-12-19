@@ -18,7 +18,8 @@
       partTitle: extras.partTitle !== undefined ? String(extras.partTitle || "") : String(getCurrentVideoPartContext()?.title || ""),
       durationSeconds: Number(extras.durationSeconds) || 0,
       bindingContext: routeContext,
-      isCurrentRequest: typeof extras.isCurrentRequest === "function" ? extras.isCurrentRequest : () => true,
+      isCurrentRequest: typeof extras.isCurrentRequest === "function" ? extras.isCurrentRequest
+        : captureVideoPartBindingGuard(extras.mode === "identify" ? Number(subjectId) : undefined),
       mode: extras.mode === "identify" ? "identify" : "bind",
       phase: extras.phase || "prompt",
       waitingFor: extras.waitingFor || "",
@@ -35,7 +36,7 @@
   function cancelLongVideoBindingPrompt() {
     const pending = state.longVideoBindingPrompt;
     if (pending?.saving) return;
-    if (pending && pending.mode === "identify") {
+    if (pending && pending.mode === "identify" && (!pending.isCurrentRequest || pending.isCurrentRequest())) {
       state.longVideoIdentifyDismissedKey = getLongVideoIdentifyDismissKey();
     }
     clearLongVideoBindingPrompt({ render: true });

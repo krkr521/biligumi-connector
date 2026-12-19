@@ -1,6 +1,7 @@
   function beginLongVideoBindingWait(subjectId, routeContext, seed = {}) {
     const safeSubjectId = Number(subjectId);
-    const isCurrentRequest = typeof seed.isCurrentRequest === "function" ? seed.isCurrentRequest : () => true;
+    const isCurrentRequest = typeof seed.isCurrentRequest === "function" ? seed.isCurrentRequest
+      : captureVideoPartBindingGuard(seed.mode === "identify" ? safeSubjectId : undefined);
     const isCurrent = () => isRouteContextCurrent(routeContext) && isCurrentRequest();
     if (!Number.isFinite(safeSubjectId) || safeSubjectId <= 0 || !isCurrent()) return;
     stopLongVideoBindingWaitLoop();
@@ -47,7 +48,11 @@
         const readiness = await getLongVideoBindReadinessForSubject(safeSubjectId, getActiveVideoElement(), {
           classificationTimeoutMs: LONG_VIDEO_BIND_WAIT_TIMEOUT_MS - elapsedMs,
         });
-        if (seq !== longVideoBindWaitSeq || !isCurrent()) return;
+        if (seq !== longVideoBindWaitSeq) return;
+        if (!isCurrent()) {
+          clearLongVideoBindingPrompt({ render: true });
+          return;
+        }
         const promptMode = (state.longVideoBindingPrompt && state.longVideoBindingPrompt.mode) || seed.mode || "bind";
         if (readiness.action === "prompt") {
           showLongVideoBindingPrompt(safeSubjectId, routeContext, {
@@ -116,7 +121,9 @@
     };
 
     const reportPollError = (error) => {
-      if (seq === longVideoBindWaitSeq && isCurrent()) showError(error);
+      if (seq !== longVideoBindWaitSeq) return;
+      if (isCurrent()) showError(error);
+      else clearLongVideoBindingPrompt({ render: true });
     };
     longVideoBindWaitTimer = window.setInterval(() => poll().catch(reportPollError), LONG_VIDEO_BIND_WAIT_POLL_MS);
     const video = getActiveVideoElement();
@@ -164,7 +171,7 @@
     pending.saving = true;
     render();
     try {
-      await setLongVideoEpisodeModeDecision(Boolean(enabled));
+      await setLongVideoEpisodeModeDecision(Boolean(enabled), () => state.longVideoBindingPrompt === pending && isCurrent());
     } catch (error) {
       if (state.longVideoBindingPrompt !== pending) return;
       if (!isCurrent()) {

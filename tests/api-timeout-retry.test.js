@@ -102,6 +102,7 @@ function setupRelayPanel(source) {
     refreshSubjectInfoLinksInBackground: noop, refreshStandaloneEpisodeInference: async () => {},
     clearLongVideoBindingPrompt: noop, suggestSearchKeyword: () => "example",
     displaySubjectName: (subject) => subject.name, requestBindSubject: async () => {},
+    captureVideoPartBindingGuard: () => () => true,
     checkAutoWatchProgress: async () => {},
     getNonMainPreviewKeyword: () => "example",
     respond: () => Promise.reject(timeout()),

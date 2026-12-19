@@ -94,6 +94,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       isRouteContextCurrent: () => true, ensureRouteContext() {},
       getActiveVideoElement: () => null,
       getLongVideoBindReadinessForSubject: async () => ({ action: "bind" }),
+      captureVideoPartBindingGuard: () => () => true,
       getBindingKeysForCurrentPage: () => [],
       getCurrentBinding: () => null,
       getCollectionPartRows() {},
@@ -656,6 +657,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       captureRouteContext: () => ({ pageKey: "same-page", routeSeq: 1 }),
       isRouteContextCurrent: () => true, ensureRouteContext() {},
       getActiveVideoElement: () => null,
+      captureVideoPartBindingGuard: () => () => true,
       getLongVideoBindReadinessForSubject: async (id) => {
         if (!pauseReadiness) return { action: "bind" };
         entered.get(id).resolve();

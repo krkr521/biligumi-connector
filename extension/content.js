@@ -6511,8 +6511,35 @@
     render();
   }
 
+  function captureVideoPartBindingGuard(identifySubjectId) {
+    const part = getCurrentVideoPartContext();
+    const bvid = part?.bvid;
+    const partNo = part?.partNo;
+    let title = part?.title;
+    const matches = () => {
+      if (identifySubjectId != null && Number(state.subjectId) !== identifySubjectId) return false;
+      if (!bvid) return true;
+      if (isVideoCollectionSelectionAheadOfRoute()) return false;
+      const live = getCurrentVideoPartContext();
+      if (!live || live.bvid !== bvid || live.partNo !== partNo) return false;
+      // An initially blank title may load while we wait for metadata. Once
+      // known, do not transfer the choice to a replacement in the same slot.
+      title ||= live.title;
+      return title === live.title;
+    };
+    let current = true;
+    return () => {
+      if (current) current = matches();
+      return current;
+    };
+  }
+
   async function bindSubjectFromDirectInput(subjectId, isCurrentRequest = () => true, relayScope = null) {
     const routeContext = captureRouteContext();
+    const samePart = captureVideoPartBindingGuard();
+    const ensurePart = () => {
+      if (!samePart()) throw new Error("当前分P已变化，请重新确认绑定。");
+    };
     setBusy(`正在读取 Bangumi 条目 ${subjectId}...`);
     let subject;
     try {
@@ -6523,33 +6550,46 @@
     }
     if (!isCurrentRequest()) return;
     ensureRouteContext(routeContext, "页面已切换，已取消绑定；请在当前页面重新操作。");
+    ensurePart();
     if (subject?.id !== subjectId) throw new Error("Bangumi 条目 ID 异常，已取消绑定。");
-    await rememberBindingSubject(subject, () => isRouteContextCurrent(routeContext) && isCurrentRequest());
+    await rememberBindingSubject(subject, () => isRouteContextCurrent(routeContext) && isCurrentRequest() && samePart());
     if (!isRouteContextCurrent(routeContext) || !isCurrentRequest()) return;
+    ensurePart();
     state.searchResults = [subject];
     state.message = `已读取 Bangumi 条目，正在准备绑定：${displaySubjectName(subject)}`;
     state.error = "";
-    await requestBindSubject(subjectId, routeContext, isCurrentRequest);
+    await requestBindSubject(subjectId, routeContext, isCurrentRequest, samePart);
+    if (isRouteContextCurrent(routeContext) && isCurrentRequest()) ensurePart();
   }
 
-  async function requestBindSubject(subjectId, routeContext = captureRouteContext(), isCurrentRequest = () => true) {
+  async function requestBindSubject(
+    subjectId, routeContext = captureRouteContext(), isCurrentRequest = () => true,
+    samePart = captureVideoPartBindingGuard(),
+  ) {
     const callerIsCurrent = isCurrentRequest;
     const bindRequestSeq = ++subjectBindRequestSeq;
     const searchSeq = subjectSearchSeq;
     const tokenSnapshot = state.token;
     const accountVersion = state.accountVersion;
     isCurrentRequest = () => callerIsCurrent() && bindRequestSeq === subjectBindRequestSeq
-      && searchSeq === subjectSearchSeq && tokenSnapshot === state.token && accountVersion === state.accountVersion;
+      && searchSeq === subjectSearchSeq && tokenSnapshot === state.token
+      && accountVersion === state.accountVersion && samePart();
     const reportError = (error) => {
       if (isRouteContextCurrent(routeContext) && isCurrentRequest()) throw error;
     };
     const safeSubjectId = Number(subjectId);
     if (!Number.isSafeInteger(safeSubjectId) || safeSubjectId <= 0 || !isRouteContextCurrent(routeContext) || !isCurrentRequest()) return;
-    const readiness = await getLongVideoBindReadinessForSubject(safeSubjectId, getActiveVideoElement(), {
+    let readiness = await getLongVideoBindReadinessForSubject(safeSubjectId, getActiveVideoElement(), {
       classificationTimeoutMs: LONG_VIDEO_BIND_WAIT_TIMEOUT_MS,
     }).catch(reportError);
     if (!isRouteContextCurrent(routeContext) || !isCurrentRequest()) return;
     if (!readiness) return;
+    if (readiness.action === "auto") {
+      const saved = await setLongVideoEpisodeModeDecision(true,
+        () => isRouteContextCurrent(routeContext) && isCurrentRequest(), safeSubjectId).catch(reportError);
+      if (!isRouteContextCurrent(routeContext) || !isCurrentRequest()) return;
+      if (saved === false) readiness = getLongVideoBindReadiness(getActiveVideoElement(), safeSubjectId);
+    }
     if (readiness.action === "prompt") {
       showLongVideoBindingPrompt(safeSubjectId, routeContext, {
         phase: "prompt",
@@ -6562,24 +6602,26 @@
       beginLongVideoBindingWait(safeSubjectId, routeContext, { isCurrentRequest });
       return;
     }
-    if (readiness.action === "auto") {
-      await setLongVideoEpisodeModeDecision(true).catch(reportError);
-      if (!isRouteContextCurrent(routeContext) || !isCurrentRequest()) return;
-      await bindSubject(safeSubjectId, routeContext, isCurrentRequest).catch(reportError);
-      return;
-    }
     await bindSubject(safeSubjectId, routeContext, isCurrentRequest).catch(reportError);
   }
 
-  async function applyLongVideoAutoAccept(subjectId, routeContext, mode = "bind", isCurrentRequest = () => true) {
+  async function applyLongVideoAutoAccept(subjectId, routeContext, mode = "bind", isCurrentRequest = captureVideoPartBindingGuard()) {
     const isCurrent = () => isRouteContextCurrent(routeContext) && isCurrentRequest()
       && (mode !== "identify" || Number(state.subjectId) === Number(subjectId));
     const reportError = (error) => {
       if (isCurrent()) throw error;
     };
     if (!isCurrent()) return;
-    await setLongVideoEpisodeModeDecision(true).catch(reportError);
+    const saved = await setLongVideoEpisodeModeDecision(true, isCurrent, subjectId).catch(reportError);
     if (!isCurrent()) return;
+    if (saved === false) {
+      if (mode === "identify") return;
+      const readiness = getLongVideoBindReadiness(getActiveVideoElement(), subjectId);
+      if (readiness.action === "prompt" || readiness.action === "wait") {
+        beginLongVideoBindingWait(subjectId, routeContext, { isCurrentRequest });
+        return;
+      }
+    }
     if (mode === "identify") {
       if (Number(state.subjectId) !== Number(subjectId)) return;
       if (!state.busy) {
@@ -6613,7 +6655,8 @@
       partTitle: extras.partTitle !== undefined ? String(extras.partTitle || "") : String(getCurrentVideoPartContext()?.title || ""),
       durationSeconds: Number(extras.durationSeconds) || 0,
       bindingContext: routeContext,
-      isCurrentRequest: typeof extras.isCurrentRequest === "function" ? extras.isCurrentRequest : () => true,
+      isCurrentRequest: typeof extras.isCurrentRequest === "function" ? extras.isCurrentRequest
+        : captureVideoPartBindingGuard(extras.mode === "identify" ? Number(subjectId) : undefined),
       mode: extras.mode === "identify" ? "identify" : "bind",
       phase: extras.phase || "prompt",
       waitingFor: extras.waitingFor || "",
@@ -6626,9 +6669,15 @@
   }
 
   function maybeOfferLongVideoAutoIdentify(video = getActiveVideoElement()) {
+    const prompt = state.longVideoBindingPrompt;
+    if (prompt) {
+      if (!isRouteContextCurrent(prompt.bindingContext) || !prompt.isCurrentRequest()) {
+        clearLongVideoBindingPrompt({ render: true });
+      }
+      return true;
+    }
     if (!state.subjectId) return false;
     if (!state.subject || !getNormalEpisodes().length) return false;
-    if (state.longVideoBindingPrompt) return true;
     const key = getLongVideoIdentifyDismissKey();
     const pending = longVideoAutoAcceptInFlight;
     if (pending && pending.key === key && isRouteContextCurrent(pending.route)
@@ -6649,8 +6698,9 @@
       // the new one starts, but cannot release its guard or refresh its player.
       const request = { key, route: captureRouteContext() };
       longVideoAutoAcceptInFlight = request;
+      const samePart = captureVideoPartBindingGuard(Number(state.subjectId));
       const isCurrent = () => longVideoAutoAcceptInFlight === request && getLongVideoIdentifyDismissKey() === key
-        && isRouteContextCurrent(request.route);
+        && isRouteContextCurrent(request.route) && samePart();
       applyLongVideoAutoAccept(state.subjectId, request.route, "identify", isCurrent)
         .catch((error) => {
           if (!isCurrent() || state.longVideoBindingPrompt) return;
@@ -6689,7 +6739,7 @@
   function cancelLongVideoBindingPrompt() {
     const pending = state.longVideoBindingPrompt;
     if (pending?.saving) return;
-    if (pending && pending.mode === "identify") {
+    if (pending && pending.mode === "identify" && (!pending.isCurrentRequest || pending.isCurrentRequest())) {
       state.longVideoIdentifyDismissedKey = getLongVideoIdentifyDismissKey();
     }
     clearLongVideoBindingPrompt({ render: true });
@@ -6794,7 +6844,8 @@
 
   function beginLongVideoBindingWait(subjectId, routeContext, seed = {}) {
     const safeSubjectId = Number(subjectId);
-    const isCurrentRequest = typeof seed.isCurrentRequest === "function" ? seed.isCurrentRequest : () => true;
+    const isCurrentRequest = typeof seed.isCurrentRequest === "function" ? seed.isCurrentRequest
+      : captureVideoPartBindingGuard(seed.mode === "identify" ? safeSubjectId : undefined);
     const isCurrent = () => isRouteContextCurrent(routeContext) && isCurrentRequest();
     if (!Number.isFinite(safeSubjectId) || safeSubjectId <= 0 || !isCurrent()) return;
     stopLongVideoBindingWaitLoop();
@@ -6841,7 +6892,11 @@
         const readiness = await getLongVideoBindReadinessForSubject(safeSubjectId, getActiveVideoElement(), {
           classificationTimeoutMs: LONG_VIDEO_BIND_WAIT_TIMEOUT_MS - elapsedMs,
         });
-        if (seq !== longVideoBindWaitSeq || !isCurrent()) return;
+        if (seq !== longVideoBindWaitSeq) return;
+        if (!isCurrent()) {
+          clearLongVideoBindingPrompt({ render: true });
+          return;
+        }
         const promptMode = (state.longVideoBindingPrompt && state.longVideoBindingPrompt.mode) || seed.mode || "bind";
         if (readiness.action === "prompt") {
           showLongVideoBindingPrompt(safeSubjectId, routeContext, {
@@ -6910,7 +6965,9 @@
     };
 
     const reportPollError = (error) => {
-      if (seq === longVideoBindWaitSeq && isCurrent()) showError(error);
+      if (seq !== longVideoBindWaitSeq) return;
+      if (isCurrent()) showError(error);
+      else clearLongVideoBindingPrompt({ render: true });
     };
     longVideoBindWaitTimer = window.setInterval(() => poll().catch(reportPollError), LONG_VIDEO_BIND_WAIT_POLL_MS);
     const video = getActiveVideoElement();
@@ -6958,7 +7015,7 @@
     pending.saving = true;
     render();
     try {
-      await setLongVideoEpisodeModeDecision(Boolean(enabled));
+      await setLongVideoEpisodeModeDecision(Boolean(enabled), () => state.longVideoBindingPrompt === pending && isCurrent());
     } catch (error) {
       if (state.longVideoBindingPrompt !== pending) return;
       if (!isCurrent()) {
@@ -16391,14 +16448,14 @@
       : legacyKey;
   }
 
-  function getLongVideoEpisodeModeDecision() {
+  function getLongVideoEpisodeModeDecision(modes = state.longVideoEpisodeModes) {
     const key = getLongVideoDecisionKey();
-    if (!key || !state.longVideoEpisodeModes) return null;
-    if (Object.prototype.hasOwnProperty.call(state.longVideoEpisodeModes, key)) return state.longVideoEpisodeModes[key] === true;
+    if (!key || !modes) return null;
+    if (Object.prototype.hasOwnProperty.call(modes, key)) return modes[key] === true;
     if (isExplicitLongVideoPartRange(getCurrentVideoPartContext())) return null;
     const legacyKey = getLongVideoLegacyDecisionKey();
-    if (legacyKey && legacyKey !== key && Object.prototype.hasOwnProperty.call(state.longVideoEpisodeModes, legacyKey)) {
-      return state.longVideoEpisodeModes[legacyKey] === true;
+    if (legacyKey && legacyKey !== key && Object.prototype.hasOwnProperty.call(modes, legacyKey)) {
+      return modes[legacyKey] === true;
     }
     return null;
   }
@@ -16566,7 +16623,7 @@
     return getLongVideoBindReadiness(video).action === "prompt";
   }
 
-  function getLongVideoBindReadiness(video, subjectId = state.subjectId) {
+  function getLongVideoBindReadiness(video, subjectId = state.subjectId, modes = state.longVideoEpisodeModes) {
     if (isOfficialBangumiPage() || !/\/video\//i.test(location.pathname)) {
       return { action: "bind", reason: "not_applicable" };
     }
@@ -16579,7 +16636,7 @@
         || (loadedMovieClassification === null && getCachedAnimeMovieClassification(safeSubjectId) === true)))) {
       return { action: "bind", reason: "anime_movie" };
     }
-    if (getLongVideoEpisodeModeDecision() !== null) {
+    if (getLongVideoEpisodeModeDecision(modes) !== null) {
       return { action: "bind", reason: "decision_known" };
     }
     const duration = getLongVideoDurationSeconds(video);
@@ -16613,14 +16670,26 @@
     };
   }
 
-  async function setLongVideoEpisodeModeDecision(enabled) {
-    const key = getLongVideoDecisionKey();
-    if (!key) return;
-    await updateLongVideoMap("longVideoEpisodeModes", (next) => {
+  async function setLongVideoEpisodeModeDecision(enabled, canSave, autoSubjectId) {
+    let key = getLongVideoDecisionKey();
+    if (!key) return false;
+    const changed = await updateLongVideoMap("longVideoEpisodeModes", (next) => {
+      if (canSave && !canSave()) return null;
+      // A newly loaded season title can narrow a still-current choice from
+      // the whole BV to the selected part while the lock is pending.
+      if (canSave) key = getLongVideoDecisionKey();
+      if (!key) return null;
+      if (autoSubjectId != null) {
+        // The shared lock may have been held by a settings change or a
+        // manual choice in another tab. Automatic defaults must yield to both.
+        const modes = normalizeStoredMap(next, initialBoolean);
+        if (getLongVideoBindReadiness(getActiveVideoElement(), autoSubjectId, modes).action !== "auto") return null;
+      }
       next[key] = Boolean(enabled);
       return next;
     });
-    if (key === getLongVideoDecisionKey()) resetAutoWatchObservationState();
+    if (changed && key === getLongVideoDecisionKey()) resetAutoWatchObservationState();
+    return changed;
   }
 
   async function clearLongVideoEpisodeModeDecision() {

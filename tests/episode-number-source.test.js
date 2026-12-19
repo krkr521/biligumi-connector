@@ -94,6 +94,7 @@ function setupAutoIdentification(source) {
     "getLongVideoDecisionKey", "getLongVideoLegacyDecisionKey", "getLongVideoEpisodeModeDecision",
     "getLongVideoIdentifyDismissKey", "captureRouteContext", "isRouteContextCurrent",
     "setLongVideoEpisodeModeDecision", "updateLongVideoMap", "buildLongVideoBindingPromptState",
+    "captureVideoPartBindingGuard", "clearLongVideoBindingPrompt",
     "isInitialRecord", "normalizeStoredMap", "initialBoolean",
     "resolveLongVideoBindingPrompt", "stopLongVideoBindingWaitLoop", "checkAutoWatchProgress",
     "getAutoWatchProgressSample", "getAutoWatchFailureRecord", "clearAutoWatchFailureRecord",
@@ -298,6 +299,94 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       assert.equal(api.state.longVideoBindingPrompt, null);
       assert.equal(api.getLongVideoEpisodeModeDecision(), enabled);
       assert.match(api.state.message, enabled ? /已启用/ : /按普通视频/);
+    }
+  });
+
+  test(label + ": identifying an existing binding cannot save a mode for a changed part or subject", async () => {
+    for (const change of ["auto", "subject", "dismiss"]) {
+      const { api, saves, sample, flush } = setupAutoIdentification(source);
+      api.part = { bvid: "BVTEST", partNo: 1, partCount: 2, title: "S1", seasonNo: 1 };
+      const move = () => Object.assign(api.part, { partNo: 2, seasonNo: 2, title: "S2" });
+      if (change === "auto") {
+        await sample(200);
+        move();
+        saves[0].resolve();
+        await flush();
+      } else {
+        api.state.longVideoBindingPrompt = api.buildLongVideoBindingPromptState(111, api.captureRouteContext(),
+          { mode: "identify", phase: "timeout" });
+        if (change === "dismiss") {
+          runInSandbox(extractFunction(source, "cancelLongVideoBindingPrompt"), api);
+          move();
+          api.cancelLongVideoBindingPrompt();
+          assert.equal(api.state.longVideoIdentifyDismissedKey, "");
+        } else {
+          const save = api.resolveLongVideoBindingPrompt(false);
+          api.state.subjectId = 222;
+          saves[0].resolve();
+          await save;
+        }
+      }
+      assert.ok(!api.state.longVideoBindingPrompt, change);
+      assert.deepEqual(Object.keys(api.state.longVideoEpisodeModes), [], change);
+    }
+  });
+
+  test(label + ": queued automatic identification respects updated metadata, settings and manual modes", async () => {
+    for (const change of ["duration", "player", "disabled", "manual", "legacy"]) {
+      const { api, saves, sample, flush } = setupAutoIdentification(source);
+      if (change === "legacy") api.part = { bvid: "BVTEST", partNo: 2, partCount: 3, title: "S2", seasonNo: 2 };
+      const writes = [];
+      api.writeJsonValueAsync = async (_, next) => writes.push(next);
+      await sample(100);
+      assert.equal(saves.length, 1);
+      if (change === "duration") api.getActiveVideoElement().duration = 1440;
+      if (change === "player") api.getActiveVideoElement = () => ({ duration: 1440, currentTime: 0 });
+      if (change === "disabled") api.state.longVideoEpisodeGuessEnabled = false;
+      const hasManualMode = change === "manual" || change === "legacy";
+      if (hasManualMode) api.readJsonValueFresh = async () => ({ "bvid:BVTEST": false });
+      saves[0].resolve();
+      await flush();
+      assert.deepEqual(writes, [], change);
+      assert.equal(api.getLongVideoEpisodeModeDecision(), hasManualMode ? false : null);
+      assert.doesNotMatch(api.state.message || "", /已自动识别/);
+      assert.equal(api.longVideoAutoAcceptInFlight, false);
+    }
+  });
+
+  test(label + ": a manual bind re-evaluates a queued auto decision and keeps the chosen subject", async () => {
+    for (const change of ["short", "disabled", "waiting", "manual", "metadata"]) {
+      const { api, saves, flush } = setupAutoIdentification(source);
+      const actions = [];
+      runInSandbox(extractFunction(source, "requestBindSubject", { async: true }), api);
+      Object.assign(api, {
+        subjectBindRequestSeq: 0, subjectSearchSeq: 0, LONG_VIDEO_BIND_WAIT_TIMEOUT_MS: 8000,
+        getLongVideoBindReadinessForSubject: async id => api.getLongVideoBindReadiness(api.getActiveVideoElement(), id),
+        bindSubject: async id => actions.push(["bind", id]),
+        showLongVideoBindingPrompt: id => actions.push(["prompt", id]),
+        beginLongVideoBindingWait: id => actions.push(["wait", id]),
+        writeJsonValueAsync: async () => actions.push("save"),
+      });
+      if (change === "metadata") {
+        runInSandbox(extractFunction(source, "beginLongVideoBindingWait"), api);
+        api.getActiveVideoElement().addEventListener = () => {};
+        api.window = { setInterval: () => 1, clearInterval() {} };
+        api.LONG_VIDEO_BIND_WAIT_POLL_MS = 100;
+      }
+      const bind = change === "metadata"
+        ? api.beginLongVideoBindingWait(222, api.captureRouteContext())
+        : api.requestBindSubject(222);
+      await flush();
+      assert.equal(saves.length, 1);
+      if (change === "short") api.getActiveVideoElement().duration = 1440;
+      if (change === "disabled" || change === "metadata") api.state.longVideoEpisodeGuessEnabled = false;
+      if (change === "waiting") api.getActiveVideoElement().duration = 0;
+      if (change === "manual") api.readJsonValueFresh = async () => ({ "bvid:BVTEST": false });
+      saves[0].resolve();
+      await bind;
+      await flush();
+      const expected = change === "disabled" || change === "metadata" ? "prompt" : change === "waiting" ? "wait" : "bind";
+      assert.deepEqual(actions, [[expected, 222]], change);
     }
   });
 

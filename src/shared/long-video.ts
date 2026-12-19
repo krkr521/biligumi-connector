@@ -6,6 +6,7 @@ import type { VideoOwner as Owner, InferenceSubject } from "../types/inference";
 export type {
   getCurrentVideoProgressKey,
   getEffectiveLongVideoOffsetSeconds,
+  getLongVideoBindReadiness,
   getLongVideoBindReadinessForSubject,
   getLongVideoDecisionKey,
   getLongVideoDetection,
@@ -291,14 +292,14 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
       : legacyKey;
   }
 
-  function getLongVideoEpisodeModeDecision(): boolean | null {
+  function getLongVideoEpisodeModeDecision(modes = state.longVideoEpisodeModes): boolean | null {
     const key = getLongVideoDecisionKey();
-    if (!key || !state.longVideoEpisodeModes) return null;
-    if (Object.prototype.hasOwnProperty.call(state.longVideoEpisodeModes, key)) return state.longVideoEpisodeModes[key] === true;
+    if (!key || !modes) return null;
+    if (Object.prototype.hasOwnProperty.call(modes, key)) return modes[key] === true;
     if (isExplicitLongVideoPartRange(getCurrentVideoPartContext())) return null;
     const legacyKey = getLongVideoLegacyDecisionKey();
-    if (legacyKey && legacyKey !== key && Object.prototype.hasOwnProperty.call(state.longVideoEpisodeModes, legacyKey)) {
-      return state.longVideoEpisodeModes[legacyKey] === true;
+    if (legacyKey && legacyKey !== key && Object.prototype.hasOwnProperty.call(modes, legacyKey)) {
+      return modes[legacyKey] === true;
     }
     return null;
   }
@@ -466,7 +467,7 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
     return getLongVideoBindReadiness(video).action === "prompt";
   }
 
-  function getLongVideoBindReadiness(video: HTMLVideoElement | null, subjectId = state.subjectId): BindReadiness {
+  function getLongVideoBindReadiness(video: HTMLVideoElement | null, subjectId = state.subjectId, modes = state.longVideoEpisodeModes): BindReadiness {
     if (isOfficialBangumiPage() || !/\/video\//i.test(location.pathname)) {
       return { action: "bind", reason: "not_applicable" };
     }
@@ -479,7 +480,7 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
         || (loadedMovieClassification === null && getCachedAnimeMovieClassification(safeSubjectId) === true)))) {
       return { action: "bind", reason: "anime_movie" };
     }
-    if (getLongVideoEpisodeModeDecision() !== null) {
+    if (getLongVideoEpisodeModeDecision(modes) !== null) {
       return { action: "bind", reason: "decision_known" };
     }
     const duration = getLongVideoDurationSeconds(video);
@@ -513,14 +514,26 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
     };
   }
 
-  async function setLongVideoEpisodeModeDecision(enabled: boolean): Promise<void> {
-    const key = getLongVideoDecisionKey();
-    if (!key) return;
-    await updateLongVideoMap("longVideoEpisodeModes", (next) => {
+  async function setLongVideoEpisodeModeDecision(enabled: boolean, canSave?: () => boolean, autoSubjectId?: number): Promise<boolean> {
+    let key = getLongVideoDecisionKey();
+    if (!key) return false;
+    const changed = await updateLongVideoMap("longVideoEpisodeModes", (next) => {
+      if (canSave && !canSave()) return null;
+      // A newly loaded season title can narrow a still-current choice from
+      // the whole BV to the selected part while the lock is pending.
+      if (canSave) key = getLongVideoDecisionKey();
+      if (!key) return null;
+      if (autoSubjectId != null) {
+        // The shared lock may have been held by a settings change or a
+        // manual choice in another tab. Automatic defaults must yield to both.
+        const modes = normalizeStoredMap(next, initialBoolean);
+        if (getLongVideoBindReadiness(getActiveVideoElement(), autoSubjectId, modes).action !== "auto") return null;
+      }
       next[key] = Boolean(enabled);
       return next;
     });
-    if (key === getLongVideoDecisionKey()) resetAutoWatchObservationState();
+    if (changed && key === getLongVideoDecisionKey()) resetAutoWatchObservationState();
+    return changed;
   }
 
   async function clearLongVideoEpisodeModeDecision(): Promise<void> {

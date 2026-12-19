@@ -124,6 +124,7 @@ for (const [platform, file] of [["userscript", USERSCRIPT_PATH], ["extension", E
       "ANIME_MOVIE_CLASSIFICATION_CACHE_MAX_AGE_MS", "ANIME_MOVIE_CLASSIFICATION_CACHE_MAX_ENTRIES",
     ]), {
       subjectSearchSeq: 0, subjectBindRequestSeq: 0, window: { setTimeout, clearTimeout },
+      captureVideoPartBindingGuard: () => () => true,
       animeMovieClassificationRequests: new Map(), getLongVideoEpisodeModeDecision: () => null,
       getNormalEpisodes: () => [movie], isOfficialBangumiPage: () => false, getActiveVideoElement: () => ({ duration: 8200 }),
       getLongVideoDecisionKey: () => "bvid:BVTEST", resetAutoWatchObservationState() {},
