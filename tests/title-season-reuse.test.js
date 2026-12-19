@@ -17,7 +17,7 @@ const functions = [
   "getTitleBindingInfo", "canReuseTitleBinding", "canReuseOfficialDirectBinding",
   "doesCurrentTitleMatchSubjectEvidence", "isTitleEvidenceMatch", "hasTitleSeasonConflict",
   "getTitleSubdivisionInfo", "hasTitleSubdivisionConflict",
-  "getTitleSeasonNumber", "parseChineseTitleNumber", "getTitleBigramDice",
+  "getTitleSeasonNumber", "getTitleSeasonEvidence", "parseChineseTitleNumber", "getTitleBigramDice",
   "normalizeBindingToken", "normalizeTitleMatchToken", "resolveCurrentPageTitle",
   "cleanTitle", "extractAnimeWorkTitle", "extractQuotedWorkTitle", "getNonMainTitleSource",
   "extractTitleBeforeEpisodeMarker", "extractTitleAfterJapaneseQuoteBeforeEpisode",
@@ -63,6 +63,45 @@ function setup(source) {
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
   const source = readSource(file);
+  function titleReuseFixture(owner, title = "工作细胞 第2集") {
+    const api = setup(source);
+    loadParsingFixture(source, [
+      "getCrossOwnerTitleBinding", "getUniqueTitleBindingByToken", "getTitleBindingSubjectIdsByToken",
+    ], api, []);
+    api.isWhitelistedOwner = () => true;
+    api.getPageOwnerInfo = () => ({ mid: owner });
+    api.rawTitle = title;
+    api.state.bindings[api.getTitleBindingKey()] = 111;
+    api.getPageOwnerInfo = () => ({ mid: "42" });
+    return api;
+  }
+
+  test(label + ": conflicting seasons cannot authorize a same-owner or cross-owner title migration", () => {
+    for (const owner of ["42", "77"]) {
+      const api = titleReuseFixture(owner);
+      for (const [tag, names] of [
+        ["【第二季】", ["工作细胞 第一季", "工作细胞 第二季"]],
+        ["【第一季】", ["工作细胞 第二季", "工作细胞 First Season"]],
+        ["", ["工作细胞 第一季", "工作细胞 Season II"]],
+        ["【第二季】", ["工作细胞 S1/S2", "工作细胞 第2季"]],
+        ["【S1/S2】", ["工作细胞 第一季"]],
+        ["【全两季】", ["工作细胞"]],
+      ]) {
+        api.rawTitle = tag + "工作细胞 第1集";
+        api.state.bindingSubjects[111] = { names };
+        assert.equal(api.getCurrentBinding(), null, tag + names.join(", "));
+        assert.match(api.state.bindingGuardMessage, /季度/);
+      }
+      assert.deepEqual(api.migrations, []);
+      api.state.bindings["/video/BVNEW"] = 222;
+      assert.equal(api.getCurrentBinding(), 222, "an explicit BV binding still wins");
+      delete api.state.bindings["/video/BVNEW"];
+      api.rawTitle = "【第二季】工作细胞 第1集";
+      api.state.bindingSubjects[111] = { names: ["工作细胞", "工作细胞 第二季", "Cells at Work! Season II"] };
+      assert.equal(api.getCurrentBinding(), 111, "equivalent and unnumbered aliases do not conflict");
+    }
+  });
+
   test(label + ": an official extra cannot read or replace its parent through a cleaned section label", () => {
     const api = setup(source);
     loadParsingFixture(source, [

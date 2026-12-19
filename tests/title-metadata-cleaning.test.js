@@ -14,7 +14,7 @@ const CONSTANTS = [
   "NON_MAIN_EPISODE_PATTERN", "NON_MAIN_KEYWORD_PATTERN", "WHITELIST_NEWS_NON_MAIN_PATTERN",
 ];
 const FUNCTIONS = [
-  "getTitleSeasonNumber", "parseChineseTitleNumber", "parseChineseNumber",
+  "getTitleSeasonNumber", "getTitleSeasonEvidence", "parseChineseTitleNumber", "parseChineseNumber",
   "cleanTitle", "extractAnimeWorkTitle", "extractQuotedWorkTitle", "getNonMainTitleSource",
   "extractTitleBeforeEpisodeMarker", "extractTitleAfterJapaneseQuoteBeforeEpisode",
   "stripNonMainEdgeBracketTags", "stripNonMainMarkerTail", "stripNonMainPromoSuffix",

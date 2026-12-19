@@ -50,6 +50,7 @@ const CONSTANT_NAMES = [
 
 const FUNCTION_NAMES = [
   "getTitleSeasonNumber",
+  "getTitleSeasonEvidence",
   "parseChineseTitleNumber",
   "cleanTitle",
   "extractAnimeWorkTitle",

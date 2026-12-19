@@ -5,7 +5,7 @@ const test = require("node:test");
 const { USERSCRIPT_PATH, EXTENSION_PATH, readSource, extractFunction, runInSandbox } = require("./_source");
 const { loadParsingFixture } = require("./_parsing-fixture");
 
-const names = ["getTitleSeasonNumber", "parseChineseTitleNumber", "getCollectionInferenceSeasonInfo", "getCurrentSeasonSearchKeyword", "getTitleSubdivisionInfo", "hasTitleSubdivisionConflict"];
+const names = ["getTitleSeasonNumber", "getTitleSeasonEvidence", "parseChineseTitleNumber", "getCollectionInferenceSeasonInfo", "getCurrentSeasonSearchKeyword", "getTitleSubdivisionInfo", "hasTitleSubdivisionConflict"];
 const constants = [
   "EPISODE_PATTERNS", "EPISODE_NUMBER_SOURCE", "EPISODE_MARKER_SOURCE",
   "EPISODE_RANGE_MARKER_SOURCE", "LABELED_EPISODE_RANGE_SOURCE", "COMMON_RESOLUTIONS",

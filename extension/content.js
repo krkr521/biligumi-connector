@@ -13848,9 +13848,10 @@
       ? rawTitle
       : getOfficialBangumiContextTitle() || getSeriesTitle() || rawTitle;
     const cleanedTitle = resolveCurrentPageTitle(rawTitle);
-    const seasonNo = getTitleSeasonNumber(sourceTitle)
-      || getTitleSeasonNumber(getSeriesTitle())
-      || getTitleSeasonNumber(rawTitle);
+    const subdivisionTitles = [...new Set([sourceTitle, getSeriesTitle(), rawTitle].filter(Boolean))];
+    const seasons = subdivisionTitles.map(getTitleSeasonEvidence);
+    const seasonNo = seasons.find(Boolean) || 0;
+    const ambiguousSeason = seasons.some((season) => season !== 0 && season !== seasonNo);
     const sourceToken = normalizeTitleMatchToken(sourceTitle);
     const token = normalizeBindingToken(cleanedTitle);
     const matchToken = normalizeTitleMatchToken(cleanedTitle);
@@ -13864,19 +13865,19 @@
     else if (cleanedLength <= 2) confidence = 0.35;
     else if (sourceLength >= 8 && cleanedLength <= 3) confidence = 0.4;
     else if (sourceLength >= 12 && cleanedLength <= 6 && retainedRatio < 0.28) confidence = 0.5;
-    return { sourceTitle, cleanedTitle, token, matchToken, seasonNo, confidence, lowConfidence: confidence < 0.6,
-      subdivisionTitles: [sourceTitle, getSeriesTitle(), rawTitle].filter(Boolean) };
+    return { sourceTitle, cleanedTitle, token, matchToken, seasonNo, ambiguousSeason, confidence,
+      lowConfidence: confidence < 0.6, subdivisionTitles };
   }
 
   function canReuseTitleBinding(subjectId) {
     const titleInfo = getTitleBindingInfo();
     const evidence = state.bindingSubjects && state.bindingSubjects[String(subjectId)];
     const names = evidence && Array.isArray(evidence.names) ? evidence.names : [];
-    const currentSeason = titleInfo.seasonNo || getTitleSeasonNumber(titleInfo.sourceTitle);
-    const evidenceSeasons = names.map(getTitleSeasonNumber).filter((value) => value > 0);
-    const seasonConflict = currentSeason > 1
-      ? !evidenceSeasons.includes(currentSeason)
-      : evidenceSeasons.length > 0 && !evidenceSeasons.includes(currentSeason || 1);
+    const currentSeason = titleInfo.seasonNo || 1;
+    const evidenceSeasons = names.map(getTitleSeasonEvidence);
+    const seasonConflict = titleInfo.ambiguousSeason
+      || evidenceSeasons.some((season) => season !== 0 && season !== currentSeason)
+      || (currentSeason > 1 && !evidenceSeasons.includes(currentSeason));
     if (seasonConflict || hasTitleSubdivisionConflict(titleInfo.subdivisionTitles || titleInfo.sourceTitle, names)) {
       state.bindingGuardMessage = "当前视频的季度或篇章与已有标题绑定不一致或缺少对应证据，已暂停自动绑定；请确认正确的 Bangumi 条目。";
       state.message = state.bindingGuardMessage;
@@ -13983,6 +13984,12 @@
   }
 
   function getTitleSeasonNumber(value) {
+    return getTitleSeasonEvidence(value) ?? 0;
+  }
+
+  // No season marker (0) is compatible with a generic alias. Multiple
+  // seasons (null) cannot identify a single subject for title migration.
+  function getTitleSeasonEvidence(value) {
     const text = String(value || "").normalize("NFKC").toLowerCase();
     const words = { one: 1, first: 1, two: 2, second: 2, three: 3, third: 3, four: 4, fourth: 4, five: 5, fifth: 5, six: 6, sixth: 6, seven: 7, seventh: 7, eight: 8, eighth: 8, nine: 9, ninth: 9, ten: 10, tenth: 10, eleven: 11, eleventh: 11, twelve: 12, twelfth: 12 };
     const cn = "(?:\\d{1,2}|[零〇一二两兩三四五六七八九十]{1,3})";
@@ -14006,7 +14013,7 @@
       "\\b" + ordinal + "\\s*(?:" + separator + "\\s*" + ordinal + "\\s*)+seasons?\\b",
       "\\b(?:all|complete)\\s+" + en + "\\s+seasons?\\b",
     ];
-    if (rangePatterns.some((pattern) => new RegExp(pattern, "iu").test(text))) return 0;
+    if (rangePatterns.some((pattern) => new RegExp(pattern, "iu").test(text))) return null;
     const patterns = [
       new RegExp("第\\s*(" + cn + ")\\s*(?:季|期|シーズン)", "gu"),
       new RegExp("(?:^|[^\\p{L}\\p{N}])(" + cn + ")\\s*(?:季|期)(?=$|[\\s\\p{P}\\p{S}])", "gu"),
@@ -14020,7 +14027,7 @@
       .map((match) => number(match[1]))).filter((season) => season > 0 && season < 100))];
     // An alias may include only the subdivision. It must not add a season
     // to the evidence gathered from all aliases for the same subject.
-    return seasons.length === 1 ? seasons[0] : 0;
+    return seasons.length > 1 ? null : seasons[0] || 0;
   }
 
   function parseChineseTitleNumber(value) {
