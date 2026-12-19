@@ -613,6 +613,40 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a linked P2 for this BV rules out an early single-page snapshot", () => {
+    const heading = "测试动画 第1集";
+    for (const nested of [false, true]) {
+      const href = { href: "/video/" + CURRENT_BVID + "/?from=sidebar&p=02" };
+      const anchor = element("simple-base-item", href, [], "第3集");
+      anchor.tagName = "A";
+      const first = element("video-pod__item active", { href: "/video/" + CURRENT_BVID }, [], "第2集");
+      const second = nested ? element("video-pod__item", {}, [anchor]) : element("video-pod__item", href, [], "第3集");
+      const doc = element("document", {}, [element("video-pod__list", {}, [first, second])]);
+      const api = setup(source, doc);
+      assert.equal(api.detectCurrentEpisodeNo(heading), null, "wait for the count to agree with the link");
+      assert.equal(api.getCurrentVideoPartContext().partCount, 2);
+      href.href = "/video/" + FIRST_BVID + "/?p=2";
+      assert.equal(api.detectCurrentEpisodeNo(heading), 1, "another BV can have a P2");
+      href.href = "/video/" + CURRENT_BVID + "/?p=1#?p=2";
+      assert.equal(api.detectCurrentEpisodeNo(heading), 1, "ignore the fragment");
+      href.href = "/video/" + CURRENT_BVID + "/?p=2";
+      api.getPageInitialState().videoData.videos = 2;
+      assert.equal(api.detectCurrentEpisodeNo(heading), 2, "the complete menu can identify P1");
+    }
+  });
+
+  test(label + ": a new same-BV P3 cannot revive a stale two-row player menu", () => {
+    const titles = ["第1集", "第2集", "第3集"];
+    for (const active of [-1, 1]) {
+      const pod = linkedVideoPod(titles, titles.map((_, i) => "/video/" + CURRENT_BVID + "/?p=" + (i + 1)), active);
+      const hidden = playerPartList(["第2集", "第1集"], 1, CURRENT_BVID);
+      const api = setup(source, element("document", {}, [pod.document, hidden.root]), { titles: titles.slice(0, 2), urlPart: 2 });
+      assert.equal(api.detectCurrentEpisodeNo("作品 第1集"), null, "the count is still for the old menu");
+      api.getPageInitialState().videoData.videos = 3;
+      assert.equal(api.detectCurrentEpisodeNo("作品 第1集"), 2, "the selected P can recover");
+    }
+  });
+
   test(label + ": an ordinary P switch cannot take its episode from the still-active adjacent row", () => {
     for (const titles of [["1", "2", "3", "4", "5"], ["第1集", "第2集", "第3集", "第4集", "第5集"]]) {
       for (const makeList of [partList, playerPartList]) {

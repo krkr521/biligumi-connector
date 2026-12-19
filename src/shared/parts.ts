@@ -161,7 +161,6 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
     if (!document || typeof document.querySelectorAll !== "function") return [];
     const bvid = String(archiveBvid || "").toUpperCase();
     const pageCount = getArchivePartCount(bvid);
-    if (pageCount === 1) return [];
     // Rows share an ancestor chain, but can carry their own BV. Keep even
     // empty parent results local to this scan as the SPA reuses menus.
     const parentOwners = new Map<Element, string | null>();
@@ -178,6 +177,25 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
       parentOwners.set(parent, owner);
       return owner;
     };
+    // A partially populated pages array can agree with a stale player
+    // menu. Check just the part lists for explicit links beyond its count.
+    const hasLaterPart = () => {
+      for (const selector of [".multi-p", ".video-pod__list", ".bpx-player-ctrl-eplist-episodes-content"]) {
+        for (const menu of document.querySelectorAll(selector)) {
+          for (const link of menu.querySelectorAll("[href*='p=']")) {
+            const href = link.getAttribute("href");
+            const part = Number(href?.match(/^[^#]*?[?&]p=(\d+)(?:[&#]|$)/)?.[1]);
+            if (!Number.isSafeInteger(part) || part <= pageCount) continue;
+            const row = link.closest(".page-item, .video-pod__item, .bpx-player-ctrl-eplist-multi-menu-item");
+            if (!row || getVideoPartNodeHref(row) !== href) continue;
+            const owner = ownerBvid(row, href);
+            if (owner === bvid || owner === null) return true;
+          }
+        }
+      }
+      return false;
+    };
+    if (pageCount === 1) return hasLaterPart() ? Object.assign([], { pendingCount: 2 }) : [];
     // SPA navigation can leave the old player's unlabelled menu mounted
     // after the new BV and title arrive. Only remember rows actually used,
     // and allow a recycled node to represent a different CID or title.
@@ -204,7 +222,9 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
       ))) return false;
       // The player also keeps hidden menus for other UGC archives. Without an
       // owner, those menus cannot be attributed to the currently playing BV.
-      const playerRequiresOwner = containerSelector === ".bpx-player-ctrl-eplist-episodes-content"
+      const player = containerSelector === ".bpx-player-ctrl-eplist-episodes-content";
+      if (player && pageCount && (nodes.length !== pageCount || hasLaterPart())) return false;
+      const playerRequiresOwner = player
         && Array.from(document.querySelectorAll(".video-pod__list .video-pod__item")).some((node) => {
           const owner = getVideoPartNodeBvid(node);
           return (owner !== "" && owner !== bvid)
