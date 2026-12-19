@@ -177,11 +177,21 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
       parentOwners.set(parent, owner);
       return owner;
     };
-    // A partially populated pages array can agree with a stale player
-    // menu. Check just the part lists for explicit links beyond its count.
+    // A partial pages array can agree with a stale player menu. A dedicated
+    // sidebar may identify its BV on the parent and have no links at all.
     const hasLaterPart = () => {
       for (const selector of [".multi-p", ".video-pod__list", ".bpx-player-ctrl-eplist-episodes-content"]) {
         for (const menu of document.querySelectorAll(selector)) {
+          if (selector === ".multi-p" && bvid) {
+            for (const list of menu.querySelectorAll(".page-list")) {
+              if (list.children.length <= pageCount) continue;
+              let owned = 0;
+              for (const row of list.children) {
+                if (row.classList.contains("page-item") && ownerBvid(row, getVideoPartNodeHref(row)) === bvid
+                  && ++owned > pageCount) return true;
+              }
+            }
+          }
           for (const link of menu.querySelectorAll("[href*='p=']")) {
             const href = link.getAttribute("href");
             const part = Number(href?.match(/^[^#]*?[?&]p=(\d+)(?:[&#]|$)/)?.[1]);

@@ -635,6 +635,46 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": dedicated parts owned by this BV contradict an incomplete count even without links", () => {
+    const heading = "测试动画 第1集";
+    for (const urlPart of [null, 1]) {
+      const titles = ["预告", "第2集"];
+      const own = partList(titles, 0, true);
+      const api = setup(source, ugcFixture(own).document, { urlPart });
+      const data = api.getPageInitialState().videoData;
+      for (const count of [1, undefined]) {
+        data.videos = count;
+        assert.equal(api.detectCurrentEpisodeNo(heading), null, "P1 is not the archive heading");
+        assert.equal(api.getCurrentVideoPartContext().partCount, 2);
+      }
+      data.videos = 2;
+      assert.equal(api.getCurrentVideoPartContext().title, "预告");
+      assert.equal(api.detectCurrentEpisodeNo(heading), null);
+      api.document = ugcFixture(partList(["第3集", "第2集"], 0, true)).document;
+      assert.equal(api.detectCurrentEpisodeNo(heading), 3, "recover once the list and count agree");
+      data.videos = 1;
+      for (const other of [
+        ugcFixture().document,
+        ugcFixture(partList(["正片"], 0, true)).document,
+        element("document", {}, [partList(titles).root]),
+        ugcFixture(partList(titles, 0, true, ["", "/video/" + FIRST_BVID])).document,
+      ]) {
+        api.document = other;
+        assert.equal(api.detectCurrentEpisodeNo(heading), 1, "do not count unowned or foreign rows");
+      }
+    }
+  });
+
+  test(label + ": a late unlinked P3 owned by this BV invalidates the old player list", () => {
+    const titles = ["预告", "第2集", "第3集"];
+    const player = playerPartList(["第1集", "第2集"], 0, CURRENT_BVID);
+    const fixture = ugcFixture(partList(titles, 0, true), player);
+    const api = setup(source, fixture.document, { titles: titles.slice(0, 2), urlPart: 1 });
+    assert.equal(api.detectCurrentEpisodeNo("作品 第1集"), null, "the two-row player list is stale");
+    api.getPageInitialState().videoData.videos = 3;
+    assert.equal(api.getCurrentVideoPartContext().title, "预告");
+  });
+
   test(label + ": a new same-BV P3 cannot revive a stale two-row player menu", () => {
     const titles = ["第1集", "第2集", "第3集"];
     for (const active of [-1, 1]) {
