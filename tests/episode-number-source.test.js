@@ -14,7 +14,7 @@ const constants = [
 ];
 const functions = [
   "detectCurrentEpisodeNo", "detectEpisodeNo", "isNonMainEpisodeTitle", "normalizeTitleText", "isTotalEpisodeCountMatch",
-  "isEpisodeRangeMatch", "hasEpisodeRangeMarker", "parseChineseNumber", "isCommonResolutionNumber",
+  "isEpisodeRangeMatch", "hasEpisodeRangeMarker", "hasMultipleEpisodeLabels", "parseChineseNumber", "isCommonResolutionNumber",
   "getNormalEpisodes", "getCurrentNormalEpisode", "isCurrentEpisodeNumber", "getEpisodeLabelLocalNo", "getEpisodeCollectionTypes",
   "getCollectionMappedEpisodeNo", "parseLongVideoPartTitle", "isExplicitLongVideoPartRange",
   "selectLongVideoEpisodeSegment", "getLongVideoEpisodeSegment", "getLongVideoDetection",

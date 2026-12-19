@@ -18,7 +18,7 @@ const synchronous = [
   "getCollectionInferenceEpisodeEvidence", "getEpisodeLabelLocalNo", "getNormalEpisodes",
   "getStandaloneEpisodeInferenceContext", "isStandaloneEpisodeInferenceContextCurrent", "getStandaloneEpisodeInferenceResult",
   "isCurrentEpisodeNumber", "getCurrentNormalEpisode",
-  "detectEpisodeNo", "hasEpisodeRangeMarker", "normalizeTitleText", "isNonMainEpisodeTitle",
+  "detectEpisodeNo", "hasEpisodeRangeMarker", "hasMultipleEpisodeLabels", "normalizeTitleText", "isNonMainEpisodeTitle",
   "parseChineseNumber", "isCommonResolutionNumber", "isTotalEpisodeCountMatch", "isEpisodeRangeMatch",
 ];
 const asynchronous = [

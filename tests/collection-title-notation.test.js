@@ -11,7 +11,7 @@ function setup(file) {
   };
   runInSandbox([
     "stripTrailingDurationText", "normalizeTitleText", "isNonMainEpisodeTitle", "parseChineseNumber",
-    "parseCollectionFragment", "parseCollectionPartTitle", "getQualifiedCollectionPartRows",
+    "parseCollectionFragment", "hasMultipleEpisodeLabels", "parseCollectionPartTitle", "getQualifiedCollectionPartRows",
   ].map((name) => extractFunction(source, name)).join("\n"), scope);
   return scope;
 }
@@ -32,6 +32,8 @@ const seasonFourEpisodeTwelve = [
 ];
 
 const rejected = [
+  "S1E1 S1E2", "S1E1-S1E2", "S1E1 + E2", "S1E1 & E2", "S1E1.1 + S1E1.2",
+  "S1E1 Part 1 + Part 2", "S1E1 A & B", "S1E1 and E2", "第一季第1集 和 第2集",
   "S4", "s04", "第四季", "Season IV", "S412", "S0412", "Season 412", "NEWS4E12", "ExampleS4E12",
   "4.12", "4.12.0", "4.12.9", "4.12.1.2", "4.0.9", "0.12.1", "4x", "4x1000",
   "2026.09.09", "2026-09-09", "2026/09/09", "v4.12.1", "版本 4.12.1", "version 4.12.1", "Version:4.12.1",

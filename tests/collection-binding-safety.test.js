@@ -23,7 +23,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
   test(`${label}: normalized and EP-prefixed decimal labels still need real split-list evidence`, () => {
     const api = install(source, [
       "normalizeTitleText", "isNonMainEpisodeTitle", "stripTrailingDurationText", "parseChineseNumber",
-      "parseCollectionFragment", "parseCollectionPartTitle", "getQualifiedCollectionPartRows",
+      "parseCollectionFragment", "hasMultipleEpisodeLabels", "parseCollectionPartTitle", "getQualifiedCollectionPartRows",
     ], extractConstants(source, ["NON_MAIN_EPISODE_PATTERN", "NON_MAIN_KEYWORD_PATTERN", "MAX_COLLECTION_SEGMENTS", "MIN_COLLECTION_PARSED_PARTS"]));
     const rows = (titles) => titles.map((title, index) => ({ title, partNo: index + 1, parsed: api.parseCollectionPartTitle(title) }));
     for (const titles of [
@@ -39,7 +39,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     let nodes;
     const api = install(source, [
       "normalizeTitleText", "isNonMainEpisodeTitle", "stripTrailingDurationText",
-      "parseCollectionPartTitle", "parseBareCollectionEpisodeTitle", "parseChineseNumber", "parseCollectionFragment",
+      "hasMultipleEpisodeLabels", "parseCollectionPartTitle", "parseBareCollectionEpisodeTitle", "parseChineseNumber", "parseCollectionFragment",
       "getCollectionPartRows", "getQualifiedCollectionPartRows", "getCurrentCollectionLayoutContext",
       "getCurrentCollectionPartContext", "getCollectionMappingResolution", "getCollectionMappingRule",
       "getCollectionMappedEpisodeNo", "isCurrentCollectionPartAutoMarkEligible",

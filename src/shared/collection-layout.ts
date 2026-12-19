@@ -38,6 +38,7 @@ declare const state: {
 };
 declare const stripTrailingDurationText: typeof import("./episodes").stripTrailingDurationText;
 declare const isNonMainEpisodeTitle: typeof import("./titles").isNonMainEpisodeTitle;
+declare const hasMultipleEpisodeLabels: typeof import("./titles").hasMultipleEpisodeLabels;
 declare const getVideoPartNodeTitle: typeof import("./parts").getVideoPartNodeTitle;
 declare const isActiveVideoPartNode: typeof import("./parts").isActiveVideoPartNode;
 declare const getVideoPartListNodes: typeof import("./parts").getVideoPartListNodes;
@@ -81,7 +82,7 @@ declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").nor
       .replace(/[【】\[\]()「」『』《》〈〉]/g, " ")
       .replace(/\s+/g, " ")
       .trim();
-    if (!text || isNonMainEpisodeTitle(text)) return null;
+    if (!text || isNonMainEpisodeTitle(text) || hasMultipleEpisodeLabels(text)) return null;
 
     let spacedLetter = false;
     const makeResult = (seasonNo: number | null, episodeNo: number, fragmentIndex: number | null = null, hierarchical = false) => {
@@ -110,6 +111,7 @@ declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").nor
       // A numeric hyphen after an episode denotes a range, not its second fragment.
       if (/^\s*[-~～至到/]\s*(?:(?:EPISODE|EP|E|第)\s*)?[\d零〇一二两兩三四五六七八九十百]/i.test(rest)) return null;
       if (/^\s*[-_.]?\s*(?:上\s*中\s*下|(?:上|前)(?:篇|半段|半|部分)?\s*(?:[/、&+和及-]\s*|\s+)(?:中|下|后|後))/.test(rest)) return null;
+      if (/^\s*[-_.]?\s*(?:[AB]|(?:PART|PT\.?)\s*\d+)\s*(?:[/、&+和及-]|and)\s*(?:[AB]\b|(?:PART|PT\.?)\s*\d+)/i.test(rest)) return null;
       // "E1 A 相遇" declares a fragment. For "E1 A New World" require
       // matching A/B rows before treating the English article as a marker.
       if (!allowEnglishSplit && /^\s+[AB]\s+\p{Script=Latin}/iu.test(rest)) return { episodeNo, fragmentIndex: null };
@@ -473,7 +475,7 @@ declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").nor
         firstFragment.set(key, parsed.fragmentIndex);
         return false;
       });
-      if (!split) return null;
+      if (!split && !hasMultipleEpisodeLabels(currentRow?.title || part.title)) return null;
     }
     const qualifiedCurrentRow = shortList ? null : parsedRows.find((row) => row.partNo === part.partNo) || null;
     // An upload may contain four or more fragments but only one logical

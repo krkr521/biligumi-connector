@@ -6,7 +6,7 @@ const { USERSCRIPT_PATH, EXTENSION_PATH, readSource, extractFunction, extractCon
 
 const names = [
   "normalizeTitleText", "isNonMainEpisodeTitle", "stripTrailingDurationText", "parseChineseNumber",
-  "parseCollectionFragment", "parseCollectionPartTitle", "parseBareCollectionEpisodeTitle",
+  "parseCollectionFragment", "hasMultipleEpisodeLabels", "parseCollectionPartTitle", "parseBareCollectionEpisodeTitle",
   "getCollectionPartRows", "getQualifiedCollectionPartRows", "getCurrentCollectionLayoutContext",
   "getCurrentCollectionPartContext", "getCollectionLogicalEpisodeCount", "isCollectionRangeMappingEligible",
   "getCollectionMappingRules", "getCollectionMappingResolution", "getCollectionMappingRule",
@@ -172,6 +172,24 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(progress[first], undefined);
     assert.deepEqual(Array.from(progress[second].completed), [2]);
     assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), false);
+  });
+
+  test(label + ": a multi-episode part cannot fall back to a single collection or archive episode", async () => {
+    const { api } = setup(source);
+    runInSandbox(extractFunction(source, "parseLongVideoPartTitle"), api);
+    api.putCollectionMappingRule(api.state.collectionMappings, {
+      seasonKey: "season:1", sourceStart: 1, sourceEnd: 6, targetStart: 1, subjectId: 200, segmentCount: 1,
+    });
+    for (const title of ["S1E1 + E2", "S1E1 S1E2", "S1E1 to E2", "S1E1-S1E2", "第一季第1集 和 第2集"]) {
+      for (const count of [2, 4, 5]) {
+        const nodes = Array.from({ length: count }, (_, index) => ({ title: index ? "S1E" + (index + 2) : title }));
+        api.getVideoPartListNodes = () => nodes;
+        api.getCurrentVideoPartContext = () => ({ bvid: "BVTEST", partCount: count, partNo: 1, title });
+        api.getLongVideoEpisodeModeDecision = () => false;
+        assert.equal(api.getCurrentCollectionPartContext(), null, title);
+        assert.equal(api.isCurrentCollectionPartAutoMarkEligible(), false, title);
+      }
+    }
   });
 
   test(label + ": a short split upload cannot inherit an archive binding or mark the whole episode", async () => {

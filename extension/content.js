@@ -13543,9 +13543,26 @@
     return /[0-9]+(?:\.[0-9]+)?\s*[-~～至到]\s*[0-9]+(?:\.[0-9]+)?/.test(String(match && match[0] || ""));
   }
 
+  function hasMultipleEpisodeLabels(text, afterEpisode = false) {
+    // Only join adjacent episode labels. A season translation, an English
+    // subtitle or a quality tag such as "S1E1 / 1080P" is not a second label.
+    const title = String(text || "").normalize("NFKC");
+    const labels = /(?<![a-z])(?:(?:s(?:eason)?\s*\d+\s*)?(?:episode|ep?\.?)|#|\d{1,2}[x×])\s*\d+(?:\.\d+)?|(?:第\s*)?[\d零〇一二两兩三四五六七八九十百]{1,6}\s*[话話集]/gi;
+    const joinedNumber = /^\s*(?:[-~〜/、,+&至到和与及]|to|and)\s*\d+(?:\.\d+)?(?=$|\s|[话話集])/i;
+    if (afterEpisode && joinedNumber.test(title)) return true;
+    let previousEnd = afterEpisode ? 0 : -1;
+    for (const label of title.matchAll(labels)) {
+      if (previousEnd >= 0 && /^\s*(?:[-‐‑‒–—−~〜/、,+&至到和与及]|to|and)?\s*(?:第?[\d一二两兩三四五六七八九十]+季\s*)?$/i.test(title.slice(previousEnd, label.index))) return true;
+      previousEnd = label.index + label[0].length;
+      if (joinedNumber.test(title.slice(previousEnd))) return true;
+    }
+    return false;
+  }
+
   function hasEpisodeRangeMarker(text) {
     const title = String(text || "");
-    return new RegExp(EPISODE_RANGE_MARKER_SOURCE, "i").test(title)
+    return hasMultipleEpisodeLabels(title)
+      || new RegExp(EPISODE_RANGE_MARKER_SOURCE, "i").test(title)
       || new RegExp(LABELED_EPISODE_RANGE_SOURCE, "i").test(title)
       || new RegExp(`第\\s*${EPISODE_NUMBER_SOURCE}\\s+(?:第\\s*)?${EPISODE_NUMBER_SOURCE}\\s*[话話集]`, "i").test(title)
       || /(?:^|[\s#\[])[0-9]+(?:\.[0-9]+)?\s*[-~～至到]\s*[0-9]+(?:\.[0-9]+)?\s*(?:话|話|集|]|$)/i.test(title);
@@ -13892,7 +13909,7 @@
       .replace(/[【】\[\]()「」『』《》〈〉]/g, " ")
       .replace(/\s+/g, " ")
       .trim();
-    if (!text || isNonMainEpisodeTitle(text)) return null;
+    if (!text || isNonMainEpisodeTitle(text) || hasMultipleEpisodeLabels(text)) return null;
 
     let spacedLetter = false;
     const makeResult = (seasonNo, episodeNo, fragmentIndex = null, hierarchical = false) => {
@@ -13921,6 +13938,7 @@
       // A numeric hyphen after an episode denotes a range, not its second fragment.
       if (/^\s*[-~～至到/]\s*(?:(?:EPISODE|EP|E|第)\s*)?[\d零〇一二两兩三四五六七八九十百]/i.test(rest)) return null;
       if (/^\s*[-_.]?\s*(?:上\s*中\s*下|(?:上|前)(?:篇|半段|半|部分)?\s*(?:[/、&+和及-]\s*|\s+)(?:中|下|后|後))/.test(rest)) return null;
+      if (/^\s*[-_.]?\s*(?:[AB]|(?:PART|PT\.?)\s*\d+)\s*(?:[/、&+和及-]|and)\s*(?:[AB]\b|(?:PART|PT\.?)\s*\d+)/i.test(rest)) return null;
       // "E1 A 相遇" declares a fragment. For "E1 A New World" require
       // matching A/B rows before treating the English article as a marker.
       if (!allowEnglishSplit && /^\s+[AB]\s+\p{Script=Latin}/iu.test(rest)) return { episodeNo, fragmentIndex: null };
@@ -14284,7 +14302,7 @@
         firstFragment.set(key, parsed.fragmentIndex);
         return false;
       });
-      if (!split) return null;
+      if (!split && !hasMultipleEpisodeLabels(currentRow?.title || part.title)) return null;
     }
     const qualifiedCurrentRow = shortList ? null : parsedRows.find((row) => row.partNo === part.partNo) || null;
     // An upload may contain four or more fragments but only one logical
@@ -15281,21 +15299,27 @@
       "i",
     ));
     const compactRange = quantifiedRange ? null : remainder.match(new RegExp(
-      `^(?:(?:EPISODE|E|EP)\\.?\\s*|第\\s*)?${episodeToken}\\s*[-~～–—至到]\\s*(?:(?:EPISODE|E|EP)\\.?\\s*|第\\s*)?${episodeToken}(?:\\s*(?:话|話|集))?`,
+      `^(?:(?:EPISODE|E|EP)\\.?\\s*|第\\s*)?${episodeToken}\\s*(?:[-~～–—至到]|to)\\s*(?:(?:SEASON|S)\\s*\\d+\\s*)?(?:(?:EPISODE|E|EP)\\.?\\s*|第\\s*)?${episodeToken}(?:\\s*(?:话|話|集))?`,
       "i",
     ));
     const rangeMatch = quantifiedRange || compactRange;
     if (rangeMatch) {
+      const suffix = remainder.slice(rangeMatch[0].length);
+      if (/^(?:[\d零〇一二两兩三四五六七八九十百]|\.\d)/.test(suffix) || hasMultipleEpisodeLabels(suffix, true)) return null;
       const episodeStart = parseChineseNumber(rangeMatch[1]);
       const episodeEnd = parseChineseNumber(rangeMatch[2]);
       if (episodeStart >= 0 && episodeEnd >= episodeStart && episodeEnd <= 9999) {
         return { seasonNo, episodeStart, episodeEnd, rangeLabel: `${rangeLabelPrefix} ${episodeStart}-${episodeEnd}` };
       }
+      return null;
     }
+    if (hasMultipleEpisodeLabels(text)) return null;
 
     const explicitSingle = remainder.match(new RegExp(`^(?:第\\s*)?${episodeToken}\\s*(?:话|話|集)`, "i"))
       || remainder.match(new RegExp(`^(?:EPISODE|E|EP)\\.?\\s*${episodeToken}(?!\\d)`, "i"));
     if (explicitSingle) {
+      // A decimal episode or fragment cannot be truncated to an integer.
+      if (/^\.\d/.test(remainder.slice(explicitSingle[0].length))) return null;
       const episodeNo = parseChineseNumber(explicitSingle[1]);
       if (episodeNo >= 0 && episodeNo <= 9999) {
         return { seasonNo, episodeStart: episodeNo, episodeEnd: episodeNo, rangeLabel: `${rangeLabelPrefix} ${episodeNo}-${episodeNo}` };

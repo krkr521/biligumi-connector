@@ -76,7 +76,7 @@ const FUNCTION_NAMES = [
   "detectEpisodeNo",
   "isTotalEpisodeCountMatch",
   "isEpisodeRangeMatch",
-  "hasEpisodeRangeMarker",
+  "hasEpisodeRangeMarker", "hasMultipleEpisodeLabels",
   "parseLongVideoPartTitle",
   "parseChineseNumber",
   "selectLongVideoEpisodeSegment",
@@ -255,6 +255,29 @@ for (const implementation of implementations) {
     assert.equal(api.cleanTitle("番名 EP1-EP12"), "番名");
     assert.equal(api.detectEpisodeNo("番名 Season 2 Episode 1-12"), null);
     assert.equal(api.cleanTitle("番名 Season 2 Episode 1-12"), "番名 S2");
+  });
+
+  test(label + ": joined episode labels never select just one episode", () => {
+    for (const title of [
+      "S1E1 + E3", "S1E1 & S1E3", "S1E1 S1E2", "S1E1 / S1E2", "S1E1 and E2",
+      "Ｓ１Ｅ１＋Ｅ３", "第一季第1集 和 第3集", "第一季第一集、第二集", "S1E1.1+S1E1.2",
+      "第1集&第3集", "EP1 + EP3", "EP1, EP2", "#1 + #3", "S1E4-E2", "S1E1-E2 + E4",
+      "第一季第一集、第一季第二集", "第一季第一集至第二集、第四集", "S1E1-3 + 5",
+    ]) {
+      assert.equal(api.detectEpisodeNo(title), null, title);
+      assert.ok(api.parseLongVideoPartTitle(title)?.episodeStart == null, title);
+    }
+    for (const title of ["S1E1-S1E3", "S1E1 to E3", "S1E1-E3"]) {
+      const range = api.parseLongVideoPartTitle(title);
+      assert.deepEqual([range?.episodeStart, range?.episodeEnd], [1, 3], title);
+      assert.equal(api.detectEpisodeNo(title), null, title);
+    }
+    for (const title of ["S1E1 A New World", "S1E1 Love and Peace", "S1E1 + 4K", "S1E1 / 1080P"]) {
+      assert.equal(api.detectEpisodeNo(title), 1, title);
+      assert.equal(api.parseLongVideoPartTitle(title)?.episodeStart, 1, title);
+    }
+    assert.equal(api.detectEpisodeNo("S1E1.5"), 1.5);
+    assert.ok(api.parseLongVideoPartTitle("S1E1.5")?.episodeStart == null);
   });
 
   test(`${label}: quality markers cannot become long-video episode ranges`, () => {

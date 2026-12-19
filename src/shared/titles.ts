@@ -9,6 +9,7 @@ export type {
   getOfficialBangumiContextTitle,
   getOfficialBangumiDistinctSectionTitle,
   hasEpisodeRangeMarker,
+  hasMultipleEpisodeLabels,
   isNonMainEpisodeTitle,
   isNonMainPreviewPage,
   normalizeTitleText,
@@ -470,9 +471,26 @@ declare const refreshEpisodeContextIfChanged: typeof import("./episode-recogniti
     return /[0-9]+(?:\.[0-9]+)?\s*[-~～至到]\s*[0-9]+(?:\.[0-9]+)?/.test(String(match && match[0] || ""));
   }
 
+  function hasMultipleEpisodeLabels(text: string, afterEpisode = false): boolean {
+    // Only join adjacent episode labels. A season translation, an English
+    // subtitle or a quality tag such as "S1E1 / 1080P" is not a second label.
+    const title = String(text || "").normalize("NFKC");
+    const labels = /(?<![a-z])(?:(?:s(?:eason)?\s*\d+\s*)?(?:episode|ep?\.?)|#|\d{1,2}[x×])\s*\d+(?:\.\d+)?|(?:第\s*)?[\d零〇一二两兩三四五六七八九十百]{1,6}\s*[话話集]/gi;
+    const joinedNumber = /^\s*(?:[-~〜/、,+&至到和与及]|to|and)\s*\d+(?:\.\d+)?(?=$|\s|[话話集])/i;
+    if (afterEpisode && joinedNumber.test(title)) return true;
+    let previousEnd = afterEpisode ? 0 : -1;
+    for (const label of title.matchAll(labels)) {
+      if (previousEnd >= 0 && /^\s*(?:[-‐‑‒–—−~〜/、,+&至到和与及]|to|and)?\s*(?:第?[\d一二两兩三四五六七八九十]+季\s*)?$/i.test(title.slice(previousEnd, label.index))) return true;
+      previousEnd = label.index + label[0].length;
+      if (joinedNumber.test(title.slice(previousEnd))) return true;
+    }
+    return false;
+  }
+
   function hasEpisodeRangeMarker(text: string): boolean {
     const title = String(text || "");
-    return new RegExp(EPISODE_RANGE_MARKER_SOURCE, "i").test(title)
+    return hasMultipleEpisodeLabels(title)
+      || new RegExp(EPISODE_RANGE_MARKER_SOURCE, "i").test(title)
       || new RegExp(LABELED_EPISODE_RANGE_SOURCE, "i").test(title)
       || new RegExp(`第\\s*${EPISODE_NUMBER_SOURCE}\\s+(?:第\\s*)?${EPISODE_NUMBER_SOURCE}\\s*[话話集]`, "i").test(title)
       || /(?:^|[\s#\[])[0-9]+(?:\.[0-9]+)?\s*[-~～至到]\s*[0-9]+(?:\.[0-9]+)?\s*(?:话|話|集|]|$)/i.test(title);

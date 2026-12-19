@@ -27,6 +27,7 @@ type RangeGroup = {
 
 declare const state: { bindings: Record<string, number> };
 declare const parseChineseNumber: typeof import("./collection-layout").parseChineseNumber;
+declare const hasMultipleEpisodeLabels: typeof import("./titles").hasMultipleEpisodeLabels;
 declare const stripTrailingDurationText: typeof import("./episodes").stripTrailingDurationText;
 declare const getCurrentPartNoFromUrl: typeof import("./episodes").getCurrentPartNoFromUrl;
 declare const getLongVideoEpisodeModeDecision: typeof import("./long-video").getLongVideoEpisodeModeDecision;
@@ -78,21 +79,27 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
       "i",
     ));
     const compactRange = quantifiedRange ? null : remainder.match(new RegExp(
-      `^(?:(?:EPISODE|E|EP)\\.?\\s*|第\\s*)?${episodeToken}\\s*[-~～–—至到]\\s*(?:(?:EPISODE|E|EP)\\.?\\s*|第\\s*)?${episodeToken}(?:\\s*(?:话|話|集))?`,
+      `^(?:(?:EPISODE|E|EP)\\.?\\s*|第\\s*)?${episodeToken}\\s*(?:[-~～–—至到]|to)\\s*(?:(?:SEASON|S)\\s*\\d+\\s*)?(?:(?:EPISODE|E|EP)\\.?\\s*|第\\s*)?${episodeToken}(?:\\s*(?:话|話|集))?`,
       "i",
     ));
     const rangeMatch = quantifiedRange || compactRange;
     if (rangeMatch) {
+      const suffix = remainder.slice(rangeMatch[0].length);
+      if (/^(?:[\d零〇一二两兩三四五六七八九十百]|\.\d)/.test(suffix) || hasMultipleEpisodeLabels(suffix, true)) return null;
       const episodeStart = parseChineseNumber(rangeMatch[1]);
       const episodeEnd = parseChineseNumber(rangeMatch[2]);
       if (episodeStart >= 0 && episodeEnd >= episodeStart && episodeEnd <= 9999) {
         return { seasonNo, episodeStart, episodeEnd, rangeLabel: `${rangeLabelPrefix} ${episodeStart}-${episodeEnd}` };
       }
+      return null;
     }
+    if (hasMultipleEpisodeLabels(text)) return null;
 
     const explicitSingle = remainder.match(new RegExp(`^(?:第\\s*)?${episodeToken}\\s*(?:话|話|集)`, "i"))
       || remainder.match(new RegExp(`^(?:EPISODE|E|EP)\\.?\\s*${episodeToken}(?!\\d)`, "i"));
     if (explicitSingle) {
+      // A decimal episode or fragment cannot be truncated to an integer.
+      if (/^\.\d/.test(remainder.slice(explicitSingle[0].length))) return null;
       const episodeNo = parseChineseNumber(explicitSingle[1]);
       if (episodeNo >= 0 && episodeNo <= 9999) {
         return { seasonNo, episodeStart: episodeNo, episodeEnd: episodeNo, rangeLabel: `${rangeLabelPrefix} ${episodeNo}-${episodeNo}` };

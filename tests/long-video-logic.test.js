@@ -198,6 +198,7 @@ const realHelpers = [
   extractFunction(userscriptSource, "getCurrentPartNoFromUrl"),
   extractFunction(userscriptSource, "stripTrailingDurationText"),
   extractFunction(userscriptSource, "parseChineseNumber"),
+  extractFunction(userscriptSource, "hasMultipleEpisodeLabels"),
 ].join("\n");
 const rangeGroupProposalSource = extractFunction(userscriptSource, "buildLongVideoRangeGroupBindingProposal", { async: true });
 

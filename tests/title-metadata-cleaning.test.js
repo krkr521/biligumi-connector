@@ -21,7 +21,7 @@ const FUNCTIONS = [
   "normalizeTitleText", "cleanupAnimeTitle", "stripEpisodeMarkersAtEdges",
   "isTitleMetaTag", "isTitlePropertyTag", "isSeasonMarker", "isEpisodeMarkerToken",
   "isCommonResolutionNumber", "isReleaseInfoTag", "isNonMainEpisodeTitle", "isWhitelistNewsNonMainTitle",
-  "detectEpisodeNo", "isTotalEpisodeCountMatch", "isEpisodeRangeMatch", "hasEpisodeRangeMarker",
+  "detectEpisodeNo", "isTotalEpisodeCountMatch", "isEpisodeRangeMatch", "hasEpisodeRangeMarker", "hasMultipleEpisodeLabels",
   "getPageTitle", "getElementTitleText", "resolveCurrentPageTitle",
   "getBilibiliCollectionTitle", "isBilibiliCollectionArchiveTitle",
   "suggestSearchKeyword", "getCurrentPageSearchKeyword", "isStandaloneBilibiliPartTitle",
