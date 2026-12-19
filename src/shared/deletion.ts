@@ -8,6 +8,7 @@ import type {
 export type {
   SyncHistory,
   acknowledgeEpisodeWrites,
+  applyLocalEpisodeProgress,
   patchEpisodes,
 };
 
@@ -385,9 +386,6 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
 
   async function applyProgressTarget(count: number, context: CollectionOperationContext, queue: ManualProgressQueue): Promise<void> {
     if (queue.latest !== context || !isCollectionOperationContextCurrent(context) || state.collectionEditContext?.deleting) return;
-    // All earlier toggles and their immediate refreshes have now settled.
-    // They must not override this batch or any subsequent verification.
-    delete queue.confirmedSingles;
     ensureCollectionForEpisodeSync();
     const writes = getCollectionWriteState(context.subjectId, context.accountVersion);
     const deletionVersion = writes.deletionVersion;
@@ -411,6 +409,9 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         // Keep an unacknowledged batch if the read could still predate it.
         // Only a new, explicit target may supersede those outstanding IDs.
         acknowledgeEpisodeWrites(writes);
+        // A lagging read for one lost reply must not undo acknowledged
+        // changes to other episodes in the same manual queue.
+        if (queue.confirmedEpisodes) applyLocalEpisodeProgress(queue.confirmedEpisodes);
         return true;
       } catch (_) {
         return false;
@@ -458,6 +459,11 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
 
     // Each PATCH commits independently. Keep the first batch even if the
     // second fails, and leave unrelated automatic marks intact.
+    const commit = (ids: number[], type: WatchedStatus) => {
+      const confirmed = queue.confirmedEpisodes ??= new Map();
+      for (const id of ids) confirmed.set(id, type);
+      applyLocalEpisodeProgress(confirmed);
+    };
     let message = "正在标记已看章节...";
     // Own the foreground operation here. A superseded rejection must never
     // reach the click handler's showError after the next queued save starts.
@@ -465,13 +471,13 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       if (toDone.length) {
         setBusy(message, context);
         if (!await patchEpisodes(toDone, 2, "", false, context) || !active()) return;
-        applyLocalEpisodeProgress(toDone, 2);
+        commit(toDone, 2);
       }
       if (toUndone.length && queue.latest === context) {
         message = "正在取消多余章节...";
         setBusy(message, context);
         if (!await patchEpisodes(toUndone, 0, "", false, context) || !active()) return;
-        applyLocalEpisodeProgress(toUndone, 0);
+        commit(toUndone, 0);
       }
     } catch (error) {
       // A final lost response is also recoverable if a complete read confirms
@@ -578,7 +584,12 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       if (deletionVersion !== writes.deletionVersion) return false;
       if (isEpisodeWriteUncertain(error)) {
         const pending = writes.unverifiedEpisodes ??= new Map();
-        for (const id of episodeIds) pending.set(id, type);
+        const queue = state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`);
+        for (const id of episodeIds) {
+          pending.set(id, type);
+          // Only a real read can resolve a newer ambiguous change to this ID.
+          queue?.confirmedEpisodes?.delete(id);
+        }
       }
       if (!isCollectionOperationContextCurrent(context)) return false;
       if (message) return handleCollectionOperationFailure(context, message, error);
@@ -592,7 +603,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       const queue = state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`);
       for (const id of episodeIds) {
         applySingleEpisodeProgress(id, type);
-        if (queue) (queue.confirmedSingles ??= new Map()).set(id, type);
+        if (queue) (queue.confirmedEpisodes ??= new Map()).set(id, type);
       }
       // A waiting batch needs the acknowledged change, not an immediate GET
       // that can still reflect the pre-toggle progress.
@@ -645,12 +656,12 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     state.syncHistory = Object.fromEntries(entries.slice(0, 300));
   }
 
-  function applyLocalEpisodeProgress(episodeIds: readonly number[], type: WatchedStatus): void {
-    const changed = new Set(episodeIds);
+  function applyLocalEpisodeProgress(changes: ReadonlyMap<number, WatchedStatus>): void {
     const byId = new Map(state.episodeCollections.map((entry) => [Number(entry.episode && entry.episode.id), entry]));
     for (const ep of getNormalEpisodes()) {
       const episodeId = Number(ep.id);
-      if (!changed.has(episodeId)) continue;
+      const type = changes.get(episodeId);
+      if (type === undefined) continue;
       const existing = byId.get(episodeId);
       if (existing) {
         existing.type = type;

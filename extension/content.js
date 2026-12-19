@@ -7521,12 +7521,9 @@
         if (currentProgress && !progressUnavailable && (collection || !state.collection || episodeCollections?.data.length)) {
           state.episodeCollections = episodeCollections?.data ?? [];
           if (collection && episodeCollections && writes.unverifiedEpisodes?.size) acknowledgeEpisodeWrites(writes);
-          // The immediate GET may lag a successful toggle. A batch can be
-          // queued while the GET is in flight and needs the acknowledged
-          // value for its diff. Keep fresh data for every other episode.
-          if (collection) state.manualProgressWrites?.get(`${accountVersion}:${subjectId}`)?.confirmedSingles?.forEach((type, id) => {
-            applySingleEpisodeProgress(id, type);
-          });
+          // A queued diff still needs acknowledged changes if this GET lags.
+          const confirmed = collection && state.manualProgressWrites?.get(`${accountVersion}:${subjectId}`)?.confirmedEpisodes;
+          if (confirmed) applyLocalEpisodeProgress(confirmed);
         }
         writes.publishedRead = readSeq;
       }
@@ -8593,9 +8590,6 @@
 
   async function applyProgressTarget(count, context, queue) {
     if (queue.latest !== context || !isCollectionOperationContextCurrent(context) || state.collectionEditContext?.deleting) return;
-    // All earlier toggles and their immediate refreshes have now settled.
-    // They must not override this batch or any subsequent verification.
-    delete queue.confirmedSingles;
     ensureCollectionForEpisodeSync();
     const writes = getCollectionWriteState(context.subjectId, context.accountVersion);
     const deletionVersion = writes.deletionVersion;
@@ -8619,6 +8613,9 @@
         // Keep an unacknowledged batch if the read could still predate it.
         // Only a new, explicit target may supersede those outstanding IDs.
         acknowledgeEpisodeWrites(writes);
+        // A lagging read for one lost reply must not undo acknowledged
+        // changes to other episodes in the same manual queue.
+        if (queue.confirmedEpisodes) applyLocalEpisodeProgress(queue.confirmedEpisodes);
         return true;
       } catch (_) {
         return false;
@@ -8666,6 +8663,11 @@
 
     // Each PATCH commits independently. Keep the first batch even if the
     // second fails, and leave unrelated automatic marks intact.
+    const commit = (ids, type) => {
+      const confirmed = queue.confirmedEpisodes ??= new Map();
+      for (const id of ids) confirmed.set(id, type);
+      applyLocalEpisodeProgress(confirmed);
+    };
     let message = "正在标记已看章节...";
     // Own the foreground operation here. A superseded rejection must never
     // reach the click handler's showError after the next queued save starts.
@@ -8673,13 +8675,13 @@
       if (toDone.length) {
         setBusy(message, context);
         if (!await patchEpisodes(toDone, 2, "", false, context) || !active()) return;
-        applyLocalEpisodeProgress(toDone, 2);
+        commit(toDone, 2);
       }
       if (toUndone.length && queue.latest === context) {
         message = "正在取消多余章节...";
         setBusy(message, context);
         if (!await patchEpisodes(toUndone, 0, "", false, context) || !active()) return;
-        applyLocalEpisodeProgress(toUndone, 0);
+        commit(toUndone, 0);
       }
     } catch (error) {
       // A final lost response is also recoverable if a complete read confirms
@@ -8786,7 +8788,12 @@
       if (deletionVersion !== writes.deletionVersion) return false;
       if (isEpisodeWriteUncertain(error)) {
         const pending = writes.unverifiedEpisodes ??= new Map();
-        for (const id of episodeIds) pending.set(id, type);
+        const queue = state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`);
+        for (const id of episodeIds) {
+          pending.set(id, type);
+          // Only a real read can resolve a newer ambiguous change to this ID.
+          queue?.confirmedEpisodes?.delete(id);
+        }
       }
       if (!isCollectionOperationContextCurrent(context)) return false;
       if (message) return handleCollectionOperationFailure(context, message, error);
@@ -8800,7 +8807,7 @@
       const queue = state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`);
       for (const id of episodeIds) {
         applySingleEpisodeProgress(id, type);
-        if (queue) (queue.confirmedSingles ??= new Map()).set(id, type);
+        if (queue) (queue.confirmedEpisodes ??= new Map()).set(id, type);
       }
       // A waiting batch needs the acknowledged change, not an immediate GET
       // that can still reflect the pre-toggle progress.
@@ -8853,12 +8860,12 @@
     state.syncHistory = Object.fromEntries(entries.slice(0, 300));
   }
 
-  function applyLocalEpisodeProgress(episodeIds, type) {
-    const changed = new Set(episodeIds);
+  function applyLocalEpisodeProgress(changes) {
     const byId = new Map(state.episodeCollections.map((entry) => [Number(entry.episode && entry.episode.id), entry]));
     for (const ep of getNormalEpisodes()) {
       const episodeId = Number(ep.id);
-      if (!changed.has(episodeId)) continue;
+      const type = changes.get(episodeId);
+      if (type === undefined) continue;
       const existing = byId.get(episodeId);
       if (existing) {
         existing.type = type;
@@ -11260,9 +11267,8 @@
             if (episodeCollections && currentProgress && !progressUnavailable
               && (collection || !state.collection || episodeCollections.data?.length)) {
               state.episodeCollections = episodeCollections.data || [];
-              if (collection) state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`)?.confirmedSingles?.forEach((type, id) => {
-                applySingleEpisodeProgress(id, type);
-              });
+              const confirmed = collection && state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`)?.confirmedEpisodes;
+              if (confirmed) applyLocalEpisodeProgress(confirmed);
             }
             writes.publishedRead = readSeq;
           }

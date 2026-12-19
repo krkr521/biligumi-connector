@@ -67,9 +67,8 @@
             if (episodeCollections && currentProgress && !progressUnavailable
               && (collection || !state.collection || episodeCollections.data?.length)) {
               state.episodeCollections = episodeCollections.data || [];
-              if (collection) state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`)?.confirmedSingles?.forEach((type, id) => {
-                applySingleEpisodeProgress(id, type);
-              });
+              const confirmed = collection && state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`)?.confirmedEpisodes;
+              if (confirmed) applyLocalEpisodeProgress(confirmed);
             }
             writes.publishedRead = readSeq;
           }

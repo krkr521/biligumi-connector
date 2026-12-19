@@ -34,7 +34,7 @@ export interface ManualProgressQueue {
   latest: CollectionOperationContext;
   tail: Promise<void> | null;
   singles?: Set<Promise<boolean>>;
-  confirmedSingles?: Map<number, 0 | 2>;
+  confirmedEpisodes?: Map<number, 0 | 2>;
   verifying?: boolean;
 }
 

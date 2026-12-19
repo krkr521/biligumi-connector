@@ -128,7 +128,7 @@ async function testAutomaticProgress(source, extension) {
 
 function bundleSandbox(source, extension, extra, names = []) {
   return sandbox(source, extension, [
-    "loadSubjectBundle", "loadSubjectBundleFresh", "loadSubjectBundlePreservingLocal", "mergePendingCollection", "parseCollectionResponse",
+    "loadSubjectBundle", "loadSubjectBundleFresh", "loadSubjectBundlePreservingLocal", "mergePendingCollection", "parseCollectionResponse", "applyLocalEpisodeProgress",
     "createBgmApiRelayScope", "finishBgmApiRelayScope", "isBgmApiRelayScopeActive", "replaceBgmApiRelayScope",
     "beginPanelLoad", "advancePanelLoad", "finishPanelLoad", "showError", ...names,
   ], {
@@ -1345,6 +1345,93 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       }
       assert.equal(scope.state.manualProgressWrites.size, 0);
     }
+  });
+
+  test(label + ": verifying one lost toggle preserves another confirmed toggle for the queued batch", async () => {
+    for (const initial of [0, 2]) {
+      const gate = deferred(), patches = [];
+      const remote = new Map([[1001, initial], [1002, initial]]);
+      const scope = progressSandbox(source, extension, {
+        document: { querySelector: () => ({ value: String(initial) }) },
+        createBgmApiRelayScope: () => ({}), finishBgmApiRelayScope: noop,
+        bgmRequestPagedData: async () => ({ data: scope.state.episodes.map(episode => ({ episode, type: initial })) }),
+        bgmRequest: async (_path, { body }) => {
+          const ids = Array.from(body.episode_id);
+          patches.push([ids, body.type]);
+          await gate.promise;
+          for (const id of ids) remote.set(id, body.type);
+          if (ids[0] === 1002 && body.type !== initial) throw Object.assign(new Error("lost"), { transportKind: "ipc" });
+        },
+      });
+      scope.state.episodeCollections = scope.state.episodes.map(episode => ({ episode, type: initial }));
+      const first = scope.api.toggleEpisode(1001, initial === 2);
+      const second = scope.api.toggleEpisode(1002, initial === 2).catch(scope.showError);
+      const batch = scope.api.saveProgressFromInput();
+      gate.resolve();
+      await Promise.all([first, second, batch]);
+      assert.deepEqual(patches, [[[1001], 2 - initial], [[1002], 2 - initial], [[1001, 1002], initial]]);
+      assert.deepEqual([...remote.values()], [initial, initial]);
+      assert.equal(scope.api.getEpisodeCollectionType(1001), initial);
+      assert.equal(scope.api.getCollectionWriteState(101).unverifiedEpisodes.size, 0);
+      assert.equal(scope.state.manualProgressWrites.size, 0);
+    }
+  });
+
+  test(label + ": verification of a lost undo preserves a confirmed first batch, including before a queued reset", async () => {
+    for (const queued of [false, true]) {
+      const undo = deferred(), sent = deferred(), patches = [];
+      const input = { value: "1" };
+      const scope = progressSandbox(source, extension, {
+        document: { querySelector: () => input },
+        createBgmApiRelayScope: () => ({}), finishBgmApiRelayScope: noop,
+        bgmRequestPagedData: async () => ({ data: [{ episode: scope.state.episodes[1], type: 2 }] }),
+        bgmRequest: async (_path, { body }) => {
+          patches.push([Array.from(body.episode_id), body.type]);
+          if (patches.length === 2) {
+            sent.resolve();
+            await undo.promise;
+            throw Object.assign(new Error("lost"), { transportKind: "ipc" });
+          }
+        },
+      });
+      scope.state.episodeCollections = [{ episode: scope.state.episodes[1], type: 2 }];
+      const first = scope.api.saveProgressFromInput();
+      await sent.promise;
+      input.value = "0";
+      const reset = queued && scope.api.saveProgressFromInput();
+      undo.resolve();
+      if (queued) {
+        await Promise.all([first, reset]);
+        assert.deepEqual(patches, [[[1001], 2], [[1002], 0], [[1001, 1002], 0]]);
+      } else {
+        await assert.rejects(first, /lost/);
+        assert.equal(scope.api.getEpisodeCollectionType(1001), 2);
+        assert.equal(scope.api.getCollectionWriteState(101).unverifiedEpisodes.get(1002), 0);
+      }
+      assert.equal(scope.state.manualProgressWrites.size, 0);
+    }
+  });
+
+  test(label + ": a lost reset of the same episode must be verified without its earlier confirmed mark", async () => {
+    const gate = deferred(), patches = [];
+    const scope = progressSandbox(source, extension, {
+      document: { querySelector: () => ({ value: "0" }) },
+      createBgmApiRelayScope: () => ({}), finishBgmApiRelayScope: noop,
+      bgmRequestPagedData: async () => ({ data: [] }),
+      bgmRequest: async (_path, { body }) => {
+        patches.push(body.type);
+        await gate.promise;
+        if (!body.type) throw Object.assign(new Error("lost"), { transportKind: "ipc" });
+      },
+    });
+    const toggle = scope.api.toggleEpisode(1001, false);
+    const reset = scope.api.saveProgressFromInput();
+    gate.resolve();
+    await Promise.all([toggle, reset]);
+    assert.deepEqual(patches, [2, 0]);
+    assert.equal(scope.api.getEpisodeCollectionType(1001), 0);
+    assert.equal(scope.api.getCollectionWriteState(101).unverifiedEpisodes.size, 0);
+    assert.equal(scope.state.manualProgressWrites.size, 0);
   });
 
   test(label + ": a batch queued during the toggle refresh uses confirmed progress even when the GET lags", async () => {

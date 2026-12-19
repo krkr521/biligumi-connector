@@ -13,7 +13,7 @@ declare const bgmRequestPagedData: typeof import("./api").bgmRequestPagedData;
 declare const parseCollectionResponse: typeof import("./api").parseCollectionResponse;
 declare const getCollectionWriteState: typeof import("./api").getCollectionWriteState;
 declare const acknowledgeEpisodeWrites: typeof import("./deletion").acknowledgeEpisodeWrites;
-declare const applySingleEpisodeProgress: typeof import("./skip-controls").applySingleEpisodeProgress;
+declare const applyLocalEpisodeProgress: typeof import("./deletion").applyLocalEpisodeProgress;
 declare const isBgmApiRelayScopeActive: typeof import("./relay").isBgmApiRelayScopeActive;
 declare const getCollectionReadPath: typeof import("./collection").getCollectionReadPath;
 declare const rememberBindingSubject: typeof import("./video-page").rememberBindingSubject;
@@ -192,12 +192,9 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
         if (currentProgress && !progressUnavailable && (collection || !state.collection || episodeCollections?.data.length)) {
           state.episodeCollections = episodeCollections?.data ?? [];
           if (collection && episodeCollections && writes.unverifiedEpisodes?.size) acknowledgeEpisodeWrites(writes);
-          // The immediate GET may lag a successful toggle. A batch can be
-          // queued while the GET is in flight and needs the acknowledged
-          // value for its diff. Keep fresh data for every other episode.
-          if (collection) state.manualProgressWrites?.get(`${accountVersion}:${subjectId}`)?.confirmedSingles?.forEach((type, id) => {
-            applySingleEpisodeProgress(id, type);
-          });
+          // A queued diff still needs acknowledged changes if this GET lags.
+          const confirmed = collection && state.manualProgressWrites?.get(`${accountVersion}:${subjectId}`)?.confirmedEpisodes;
+          if (confirmed) applyLocalEpisodeProgress(confirmed);
         }
         writes.publishedRead = readSeq;
       }
