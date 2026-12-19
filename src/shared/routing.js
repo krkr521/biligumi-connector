@@ -109,8 +109,9 @@
       return url.href;
     };
     const owner = state.collectionRefreshContext;
+    const restoringDanmaku = state.danmakuDraftRoute === routeRefreshSeq;
     const trackingOnly = unchangedTitle && previousHref && !state.unconfirmedVideoTitle
-      && (state.autoWatchLastVideo || owner?.progressRefresh)
+      && (state.autoWatchLastVideo || owner?.progressRefresh || restoringDanmaku)
       && withoutTracking(previousHref) === withoutTracking(location.href);
     // Only the immediately preceding route can supply a confirmed watch or
     // undo. A second tracking rewrite can arrive while the bridge is pending.
@@ -153,6 +154,9 @@
     state.routeRefreshPending = true;
     if (state.officialBangumiPlayingSection && state.officialBangumiPlayingSection.href !== location.href) state.officialBangumiPlayingSection = null;
     const seq = ++routeRefreshSeq;
+    // A player can update tracking parameters just after the send click.
+    // Only carry the right to restore the original input, never the send.
+    if (trackingOnly && restoringDanmaku) state.danmakuDraftRoute = seq;
     invalidatePageInitialState();
     const pageInitialStateReady = refreshPageInitialState();
     // A tracking rewrite or late heading can leave the current editor

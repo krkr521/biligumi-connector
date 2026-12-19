@@ -35,6 +35,9 @@
     // resolve the new binding against the previous archive's title.
     if (!force && (waitingForHeading || (previousRawTitle && !titleChanged && !pageKeyChanged && !sameVideoPartChanged))) return;
     routeRefreshSeq += 1;
+    if (state.danmakuDraftRoute === seq && !titleChanged && !pageKeyChanged && !routeSelectionChanged) {
+      state.danmakuDraftRoute = routeRefreshSeq;
+    }
 
     if (routeSelectionChanged) refreshBangumiStatus();
     // A timeout lets us display a direct BV/AV binding. It does not make

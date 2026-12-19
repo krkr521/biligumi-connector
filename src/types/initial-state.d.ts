@@ -98,6 +98,7 @@ export type ConnectorState = CollectionState & EpisodeListState & BindingStore &
     apiRelayEnablePending: boolean;
     apiRelayRevocationPending: boolean;
     danmakuFavorites: DanmakuFavorite[];
+    danmakuDraftRoute: number | null;
     opedSkips: Record<string, { enabled?: boolean; seconds?: number }>;
     opedSkipSeconds: number;
     opedSkipHotkey: string;

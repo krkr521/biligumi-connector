@@ -187,6 +187,17 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       if (change !== "input" && change !== "route") assert.equal(f.input.value, f.draft, change);
     }
   });
+  test(label + ": a tracking-only rewrite after sending still restores the draft without a second send", async () => {
+    const f = fixture(src, ({ ms, sandbox }) => {
+      if (ms !== 320) return;
+      sandbox.state.danmakuDraftRoute = ++sandbox.routeRefreshSeq;
+    });
+    f.events.click(f.event());
+    await flush();
+    assert.deepEqual(f.sent, ["弹幕"]);
+    assert.equal(f.input.value, f.draft);
+    assert.equal(f.sandbox.state.danmakuDraftRoute, null);
+  });
   test(label + ": never restore over a later edit, a cleared draft or a new page", async () => {
     for (const change of ["edited", "cleared", "route", "route-before-copy"]) {
       const f = fixture(src, ({ms, input, sandbox}) => {

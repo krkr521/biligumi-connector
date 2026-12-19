@@ -391,6 +391,7 @@
     subjectInfoPanelEnabled: readValue(STORAGE.subjectInfoPanel, "0") === "1",
     characterStripEnabled: readValue(STORAGE.characterStrip, "1") !== "0",
     danmakuFavorites: normalizeDanmakuFavorites(readJsonValue(STORAGE.danmakuFavorites, [])),
+    danmakuDraftRoute: null,
     longVideoEpisodeGuessEnabled: readValue(STORAGE.longVideoEpisodeGuess, "0") === "1",
     longVideoEpisodeOffsets: readInitialMap(STORAGE.longVideoEpisodeOffsets, initialNumber),
     longVideoEpisodeVideoOffsets: readInitialMap(STORAGE.longVideoEpisodeVideoOffsets, initialNumber),
@@ -3421,8 +3422,9 @@
       return url.href;
     };
     const owner = state.collectionRefreshContext;
+    const restoringDanmaku = state.danmakuDraftRoute === routeRefreshSeq;
     const trackingOnly = unchangedTitle && previousHref && !state.unconfirmedVideoTitle
-      && (state.autoWatchLastVideo || owner?.progressRefresh)
+      && (state.autoWatchLastVideo || owner?.progressRefresh || restoringDanmaku)
       && withoutTracking(previousHref) === withoutTracking(location.href);
     // Only the immediately preceding route can supply a confirmed watch or
     // undo. A second tracking rewrite can arrive while the bridge is pending.
@@ -3465,6 +3467,9 @@
     state.routeRefreshPending = true;
     if (state.officialBangumiPlayingSection && state.officialBangumiPlayingSection.href !== location.href) state.officialBangumiPlayingSection = null;
     const seq = ++routeRefreshSeq;
+    // A player can update tracking parameters just after the send click.
+    // Only carry the right to restore the original input, never the send.
+    if (trackingOnly && restoringDanmaku) state.danmakuDraftRoute = seq;
     invalidatePageInitialState();
     const pageInitialStateReady = refreshPageInitialState();
     // A tracking rewrite or late heading can leave the current editor
@@ -3562,6 +3567,9 @@
     // resolve the new binding against the previous archive's title.
     if (!force && (waitingForHeading || (previousRawTitle && !titleChanged && !pageKeyChanged && !sameVideoPartChanged))) return;
     routeRefreshSeq += 1;
+    if (state.danmakuDraftRoute === seq && !titleChanged && !pageKeyChanged && !routeSelectionChanged) {
+      state.danmakuDraftRoute = routeRefreshSeq;
+    }
 
     if (routeSelectionChanged) refreshBangumiStatus();
     // A timeout lets us display a direct BV/AV binding. It does not make
@@ -10674,13 +10682,15 @@
     let edited = false;
     const onEdit = (event) => { if (event.isTrusted) edited = true; };
     input.addEventListener("input", onEdit);
+    state.danmakuDraftRoute = route;
     try {
       setBilibiliDanmakuInputText(value, { focus: false, input });
       // Controlled inputs may reject or truncate the value, or replace
       // either control while processing the synchronous input/change events.
-      if (edited || route !== routeRefreshSeq || state.routeRefreshPending || findBilibiliDanmakuInput() !== input) return;
+      if (edited || state.danmakuDraftRoute !== routeRefreshSeq || findBilibiliDanmakuInput() !== input) return;
       const filled = getBilibiliDanmakuInputText(input);
-      if (filled !== value || findButton() !== sendButton || isBilibiliDanmakuSendDisabled(sendButton)) {
+      if (route !== routeRefreshSeq || state.routeRefreshPending || filled !== value
+        || findButton() !== sendButton || isBilibiliDanmakuSendDisabled(sendButton)) {
         if (filled !== previousValue) {
           setBilibiliDanmakuInputText(previousValue, { allowEmpty: true, preserveDraft: true, focus: false, input });
         }
@@ -10689,7 +10699,7 @@
       sendButton.click();
       if (!options.restoreOnBlocked) return;
       await wait(320);
-      if (edited || route !== routeRefreshSeq || findBilibiliDanmakuInput() !== input) return;
+      if (edited || state.danmakuDraftRoute !== routeRefreshSeq || findBilibiliDanmakuInput() !== input) return;
       const current = getBilibiliDanmakuInputText(input);
       if (current !== "" && current !== value) return;
       if (current !== previousValue) {
@@ -10697,6 +10707,7 @@
       }
       if (current === value) throw new Error("B 站弹幕发送冷却中，等一下再试。");
     } finally {
+      state.danmakuDraftRoute = null;
       input.removeEventListener("input", onEdit);
     }
   }

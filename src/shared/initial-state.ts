@@ -185,6 +185,7 @@ declare const normalizeAnimeMovieClassifications: typeof import("./long-video").
     subjectInfoPanelEnabled: readValue(STORAGE.subjectInfoPanel, "0") === "1",
     characterStripEnabled: readValue(STORAGE.characterStrip, "1") !== "0",
     danmakuFavorites: normalizeDanmakuFavorites(readJsonValue(STORAGE.danmakuFavorites, [])),
+    danmakuDraftRoute: null,
     longVideoEpisodeGuessEnabled: readValue(STORAGE.longVideoEpisodeGuess, "0") === "1",
     longVideoEpisodeOffsets: readInitialMap(STORAGE.longVideoEpisodeOffsets, initialNumber),
     longVideoEpisodeVideoOffsets: readInitialMap(STORAGE.longVideoEpisodeVideoOffsets, initialNumber),

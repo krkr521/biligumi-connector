@@ -461,13 +461,15 @@
     let edited = false;
     const onEdit = (event) => { if (event.isTrusted) edited = true; };
     input.addEventListener("input", onEdit);
+    state.danmakuDraftRoute = route;
     try {
       setBilibiliDanmakuInputText(value, { focus: false, input });
       // Controlled inputs may reject or truncate the value, or replace
       // either control while processing the synchronous input/change events.
-      if (edited || route !== routeRefreshSeq || state.routeRefreshPending || findBilibiliDanmakuInput() !== input) return;
+      if (edited || state.danmakuDraftRoute !== routeRefreshSeq || findBilibiliDanmakuInput() !== input) return;
       const filled = getBilibiliDanmakuInputText(input);
-      if (filled !== value || findButton() !== sendButton || isBilibiliDanmakuSendDisabled(sendButton)) {
+      if (route !== routeRefreshSeq || state.routeRefreshPending || filled !== value
+        || findButton() !== sendButton || isBilibiliDanmakuSendDisabled(sendButton)) {
         if (filled !== previousValue) {
           setBilibiliDanmakuInputText(previousValue, { allowEmpty: true, preserveDraft: true, focus: false, input });
         }
@@ -476,7 +478,7 @@
       sendButton.click();
       if (!options.restoreOnBlocked) return;
       await wait(320);
-      if (edited || route !== routeRefreshSeq || findBilibiliDanmakuInput() !== input) return;
+      if (edited || state.danmakuDraftRoute !== routeRefreshSeq || findBilibiliDanmakuInput() !== input) return;
       const current = getBilibiliDanmakuInputText(input);
       if (current !== "" && current !== value) return;
       if (current !== previousValue) {
@@ -484,6 +486,7 @@
       }
       if (current === value) throw new Error("B 站弹幕发送冷却中，等一下再试。");
     } finally {
+      state.danmakuDraftRoute = null;
       input.removeEventListener("input", onEdit);
     }
   }

@@ -464,6 +464,21 @@ for (const [label, source] of [["userscript", userscriptSource], ["extension", e
     }
   });
 
+  test(label + ": only tracking changes can carry a pending danmaku draft to the next route", async () => {
+    for (const change of ["tracking", "cid", "part", "archive", "title", "back"]) {
+      const sandbox = ordinaryPlaybackWithControls(source);
+      const rewrite = addTrackingNavigation(source, sandbox);
+      const original = sandbox.routeRefreshSeq;
+      sandbox.state.danmakuDraftRoute = original;
+      if (change === "title") sandbox.getPageTitle = () => "Different series";
+      await rewrite(({ cid: "?cid=999", part: "?p=2", archive: "/video/BV23", back: "?p=2" })[change]);
+      if (change === "back") await rewrite("/video/BV1TEST");
+      if (change === "tracking") await rewrite("?vd_source=next");
+      assert.notEqual(sandbox.routeRefreshSeq, original, change);
+      assert.equal(sandbox.state.danmakuDraftRoute, change === "tracking" ? sandbox.routeRefreshSeq : original, change);
+    }
+  });
+
   test(label + ": tracking updates cannot transfer a threshold to a changed playback context", async () => {
     for (const change of ["account", "subject", "episode", "video", "part title", "cid"]) {
       const sandbox = ordinaryPlaybackWithControls(source);
