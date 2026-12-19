@@ -579,6 +579,26 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": binding a long video cannot save an archive mode for an unresolved part", async () => {
+    for (const automatic of [true, false]) {
+      const { api, saves, flush } = setupAutoIdentification(source);
+      api.state.longVideoEpisodeGuessEnabled = automatic;
+      api.part = { bvid: "BVTEST", partNo: 2, partCount: 2, title: "" };
+      const video = api.getActiveVideoElement();
+      assert.equal(api.getLongVideoBindReadiness(video, 222).reason, "part_pending");
+      api.part = { ...api.part, partNo: 1, partCount: 1 };
+      assert.equal(api.getLongVideoBindReadiness(video, 222).action, automatic ? "auto" : "prompt");
+      const writes = [];
+      api.writeJsonValueAsync = async (_, next) => writes.push(next);
+      const pending = api.setLongVideoEpisodeModeDecision(automatic, () => true, automatic ? 222 : undefined);
+      await flush();
+      api.part = { ...api.part, partCount: 2 };
+      saves[0].resolve();
+      await assert.rejects(pending, /分P/);
+      assert.deepEqual(writes, []);
+    }
+  });
+
   test(label + ": a manual bind re-evaluates a queued auto decision and keeps the chosen subject", async () => {
     for (const change of ["short", "disabled", "waiting", "manual", "metadata"]) {
       const { api, saves, flush } = setupAutoIdentification(source);

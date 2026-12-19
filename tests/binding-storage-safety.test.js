@@ -119,6 +119,7 @@ for (const [platform, file] of [["userscript", USERSCRIPT_PATH], ["extension", E
     Object.assign(api, extractConstants(readSource(file), ["LONG_VIDEO_MIN_DURATION_SECONDS", "ANIME_MOVIE_MIN_EPISODE_DURATION_SECONDS",
       "ANIME_MOVIE_CLASSIFICATION_CACHE_MAX_AGE_MS", "ANIME_MOVIE_CLASSIFICATION_CACHE_MAX_ENTRIES"]), {
       animeMovieClassificationRequests: new Map(), isOfficialBangumiPage: () => false,
+      getLongVideoDecisionKey: () => "bvid:BVTEST",
       getStoredLongVideoEpisodeModeDecision: () => null, getActiveVideoElement: () => ({ duration: 9600 }),
     });
     api.location.pathname = "/video/BVtest";

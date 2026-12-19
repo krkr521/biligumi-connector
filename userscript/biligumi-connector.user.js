@@ -18608,6 +18608,11 @@
       };
     }
     if (duration > LONG_VIDEO_MIN_DURATION_SECONDS) {
+      // Let the normal binding guard report the missing row. Neither
+      // identification nor a prompt can choose an archive-wide mode yet.
+      if (/^\/video\/BV/i.test(location.pathname) && !getLongVideoDecisionKey(true)) {
+        return { action: "bind", reason: "part_pending" };
+      }
       if (state.longVideoEpisodeGuessEnabled) {
         return {
           action: "auto",
@@ -18629,14 +18634,16 @@
   }
 
   async function setLongVideoEpisodeModeDecision(enabled, canSave, autoSubjectId) {
-    let key = getLongVideoDecisionKey();
+    // Guarded requests can wait for the current row until they acquire
+    // the lock. An unguarded call must identify its destination up front.
+    let key = getLongVideoDecisionKey(!canSave);
     if (!key) return false;
     const changed = await updateLongVideoMap("longVideoEpisodeModes", (next) => {
       if (canSave && !canSave()) return null;
       // A newly loaded season title can narrow a still-current choice from
       // the whole BV to the selected part while the lock is pending.
-      if (canSave) key = getLongVideoDecisionKey();
-      if (!key) return null;
+      if (canSave) key = getLongVideoDecisionKey(true);
+      if (!key) throw new Error("当前分P标题尚未加载，请等待分P列表显示后重试。");
       if (autoSubjectId != null) {
         // The shared lock may have been held by a settings change or a
         // manual choice in another tab. Automatic defaults must yield to both.
