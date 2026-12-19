@@ -383,9 +383,10 @@ async function run(isExt, regression) {
       const opened = ctx.waitForEvent("page", { timeout: 5000 });
       await action("confirm-delete-collection").click();
       const login = await opened;
-      // A worker-created tab can start navigation before Playwright attaches.
-      // If the offline DNS guard won the race, serve the same test URL locally.
-      await login.waitForLoadState("domcontentloaded");
+      // The initial about:blank document may already be loaded while the
+      // worker's first navigation is still racing Playwright's route handler.
+      // Wait for either outcome before checking the offline DNS fallback.
+      await login.waitForURL(/^(?:chrome-error:|https:\/\/bgm\.tv\/login\?)/, { waitUntil: "commit", timeout: 6000 });
       if (login.url().startsWith("chrome-error:")) {
         const target = await io.evaluate(
           async () => (await chrome.tabs.query({ url: "https://bgm.tv/subject/*" }))[0]?.url,
