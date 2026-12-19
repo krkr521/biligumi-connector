@@ -847,13 +847,21 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
 
   test(label + ": official subtitle parsing leaves the ordinary upload exclusions in place", () => {
     const api = setup(source);
+    runInSandbox(["getActiveEpisodeNodeText", "stripTrailingDurationText"].map(name => extractFunction(source, name)).join("\n"), api);
+    api.isVisible = () => true;
     for (const subtitle of ["EDEN", "OPERATION STRIX", "幕后的黑手", "情报战"]) {
       const title = "测试动画 第2集 " + subtitle;
+      const row = { textContent: title, getAttribute: () => null, querySelectorAll: () => [] };
       assert.equal(api.detectEpisodeNo(title), null);
-      api.state.routeSelectionKey = "/bangumi/play/ep222";
+      api.location.pathname = "/bangumi/play/ep222";
+      api.state.routeSelectionKey = api.location.pathname;
       assert.equal(api.detectCurrentEpisodeNo(title), 2, title);
+      assert.equal(api.getActiveEpisodeNodeText(row), title);
+      assert.equal(api.getActiveEpisodeNodeText({ ...row, textContent: "第2集 预告片" }), "");
+      api.location.pathname = "/video/BVTEST";
       api.state.routeSelectionKey = "/VIDEO/BVTEST:p1";
       assert.equal(api.detectCurrentEpisodeNo(title), null);
+      assert.equal(api.getActiveEpisodeNodeText(row), "");
     }
   });
 

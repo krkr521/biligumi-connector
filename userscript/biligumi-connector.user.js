@@ -19940,9 +19940,12 @@
     }
     const rawText = el.textContent || "";
     candidates.push(rawText, stripTrailingDurationText(rawText));
+    // Apply the same subtitle rules here as in detectCurrentEpisodeNo.
+    // Without a counter this row can be the only numbered label on an EP.
+    const official = /^\/bangumi\/play\//i.test(location.pathname);
     return candidates
       .map((text) => String(text || "").replace(/\s+/g, " ").trim())
-      .find((text) => text && detectEpisodeNo(text, { allowBare: true, allowZero: true }) != null) || "";
+      .find((text) => text && detectEpisodeNo(text, { allowBare: true, allowZero: true, official }) != null) || "";
   }
 
   function stripTrailingDurationText(text) {
