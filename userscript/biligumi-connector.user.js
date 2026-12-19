@@ -10243,6 +10243,11 @@
     return { ...gitcode, url, checkUrl: url, commit };
   }
 
+  function getScriptUpdateStatus(version) {
+    const order = compareScriptVersions(version, SCRIPT_VERSION);
+    return order > 0 ? "available" : order < 0 ? "older" : "current";
+  }
+
   function readCachedScriptUpdateState() {
     const cached = readJsonValue(STORAGE.scriptUpdateCache, null);
     if (!cached || !isValidUserscriptVersion(cached.remoteVersion) || !cached.url) return { status: "idle", remoteVersion: "", source: null };
@@ -10257,7 +10262,7 @@
       return { status: "idle", remoteVersion: "", source: null };
     }
     return {
-      status: compareScriptVersions(cached.remoteVersion, SCRIPT_VERSION) > 0 ? "available" : "current",
+      status: getScriptUpdateStatus(cached.remoteVersion),
       remoteVersion: String(cached.remoteVersion),
       source,
       checkedAt,
@@ -10362,7 +10367,7 @@
             return scriptUpdateState;
           }
           scriptUpdateState = {
-            status: compareScriptVersions(remoteVersion, SCRIPT_VERSION) > 0 ? "available" : "current",
+            status: getScriptUpdateStatus(remoteVersion),
             remoteVersion,
             source,
             checkedAt: Date.now(),
@@ -10408,9 +10413,11 @@
     status.replaceChildren();
     status.setAttribute("aria-busy", scriptUpdateState.status === "checking" ? "true" : "false");
     const sourceSuffix = scriptUpdateState.source && scriptUpdateState.source.id === "gitcode" ? "（来自 GitCode）" : "";
+    const older = scriptUpdateState.status === "older";
     let message = "打开设置后自动检查更新。";
     if (scriptUpdateState.status === "checking") message = "正在检查更新…";
     if (scriptUpdateState.status === "current") message = `已是最新版本${sourceSuffix}`;
+    if (older) message = `更新源版本 v${scriptUpdateState.remoteVersion}${sourceSuffix} 低于当前版本 v${SCRIPT_VERSION}。`;
     if (scriptUpdateState.status === "available") {
       message = `发现新版本 v${scriptUpdateState.remoteVersion}${sourceSuffix}`;
       status.classList.add("available");
@@ -10420,7 +10427,7 @@
       status.classList.add("warning");
     }
     status.append(document.createTextNode(message));
-    if (scriptUpdateState.status === "error") {
+    if (scriptUpdateState.status === "error" || older) {
       const retry = document.createElement("button");
       retry.type = "button";
       retry.dataset.action = "check-script-update";
@@ -10431,11 +10438,11 @@
 
     const hasUpdate = scriptUpdateState.status === "available";
     updateButton.classList.toggle("primary", hasUpdate);
-    updateButton.disabled = scriptUpdateOpening || scriptUpdateState.status === "checking" || scriptUpdateState.status === "error";
+    updateButton.disabled = scriptUpdateOpening || older || scriptUpdateState.status === "checking" || scriptUpdateState.status === "error";
     gitcodeButton.disabled = scriptUpdateOpening;
     gitcodeButton.hidden = Boolean(scriptUpdateState.source && scriptUpdateState.source.id === "gitcode");
-    updateButton.textContent = hasUpdate ? "立即更新" : "重新安装";
-    updateButton.setAttribute("aria-label", hasUpdate
+    updateButton.textContent = older ? "暂不可重装" : hasUpdate ? "立即更新" : "重新安装";
+    updateButton.setAttribute("aria-label", older ? message : hasUpdate
       ? `打开 v${scriptUpdateState.remoteVersion} 用户脚本，由 Tampermonkey 确认更新`
       : "打开当前版本用户脚本，由 Tampermonkey 确认重新安装");
   }
@@ -10448,6 +10455,9 @@
       const scriptSource = await fetchScriptSource(source);
       const remoteVersion = parseUserscriptVersion(scriptSource);
       if (!remoteVersion) throw new Error("GitCode 未返回有效用户脚本。");
+      if (getScriptUpdateStatus(remoteVersion) === "older") {
+        throw new Error(`GitCode 版本 v${remoteVersion} 低于当前版本 v${SCRIPT_VERSION}。`);
+      }
       if (scriptUpdateState.remoteVersion && compareScriptVersions(remoteVersion, scriptUpdateState.remoteVersion) < 0) {
         throw new Error(`GitCode 尚未同步 v${scriptUpdateState.remoteVersion}，当前备用源为 v${remoteVersion}。`);
       }
@@ -10458,6 +10468,9 @@
     if (!result.source) result = await checkScriptUpdate();
     const source = normalizeScriptUpdateSource(result && result.source);
     if (!source) throw new Error("更新地址未通过安全校验，请重新检查更新后再试。");
+    if (getScriptUpdateStatus(result.remoteVersion) === "older") {
+      throw new Error(`更新源版本 v${result.remoteVersion} 低于当前版本 v${SCRIPT_VERSION}。`);
+    }
     return source;
   }
 

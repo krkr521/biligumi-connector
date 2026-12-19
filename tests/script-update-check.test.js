@@ -22,6 +22,7 @@ runInSandbox("globalThis.sources = " + sourcesLiteral, sourceSandbox);
 constants.SCRIPT_UPDATE_SOURCES = sourceSandbox.sources;
 
 const pureFunctions = [
+  extractFunction(source, "getScriptUpdateStatus"),
   extractFunction(source, "isValidUserscriptVersion"),
   extractFunction(source, "parseUserscriptVersion"),
   extractFunction(source, "compareScriptVersions"),
@@ -57,6 +58,7 @@ assert.equal(pureSandbox.updatePure.compareScriptVersions("1.0.0-beta.1", "1.0.0
 assert.equal(pureSandbox.updatePure.compareScriptVersions("1.0.0-beta.2", "1.0.0-beta.10"), -1);
 
 const sourceValidationFunctions = [
+  extractFunction(source, "getScriptUpdateStatus"),
   extractFunction(source, "isValidUserscriptVersion"),
   extractFunction(source, "normalizeScriptUpdateSource"),
   extractFunction(source, "readCachedScriptUpdateState"),
@@ -83,6 +85,8 @@ assert.equal(cacheSandbox.updateCache.normalizeScriptUpdateSource({ id: "gitcode
 assert.equal(cacheSandbox.updateCache.normalizeScriptUpdateSource({ id: "gitcode", url: gitcodeSource.rawUrlPrefix + "main" + gitcodeSource.rawUrlSuffix }), null);
 cacheSandbox.cached = { remoteVersion: "0.7.21", sourceId: "github", url: githubSource.url, checkedAt: cacheNow - 1000 };
 assert.equal(cacheSandbox.updateCache.readCachedScriptUpdateState().status, "available");
+cacheSandbox.cached.remoteVersion = "0.7.19";
+assert.equal(cacheSandbox.updateCache.readCachedScriptUpdateState().status, "older");
 for (const version of ["99.invalid", ["9.8.7"], "1.2.3.4.5", "1.2.3-beta"]) {
   cacheSandbox.cached.remoteVersion = version;
   assert.equal(cacheSandbox.updateCache.readCachedScriptUpdateState().status, "idle");
@@ -217,11 +221,50 @@ test("userscript: a malformed primary version falls back without being cached", 
   assert.deepEqual(cached, ["1.2.4"]);
 });
 
+test("userscript: neither source offers a downgrade as a reinstall, but an equal release is usable", async () => {
+  const controls = {};
+  for (const key of ["settings-update-status", "settings-update-now", "settings-update-gitcode"]) {
+    controls[key] = {
+      classList: { add() {}, remove() {}, toggle() {} }, setAttribute(key, value) { this[key] = value; },
+      replaceChildren() {}, append(value) { this.message = value; }, appendChild() {},
+    };
+  }
+  let version = "1.2.2";
+  const api = runInSandbox([pureFunctions, checkScriptUpdate, resolvePreferredScriptUpdateSource,
+    extractFunction(source, "normalizeScriptUpdateSource"), extractFunction(source, "syncSettingsUpdateUi")].join("\n"), {
+    ...constants, SCRIPT_VERSION: "1.2.3", SETTINGS_ID: "settings",
+    scriptUpdateState: { status: "idle" }, scriptUpdateCheckPromise: null, scriptUpdateCheckSeq: 0, scriptUpdateOpening: false,
+    isScriptUpdateCheckActive: () => true, isSettingsDialogOpen: () => true, render() {}, cacheScriptUpdateState() {},
+    document: {
+      getElementById: () => ({ querySelector: selector => controls[selector.split("'")[1]] }),
+      createTextNode: text => text, createElement: () => ({ dataset: {}, setAttribute() {} }),
+    },
+    resolveScriptUpdateSource: async source => source,
+    fetchScriptSource: async () => "// ==UserScript==\n// @version " + version + "\n// ==/UserScript==",
+  });
+  const button = controls["settings-update-now"];
+  assert.equal((await api.checkScriptUpdate()).status, "older");
+  assert.equal(button.disabled, true);
+  assert.match(button["aria-label"], /1\.2\.2.*低于.*1\.2\.3/);
+  for (const preferred of ["", "gitcode"]) await assert.rejects(api.resolvePreferredScriptUpdateSource(preferred), /低于/);
+  version = "1.2.3";
+  assert.equal((await api.checkScriptUpdate({ force: true })).status, "current");
+  assert.equal(button.disabled, false);
+  assert.equal(button.textContent, "重新安装");
+  assert.equal((await api.resolvePreferredScriptUpdateSource()).id, "github");
+  assert.equal((await api.resolvePreferredScriptUpdateSource("gitcode")).id, "gitcode");
+  version = "1.2.4";
+  assert.equal((await api.checkScriptUpdate({ force: true })).status, "available");
+  assert.equal(button.textContent, "立即更新");
+  version = "1.2.3";
+  await assert.rejects(api.resolvePreferredScriptUpdateSource("gitcode"), /尚未同步/);
+});
+
 test("userscript: overlapping forced checks never discard a previous valid result or restore a checking state", async () => {
   for (const status of ["current", "available"]) {
     const previous = { status, remoteVersion: status === "current" ? "1.0" : "2.0", source: { id: "github" } };
     const reads = [];
-    const api = runInSandbox(checkScriptUpdate, {
+    const api = runInSandbox([extractFunction(source, "getScriptUpdateStatus"), checkScriptUpdate].join("\n"), {
       scriptUpdateState: previous, scriptUpdateCheckPromise: null, scriptUpdateCheckSeq: 0,
       SCRIPT_UPDATE_SOURCES: [{ id: "github" }], SCRIPT_VERSION: "1.0",
       isScriptUpdateCheckActive: () => true, syncSettingsUpdateUi() {}, render() {},
