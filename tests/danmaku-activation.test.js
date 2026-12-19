@@ -30,7 +30,8 @@ function fixture(src, onWait = noop) {
   const sandbox = {
     document: { addEventListener: (name, cb) => { events[name] = cb; }, removeEventListener: noop },
     window: { addEventListener: noop, clearTimeout: noop, setTimeout: noop, setInterval: noop },
-    routeRefreshSeq: 1, location: { href: "https://www.bilibili.com/video/BV1TEST" },
+    routeRefreshSeq: 1, state: { danmakuFavorites: [{ id: "a", text: "收藏内容" }] },
+    location: { href: "https://www.bilibili.com/video/BV1TEST" },
     DANMAKU_OFFICIAL_ACTION_CLASS: "biligumi-danmaku-official-action", DANMAKU_REPEAT_COOLDOWN_MS: 1800,
     currentDanmakuHoverText: "弹幕", danmakuRepeatBusy: false, danmakuRepeatUnlockTimer: 0, lastDanmakuRepeatActionAt: 0,
     MutationObserver: class { observe() {} }, Event,
@@ -43,7 +44,7 @@ function fixture(src, onWait = noop) {
   };
   const functions = [
     "bindDanmakuEnhancementEvents", "handleDanmakuEnhancementPointerDown", "handleDanmakuEnhancementClick",
-    "runDanmakuEnhancementAction", "getDanmakuActionText", "getOfficialCopiedDanmakuText",
+    "runDanmakuEnhancementAction", "getDanmakuActionText", "getDanmakuActionRowText", "getOfficialCopiedDanmakuText",
     "cleanOfficialDanmakuActionText", "beginDanmakuRepeatAction", "finishDanmakuRepeatAction",
     "sendBilibiliDanmaku", "normalizeDanmakuText", "getBilibiliDanmakuInputText", "isBilibiliDanmakuSendDisabled",
     "setBilibiliDanmakuInputText",
@@ -55,6 +56,41 @@ function fixture(src, onWait = noop) {
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
   const src = readSource(file);
+  test(label + ": a double click on a favorite or a repeat in flight triggers only one send", async () => {
+    for (const first of ["danmaku-send-favorite", "danmaku-repeat"]) {
+      const f = fixture(src);
+      const favorite = () => {
+        f.target.dataset = { action: "danmaku-send-favorite", favoriteId: "a" };
+        f.target.classList.contains = () => false;
+        f.events.click(f.event());
+      };
+      if (first === "danmaku-repeat") f.events.click(f.event());
+      else favorite();
+      favorite();
+      await flush();
+      assert.deepEqual(f.sent, [first === "danmaku-repeat" ? "弹幕" : "收藏内容"]);
+      assert.equal(f.input.value, f.draft);
+    }
+  });
+
+  test(label + ": switching videos cannot send a favorite or repeat to the new player", async () => {
+    for (const action of ["danmaku-send-favorite", "danmaku-repeat"]) {
+      for (const started of [false, true]) {
+        const f = fixture(src);
+        if (action === "danmaku-send-favorite") {
+          f.target.dataset = { action, favoriteId: "a" };
+          f.target.classList.contains = () => false;
+        }
+        f.sandbox.state.routeRefreshPending = started;
+        f.events.click(f.event());
+        if (!started) f.sandbox.routeRefreshSeq++;
+        await flush();
+        assert.deepEqual(f.sent, [], action);
+        assert.equal(f.input.value, f.draft);
+      }
+    }
+  });
+
   test(label + ": repeat only consumes the first copy that matches the clicked comment", async () => {
     for (const copy of ["弹幕", "+1 ★ 弹幕", "", "其他弹幕"]) {
       let intercepted = false;

@@ -9714,13 +9714,16 @@
     try {
       if (action === "open-danmaku-favorites") {
         openDanmakuFavoritesDialog();
-      } else if (action === "danmaku-repeat") {
+      } else if (action === "danmaku-repeat" || action === "danmaku-send-favorite") {
+        // Both actions temporarily replace the same player draft. Never
+        // overlap sends or carry one into a newly selected video.
+        if (state.routeRefreshPending) throw new Error("正在切换视频，请稍后再试。");
         if (!beginDanmakuRepeatAction()) return;
         let shouldKeepCooldown = false;
         try {
           const route = routeRefreshSeq;
           const text = await getDanmakuActionText(target, action);
-          if (route !== routeRefreshSeq) return;
+          if (state.routeRefreshPending || route !== routeRefreshSeq) return;
           shouldKeepCooldown = true;
           await sendBilibiliDanmaku(text, { restoreOnBlocked: true });
         } finally {
@@ -9731,9 +9734,6 @@
         const text = await getDanmakuActionText(target, action);
         if (route !== routeRefreshSeq) return;
         await addDanmakuFavorite(text);
-      } else if (action === "danmaku-send-favorite") {
-        const text = await getDanmakuActionText(target, action);
-        await sendBilibiliDanmaku(text, { restoreOnBlocked: true });
       } else if (action === "danmaku-fill-favorite") {
         const text = await getDanmakuActionText(target, action);
         setBilibiliDanmakuInputText(text);
