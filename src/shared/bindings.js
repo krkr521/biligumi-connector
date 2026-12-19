@@ -180,17 +180,31 @@
 
   // @shared bind-subject.js
 
-  function getBindingKeysForCurrentPage() {
+  function getBindingKeysForCurrentPage(manualBindings = null, { removing = false } = {}) {
     const longVideoPartKey = getCurrentLongVideoPartBindingKey();
     if (longVideoPartKey) return [longVideoPartKey];
     const collectionLayout = getCurrentCollectionLayoutContext();
     if (collectionLayout && (collectionLayout.currentKind !== "episode" || collectionLayout.singleEpisodeSeason)) {
       return getDirectBindingKeysForCurrentPage();
     }
-    return [
-      ...getDirectBindingKeysForCurrentPage(),
-      getTitleBindingKey(),
-    ].filter(Boolean).filter((value, index, list) => list.indexOf(value) === index);
+    const keys = getDirectBindingKeysForCurrentPage();
+    // Manual edits can replace or retire an existing duplicate when only
+    // one side of a confirmed SS/MD pair is visible. Keep sections isolated.
+    const aliases = state.officialBangumiSeasonMedia?.aliases;
+    if (manualBindings && aliases && keys.length === 1 && state.subjectId
+      && state.routeSelectionKey === location.pathname.replace(/\/+$/, "")) {
+      const [, base, section = ""] = keys[0].match(/^bili:((?:md|ss)\d+)(\|section:.+)?$/) || [];
+      const other = aliases.get(base);
+      const live = other && (base.startsWith("ss")
+        ? state.routeSelectionKey.toLowerCase() === `/bangumi/play/${base}`
+        : /^\/bangumi\/play\/ep\d+$/i.test(state.routeSelectionKey) && base === "md" + getOfficialBangumiMediaIdFromDom());
+      const alias = `bili:${other}${section}`;
+      // Removal compares both aliases under the lock and deletes only the
+      // displayed ID. A different SS ID must survive without an MD opt-out.
+      if (live && manualBindings[keys[0]] === state.subjectId
+        && (removing || manualBindings[alias] === state.subjectId)) keys.push(alias);
+    }
+    return [...keys, getTitleBindingKey()].filter(Boolean).filter((value, index, list) => list.indexOf(value) === index);
   }
 
   function getDirectBindingKeysForCurrentPage() {

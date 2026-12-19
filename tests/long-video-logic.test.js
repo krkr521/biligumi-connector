@@ -70,7 +70,7 @@ assert.ok(
 
 function readBindingKeyBlock(filePath) {
   const source = readSource(filePath);
-  const start = source.indexOf("  function getBindingKeysForCurrentPage()");
+  const start = source.indexOf("  function getBindingKeysForCurrentPage(");
   const end = source.indexOf("\n  async function loadSubjectBundle(", start);
   assert.notEqual(start, -1, `Missing binding-key logic in ${filePath}`);
   assert.notEqual(end, -1, `Missing binding-key logic end in ${filePath}`);

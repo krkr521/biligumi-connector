@@ -115,23 +115,39 @@ declare const getNonMainPreviewTitleToken: typeof import("./titles").getNonMainP
     // An SS navigation can leave the previous season's media link visible
     // even after the final route timer. Never migrate it onto the new SS.
     const previous = state.officialBangumiSeasonMedia;
-    const staleMedia = pathSeason && previous && previous.season !== pathSeason && previous.mediaId === mediaId;
+    const media = `md${mediaId}`;
+    const knownSeason = previous?.aliases.get(media);
+    const knownMedia = previous?.aliases.get(pathSeason);
+    const staleMedia = pathSeason && ((knownSeason && knownSeason !== pathSeason)
+      || (knownMedia && knownMedia !== media)
+      || (previous?.mediaId === mediaId && previous.season !== pathSeason));
     if (mediaId && !staleMedia) {
-      liveKeys.push(`bili:md${mediaId}`);
-      // getPageKey also probes aliases while navigation is still pending.
-      // Only remember a pair after refreshPageContext selects that route.
+      liveKeys.push(`bili:${media}`);
+      // getPageKey also probes aliases before refreshPageContext selects
+      // the route. Only remember links from an already selected route.
+      let selectedSeason: string | undefined;
       if (pathSeason && previous?.season !== pathSeason
         && state.routeSelectionKey?.toLowerCase() === `/bangumi/play/${pathSeason}`) {
-        state.officialBangumiSeasonMedia = { season: pathSeason, mediaId };
+        selectedSeason = pathSeason;
       } else if (!pathSeason && (previous?.mediaId !== mediaId || !previous?.season)
         && /^\/bangumi\/play\/ep\d+$/i.test(state.routeSelectionKey)
         && state.routeSelectionKey === location.pathname.replace(/\/+$/, "")) {
-        // Track the last EP's live link even if the initial snapshot is for
-        // an earlier season. An unknown season must not authorize an SS alias.
+        // The initial snapshot can still describe another season. Remember
+        // the new EP's link even if it has no confirmed SS yet.
         const initial = getInitialBangumiIds();
-        const season = stripBiliPrefix(initial.seasonId || "", "ss");
-        const confirmed = /^[1-9]\d*$/.test(season) && stripBiliPrefix(initial.mediaId || "", "md") === mediaId;
-        state.officialBangumiSeasonMedia = { season: confirmed ? `ss${season}` : "", mediaId };
+        const season = "ss" + stripBiliPrefix(initial.seasonId || "", "ss");
+        const confirmed = /^ss[1-9]\d*$/.test(season) && stripBiliPrefix(initial.mediaId || "", "md") === mediaId;
+        selectedSeason = knownSeason || (confirmed && !previous?.aliases.has(season) ? season : "");
+      }
+      if (selectedSeason !== undefined) {
+        // Remember only confirmed pairs for the lifetime of this SPA. A
+        // return to an earlier EP can then recognize its own season again.
+        const aliases = previous?.aliases || new Map<string, string>();
+        if (selectedSeason) {
+          aliases.set(media, selectedSeason);
+          aliases.set(selectedSeason, media);
+        }
+        state.officialBangumiSeasonMedia = { season: selectedSeason, mediaId, aliases };
       }
     }
     if (pathSeason) liveKeys.push(`bili:ss${stripBiliPrefix(pathSeason, "ss")}`);

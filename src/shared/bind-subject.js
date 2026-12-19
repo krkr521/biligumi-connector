@@ -4,7 +4,7 @@
     if (typeof subjectId === "string") subjectId = Number(subjectId);
     if (!Number.isSafeInteger(subjectId) || subjectId <= 0) throw new Error("无效的 Bangumi 条目 ID。");
     const isCurrent = () => isRouteContextCurrent(routeContext) && isCurrentRequest();
-    const pageBindingKeys = getBindingKeysForCurrentPage();
+    const pageBindingKeys = getBindingKeysForCurrentPage(state.bindings);
     const collectionProposal = await buildCollectionRangeBindingProposal(subjectId, { isCurrent });
     if (!isCurrent()) return;
     const collectionContext = getCurrentCollectionPartContext();
@@ -68,7 +68,7 @@
         checkLongVideoRange();
         // Section, uploader and part metadata can arrive without a URL
         // change while the proposal or the bindings lock is pending.
-        const liveKeys = getBindingKeysForCurrentPage();
+        const liveKeys = getBindingKeysForCurrentPage(bindings);
         const liveContext = getCurrentCollectionPartContext();
         if (liveContext?.partNo !== collectionContext?.partNo
           || liveContext?.seasonKey !== collectionContext?.seasonKey
@@ -184,7 +184,7 @@
     if (collectionRule && collectionRule.subjectId !== subjectId) return reportConflict();
     const bindingKeys = collectionRule ? [] : longVideoBindingSource
       ? [longVideoBindingSource.key]
-      : hasIsolatedCollectionBinding ? [isolatedCollectionPartKey] : getBindingKeysForCurrentPage();
+      : hasIsolatedCollectionBinding ? [isolatedCollectionPartKey] : getBindingKeysForCurrentPage(state.bindings, { removing: true });
     const videoKey = bindingKeys.find(key => /^BV\w+$/i.test(key));
     // The same archive can be visited with or without the trailing slash.
     // Older bindings may contain the pathname from either visit.
@@ -257,7 +257,7 @@
         if (conflict) return false;
         const liveSource = getCurrentLongVideoBindingSource(subjectId, bindings);
         const liveKeys = hasIsolatedCollectionBinding
-          ? [getCollectionPartBindingKey(getCurrentCollectionPartContext())] : getBindingKeysForCurrentPage();
+          ? [getCollectionPartBindingKey(getCurrentCollectionPartContext())] : getBindingKeysForCurrentPage(bindings, { removing: true });
         conflict = liveSource?.key !== longVideoBindingSource?.key
           || liveSource?.group?.key !== longVideoBindingSource?.group?.key
           || liveSource?.group?.sourceSignature !== longVideoBindingSource?.group?.sourceSignature
@@ -268,9 +268,8 @@
         for (const key of removalKeys) {
           if (Number(bindings[key]) !== subjectId) continue;
           delete bindings[key];
-          // An EP cannot safely name its old SS alias. Block its migration
-          // back onto this exact media/section. When both keys are visible
-          // they are removed together and either can be rebound on its own.
+          // Without a confirmed duplicate SS alias, block its migration
+          // back onto this exact media/section without guessing the season.
           if (key.startsWith("bili:md") && isOfficialBangumiPage()
             && !removalKeys.some(other => other.startsWith("bili:ss"))) {
             bindings["unbound:" + key] = subjectId;

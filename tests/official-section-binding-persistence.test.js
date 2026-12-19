@@ -237,6 +237,7 @@ function createOfficialAliasSandbox(source, label) {
       scope.location.pathname = "/bangumi/play/" + route;
       scope.location.href = "https://www.bilibili.com" + scope.location.pathname;
       scope.routeRefreshSeq++;
+      scope.state.routeSelectionKey = scope.location.pathname;
       scope.state.pageKey = scope.getPageKey();
       scope.state.subjectId = scope.getCurrentBinding();
       await scope.bindingsUpdateQueue;
@@ -326,6 +327,10 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       assert.equal(await scope.visit("ep5161246"), id);
       await scope.unbindSubject();
       assert.equal(await scope.visit("ep5161246"), null);
+      scope.mediaId = "";
+      assert.equal(await scope.visit("ss29308"), null, "the old SS cannot revive the binding before the media link loads");
+      assert.equal(scope.storage.bindings[scope.getTitleBindingKey()], undefined, "the title cannot be repopulated either");
+      scope.mediaId = "28224078";
       assert.equal(await scope.visit("ss29308"), null, "the old SS alias must not restore a deleted media binding");
       // A migration queued before unbinding in another tab can still have a valid source and URL.
       await scope.mergeBindingKeys(scope.getBindingKeysForCurrentPage(), id, seasonKey, scope.captureRouteContext());
@@ -343,6 +348,75 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       assert.equal(await scope.visit("ss29308"), id);
     });
   }
+
+  test(label + ": an EP replacement updates only its known matching SS alias, including the exact section", async () => {
+    for (const section of ["", "元祖迷你"]) {
+      const scope = createOfficialAliasSandbox(readSource(file), label);
+      scope.section = section;
+      scope.storage.subjects = {};
+      const media = section ? MINI_KEY : BASE_KEY;
+      const season = media.replace(BASE_KEY, "bili:ss29308");
+      const other = section ? BASE_KEY : MINI_KEY;
+      const unrelated = { [other]: PARENT_SUBJECT, [other.replace(BASE_KEY, "bili:ss29308")]: PARENT_SUBJECT,
+        "bili:ss8800": PARENT_SUBJECT };
+      scope.storage.bindings = { ...unrelated, [media]: PARENT_SUBJECT, [season]: PARENT_SUBJECT };
+      await scope.visit("ss29308");
+      assert.equal(await scope.visit("ep5161246"), PARENT_SUBJECT);
+      await scope.bindSubject(MINI_SUBJECT);
+      scope.mediaId = "";
+      assert.equal(await scope.visit("ss29308"), MINI_SUBJECT);
+      for (const [key, value] of Object.entries(unrelated)) assert.equal(scope.storage.bindings[key], value, key);
+      scope.mediaId = "28224078";
+      assert.equal(await scope.visit("ep5161246"), MINI_SUBJECT);
+    }
+  });
+
+  test(label + ": an SS edit with a temporarily missing media link updates the confirmed duplicate only", async () => {
+    for (const mode of ["unbind", "replace", "unknown"]) {
+      const scope = createOfficialAliasSandbox(readSource(file), label);
+      scope.storage.subjects = {};
+      scope.storage.bindings["bili:ss29308"] = PARENT_SUBJECT;
+      scope.storage.bindings["bili:md8801"] = PARENT_SUBJECT;
+      if (mode !== "unknown") await scope.visit("ss29308");
+      scope.mediaId = "";
+      assert.equal(await scope.visit("ss29308"), PARENT_SUBJECT);
+      if (mode === "replace") await scope.bindSubject(MINI_SUBJECT);
+      else await scope.unbindSubject();
+      assert.equal(scope.storage.bindings["bili:md8801"], PARENT_SUBJECT);
+      scope.mediaId = "28224078";
+      assert.equal(await scope.visit("ep5161246"), mode === "unknown" ? PARENT_SUBJECT
+        : mode === "replace" ? MINI_SUBJECT : null, mode);
+    }
+  });
+
+  test(label + ": an EP never edits a guessed SS or a season rebound in another tab", async () => {
+    for (const mode of ["unknown", "replaced", "bind-race", "unbind-race"]) {
+      const scope = createOfficialAliasSandbox(readSource(file), label);
+      const season = "bili:ss29308";
+      scope.storage.bindings[season] = PARENT_SUBJECT;
+      scope.storage.bindings["bili:ss8800"] = PARENT_SUBJECT;
+      if (mode !== "unknown") await scope.visit("ss29308");
+      if (mode === "replaced") scope.storage.bindings[season] = MINI_SUBJECT;
+      assert.equal(await scope.visit("ep5161246"), PARENT_SUBJECT);
+      if (mode.endsWith("-race")) {
+        scope.refreshCurrentBindingIfChanged = () => true;
+        scope.navigator.locks = { request: async (_name, _options, callback) => {
+          scope.storage.bindings[season] = MINI_SUBJECT;
+          return callback();
+        } };
+      }
+      if (mode === "bind-race") await assert.rejects(scope.bindSubject(111111), /重新确认绑定/);
+      else await scope.unbindSubject();
+      assert.equal(scope.storage.bindings[season], mode === "unknown" ? PARENT_SUBJECT : MINI_SUBJECT, mode);
+      assert.equal(scope.storage.bindings["bili:ss8800"], PARENT_SUBJECT, mode);
+      assert.equal(scope.storage.bindings[BASE_KEY], mode.endsWith("-race") ? PARENT_SUBJECT : undefined, mode);
+      if (mode === "unknown") assert.equal(scope.storage.bindings["unbound:" + BASE_KEY], PARENT_SUBJECT);
+      if (mode === "replaced") {
+        scope.storage.subjects = {};
+        assert.equal(await scope.visit("ss29308"), MINI_SUBJECT, "a later SS replacement must remain usable");
+      }
+    }
+  });
 
   test(label + ": an official EP with ambiguous media links cannot inherit a same-title binding", async () => {
     const scope = createOfficialAliasSandbox(readSource(file), label);

@@ -7174,7 +7174,7 @@
     if (typeof subjectId === "string") subjectId = Number(subjectId);
     if (!Number.isSafeInteger(subjectId) || subjectId <= 0) throw new Error("无效的 Bangumi 条目 ID。");
     const isCurrent = () => isRouteContextCurrent(routeContext) && isCurrentRequest();
-    const pageBindingKeys = getBindingKeysForCurrentPage();
+    const pageBindingKeys = getBindingKeysForCurrentPage(state.bindings);
     const collectionProposal = await buildCollectionRangeBindingProposal(subjectId, { isCurrent });
     if (!isCurrent()) return;
     const collectionContext = getCurrentCollectionPartContext();
@@ -7238,7 +7238,7 @@
         checkLongVideoRange();
         // Section, uploader and part metadata can arrive without a URL
         // change while the proposal or the bindings lock is pending.
-        const liveKeys = getBindingKeysForCurrentPage();
+        const liveKeys = getBindingKeysForCurrentPage(bindings);
         const liveContext = getCurrentCollectionPartContext();
         if (liveContext?.partNo !== collectionContext?.partNo
           || liveContext?.seasonKey !== collectionContext?.seasonKey
@@ -7354,7 +7354,7 @@
     if (collectionRule && collectionRule.subjectId !== subjectId) return reportConflict();
     const bindingKeys = collectionRule ? [] : longVideoBindingSource
       ? [longVideoBindingSource.key]
-      : hasIsolatedCollectionBinding ? [isolatedCollectionPartKey] : getBindingKeysForCurrentPage();
+      : hasIsolatedCollectionBinding ? [isolatedCollectionPartKey] : getBindingKeysForCurrentPage(state.bindings, { removing: true });
     const videoKey = bindingKeys.find(key => /^BV\w+$/i.test(key));
     // The same archive can be visited with or without the trailing slash.
     // Older bindings may contain the pathname from either visit.
@@ -7427,7 +7427,7 @@
         if (conflict) return false;
         const liveSource = getCurrentLongVideoBindingSource(subjectId, bindings);
         const liveKeys = hasIsolatedCollectionBinding
-          ? [getCollectionPartBindingKey(getCurrentCollectionPartContext())] : getBindingKeysForCurrentPage();
+          ? [getCollectionPartBindingKey(getCurrentCollectionPartContext())] : getBindingKeysForCurrentPage(bindings, { removing: true });
         conflict = liveSource?.key !== longVideoBindingSource?.key
           || liveSource?.group?.key !== longVideoBindingSource?.group?.key
           || liveSource?.group?.sourceSignature !== longVideoBindingSource?.group?.sourceSignature
@@ -7438,9 +7438,8 @@
         for (const key of removalKeys) {
           if (Number(bindings[key]) !== subjectId) continue;
           delete bindings[key];
-          // An EP cannot safely name its old SS alias. Block its migration
-          // back onto this exact media/section. When both keys are visible
-          // they are removed together and either can be rebound on its own.
+          // Without a confirmed duplicate SS alias, block its migration
+          // back onto this exact media/section without guessing the season.
           if (key.startsWith("bili:md") && isOfficialBangumiPage()
             && !removalKeys.some(other => other.startsWith("bili:ss"))) {
             bindings["unbound:" + key] = subjectId;
@@ -7493,17 +7492,31 @@
     render();
   }
 
-  function getBindingKeysForCurrentPage() {
+  function getBindingKeysForCurrentPage(manualBindings = null, { removing = false } = {}) {
     const longVideoPartKey = getCurrentLongVideoPartBindingKey();
     if (longVideoPartKey) return [longVideoPartKey];
     const collectionLayout = getCurrentCollectionLayoutContext();
     if (collectionLayout && (collectionLayout.currentKind !== "episode" || collectionLayout.singleEpisodeSeason)) {
       return getDirectBindingKeysForCurrentPage();
     }
-    return [
-      ...getDirectBindingKeysForCurrentPage(),
-      getTitleBindingKey(),
-    ].filter(Boolean).filter((value, index, list) => list.indexOf(value) === index);
+    const keys = getDirectBindingKeysForCurrentPage();
+    // Manual edits can replace or retire an existing duplicate when only
+    // one side of a confirmed SS/MD pair is visible. Keep sections isolated.
+    const aliases = state.officialBangumiSeasonMedia?.aliases;
+    if (manualBindings && aliases && keys.length === 1 && state.subjectId
+      && state.routeSelectionKey === location.pathname.replace(/\/+$/, "")) {
+      const [, base, section = ""] = keys[0].match(/^bili:((?:md|ss)\d+)(\|section:.+)?$/) || [];
+      const other = aliases.get(base);
+      const live = other && (base.startsWith("ss")
+        ? state.routeSelectionKey.toLowerCase() === `/bangumi/play/${base}`
+        : /^\/bangumi\/play\/ep\d+$/i.test(state.routeSelectionKey) && base === "md" + getOfficialBangumiMediaIdFromDom());
+      const alias = `bili:${other}${section}`;
+      // Removal compares both aliases under the lock and deletes only the
+      // displayed ID. A different SS ID must survive without an MD opt-out.
+      if (live && manualBindings[keys[0]] === state.subjectId
+        && (removing || manualBindings[alias] === state.subjectId)) keys.push(alias);
+    }
+    return [...keys, getTitleBindingKey()].filter(Boolean).filter((value, index, list) => list.indexOf(value) === index);
   }
 
   function getDirectBindingKeysForCurrentPage() {
@@ -13071,23 +13084,39 @@
     // An SS navigation can leave the previous season's media link visible
     // even after the final route timer. Never migrate it onto the new SS.
     const previous = state.officialBangumiSeasonMedia;
-    const staleMedia = pathSeason && previous && previous.season !== pathSeason && previous.mediaId === mediaId;
+    const media = `md${mediaId}`;
+    const knownSeason = previous?.aliases.get(media);
+    const knownMedia = previous?.aliases.get(pathSeason);
+    const staleMedia = pathSeason && ((knownSeason && knownSeason !== pathSeason)
+      || (knownMedia && knownMedia !== media)
+      || (previous?.mediaId === mediaId && previous.season !== pathSeason));
     if (mediaId && !staleMedia) {
-      liveKeys.push(`bili:md${mediaId}`);
-      // getPageKey also probes aliases while navigation is still pending.
-      // Only remember a pair after refreshPageContext selects that route.
+      liveKeys.push(`bili:${media}`);
+      // getPageKey also probes aliases before refreshPageContext selects
+      // the route. Only remember links from an already selected route.
+      let selectedSeason;
       if (pathSeason && previous?.season !== pathSeason
         && state.routeSelectionKey?.toLowerCase() === `/bangumi/play/${pathSeason}`) {
-        state.officialBangumiSeasonMedia = { season: pathSeason, mediaId };
+        selectedSeason = pathSeason;
       } else if (!pathSeason && (previous?.mediaId !== mediaId || !previous?.season)
         && /^\/bangumi\/play\/ep\d+$/i.test(state.routeSelectionKey)
         && state.routeSelectionKey === location.pathname.replace(/\/+$/, "")) {
-        // Track the last EP's live link even if the initial snapshot is for
-        // an earlier season. An unknown season must not authorize an SS alias.
+        // The initial snapshot can still describe another season. Remember
+        // the new EP's link even if it has no confirmed SS yet.
         const initial = getInitialBangumiIds();
-        const season = stripBiliPrefix(initial.seasonId || "", "ss");
-        const confirmed = /^[1-9]\d*$/.test(season) && stripBiliPrefix(initial.mediaId || "", "md") === mediaId;
-        state.officialBangumiSeasonMedia = { season: confirmed ? `ss${season}` : "", mediaId };
+        const season = "ss" + stripBiliPrefix(initial.seasonId || "", "ss");
+        const confirmed = /^ss[1-9]\d*$/.test(season) && stripBiliPrefix(initial.mediaId || "", "md") === mediaId;
+        selectedSeason = knownSeason || (confirmed && !previous?.aliases.has(season) ? season : "");
+      }
+      if (selectedSeason !== undefined) {
+        // Remember only confirmed pairs for the lifetime of this SPA. A
+        // return to an earlier EP can then recognize its own season again.
+        const aliases = previous?.aliases || new Map();
+        if (selectedSeason) {
+          aliases.set(media, selectedSeason);
+          aliases.set(selectedSeason, media);
+        }
+        state.officialBangumiSeasonMedia = { season: selectedSeason, mediaId, aliases };
       }
     }
     if (pathSeason) liveKeys.push(`bili:ss${stripBiliPrefix(pathSeason, "ss")}`);
