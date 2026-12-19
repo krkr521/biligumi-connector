@@ -243,20 +243,60 @@ for (const [label, source] of [["userscript", userscriptSource], ["extension", e
   }
 }
 
+function makeVideo(currentTime, width) {
+  return {
+    currentTime, duration: 300, tagName: "VIDEO", readyState: 4, isConnected: true,
+    clientWidth: width, clientHeight: width / 2, getBoundingClientRect() { return { width, height: width / 2 }; },
+  };
+}
+
 for (const [label, source] of [["userscript", userscriptSource], ["extension", extensionSource]]) {
+  test(label + ": the skip button and playback tracker ignore a larger hidden player", () => {
+    const { sandbox, state } = buildApi(source);
+    const names = ["getActiveVideoElement", "skipOpedForActiveVideo", "handleOpedSkipButtonClick", "releaseOpedSkipButtonFocus"];
+    runInSandbox(names.map(name => extractFunction(source, name)).join("\n"), sandbox);
+    const visible = makeVideo(10, 720);
+    const hidden = { ...makeVideo(20, 1280), paused: true, style: {} };
+    Object.assign(sandbox, {
+      document: { visibilityState: "visible", querySelectorAll: () => [hidden, visible] },
+      window: { getComputedStyle: node => node === hidden ? { visibility: "hidden" } : { visibility: "visible" } },
+      render() {}, showError(error) { throw error; },
+    });
+    sandbox.handleOpedSkipButtonClick({
+      preventDefault() {}, stopPropagation() {}, currentTarget: { getAttribute: () => null },
+    });
+    assert.deepEqual([visible.currentTime, hidden.currentTime], [95, 20]);
+    assert.equal(state.autoWatchLastVideo, visible);
+    sandbox.document.visibilityState = "hidden";
+    assert.equal(sandbox.getActiveVideoElement(), visible, "a background tab still tracks its CSS-visible player");
+    sandbox.window = {};
+    for (const style of [{ visibility: "hidden" }, { visibility: "collapse" }, { display: "none" }, { opacity: "0" }]) {
+      hidden.style = style;
+      assert.equal(sandbox.getActiveVideoElement(), visible, "inline styles remain usable without getComputedStyle");
+    }
+    hidden.style = {};
+    hidden.hidden = true;
+    assert.equal(sandbox.getActiveVideoElement(), visible);
+    hidden.hidden = false;
+    hidden.isConnected = false;
+    assert.equal(sandbox.getActiveVideoElement(), visible);
+    hidden.isConnected = true;
+    assert.equal(sandbox.getActiveVideoElement(), hidden, "a visible paused video can still be skipped");
+    hidden.style.visibility = "hidden";
+    sandbox.document.querySelectorAll = () => [hidden];
+    assert.equal(sandbox.getActiveVideoElement(), null);
+  });
+
   test(label + ": skip targets the actual PiP video, even without page layout, while normal detection stays unchanged", () => {
     const { sandbox, state } = buildApi(source);
-    const makeVideo = (currentTime, width) => ({
-      currentTime, duration: 300, tagName: "VIDEO", readyState: 4, isConnected: true,
-      clientWidth: width, clientHeight: width / 2, getBoundingClientRect() { return { width, height: width / 2 }; },
-    });
     const large = makeVideo(26, 720);
     const names = ["getActiveVideoElement", "shouldShowOpedSkipButton", "skipOpedForActiveVideo"];
     if (label === "extension") names.push("executeExtensionOpedSkipCommand");
     runInSandbox(names.map(name => extractFunction(source, name)).join("\n"), sandbox);
     Object.assign(sandbox, { render() {}, notifyExtensionPageState() {}, location: { href: "https://www.bilibili.com/video/BVtest" } });
-    for (const width of [320, 0]) {
+    for (const width of [320, 0, 1280]) {
       const pip = makeVideo(7, width);
+      if (width === 1280) pip.style = { visibility: "hidden" };
       sandbox.document = { pictureInPictureElement: pip, querySelectorAll: () => [pip, large] };
       state.autoWatchLastVideoTime = 26;
       assert.equal(sandbox.getActiveVideoElement(), large);

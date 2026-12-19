@@ -439,8 +439,15 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     }
     return Array.from(document.querySelectorAll("video"))
       .filter((video) => {
+        if (video.isConnected === false || video.hidden || !(video.readyState > 0)) return false;
         const rect = video.getBoundingClientRect();
-        return video.readyState > 0 && rect.width > 120 && rect.height > 80;
+        if (!(rect.width > 120 && rect.height > 80)) return false;
+        // The previous player can retain a larger layout box after a switch.
+        // CSS visibility is independent of whether the tab is in the foreground.
+        const style = typeof window !== "undefined" && typeof window.getComputedStyle === "function"
+          ? window.getComputedStyle(video) : video.style;
+        return style?.display !== "none" && style?.visibility !== "hidden"
+          && style?.visibility !== "collapse" && style?.opacity !== "0";
       })
       .sort((a, b) => (b.clientWidth * b.clientHeight) - (a.clientWidth * a.clientHeight))[0] || null;
   }
