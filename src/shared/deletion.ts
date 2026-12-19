@@ -430,8 +430,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
   // A second operation may start after the previous queue drained but
   // before its scheduled read. Only inherit uninterrupted acknowledgements
   // for the same page, subject and account, never a superseded snapshot.
-  function getPendingEpisodeProgress(writes: CollectionWriteState): Map<number, WatchedStatus> | undefined {
-    const owner = state.collectionRefreshContext;
+  function getPendingEpisodeProgress(writes: CollectionWriteState, owner = state.collectionRefreshContext): Map<number, WatchedStatus> | undefined {
     const snapshot = owner?.progressRefresh;
     // A collection edit advances the write version without altering the
     // episodes. A different episode operation always takes over the owner.

@@ -108,11 +108,21 @@
       for (const key of ["spm_id_from", "from_spmid", "spmid", "vd_source", "share_source", "share_medium"]) url.searchParams.delete(key);
       return url.href;
     };
-    const trackingOnly = unchangedTitle && previousHref && !state.unconfirmedVideoTitle && state.autoWatchLastVideo
+    const owner = state.collectionRefreshContext;
+    const trackingOnly = unchangedTitle && previousHref && !state.unconfirmedVideoTitle
+      && (state.autoWatchLastVideo || owner?.progressRefresh)
       && withoutTracking(previousHref) === withoutTracking(location.href);
+    // Only the immediately preceding route can supply a confirmed watch or
+    // undo. A second tracking rewrite can arrive while the bridge is pending.
+    if (!trackingOnly) state.routeProgressOwner = null;
+    else if (!state.routeRefreshPending) {
+      state.routeProgressOwner = owner?.progressRefresh?.confirmed.size && owner.pageContext.href === previousHref
+        && owner.pageContext.routeSeq === routeRefreshSeq && owner.pageContext.pageKey === state.pageKey
+        && !state.collectionEditContext?.deleting ? owner : null;
+    }
     const automatic = state.autoEpisodeSyncing;
-    let playback = trackingOnly ? state.routePlayback : null;
-    if (trackingOnly && !state.routeRefreshPending && state.autoWatchLastVideoKey && state.subject && state.collection
+    let playback = trackingOnly && state.autoWatchLastVideo ? state.routePlayback : null;
+    if (trackingOnly && state.autoWatchLastVideo && !state.routeRefreshPending && state.autoWatchLastVideoKey && state.subject && state.collection
       && !state.busy && !state.collectionEditContext?.deleting && !subjectBundleRequests.size
       && !state.manualProgressWrites?.has(`${state.accountVersion}:${state.subjectId}`)
       && (!automatic || (automatic.writing && automatic === state.collectionRefreshContext
@@ -381,7 +391,11 @@
     scheduleEpisodeContextRefresh();
 
     if (shouldRenderFullPanel() && state.subjectId) {
-      loadSubjectBundle().catch(showError);
+      // A transient progress 404 prevents bundle reuse, but this automatic
+      // read still needs to reconcile the prior route's acknowledged writes.
+      const confirmed = state.collectionRefreshContext?.progressRefresh
+        ? getPendingEpisodeProgress(getCollectionWriteState(Number(state.subjectId))) : undefined;
+      loadSubjectBundle(null, confirmed).catch(showError);
     }
   }
 

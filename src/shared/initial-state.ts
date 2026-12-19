@@ -134,6 +134,7 @@ declare const normalizeAnimeMovieClassifications: typeof import("./long-video").
     manualProgressWrites: new Map<string, ManualProgressQueue>(),
     routeRefreshPending: false,
     routeSubjectReuse: null,
+    routeProgressOwner: null,
     subjectInfoLinks: {},
     subjectInfoWebRows: [],
     characters: [],

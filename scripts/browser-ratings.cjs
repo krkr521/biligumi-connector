@@ -94,4 +94,30 @@ module.exports = async function ratings({ page, io, isExt, panel, url, video, ht
   await setCount(2);
   log("清空进度后评分，滞后回读不影响重新标记", [0, [0, 2]],
     [count, (await episodeRequests("PATCH")).map(req => req.body.type)]);
+
+  // The episode GET still says watched after a successful single undo.
+  // A tracking URL change must not let the rating readback revive episode 1.
+  await page.goto(url + "?case=tracking-undo");
+  await progress.waitFor();
+  await io.evaluate(() => { fixture.requests.length = 0; });
+  const first = panel.locator('[data-action="toggle-episode"][data-episode-id="1001"]');
+  await first.click();
+  await panel.locator('[data-episode-id="1001"][data-done="0"]').waitFor();
+  await synced();
+  await panel.evaluate(root => {
+    const observer = new MutationObserver(() => {
+      window.sawTrackingRefresh = true;
+      observer.disconnect();
+    });
+    observer.observe(root, { attributes: true, attributeFilter: ["inert"] });
+    history.replaceState({}, "", location.href + "&spm_id_from=test");
+    document.body.appendChild(document.createElement("i")).remove();
+  });
+  await page.waitForFunction(() => window.sawTrackingRefresh && document.querySelector("#biligumi-connector-panel")?.inert === false);
+  await rate(7);
+  await panel.getByText(/评分已更新为 7/).first().waitFor();
+  const afterRating = await first.getAttribute("data-done");
+  await setCount(2);
+  log("改写跟踪参数后评分不覆盖已确认的单集撤销", ["0", [[1001, 0], [1001, 2]]],
+    [afterRating, (await episodeRequests("PATCH")).map(({ body }) => [...body.episode_id, body.type])]);
 };

@@ -210,6 +210,56 @@ function bundleHarness(source, extension) {
 for (const [label, file, extension] of [["userscript", USERSCRIPT_PATH, false], ["extension", EXTENSION_PATH, true]]) {
   const source = readSource(file);
 
+  test(label + ": a tracking rewrite carries only current episode acknowledgements, never the old operation", async () => {
+    for (const mode of ["tracking", "duplicate", "unavailable", "expired", "part", "late part", "binding",
+      "account", "token", "cid", "seek", "pending", "write", "read", "published", "initially stale", "replaced", "unverified", "deleting"]) {
+      const scope = routeHarness(source, extension);
+      scope.URL = URL;
+      const { state } = scope;
+      const owner = scope.captureCollectionOperationContext();
+      const writes = scope.getCollectionWriteState(101);
+      const createdAt = Date.now() - (mode === "expired" ? 300001 : 10000);
+      const confirmed = new Map([[1001, 2], [1002, 0]]);
+      owner.progressRefresh = { version: 0, readSeq: 0, publishedRead: 0, confirmed, createdAt };
+      state.collectionRefreshContext = state.subjectBundleContext.collectionRefreshContext = owner;
+      if (mode === "unavailable") state.subjectBundleContext = null;
+      if (mode === "initially stale") owner.pageContext.routeSeq--;
+      if (mode === "unverified") {
+        delete owner.progressRefresh;
+        writes.unverifiedEpisodes = confirmed;
+      }
+      if (mode === "deleting") state.collectionEditContext = { deleting: true };
+      const prior = scope.location.href;
+      scope.next = { pageKey: state.pageKey, rawTitle: state.rawTitle, subjectId: mode === "binding" ? 202 : 101, episodeNo: 1 };
+      if (mode === "part") scope.next.routeSelectionKey = "video:A:p2";
+      scope.location.href += mode === "cid" ? "&cid=50" : mode === "seek" ? "&t=120" : "&spm_id_from=x";
+      scope.scheduleRouteRefresh(state.rawTitle, state.pageKey, prior);
+      if (mode === "duplicate") {
+        const from = scope.location.href;
+        scope.location.href += "&vd_source=test";
+        scope.scheduleRouteRefresh(state.rawTitle, state.pageKey, from);
+      }
+      if (mode === "late part") scope.next.routeSelectionKey = "video:A:p2";
+      if (mode === "account") state.accountVersion++;
+      if (mode === "token") state.token = "token-b";
+      if (mode === "pending") writes.count++;
+      if (mode === "write") writes.version++;
+      if (mode === "read") writes.readSeq++;
+      if (mode === "published") writes.publishedRead++;
+      if (mode === "replaced") state.collectionRefreshContext = null;
+      await fireTimers(scope);
+      await fireTimers(scope);
+      assert.equal(scope.isCollectionOperationContextCurrent(owner), false, mode);
+      const pending = scope.getPendingEpisodeProgress(writes);
+      if (["tracking", "duplicate", "unavailable"].includes(mode)) {
+        assert.deepEqual(new Map(pending), confirmed, mode);
+        assert.notEqual(pending, confirmed);
+        assert.equal(state.collectionRefreshContext.progressRefresh.createdAt, createdAt);
+        if (mode !== "unavailable") assert.equal(state.subjectBundleContext.collectionRefreshContext, state.collectionRefreshContext);
+      } else assert.equal(pending, undefined, mode);
+    }
+  });
+
   for (const role of ["progress", "search-keyword"]) {
     test(label + ": only a tracking rewrite transfers the edited " + role + " to a replacement panel", async () => {
       for (const mode of ["tracking", "duplicate", "part", "late part", "binding", "token", "account", "untouched"]) {

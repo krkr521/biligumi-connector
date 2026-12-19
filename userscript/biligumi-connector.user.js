@@ -373,6 +373,7 @@
     manualProgressWrites: new Map(),
     routeRefreshPending: false,
     routeSubjectReuse: null,
+    routeProgressOwner: null,
     subjectInfoLinks: {},
     subjectInfoWebRows: [],
     characters: [],
@@ -3446,11 +3447,21 @@
       for (const key of ["spm_id_from", "from_spmid", "spmid", "vd_source", "share_source", "share_medium"]) url.searchParams.delete(key);
       return url.href;
     };
-    const trackingOnly = unchangedTitle && previousHref && !state.unconfirmedVideoTitle && state.autoWatchLastVideo
+    const owner = state.collectionRefreshContext;
+    const trackingOnly = unchangedTitle && previousHref && !state.unconfirmedVideoTitle
+      && (state.autoWatchLastVideo || owner?.progressRefresh)
       && withoutTracking(previousHref) === withoutTracking(location.href);
+    // Only the immediately preceding route can supply a confirmed watch or
+    // undo. A second tracking rewrite can arrive while the bridge is pending.
+    if (!trackingOnly) state.routeProgressOwner = null;
+    else if (!state.routeRefreshPending) {
+      state.routeProgressOwner = owner?.progressRefresh?.confirmed.size && owner.pageContext.href === previousHref
+        && owner.pageContext.routeSeq === routeRefreshSeq && owner.pageContext.pageKey === state.pageKey
+        && !state.collectionEditContext?.deleting ? owner : null;
+    }
     const automatic = state.autoEpisodeSyncing;
-    let playback = trackingOnly ? state.routePlayback : null;
-    if (trackingOnly && !state.routeRefreshPending && state.autoWatchLastVideoKey && state.subject && state.collection
+    let playback = trackingOnly && state.autoWatchLastVideo ? state.routePlayback : null;
+    if (trackingOnly && state.autoWatchLastVideo && !state.routeRefreshPending && state.autoWatchLastVideoKey && state.subject && state.collection
       && !state.busy && !state.collectionEditContext?.deleting && !subjectBundleRequests.size
       && !state.manualProgressWrites?.has(`${state.accountVersion}:${state.subjectId}`)
       && (!automatic || (automatic.writing && automatic === state.collectionRefreshContext
@@ -3626,6 +3637,28 @@
     state.routeRefreshPending = false;
     state.routePlayback = null;
     state.routeSubjectReuse = null;
+    const owner = state.routeProgressOwner;
+    state.routeProgressOwner = null;
+    let progress = null;
+    if (owner && owner === state.collectionRefreshContext && owner.progressRefresh
+      && !titleChanged && !pageKeyChanged && !routeSelectionChanged && state.collection
+      && !state.collectionEditContext?.deleting && !state.autoEpisodeSyncing && shouldRenderFullPanel()) {
+      // Transfer only the acknowledgement. Old manual callbacks must keep
+      // their expired page context, and the original five-minute clock stands.
+      const next = {
+        subjectId: owner.subjectId, token: owner.token, accountVersion: owner.accountVersion,
+        pageContext: captureRouteContext(), progressRefresh: owner.progressRefresh,
+      };
+      const confirmed = getPendingEpisodeProgress(getCollectionWriteState(owner.subjectId), next);
+      if (confirmed?.size) {
+        next.progressRefresh = { ...owner.progressRefresh, confirmed: new Map(confirmed) };
+        progress = next;
+        state.collectionRefreshContext = next;
+        if (state.subjectBundleContext?.collectionRefreshContext === owner) {
+          state.subjectBundleContext = { ...state.subjectBundleContext, collectionRefreshContext: next };
+        }
+      }
+    }
     if (!reuseSubject) {
       state.subject = null;
       state.subjectSearchOpen = false;
@@ -3646,11 +3679,11 @@
         && pending.subjectId === Number(state.subjectId) && pending.accountVersion === state.accountVersion
         && Date.now() - pending.createdAt <= 5 * 60 * 1000 ? pending : null;
       state.collectionEditContext = null;
-      state.collectionRefreshContext = null;
+      state.collectionRefreshContext = progress;
       state.collection = null;
       state.collectionStatusKnown = false;
       state.episodes = [];
-      state.episodeCollections = [];
+      if (!progress) state.episodeCollections = [];
     }
     state.previewSubject = null;
     state.previewImageRelayBase = "";
@@ -3894,7 +3927,11 @@
     scheduleEpisodeContextRefresh();
 
     if (shouldRenderFullPanel() && state.subjectId) {
-      loadSubjectBundle().catch(showError);
+      // A transient progress 404 prevents bundle reuse, but this automatic
+      // read still needs to reconcile the prior route's acknowledged writes.
+      const confirmed = state.collectionRefreshContext?.progressRefresh
+        ? getPendingEpisodeProgress(getCollectionWriteState(Number(state.subjectId))) : undefined;
+      loadSubjectBundle(null, confirmed).catch(showError);
     }
   }
 
@@ -9201,8 +9238,7 @@
   // A second operation may start after the previous queue drained but
   // before its scheduled read. Only inherit uninterrupted acknowledgements
   // for the same page, subject and account, never a superseded snapshot.
-  function getPendingEpisodeProgress(writes) {
-    const owner = state.collectionRefreshContext;
+  function getPendingEpisodeProgress(writes, owner = state.collectionRefreshContext) {
     const snapshot = owner?.progressRefresh;
     // A collection edit advances the write version without altering the
     // episodes. A different episode operation always takes over the owner.

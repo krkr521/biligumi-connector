@@ -83,6 +83,28 @@
     state.routeRefreshPending = false;
     state.routePlayback = null;
     state.routeSubjectReuse = null;
+    const owner = state.routeProgressOwner;
+    state.routeProgressOwner = null;
+    let progress = null;
+    if (owner && owner === state.collectionRefreshContext && owner.progressRefresh
+      && !titleChanged && !pageKeyChanged && !routeSelectionChanged && state.collection
+      && !state.collectionEditContext?.deleting && !state.autoEpisodeSyncing && shouldRenderFullPanel()) {
+      // Transfer only the acknowledgement. Old manual callbacks must keep
+      // their expired page context, and the original five-minute clock stands.
+      const next = {
+        subjectId: owner.subjectId, token: owner.token, accountVersion: owner.accountVersion,
+        pageContext: captureRouteContext(), progressRefresh: owner.progressRefresh,
+      };
+      const confirmed = getPendingEpisodeProgress(getCollectionWriteState(owner.subjectId), next);
+      if (confirmed?.size) {
+        next.progressRefresh = { ...owner.progressRefresh, confirmed: new Map(confirmed) };
+        progress = next;
+        state.collectionRefreshContext = next;
+        if (state.subjectBundleContext?.collectionRefreshContext === owner) {
+          state.subjectBundleContext = { ...state.subjectBundleContext, collectionRefreshContext: next };
+        }
+      }
+    }
     if (!reuseSubject) {
       state.subject = null;
       state.subjectSearchOpen = false;
@@ -103,11 +125,11 @@
         && pending.subjectId === Number(state.subjectId) && pending.accountVersion === state.accountVersion
         && Date.now() - pending.createdAt <= 5 * 60 * 1000 ? pending : null;
       state.collectionEditContext = null;
-      state.collectionRefreshContext = null;
+      state.collectionRefreshContext = progress;
       state.collection = null;
       state.collectionStatusKnown = false;
       state.episodes = [];
-      state.episodeCollections = [];
+      if (!progress) state.episodeCollections = [];
     }
     state.previewSubject = null;
     state.previewImageRelayBase = "";
