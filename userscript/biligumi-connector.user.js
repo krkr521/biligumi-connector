@@ -15588,6 +15588,7 @@
     const sectionTitles = new Set();
     const episodeIds = new Set();
     let episodeText = "";
+    let gridNumber = "";
     for (const node of nodes) {
       const episodeId = String(node.getAttribute("href") || "").match(/\/bangumi\/play\/ep(\d+)(?:[/?#]|$)/i)?.[1] || "";
       // A selected tab only says which list is being browsed. On ss routes,
@@ -15596,7 +15597,12 @@
       if (!isVisible(node)) continue;
       if (episodeId) {
         episodeIds.add(episodeId);
-        episodeText ||= String(node.textContent || "").trim();
+        // The grid and list can both be visible during a layout switch.
+        if (!episodeText) {
+          const text = String(node.textContent || "").trim();
+          if (/^[\d０-９]+(?:[.．][\d０-９]+)?$/.test(text)) gridNumber ||= text;
+          else episodeText = text;
+        }
       }
       const panel = node.closest("[class*='SectionPanel_panel']");
       const title = stripOfficialBangumiProgressSuffix(panel?.querySelector("h3")?.textContent);
@@ -15609,7 +15615,12 @@
       const episodeId = episodeIds.size === 1 ? [...episodeIds][0] : "";
       const sameRow = previous?.episodeId === episodeId;
       if (!episodeId) episodeText = "";
-      else if (sameRow) episodeText ||= previous.episodeText;
+      else if (!episodeText) {
+        // A number alone cannot turn a confirmed trailer into a main EP.
+        const prior = sameRow ? previous.episodeText : "";
+        episodeText = gridNumber || prior;
+        if (gridNumber && prior && prior !== gridNumber && isNonMainEpisodeTitle(prior)) episodeText = prior;
+      }
       state.officialBangumiPlayingSection = {
         href, mediaIdentity, title, episodeId, episodeText, episodeConflict: episodeIds.size > 1, offscreen: false,
         initialEpisodeId: sameRow ? previous.initialEpisodeId : "", pageTitle: sameRow ? previous.pageTitle : heading,

@@ -251,6 +251,43 @@ for (const [label, source] of sources) {
     }
   });
 
+  for (const path of ["ep307455", "ss29308", "md28224078"]) {
+    test(label + ": " + path + " keeps a trailer label when the same EP switches to a number grid", () => {
+      const api = setupProgress(source);
+      api.visit(path);
+      const trailer = { id: 307455, text: "第2集 预告片", active: true };
+      const grid = { id: 307455, text: "2", active: true, grid: true };
+      const read = (...rows) => {
+        api.panels = [makePanel("正片", rows)];
+        api.getOfficialBangumiPlayingSectionTitle();
+        return api.state.officialBangumiPlayingSection.episodeText;
+      };
+      assert.equal(read(trailer), trailer.text);
+      api.location.href += "?spm_id_from=333.337.0.0";
+      assert.equal(read(grid), trailer.text);
+      assert.equal(read({ ...grid, text: "０２" }), trailer.text);
+      assert.equal(read(), trailer.text, "scrolling away preserves the trailer");
+      assert.equal(read({ ...trailer, text: "第2集 再会" }), "第2集 再会", "a full label can correct the row");
+      assert.equal(read(trailer), trailer.text);
+      if (path.startsWith("ep")) api.visit("ep307456");
+      assert.equal(read({ ...grid, id: 307456, text: "3" }), "3", "the next EP cannot inherit the trailer");
+    });
+
+    test(label + ": " + path + " prefers a visible full EP label in either grid and list order", () => {
+      const trailer = { id: 307455, text: "预告片", active: true };
+      const grid = { id: 307455, text: "2", active: true, grid: true };
+      for (const rows of [[grid, trailer], [trailer, grid], [{ ...trailer, visible: false }, grid]]) {
+        const api = setupProgress(source);
+        api.visit(path);
+        api.panels = [makePanel("正片", rows)];
+        api.getOfficialBangumiPlayingSectionTitle();
+        const text = api.state.officialBangumiPlayingSection.episodeText;
+        assert.equal(text, rows[0].visible === false ? grid.text : trailer.text);
+        assert.equal(api.isNonMainEpisodeTitle(text), rows[0].visible !== false);
+      }
+    });
+  }
+
   test(label + ": tracking cleanup cannot undo a paused, offscreen EP on SS or MD pages", () => {
     for (const path of ["ss29308", "md28224078"]) {
       const api = setupProgress(source);
