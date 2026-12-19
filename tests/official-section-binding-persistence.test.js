@@ -132,3 +132,106 @@ function createSandbox(source, extension) {
   }
   console.log("official section binding persistence tests passed");
 })().catch((error) => { console.error(error); process.exitCode = 1; });
+
+function createOfficialAliasSandbox(source, label) {
+  const scope = createSandbox(source, label === "extension");
+  const link = (id) => ({ getAttribute: () => "/bangumi/media/md" + id });
+  Object.assign(scope, {
+    section: "", mediaId: "28224078",
+    // The SPA started on another season. Unbinding must not guess an SS
+    // alias from this old value, even when both seasons use the same ID.
+    getPageInitialState: () => ({ season_id: 8800, media_id: 8801 }),
+    document: {
+      querySelector: () => scope.mediaId ? link(scope.mediaId) : null,
+      querySelectorAll: () => scope.mediaId ? [link(scope.mediaId)] : [link("8801"), link("8802")],
+    },
+    requestInlineConfirm: async () => true, clearLongVideoEpisodeModeDecision: async () => {},
+    removeSubjectInfoPanel: () => {}, removeCharacterStrip: () => {},
+    getCurrentLongVideoBindingSource: () => null, getCollectionPartBindingKey: () => "",
+    getCrossOwnerTitleBinding: () => null, getNonMainTitleBinding: () => null,
+    async visit(route) {
+      scope.location.pathname = "/bangumi/play/" + route;
+      scope.location.href = "https://www.bilibili.com" + scope.location.pathname;
+      scope.routeRefreshSeq++;
+      scope.state.pageKey = scope.getPageKey();
+      scope.state.subjectId = scope.getCurrentBinding();
+      await scope.bindingsUpdateQueue;
+      return scope.state.subjectId;
+    },
+  });
+  const names = [
+    "getPathToken", "stripBiliPrefix", "getOfficialBangumiMediaIdFromDom", "getStableBiliSubjectKey",
+    "getOfficialBangumiBaseBindingKeys", "getPageKey", "canReuseTitleBinding", "getTitleBindingSubjectIdsByToken",
+  ];
+  runInSandbox([...names.map((name) => extractFunction(source, name)),
+    extractFunction(source, "unbindSubject", { async: true })].join("\n"), scope);
+  return scope;
+}
+
+for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
+  const { test } = require("node:test");
+  for (const section of ["", "元祖迷你"]) {
+    test(label + ": an EP unbind survives an SS revisit for " + (section || "the main series"), async () => {
+      const scope = createOfficialAliasSandbox(readSource(file), label);
+      const id = section ? MINI_SUBJECT : PARENT_SUBJECT;
+      const mediaKey = section ? MINI_KEY : BASE_KEY;
+      const seasonKey = mediaKey.replace(BASE_KEY, "bili:ss29308");
+      const otherKey = section ? BASE_KEY : MINI_KEY;
+      const unrelated = { [otherKey]: id, "bili:ss8800": PARENT_SUBJECT, "bili:md8801": PARENT_SUBJECT, "title:123|other": id };
+      scope.storage.bindings = { ...unrelated };
+      scope.section = section;
+      assert.equal(await scope.visit("ss29308"), null);
+      await scope.bindSubject(id);
+      assert.equal(scope.storage.bindings[seasonKey], id);
+      assert.equal(scope.storage.bindings[mediaKey], id);
+      if (!section) scope.storage.subjects = {};
+      assert.equal(await scope.visit("ep5161246"), id);
+      await scope.unbindSubject();
+      assert.equal(await scope.visit("ep5161246"), null);
+      assert.equal(await scope.visit("ss29308"), null, "the old SS alias must not restore a deleted media binding");
+      // A migration queued before unbinding in another tab can still have a valid source and URL.
+      await scope.mergeBindingKeys(scope.getBindingKeysForCurrentPage(), id, seasonKey, scope.captureRouteContext());
+      assert.equal(scope.storage.bindings[mediaKey], undefined);
+      assert.equal(scope.storage.bindings[scope.getTitleBindingKey()], undefined);
+      for (const [key, value] of Object.entries(unrelated)) assert.equal(scope.storage.bindings[key], value, key);
+      scope.mediaId = "8801";
+      scope.section = "";
+      assert.equal(await scope.visit("ss8800"), PARENT_SUBJECT);
+      scope.mediaId = "28224078";
+      scope.section = section;
+      assert.equal(await scope.visit("ep5161246"), null);
+      await scope.bindSubject(id);
+      assert.equal(scope.storage.bindings["unbound:" + mediaKey], undefined);
+      assert.equal(await scope.visit("ss29308"), id);
+    });
+  }
+
+  test(label + ": an official EP with ambiguous media links cannot inherit a same-title binding", async () => {
+    const scope = createOfficialAliasSandbox(readSource(file), label);
+    scope.mediaId = "";
+    const titleKey = scope.getTitleBindingKey();
+    scope.storage.bindings[titleKey] = PARENT_SUBJECT;
+    assert.equal(await scope.visit("ep5161246"), null);
+    assert.equal(scope.canReuseTitleBinding(PARENT_SUBJECT), true, "ordinary title inference would accept this name");
+    assert.equal(scope.storage.bindings["/bangumi/play/ep5161246"], undefined);
+    await scope.bindSubject(PARENT_SUBJECT);
+    assert.equal(await scope.visit("ep5161246"), PARENT_SUBJECT, "an explicit EP binding remains usable");
+    assert.equal(await scope.visit("ep5161247"), null);
+    scope.mediaId = "28224078";
+    assert.equal(await scope.visit("ep5161247"), PARENT_SUBJECT, "the exact media binding works once metadata arrives");
+  });
+
+  test(label + ": unbinding both official aliases allows an SS rebind before the media link loads", async () => {
+    const scope = createOfficialAliasSandbox(readSource(file), label);
+    assert.equal(await scope.visit("ss29308"), PARENT_SUBJECT);
+    await scope.unbindSubject();
+    assert.equal(scope.storage.bindings[BASE_KEY], undefined);
+    assert.equal(scope.storage.bindings["bili:ss29308"], undefined);
+    scope.mediaId = "";
+    assert.equal(await scope.visit("ss29308"), null);
+    await scope.bindSubject(PARENT_SUBJECT);
+    scope.mediaId = "28224078";
+    assert.equal(await scope.visit("ss29308"), PARENT_SUBJECT);
+    assert.equal(await scope.visit("ep5161246"), PARENT_SUBJECT);
+  });
+}

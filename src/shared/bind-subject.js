@@ -268,6 +268,13 @@
         for (const key of removalKeys) {
           if (Number(bindings[key]) !== subjectId) continue;
           delete bindings[key];
+          // An EP cannot safely name its old SS alias. Block its migration
+          // back onto this exact media/section. When both keys are visible
+          // they are removed together and either can be rebound on its own.
+          if (key.startsWith("bili:md") && isOfficialBangumiPage()
+            && !removalKeys.some(other => other.startsWith("bili:ss"))) {
+            bindings["unbound:" + key] = subjectId;
+          }
           applied = true;
         }
         // A shared title can still resolve from another uploader, even before

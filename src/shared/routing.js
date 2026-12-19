@@ -196,10 +196,9 @@
     }
     if (collectionLayout) return null;
     if (getCurrentLongVideoPartBindingKey()) return null;
-    // Official Bangumi pages have live ss/md/section identities. If none of
-    // those exact keys is bound, do not reuse a title binding from another
-    // season and then migrate it onto the current season.
-    if (isOfficialBangumiPage() && getOfficialBangumiBaseBindingKeys().length) return null;
+    // Even an EP with missing or ambiguous media links must not inherit
+    // another season's title and persist it as an exact episode binding.
+    if (isOfficialBangumiPage()) return null;
     const canInfer = (id) => {
       if (hasUsableCache(id)) return canReuseTitleBinding(id);
       state.bindingGuardMessage = "本地条目缓存异常，已暂停按标题自动绑定。";
