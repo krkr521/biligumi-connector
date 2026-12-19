@@ -3336,7 +3336,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
   });
 
   for (const mode of ["pending", "awaiting-login", "undo", "automatic", "expired", "refresh", "read", "write", "route", "token",
-    "lookup", "blocked", "claimed", "uncertain", "success"]) {
+    "lookup", "blocked", "account-mismatch", "remove-token-missing", "claimed", "uncertain", "success"]) {
     test(label + ": deletion keeps only uninterrupted progress after a confirmed cancellation (" + mode + ")", async () => {
       const start = 1000000, entered = deferred(), resume = deferred(), store = new Map(), patches = [];
       const undo = mode === "undo", remote = new Set(undo ? [1001] : []);
@@ -3357,7 +3357,9 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
             if (mode === "claimed") task.status = "processing";
             return { ready: resume.promise.then(() => { throw new Error("open failed"); }) };
           }
-          if (mode === "success" || mode === "uncertain") task.status = "success";
+          if (mode === "account-mismatch" || mode === "remove-token-missing") {
+            Object.assign(task, { status: "error", errorCode: mode, completedAt: now });
+          } else if (mode === "success" || mode === "uncertain") task.status = "success";
           else if (mode !== "pending") task.status = "awaiting-login";
           return { closed: true, ready: resume.promise };
         },
@@ -3384,7 +3386,8 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
           return { data: undo ? [{ episode: { id: 1001 }, type: 2 }] : [] };
         },
       }, ["rateSubject", "showCollectionDeleteConfirmation", "confirmDeleteCollection", "cancelCollectionDeleteConfirmation",
-        "deleteCollection", "getCurrentUsername", "requestBangumiFirstPartyDelete", "clearDeleteBridgeTask", "withDeleteBridgeIntent", "isActiveDeleteBridgeTask"], true);
+        "deleteCollection", "getCurrentUsername", "requestBangumiFirstPartyDelete", "getDeleteBridgeErrorMessage",
+        "clearDeleteBridgeTask", "withDeleteBridgeIntent", "isActiveDeleteBridgeTask"], true);
       const { api, state } = scope;
       if (undo) api.applySingleEpisodeProgress(1001, 2);
       if (playing) await api.checkAutoWatchProgress();
@@ -3415,7 +3418,8 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         if (mode === "claimed") assert.equal(store.get(scope.STORAGE.deleteBridge).status, "processing");
         return;
       }
-      assert.match(state.error, mode === "lookup" ? /account lookup failed/ : mode === "blocked" ? /无法打开/ : /已关闭 Bangumi/);
+      const errors = { lookup: /account lookup failed/, blocked: /无法打开/, "account-mismatch": /账号.*不一致/, "remove-token-missing": /删除令牌/ };
+      assert.match(state.error, errors[mode] || /已关闭 Bangumi/);
       assert.equal(store.has(scope.STORAGE.deleteBridge), false);
       api.cancelCollectionDeleteConfirmation();
       const before = reads;

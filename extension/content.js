@@ -8912,7 +8912,7 @@
       // Account lookup is read-only. A cancelled bridge advances the
       // version twice, on start and settlement. Recheck reads and expiry
       // under a fresh owner so no old delayed callback can run again.
-      const notSent = !bridgeStarted || (error instanceof Error && "deleteLoginCancelled" in error && error.deleteLoginCancelled === true);
+      const notSent = !bridgeStarted || (error instanceof Error && "deleteNotSent" in error && error.deleteNotSent === true);
       if (progress && notSent && !writes.count && writes.version === version + (bridgeStarted ? 2 : 0)
         && state.collectionEditContext === deleting && state.collectionRefreshContext === deleting
         && hasCollection()) {
@@ -9021,15 +9021,24 @@
     } catch (_) {
       // The open acknowledgement can fail after the page has claimed the
       // task. Only a still-pending task proves there was no deletion.
-      const deleteLoginCancelled = await clearDeleteBridgeTask(nonce, "pending");
-      if (!deleteLoginCancelled) await clearDeleteBridgeTask(nonce);
-      throw Object.assign(new Error("无法打开 Bangumi 登录页面，请允许打开新标签页后重试。"), { deleteLoginCancelled });
+      const deleteNotSent = await clearDeleteBridgeTask(nonce, "pending");
+      if (!deleteNotSent) await clearDeleteBridgeTask(nonce);
+      throw Object.assign(new Error("无法打开 Bangumi 登录页面，请允许打开新标签页后重试。"), { deleteNotSent });
     }
 
     let loginNoticeShown = false;
     let cancelled = false;
     const verification = [subjectId, tokenSnapshot, expectedUsername];
     if (operationContext) verification.push(operationContext);
+    const bridgeError = (result) => {
+      // A failed claim or an expired task can also have reached processing.
+      // The bridge retains processingAt on every result after that point.
+      const deleteNotSent = result.version === 1 && result.nonce === nonce && result.createdAt === createdAt
+        && result.subjectId === subjectId && result.expectedUsername === expectedUsername
+        && Number.isSafeInteger(result.completedAt) && !("processingAt" in result)
+        && ["account-mismatch", "remove-token-missing", "task-expired", "task-invalid", "bridge-failed"].includes(result.errorCode);
+      return Object.assign(new Error(getDeleteBridgeErrorMessage(result, expectedUsername)), { deleteNotSent });
+    };
     try {
       while (Date.now() - createdAt <= DELETE_BRIDGE_TTL_MS) {
         const current = readJsonValue(STORAGE.deleteBridge, null);
@@ -9043,9 +9052,7 @@
           await confirmCollectionDeletedViaApi(...verification);
           return;
         }
-        if (current.status === "error") {
-          throw new Error(getDeleteBridgeErrorMessage(current, expectedUsername));
-        }
+        if (current.status === "error") throw bridgeError(current);
         if ((current.status === "pending" || current.status === "awaiting-login")
           && bridgeTab && (closedTab === bridgeTab || bridgeTab.closed === true)) {
           // The tab may close before login starts, or after the page claims
@@ -9054,7 +9061,7 @@
           if (cancelled) {
             // Only clearing this still-unclaimed task proves that the
             // deletion never ran. A closed tab alone is not sufficient.
-            throw Object.assign(new Error("已关闭 Bangumi 登录页，已取消等待登录。可重新点击删除。"), { deleteLoginCancelled: true });
+            throw Object.assign(new Error("已关闭 Bangumi 登录页，已取消等待登录。可重新点击删除。"), { deleteNotSent: true });
           }
         } else if (current.status === "awaiting-login" && !loginNoticeShown) {
           loginNoticeShown = true;
@@ -9076,9 +9083,7 @@
           await confirmCollectionDeletedViaApi(...verification);
           return;
         }
-        if (afterTtl.status === "error") {
-          throw new Error(getDeleteBridgeErrorMessage(afterTtl, expectedUsername));
-        }
+        if (afterTtl.status === "error") throw bridgeError(afterTtl);
         if (afterTtl.status === "processing" || afterTtl.status === "pending") {
           const graceDeadline = Date.now() + DELETE_BRIDGE_GRACE_MS;
           while (Date.now() <= graceDeadline) {
@@ -9088,9 +9093,7 @@
               await confirmCollectionDeletedViaApi(...verification);
               return;
             }
-            if (current.status === "error") {
-              throw new Error(getDeleteBridgeErrorMessage(current, expectedUsername));
-            }
+            if (current.status === "error") throw bridgeError(current);
             await sleep(DELETE_BRIDGE_POLL_MS);
           }
         }

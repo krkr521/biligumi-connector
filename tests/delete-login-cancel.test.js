@@ -179,6 +179,25 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(ticks, 2);
   });
 
+  test(label + ": only the original unclaimed delete task can report a preflight failure", async () => {
+    for (const [errorCode, extra, safe] of [
+      ["task-invalid", {}, true], ["task-expired", {}, true], ["bridge-failed", {}, true],
+      ["task-expired", { processingAt: 1001 }, false], ["bridge-failed", { processingAt: 1001 }, false],
+      ["remove-request-failed", {}, false], ["account-change", {}, false], ["unknown", {}, false],
+      ["account-mismatch", { expectedUsername: "other" }, false], ["remove-token-missing", { subjectId: 202 }, false],
+      ["account-mismatch", { createdAt: 999 }, false], ["remove-token-missing", { version: 2 }, false],
+    ]) {
+      const { db, start } = setup(file);
+      db.onTick = () => {
+        db.task = { ...db.task, status: "error", errorCode, completedAt: db.clock, ...extra };
+      };
+      await assert.rejects(start(), error => {
+        assert.equal(error.deleteNotSent === true, safe, errorCode + JSON.stringify(extra));
+        return true;
+      });
+    }
+  });
+
   test(label + ": failed local cleanup cannot replace a verified result or prevent closing the bridge", async () => {
     for (const status of ["success", "error"]) {
       const { api, db, bridge, start } = setup(file);

@@ -289,7 +289,7 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
       // Account lookup is read-only. A cancelled bridge advances the
       // version twice, on start and settlement. Recheck reads and expiry
       // under a fresh owner so no old delayed callback can run again.
-      const notSent = !bridgeStarted || (error instanceof Error && "deleteLoginCancelled" in error && error.deleteLoginCancelled === true);
+      const notSent = !bridgeStarted || (error instanceof Error && "deleteNotSent" in error && error.deleteNotSent === true);
       if (progress && notSent && !writes.count && writes.version === version + (bridgeStarted ? 2 : 0)
         && state.collectionEditContext === deleting && state.collectionRefreshContext === deleting
         && hasCollection()) {
