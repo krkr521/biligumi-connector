@@ -908,21 +908,30 @@
     }
     if (!state.tabs.some((entry) => entry.id === tabId)) return;
     const tab = await tabsGet(tabId);
-    if (!tab || !isBilibiliVideoUrl(tab.url) || tab.pendingUrl || tab.status === "loading" || tab.discarded) {
+    if (!tab || !isBilibiliVideoUrl(tab.url) || tab.pendingUrl || tab.discarded) {
       await removePendingUpdateTab(tabId);
       return;
     }
-    if (!tab.active || tab.status !== "complete") return;
+    // A dynamically inserted iframe can keep tabs.get() at "loading"
+    // even though the video document is already complete.
+    const loadingAtReturn = tab.status === "loading";
+    if (!tab.active || (!loadingAtReturn && tab.status !== "complete")) return;
     // Consume before reload so overlapping activation and focus events cannot reload twice.
     const expectedUrl = tab.url;
     await removePendingUpdateTab(tabId);
     // A history change and a full navigation can produce the same tab events.
-    // Only reload a document that predates the upgrade. Read the isolated
-    // main frame once, after loading has finished, without touching page data.
+    // Only reload a completed main frame that predates the upgrade.
     try {
       const [frame] = await chrome.scripting.executeScript({
         target: { tabId, frameIds: [0] },
-        func: () => performance.timeOrigin,
+        // A new document may still be waiting for a script. Don't hold
+        // other tabs until document_idle. Chrome before 102 rejects this
+        // option, so keep the original call for completed tabs.
+        ...(loadingAtReturn ? { injectImmediately: true } : {}),
+        func: () => {
+          const page = globalThis as typeof globalThis & { document: { readyState: string } };
+          return page.document.readyState === "complete" ? performance.timeOrigin : 0;
+        },
       });
       const start = frame?.result;
       if (typeof start !== "number" || !(start > 0 && start < state.createdAt)) return;
@@ -931,7 +940,8 @@
     }
     // The tab can navigate or lose focus during the asynchronous checks.
     const current = await tabsGet(tabId);
-    if (!current || current.url !== expectedUrl || current.pendingUrl || current.status !== "complete" || current.discarded) return;
+    if (!current || current.url !== expectedUrl || current.pendingUrl || current.discarded) return;
+    if (current.status !== "complete" && !(loadingAtReturn && current.status === "loading")) return;
     if (!current.active) {
       // The same document is still present. Wait for its next activation.
       await setPendingUpdateTabs(state);
@@ -977,13 +987,14 @@
   });
 
   chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
-    // Chrome also reports loading + url on pushState and replaceState.
-    const reload = changeInfo.status === "loading" && (!isBilibiliVideoUrl(changeInfo.url) || tab.pendingUrl);
+    // State-only pushState/replaceState and same-URL reloads both report
+    // loading without a URL. Check the document's time origin on return.
+    const nextUrl = changeInfo.url || tab.url;
+    const reload = changeInfo.status === "loading" && (!isBilibiliVideoUrl(nextUrl) || tab.pendingUrl);
     if (reload || changeInfo.discarded || tab.discarded) {
       queuePendingUpdateTask(() => removePendingUpdateTab(tabId)).catch(() => {});
     }
     if (changeInfo.discarded || tab.discarded) return;
-    const nextUrl = changeInfo.url || tab.url;
     if (!isBilibiliVideoUrl(nextUrl)) return;
     recordBilibiliTab({ ...tab, id: tabId, url: nextUrl }, { reason: "tab-updated" }).catch(() => {});
   });

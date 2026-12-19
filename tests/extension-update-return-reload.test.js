@@ -15,6 +15,7 @@ const videoB = "https://www.bilibili.com/video/BV2222222222";
 function createWorker({
   store = {},
   session = true,
+  supportsImmediate = true,
   tabs = [
     { id: 1, windowId: 10, url: videoA, active: false, status: "complete" },
     { id: 2, windowId: 11, url: videoB, active: false, status: "complete" },
@@ -56,10 +57,15 @@ function createWorker({
         getManifest: () => ({ version }),
       },
       scripting: {
-        async executeScript({ target, func }) {
-          const timeOrigin = tabMap.get(target.tabId).timeOrigin ?? now - 5000;
+        async executeScript({ target, func, injectImmediately }) {
+          const tab = tabMap.get(target.tabId);
+          if (!supportsImmediate && injectImmediately !== undefined) throw new Error("Unexpected property: injectImmediately");
+          if (tab.documentIdle && !injectImmediately) await tab.documentIdle;
+          const timeOrigin = tab.timeOrigin ?? now - 5000;
           if (timeOrigin === "blocked") throw new Error("No site access");
-          const result = vm.runInNewContext(`(${func})()`, { performance: { timeOrigin } });
+          const result = vm.runInNewContext(`(${func})()`, {
+            performance: { timeOrigin }, document: { readyState: tab.readyState ?? "complete" },
+          });
           return [{ result }];
         },
       },
@@ -186,7 +192,7 @@ test("SPA URL changes retain the marker, while natural reloads and tab closure c
   await worker.wait();
   assert.deepEqual(worker.store[pendingKey].tabs.map((tab) => tab.id), [1, 2]);
 
-  worker.emit.updated(1, { status: "loading" }, { ...tabA, status: "loading" });
+  worker.emit.updated(1, { status: "loading" }, { ...tabA, status: "loading", pendingUrl: tabA.url });
   await worker.wait();
   assert.deepEqual(worker.store[pendingKey].tabs.map((tab) => tab.id), [2]);
   tabA.active = true;
@@ -198,6 +204,73 @@ test("SPA URL changes retain the marker, while natural reloads and tab closure c
   worker.emit.removed(2);
   await worker.wait();
   assert.equal(worker.store[pendingKey], undefined);
+});
+
+test("state-only history changes and same-URL reloads both report loading without a URL", async () => {
+  for (const kind of ["replaceState", "pushState", "reload", "blocked"]) {
+    const tab = { id: 1, windowId: 10, url: videoA, active: false, status: "complete" };
+    const options = { tabs: [tab], store: {} };
+    const first = createWorker(options);
+    first.emit.installed({ reason: "update", previousVersion: "0.3.26" });
+    await first.wait();
+    const { createdAt } = options.store[pendingKey];
+    first.emit.updated(1, { status: "loading" }, { ...tab, status: "loading" });
+    if (kind === "reload") tab.timeOrigin = createdAt + 500;
+    if (kind === "blocked") tab.timeOrigin = "blocked";
+    first.emit.updated(1, { status: "complete" }, tab);
+    await first.wait();
+    assert.deepEqual(first.reloaded, []);
+    const resumed = createWorker({ ...options, now: createdAt + 1000 });
+    tab.active = true;
+    resumed.emit.activated({ tabId: 1, windowId: 10 });
+    resumed.emit.focused(10);
+    await resumed.wait();
+    assert.deepEqual(resumed.reloaded, kind.endsWith("State") ? [1] : [], kind);
+    assert.equal(options.store[pendingKey], undefined);
+  }
+});
+
+test("a slow child frame cannot hide a completed video document on return", async () => {
+  for (const kind of ["child", "pending", "loading", "new document", "blocked", "old Chrome"]) {
+    const tab = { id: 1, windowId: 10, url: videoA, active: false, status: "complete" };
+    const worker = createWorker({ tabs: [tab], supportsImmediate: kind !== "old Chrome" });
+    worker.emit.installed({ reason: "update", previousVersion: "0.3.26" });
+    await worker.wait();
+    const { createdAt } = worker.store[pendingKey];
+    worker.setNow(createdAt + 1000);
+    // Inserting an iframe can change tabs.get().status with no onUpdated event.
+    Object.assign(tab, { active: true, status: "loading" });
+    if (kind === "pending") tab.pendingUrl = videoB;
+    if (kind === "loading") tab.readyState = "loading";
+    if (kind === "new document") tab.timeOrigin = createdAt + 500;
+    if (kind === "blocked") tab.timeOrigin = "blocked";
+    worker.emit.activated({ tabId: 1, windowId: 10 });
+    worker.emit.focused(10);
+    await worker.wait();
+    assert.deepEqual(worker.reloaded, kind === "child" ? [1] : [], kind);
+    assert.equal(worker.store[pendingKey], undefined);
+  }
+});
+
+test("a slow new document cannot delay reloading another tab on return", async () => {
+  const first = { id: 1, windowId: 10, url: videoA, active: false, status: "complete" };
+  const second = { id: 2, windowId: 11, url: videoB, active: false, status: "complete" };
+  const worker = createWorker({ tabs: [first, second] });
+  worker.emit.installed({ reason: "update", previousVersion: "0.3.26" });
+  await worker.wait();
+  const { createdAt } = worker.store[pendingKey];
+  worker.setNow(createdAt + 1000);
+  const idle = Promise.withResolvers();
+  Object.assign(first, { active: true, status: "loading", readyState: "loading", timeOrigin: createdAt + 500, documentIdle: idle.promise });
+  worker.emit.activated({ tabId: 1, windowId: 10 });
+  second.active = true;
+  worker.emit.activated({ tabId: 2, windowId: 11 });
+  await new Promise(setImmediate);
+  const early = worker.reloaded.slice();
+  idle.resolve();
+  await worker.wait();
+  assert.deepEqual(early, [2]);
+  assert.deepEqual(worker.reloaded, [2]);
 });
 
 test("Chrome reports loading with a new URL for both history updates and full navigations", async () => {
@@ -280,9 +353,15 @@ test("legacy local storage keeps runtime IDs across worker suspension but drops 
     "biligumi.bindings": '{"A":101}',
     "biligumi.deleteBridge": "active task",
   };
-  const worker = createWorker({ session: false, store });
+  const worker = createWorker({ session: false, store, supportsImmediate: false });
   assert.equal(store.__biligumiOpedRuntimeState.lastPiPTabId, 9);
   worker.emit.startup();
   await worker.wait();
   assert.deepEqual(store, { "biligumi.bindings": '{"A":101}', "biligumi.deleteBridge": "active task" });
+  worker.emit.installed({ reason: "update", previousVersion: "0.3.26" });
+  await worker.wait();
+  worker.tabMap.get(1).active = true;
+  worker.emit.activated({ tabId: 1, windowId: 10 });
+  await worker.wait();
+  assert.deepEqual(worker.reloaded, [1], "Chrome 95–101 still reloads completed tabs");
 });
