@@ -174,6 +174,54 @@ test("the receiving page rechecks the playback selection when a shortcut arrives
   }
 });
 
+test("a shortcut during video bootstrap cannot fall through to another player", async () => {
+  const source = readSource(EXTENSION_PATH);
+  const functions = ["bootstrapConnector", "bindExtensionBridge"].map(name => extractFunction(source, name)).join("\n");
+  const receivers = new Set(), bridge = Promise.withResolvers();
+  const video = { tagName: "VIDEO", readyState: 1, isConnected: true, addEventListener() {} };
+  let loaded, skips = 0;
+  const page = runInSandbox(functions, {
+    location: new URL(pipTab.url), isExtensionRuntimeAvailable: () => true,
+    chrome: { runtime: { onMessage: {
+      addListener: fn => receivers.add(fn), removeListener: fn => receivers.delete(fn),
+    } } },
+    window: { addEventListener() {} }, document: { addEventListener() {}, querySelectorAll: () => [video] },
+    MutationObserver: class { observe() {} }, notifyExtensionPageState() {},
+    preloadChromeStorage(_keys, done) { loaded = done; }, bindStorageMirrorUpdates() {},
+    preloadBridgedInitialState: () => bridge.promise,
+    runUserscriptConnector() { page.bindExtensionBridge(); },
+    executeExtensionOpedSkipCommand() { skips++; return { ok: false, handled: true, reason: "disabled" }; },
+  });
+  function dispatch(message) {
+    let reply;
+    for (const receive of receivers) receive(message, {}, value => { reply = value; });
+    return reply;
+  }
+  const worker = createBackground({ lastActiveBilibiliTabId: pipTab.id }, (id, message) =>
+    id === pipTab.id ? dispatch(message) : { ok: true });
+  page.bootstrapConnector();
+  assert.equal(dispatch({ type: "biligumi-delete-bridge-closed" }), undefined);
+  assert.equal((await worker.executeSkipCommand()).reason, "switching");
+  assert.deepEqual(worker.sentTargets, [pipTab.id]);
+  loaded(true);
+  assert.equal((await worker.executeSkipCommand()).reason, "switching");
+  assert.equal(skips, 0);
+  video.readyState = 0;
+  assert.equal((await worker.executeSkipCommand()).ok, true, "no ready player still permits fallback");
+  video.readyState = 1;
+  await worker.recordBilibiliTab(pipTab, { pip: true });
+  worker.tabs[1].active = true;
+  const outside = { id: 3, url: "https://example.org/" };
+  assert.equal((await worker.executeSkipCommand(outside)).ok, true, "a stale PiP hint cannot block the focused video");
+  page.document.pictureInPictureElement = video;
+  assert.equal((await worker.executeSkipCommand(outside)).reason, "switching");
+  bridge.resolve();
+  await new Promise(setImmediate);
+  assert.equal(receivers.size, 1);
+  assert.equal((await worker.executeSkipCommand(outside)).reason, "disabled");
+  assert.equal(skips, 1);
+});
+
 test("concurrent tab updates preserve PiP and an immediate command waits for them", async () => {
   const worker = createBackground();
   const entering = worker.recordBilibiliTab(pipTab, { pip: true, reason: "enterpictureinpicture" });

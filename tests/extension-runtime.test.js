@@ -27,9 +27,11 @@ function deliver(runtime, callback, result, error) {
 // Stop at the page UI and the first-party deletion entry points.
 function bootstrapFixture(hostname = "www.bilibili.com") {
   const listeners = new Set(), requests = [], callbacks = [], starts = [], banners = [];
+  const messages = new Set();
   const href = "https://" + hostname + (hostname === "bgm.tv" ? "/subject/100" : "/video/BV1TEST");
   const runtime = {
     id: "test",
+    onMessage: { addListener: fn => messages.add(fn), removeListener: fn => messages.delete(fn) },
     sendMessage(message, done) {
       assert.equal(message.type, "biligumi-read-page-state-v1");
       done({ ok: true, state: { schemaVersion: 1, href, identity: { bvid: "BV1TEST" } } });
@@ -50,7 +52,7 @@ function bootstrapFixture(hostname = "www.bilibili.com") {
     },
   });
   return {
-    keys: extractObjectConstant(content, "STORAGE"), requests, starts, banners, listeners,
+    keys: extractObjectConstant(content, "STORAGE"), requests, starts, banners, listeners, messages,
     notify(changes, area = "local") { for (const listener of listeners) listener(changes, area); },
     async reply(items, error) {
       await deliver(runtime, callbacks.shift(), items, error);
@@ -84,6 +86,17 @@ test("extension: startup reconciles concurrent account, relay and pause changes 
   assert.equal(listeners.size, 1);
   notify({ [relay]: { oldValue: "0", newValue: "1" } });
   assert.equal(starts[0].apiRelayAutoFallbackEnabled, true, "live changes still reach the page");
+});
+
+test("extension: failed startup removes its temporary command listener", async () => {
+  const { messages, reply, starts } = bootstrapFixture();
+  assert.equal(messages.size, 1);
+  await reply({}, "unavailable");
+  assert.equal(starts.length, 0);
+  assert.equal(messages.size, 0);
+  const bridge = bootstrapFixture("bgm.tv");
+  assert.equal(bridge.messages.size, 0, "deletion pages never handle player commands");
+  await bridge.reply({});
 });
 
 test("extension: unrelated writes do not delay startup or trigger an extra read", async () => {

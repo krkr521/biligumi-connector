@@ -50,15 +50,35 @@
   bootstrapConnector();
 
   function bootstrapConnector() {
+    // A player can already be ready while its binding and skip settings are
+    // loading. Without a reply the worker would seek a different tab instead.
+    const messages = location.hostname === "www.bilibili.com" && isExtensionRuntimeAvailable()
+      ? chrome.runtime.onMessage : null;
+    const onEarlySkip = (message, _sender, sendResponse) => {
+      if (message?.type !== "biligumi-oped-execute-skip") return false;
+      const pip = document.pictureInPictureElement;
+      const ready = (pip?.tagName === "VIDEO" && pip.isConnected && pip.readyState > 0)
+        || (!message.selection?.pipOnly && Array.from(document.querySelectorAll("video"))
+          .some(video => !video.hidden && video.readyState > 0));
+      sendResponse(ready ? { ok: false, handled: true, reason: "switching" } : { ok: false, reason: "no-video" });
+      return false;
+    };
+    messages?.addListener(onEarlySkip);
+    const release = () => {
+      if (isExtensionRuntimeAvailable()) messages?.removeListener(onEarlySkip);
+    };
     const storageKeys = location.hostname === "bgm.tv" ? [STORAGE.deleteBridge] : null;
     preloadChromeStorage(storageKeys, (ready) => {
-      if (!ready) return;
+      if (!ready) return release();
       bindStorageMirrorUpdates();
       if (location.hostname !== "www.bilibili.com") {
         runUserscriptConnector();
         return;
       }
-      preloadBridgedInitialState().finally(runUserscriptConnector);
+      preloadBridgedInitialState().finally(() => {
+        release();
+        runUserscriptConnector();
+      });
     });
   }
 
