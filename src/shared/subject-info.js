@@ -64,7 +64,7 @@
     const keyword = getOfficialBangumiCharacterKeyword();
     if (!keyword) return;
     const key = normalizeBindingToken(keyword);
-    if (state.previewCharacterBusy && state.previewCharacterKey === key) return;
+    if (state.previewCharacterKey === key && state.previewCharacterBusy?.canContinue?.()) return;
     if (state.previewSubject && state.previewCharacterKey === key) return;
     // The media link can change before its text. Retire a completed preview
     // for the previous title even when the replacement search fails.
@@ -77,14 +77,17 @@
     }
     if (state.previewCharacterFailedKey === key) return;
 
-    // Different EP pages can have the same normalized title. Only this
-    // request may populate the preview or release its loading indicator.
+    // A refresh after an account or relay setting change must not join the
+    // old preview, even if the page and normalized title stayed the same.
     const route = routeRefreshSeq;
+    const accountVersion = state.accountVersion;
+    const automatic = state.apiRelayAutoFallbackEnabled;
     const relayScope = createBgmApiRelayScope();
     state.previewCharacterBusy = relayScope;
     state.previewCharacterKey = key;
     state.previewCharacterFailedKey = "";
     const isCurrent = () => state.previewCharacterBusy === relayScope && state.previewCharacterKey === key
+      && state.accountVersion === accountVersion && state.apiRelayAutoFallbackEnabled === automatic
       && route === routeRefreshSeq && !state.subjectId && state.characterStripEnabled && isOfficialBangumiPage()
       && normalizeBindingToken(getOfficialBangumiCharacterKeyword()) === key;
     relayScope.canContinue = isCurrent;

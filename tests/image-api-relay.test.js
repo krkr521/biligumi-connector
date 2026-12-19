@@ -174,6 +174,46 @@ for (const [label, source] of sources) {
     });
   }
 
+  for (const change of ["relay revocation", "token replacement"]) {
+    test(label + ": a refreshed official preview ignores an in-flight result after " + change, async () => {
+      for (const stage of ["/search/", "/characters"]) {
+        const api = setupOfficialPreview(source);
+        const automatic = change === "relay revocation";
+        if (automatic) api.syncApiRelayAutoFallbackFromStorage("1");
+        else {
+          api.state.token = "A".repeat(40);
+          api.state.collectionWriteScopes = new Map();
+          api.resetAutoWatchObservationState = () => {};
+          runInSandbox(extractFunction(source, "setAccessTokenState"), api);
+        }
+        const gate = deferred(), respond = api.respond;
+        let delay = true;
+        api.respond = call => {
+          if (delay && call.url.includes(stage)) {
+            if (automatic && call.url.startsWith(api.API_BASE)) throw transportError();
+            delay = false;
+            return gate.promise;
+          }
+          return respond(call);
+        };
+        api.render();
+        await new Promise(setImmediate);
+        assert.equal(delay, false, stage);
+        if (automatic) api.syncApiRelayAutoFallbackFromStorage("0");
+        else api.setAccessTokenState("B".repeat(40));
+        api.refresh();
+        await new Promise(setImmediate);
+        assert.equal(api.state.previewSubject, api.subject, "a new request can finish before the old one");
+        gate.resolve(stage === "/search/" ? { data: [{ ...api.subject, id: 999 }] } : []);
+        await new Promise(setImmediate);
+        assert.equal(api.state.previewSubject, api.subject);
+        assert.equal(api.state.previewImageRelayBase, "");
+        assert.equal(api.state.previewCharacterError, "");
+        assert.match(api.strip.innerHTML, /lain\.bgm\.tv\/pic\/crt\//);
+      }
+    });
+  }
+
   test(`${label}: a pending preview has one relay choice and cannot restart on an unsettled route`, async () => {
     const api = setupOfficialPreview(source);
     const gate = deferred();
