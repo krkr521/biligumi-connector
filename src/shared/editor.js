@@ -60,7 +60,7 @@
           if (!isCurrent()) return;
           if (writes.count || writes.version !== readVersion) continue;
           if (readSeq > writes.publishedRead) {
-            state.collection = mergePendingCollection(collection);
+            state.collection = mergePendingCollection(parseCollectionResponse(collection, context.subjectId));
             if (episodeCollections && (!writes.progressReadBarrier || readSeq > writes.progressReadBarrier)
               && (collection || !state.collection || episodeCollections.data?.length)) {
               state.episodeCollections = episodeCollections.data || [];

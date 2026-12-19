@@ -10,6 +10,7 @@ declare const captureRouteContext: typeof import("./binding-store").captureRoute
 declare const isRouteContextCurrent: typeof import("./binding-store").isRouteContextCurrent;
 declare const bgmRequest: typeof import("./relay").bgmRequest;
 declare const bgmRequestPagedData: typeof import("./api").bgmRequestPagedData;
+declare const parseCollectionResponse: typeof import("./api").parseCollectionResponse;
 declare const getCollectionWriteState: typeof import("./api").getCollectionWriteState;
 declare const acknowledgeEpisodeWrites: typeof import("./deletion").acknowledgeEpisodeWrites;
 declare const isBgmApiRelayScopeActive: typeof import("./relay").isBgmApiRelayScopeActive;
@@ -108,9 +109,11 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
         if (loadId && isCurrent() && uiContext.searchSeq === subjectSearchSeq) advancePanelLoad(label, loadId);
         return value;
       });
-      const readCollection = () => collectionPath
-        ? bgmRequest(collectionPath, { auth: true, authToken: tokenSnapshot, allow404: true, dedup: false, relayScope }) as Promise<CollectionPatch | null>
-        : Promise.resolve(null);
+      const readCollection = async () => collectionPath
+        ? parseCollectionResponse(await bgmRequest(collectionPath, {
+          auth: true, authToken: tokenSnapshot, allow404: true, dedup: false, relayScope,
+        }), subjectId)
+        : null;
       const readProgress = () => tokenSnapshot
         ? bgmRequestPagedData(`/v0/users/-/collections/${subjectId}/episodes?episode_type=0`, { auth: true, authToken: tokenSnapshot, allow404: true, dedup: false, pageSize: 200, relayScope })
         : Promise.resolve(null);

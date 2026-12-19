@@ -145,7 +145,7 @@ function assertReloaded(scope, message) {
 
 function bundleHarness(source, extension) {
   const scope = routeHarness(source, extension, [
-    "loadSubjectBundle", "loadSubjectBundleFresh", "loadSubjectBundlePreservingLocal",
+    "loadSubjectBundle", "loadSubjectBundleFresh", "loadSubjectBundlePreservingLocal", "parseCollectionResponse",
     "createBgmApiRelayScope", "replaceBgmApiRelayScope", "isBgmApiRelayScopeActive", "finishBgmApiRelayScope",
   ]);
   scope.setBusy = (message, owner = null) => { scope.state.busy = true; scope.state.busyOwner = owner; scope.state.message = message; };

@@ -127,7 +127,7 @@ async function testAutomaticProgress(source, extension) {
 
 function bundleSandbox(source, extension, extra, names = []) {
   return sandbox(source, extension, [
-    "loadSubjectBundle", "loadSubjectBundleFresh", "loadSubjectBundlePreservingLocal", "mergePendingCollection",
+    "loadSubjectBundle", "loadSubjectBundleFresh", "loadSubjectBundlePreservingLocal", "mergePendingCollection", "parseCollectionResponse",
     "createBgmApiRelayScope", "finishBgmApiRelayScope", "isBgmApiRelayScopeActive", "replaceBgmApiRelayScope",
     "beginPanelLoad", "advancePanelLoad", "finishPanelLoad", "showError", ...names,
   ], {
@@ -530,6 +530,47 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       assert.equal(scope.state.subjectBundleContext, snapshot, "old completion cannot invalidate the new bundle");
       assert.equal(scope.state.collection.comment, "new account or subject");
     }
+  });
+
+  test(label + ": malformed account and collection reads preserve a known collection and its next PATCH", async () => {
+    for (const [endpoint, result] of [
+      ["account", {}], ["account", { username: [] }], ["account", { username: " " }],
+      ["collection", {}], ["collection", { type: 6 }], ["collection", { type: [3] }],
+      ["collection", { type: 3, subject_id: 202 }], ["collection", { type: 3, subject: { id: 202 } }],
+    ]) {
+      const methods = [];
+      const scope = bundleSandbox(source, extension, {
+        bgmRequest: async (path, options) => {
+          if (options.method) { methods.push(options.method); return; }
+          if (path === "/v0/me") return endpoint === "account" ? result : { username: "A", id: 1 };
+          if (path.startsWith("/v0/subjects/")) return { id: 101 };
+          return result;
+        },
+      }, ["getCurrentUsername", "getCollectionReadPath", "updateCollection"]);
+      scope.state.username = "";
+      const saved = scope.state.collection;
+      const progress = scope.state.episodeCollections = [{ episode: { id: 1001 }, type: 2 }];
+      await scope.api.loadSubjectBundle().catch(scope.api.showError);
+      assert.match(scope.state.error, /账号|收藏/, endpoint);
+      assert.equal(scope.state.collection, saved);
+      assert.equal(scope.state.episodeCollections, progress);
+      assert.equal(scope.state.busy, false);
+      assert.equal(scope.api.hasCollection(), true);
+      scope.loadSubjectBundle = async () => {};
+      await scope.api.updateCollection({ type: 2 });
+      assert.deepEqual(methods, ["PATCH"]);
+    }
+  });
+
+  test(label + ": an explicit collection 404 still removes stale collection and progress", async () => {
+    const scope = bundleSandbox(source, extension, {
+      bgmRequest: async path => path.startsWith("/v0/subjects/") ? { id: 101 } : null,
+    });
+    scope.state.episodeCollections = [{ episode: { id: 1001 }, type: 2 }];
+    await scope.api.loadSubjectBundle();
+    assert.equal(scope.state.collection, null);
+    assert.equal(scope.state.episodeCollections.length, 0);
+    assert.equal(scope.state.error, "");
   });
 
   test(label + ": A to B to A starts three independent bundles even when /v0/me is delayed", async () => {

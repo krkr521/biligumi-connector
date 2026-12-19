@@ -17,6 +17,7 @@ export type {
   makeApiError,
   makeNetworkError,
   parseBangumiWebUsername,
+  parseCollectionResponse,
   parseSubjectRemoveHash,
   sendBgmApiRequest,
   trackCollectionWrite,
@@ -208,6 +209,20 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
     }
   }
 
+  function parseCollectionResponse(value: unknown, subjectId: number): CollectionPatch | null {
+    // Only the GET adapter's 404 sentinel means the collection is absent.
+    // An empty or unrelated success body must not turn the next PATCH into a POST.
+    if (value === null) return null;
+    const row = value as CollectionPatch & { subject_id?: number; subject?: { id?: number } };
+    if (!row || typeof row !== "object" || Array.isArray(row)
+      || typeof row.type !== "number" || !Number.isInteger(row.type) || row.type < 1 || row.type > 5
+      || (row.subject_id !== undefined && row.subject_id !== subjectId)
+      || (row.subject?.id !== undefined && row.subject.id !== subjectId)) {
+      throw new Error("Bangumi 收藏数据格式异常，请刷新后核对。");
+    }
+    return row;
+  }
+
   async function verifyTimedOutCollectionWrite(url: string, data: string | undefined, options: BgmTransportOptions): Promise<boolean> {
     if (!data) throw new Error("写入超时，缺少请求内容，无法核对写入结果。请刷新后检查收藏。");
     // A timeout may mean a lost response. Read from the approved origin without
@@ -234,9 +249,9 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
       return !wanted.size || Number(body.type) === 0;
     }
     const username = state.username || (await read("/v0/me") as Partial<BgmAccount> | null)?.username;
-    if (!username) throw new Error("写入超时，无法确认当前账号。请刷新后检查收藏。");
-    const collection = await read(pathname.replace("/users/-/", "/users/" + encodeURIComponent(username) + "/")) as CollectionPatch | null;
-    if (collection && !Number(collection.type)) throw new Error("写入超时，未能读取收藏状态。请刷新后核对。");
+    if (typeof username !== "string" || !username.trim()) throw new Error("写入超时，无法确认当前账号。请刷新后检查收藏。");
+    const path = pathname.replace("/users/-/", "/users/" + encodeURIComponent(username) + "/");
+    const collection = parseCollectionResponse(await read(path), subjectId);
     return collectionMatchesPatch(collection, body);
   }
 

@@ -7310,9 +7310,11 @@
         if (loadId && isCurrent() && uiContext.searchSeq === subjectSearchSeq) advancePanelLoad(label, loadId);
         return value;
       });
-      const readCollection = () => collectionPath
-        ? bgmRequest(collectionPath, { auth: true, authToken: tokenSnapshot, allow404: true, dedup: false, relayScope })
-        : Promise.resolve(null);
+      const readCollection = async () => collectionPath
+        ? parseCollectionResponse(await bgmRequest(collectionPath, {
+          auth: true, authToken: tokenSnapshot, allow404: true, dedup: false, relayScope,
+        }), subjectId)
+        : null;
       const readProgress = () => tokenSnapshot
         ? bgmRequestPagedData(`/v0/users/-/collections/${subjectId}/episodes?episode_type=0`, { auth: true, authToken: tokenSnapshot, allow404: true, dedup: false, pageSize: 200, relayScope })
         : Promise.resolve(null);
@@ -7673,7 +7675,10 @@
     const accountVersion = state.accountVersion;
     const me = await bgmRequest("/v0/me", { auth: true, authToken: tokenSnapshot, relayScope });
     if (state.accountVersion !== accountVersion || String(state.token || "") !== String(tokenSnapshot || "")) return "";
-    state.username = me && me.username ? String(me.username) : "";
+    if (typeof me?.username !== "string" || !me.username.trim()) {
+      throw new Error("Bangumi 账号数据格式异常，请刷新后重试。");
+    }
+    state.username = me.username;
     const accountId = Number(me?.id);
     state.accountId = Number.isSafeInteger(accountId) && accountId > 0 ? accountId : null;
     return state.username;
@@ -10980,7 +10985,7 @@
           if (!isCurrent()) return;
           if (writes.count || writes.version !== readVersion) continue;
           if (readSeq > writes.publishedRead) {
-            state.collection = mergePendingCollection(collection);
+            state.collection = mergePendingCollection(parseCollectionResponse(collection, context.subjectId));
             if (episodeCollections && (!writes.progressReadBarrier || readSeq > writes.progressReadBarrier)
               && (collection || !state.collection || episodeCollections.data?.length)) {
               state.episodeCollections = episodeCollections.data || [];
@@ -11940,6 +11945,20 @@
     }
   }
 
+  function parseCollectionResponse(value, subjectId) {
+    // Only the GET adapter's 404 sentinel means the collection is absent.
+    // An empty or unrelated success body must not turn the next PATCH into a POST.
+    if (value === null) return null;
+    const row = value;
+    if (!row || typeof row !== "object" || Array.isArray(row)
+      || typeof row.type !== "number" || !Number.isInteger(row.type) || row.type < 1 || row.type > 5
+      || (row.subject_id !== undefined && row.subject_id !== subjectId)
+      || (row.subject?.id !== undefined && row.subject.id !== subjectId)) {
+      throw new Error("Bangumi 收藏数据格式异常，请刷新后核对。");
+    }
+    return row;
+  }
+
   async function verifyTimedOutCollectionWrite(url, data, options) {
     if (!data) throw new Error("写入超时，缺少请求内容，无法核对写入结果。请刷新后检查收藏。");
     // A timeout may mean a lost response. Read from the approved origin without
@@ -11966,9 +11985,9 @@
       return !wanted.size || Number(body.type) === 0;
     }
     const username = state.username || (await read("/v0/me"))?.username;
-    if (!username) throw new Error("写入超时，无法确认当前账号。请刷新后检查收藏。");
-    const collection = await read(pathname.replace("/users/-/", "/users/" + encodeURIComponent(username) + "/"));
-    if (collection && !Number(collection.type)) throw new Error("写入超时，未能读取收藏状态。请刷新后核对。");
+    if (typeof username !== "string" || !username.trim()) throw new Error("写入超时，无法确认当前账号。请刷新后检查收藏。");
+    const path = pathname.replace("/users/-/", "/users/" + encodeURIComponent(username) + "/");
+    const collection = parseCollectionResponse(await read(path), subjectId);
     return collectionMatchesPatch(collection, body);
   }
 

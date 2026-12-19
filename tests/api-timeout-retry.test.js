@@ -56,7 +56,7 @@ function setup(source) {
   runInSandbox([
     "bgmRequest", "beginCollectionWrite", "collectionMatchesPatch", "applyBgmApiRequestScope", "buildBgmApiUrl", "isRelayEligibleTransportError", "renderPanelNoticeSlot", "isEpisodePage",
     "renderBgmApiRetryNotice", "isBgmApiRelayConsumerCurrent", "isBgmApiRelayScopeActive", "isBgmApiRetryContextCurrent",
-    "captureBgmApiRetryContext", "isRetryableApiError", "isSubjectDataLoading", "getCollectionWriteState",
+    "captureBgmApiRetryContext", "isRetryableApiError", "isSubjectDataLoading", "getCollectionWriteState", "parseCollectionResponse",
   ].map((name) => extractFunction(source, name)).concat(
     extractFunction(source, "bgmRequestWithRetry", { async: true }),
     extractFunction(source, "assertBgmReplayAllowed", { async: true }),
@@ -805,6 +805,7 @@ for (const [label, source] of sources) {
         return progressPage(0, 200);
       }
       if (pathname === progressPath) return progressPage(200, 1);
+      if (pathname === collectionReadPath) return { type: 3, subject_id: 100 };
       return { data: [] };
     };
     await api.loadSubjectBundle(api.createBgmApiRelayScope("api.bgmapi.com")).catch(api.showError);
@@ -836,6 +837,7 @@ for (const [label, source] of sources) {
           return progressPage(200, 1);
         }
         if (/^\/v0\/subjects\/\d+$/.test(pathname)) return { id: Number(pathname.split("/").at(-1)) };
+        if (/^\/v0\/users\/account\/collections\/\d+$/.test(pathname)) return { type: 3, subject_id: Number(pathname.split("/").at(-1)) };
         return { data: [], total: 0 };
       };
       // The account case starts with an explicit relay choice. The route case
@@ -1068,6 +1070,19 @@ for (const [label, source] of sources) {
       }
     });
   }
+
+  test(label + ": a malformed or unrelated collection cannot confirm or replay a lost write", async () => {
+    for (const collection of [{ type: 9, rate: 6 }, { type: 3, rate: 6, subject_id: 999 }, { type: 3, rate: 4, subject: { id: 999 } }]) {
+      const api = setup(source);
+      api.state.username = "account";
+      api.respond = async () => {
+        if (api.calls.length === 1) throw timeout();
+        return collection;
+      };
+      await assert.rejects(api.bgmRequest(path, rating(6)), /收藏.*异常/);
+      assert.deepEqual(api.calls.map(call => call.method), ["PATCH", "GET"]);
+    }
+  });
 
   test(label + ": transient verification failures retry only the GET until a mismatch is known", async () => {
     for (const failure of [timeout(), Object.assign(new Error("unavailable"), { status: 503 })]) {

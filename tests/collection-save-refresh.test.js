@@ -71,7 +71,7 @@ function createHarness(sourcePath, behavior = {}) {
   const names = [
     "getCollectionWriteState", "trackCollectionWrite", "writeCollectionEdit", "handleCollectionOperationFailure", "setBusy", "openCollectionEditor", "closeCollectionEditor", "saveCollectionEditor", "setCollectionEditorSaving", "refreshCollectionAfterSave", "collectionMatchesPatch", "mergePendingCollection",
     "captureCollectionOperationContext", "isCollectionOperationContextCurrent", "getCollectionReadPath", "getCurrentUsername",
-    "ensureToken", "hasCollection", "getCollectionType", "isRetryableApiError",
+    "ensureToken", "hasCollection", "getCollectionType", "isRetryableApiError", "parseCollectionResponse",
     "createBgmApiRelayScope", "replaceBgmApiRelayScope", "isBgmApiRelayScopeActive", "finishBgmApiRelayScope",
     "captureRouteContext", "isRouteContextCurrent", "ensureRouteContext",
   ];
@@ -150,6 +150,19 @@ for (const [label, sourcePath] of [["userscript", USERSCRIPT_PATH], ["extension"
       const expected = mode === "stable" ? { ...before } : mode === "explicit rating" ? { rate: 7 } : {};
       assert.deepEqual(plain(calls[0].options.body), { ...expected, comment: "edited" }, mode);
       assert.equal(state.collection.rate, mode === "explicit rating" ? 7 : after.rate, mode);
+    }
+  });
+
+  test(label + ": malformed readback cannot acknowledge a save or replace progress", async () => {
+    for (const collection of [{}, { ...savedFields, subject_id: 202 }, { ...savedFields, type: 8 }]) {
+      const { scope, state, counts } = createHarness(sourcePath, { collection: async () => collection });
+      const oldProgress = state.episodeCollections;
+      await scope.api.saveCollectionEditor();
+      assert.equal(counts.write, 1);
+      assert.equal(state.collection.type, savedFields.type);
+      assert.ok(state.pendingCollection);
+      assert.equal(state.episodeCollections, oldProgress);
+      assert.match(state.message, /已保存.*收藏.*异常/);
     }
   });
 

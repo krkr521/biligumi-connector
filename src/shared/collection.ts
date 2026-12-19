@@ -29,7 +29,10 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
     const accountVersion = state.accountVersion;
     const me = await bgmRequest("/v0/me", { auth: true, authToken: tokenSnapshot, relayScope }) as Partial<BgmAccount> | null;
     if (state.accountVersion !== accountVersion || String(state.token || "") !== String(tokenSnapshot || "")) return "";
-    state.username = me && me.username ? String(me.username) : "";
+    if (typeof me?.username !== "string" || !me.username.trim()) {
+      throw new Error("Bangumi 账号数据格式异常，请刷新后重试。");
+    }
+    state.username = me.username;
     const accountId = Number(me?.id);
     state.accountId = Number.isSafeInteger(accountId) && accountId > 0 ? accountId : null;
     return state.username;
