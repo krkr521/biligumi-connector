@@ -43,7 +43,7 @@ export type EditorState = Pick<CollectionState,
 export interface SubjectBundleRequest {
   promise: Promise<void>;
   automatic: boolean;
-  uiContext: { searchSeq: number; confirmedEpisodes?: ReadonlyMap<number, 0 | 2> };
+  uiContext: { searchSeq: number; confirmedEpisodes?: ReadonlyMap<number, 0 | 2>; cleanupError?: string };
   relayScope: RelayScope;
   collectionRefreshContext: CollectionOperationContext | null;
   collectionWriteVersion: number | null;

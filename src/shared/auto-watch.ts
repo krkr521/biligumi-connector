@@ -422,13 +422,13 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
       releaseProgress();
       delete context.applied;
       clearAutoWatchFailureRecord(syncKey);
-      let cleanupFailed = false;
+      let cleanupError = "";
       try {
         await clearCurrentCollectionSegmentProgress(context.segmentProgressKey);
       } catch (_) {
         // The episode has already been committed. A local cleanup error must
         // never schedule a second PATCH or trip the network circuit breaker.
-        cleanupFailed = true;
+        cleanupError = "章节已标记，但未能清除本地分段记录。";
       }
       if (!ownsSync()) return;
       if (state.collectionRefreshContext !== context || state.busy) {
@@ -436,14 +436,14 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
         return;
       }
       state.message = `已自动标记第 ${formatEpisodeSort(getEpisodeDisplayNo(currentEpisode))} 集看过。`;
-      state.error = cleanupFailed ? "章节已标记，但未能清除本地分段记录。" : "";
+      state.error = cleanupError;
       render();
       window.setTimeout(() => {
         // A successful reload rebuilds the timeline. Let other earned
         // episodes finish first so the refresh cannot invalidate their queue.
         if (isCollectionOperationContextCurrent(context) && state.collectionRefreshContext === context && !state.busy
           && !state.autoWatchBoundary?.pending.size && getPendingEpisodeProgress(writes) === confirmed) {
-          loadSubjectBundle(null, confirmed).catch(showError);
+          loadSubjectBundle(null, confirmed, cleanupError).catch(showError);
         }
       }, 900);
     } finally {

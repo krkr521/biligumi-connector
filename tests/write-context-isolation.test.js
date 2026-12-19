@@ -1267,6 +1267,78 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  for (const mode of ["manual reset", "automatic mark"]) {
+    test(label + ": a fragment cleanup failure survives the " + mode + " readback without repeating the PATCH", async () => {
+      const automatic = mode === "automatic mark";
+      for (const result of ["success", "failure", "404", "retry before read", "retry during read"]) {
+        const retry = result.startsWith("retry");
+        if (automatic && retry) continue;
+        const read = deferred();
+        const record = { completed: [1], updatedAt: Date.now() };
+        const key = "BV2|season:3:1-12|101|1|77";
+        let stored = { [key]: record };
+        let offline = true, reads = 0;
+        const patches = [];
+        const scope = progressSandbox(source, extension, {
+          ...extractConstants(source, ["COLLECTION_SEGMENT_PROGRESS_MAX_AGE_MS", "COLLECTION_SEGMENT_PROGRESS_MAX_ENTRIES", "MAX_COLLECTION_SEGMENTS"]),
+          document: { querySelector: () => ({ value: "0" }) },
+          getCurrentNormalEpisode: () => scope.state.episodes[0],
+          recordCurrentCollectionSegmentProgressIfNeeded: async (_check, operation) => {
+            operation.segmentProgressKey = key;
+            return true;
+          },
+          readJsonValueFresh: async name => name === scope.STORAGE.collectionSegmentProgress ? structuredClone(stored) : {},
+          writeJsonValueAsync: async (name, value) => {
+            if (name !== scope.STORAGE.collectionSegmentProgress) return;
+            if (offline) throw new Error("offline");
+            stored = structuredClone(value);
+          },
+          bgmRequest: async (path, { method, body }) => {
+            if (method !== "PATCH") return path.startsWith("/v0/subjects/") ? { id: 101 } : { type: 3 };
+            patches.push([Array.from(body.episode_id), body.type]);
+          },
+          bgmRequestPagedData: async path => {
+            if (path.startsWith("/v0/episodes?")) return { data: scope.state.episodes };
+            if (++reads === 1) {
+              if (result === "404") return { data: [], notFound: true };
+              if (result === "failure") throw new Error("read failed");
+              if (result === "retry during read") return read.promise;
+            }
+            return { data: automatic ? [{ episode: { id: 1001 }, type: 2 }] : [] };
+          },
+        }, ["normalizeCollectionSegmentProgress", "updateStoredCollectionSegmentProgress",
+          "clearCollectionSegmentProgressForSubject", "clearCurrentCollectionSegmentProgress"], true);
+        scope.state.accountId = 77;
+        scope.state.busy = false;
+        if (!automatic) scope.state.episodeCollections = [{ episode: scope.state.episodes[0], type: 2 }];
+        if (automatic) await scope.api.checkAutoWatchProgress();
+        else await scope.api.saveProgressFromInput();
+        assert.match(scope.state.error, /本地分段/);
+        offline = false;
+        if (result === "retry before read") await scope.api.saveProgressFromInput();
+        scope.timers.shift()();
+        await new Promise(setImmediate);
+        assert.equal(reads, 1);
+        if (result === "retry during read") {
+          await scope.api.saveProgressFromInput();
+          read.reject(new Error("late read failure"));
+          await new Promise(setImmediate);
+        }
+        if (retry) assert.equal(scope.state.error, "");
+        else assert.match(scope.state.error, /本地分段/);
+        if (result === "failure" || result === "404") assert.match(scope.state.message, /暂时无法刷新/);
+        if (retry) assert.doesNotMatch(scope.state.message, /暂时无法刷新/);
+        assert.equal(scope.api.getEpisodeCollectionType(1001), automatic ? 2 : 0);
+        assert.equal(scope.state.busy, false);
+        if (automatic) await scope.api.loadSubjectBundle();
+        else if (!retry) await scope.api.saveProgressFromInput();
+        assert.equal(scope.state.error, "");
+        assert.deepEqual(patches, [[[1001], automatic ? 2 : 0]]);
+        if (!automatic) assert.deepEqual(stored, {});
+      }
+    });
+  }
+
   test(label + ": a refresh overlapping IPC recovery cannot overwrite verified progress", async () => {
     const input = { value: "1" };
     const patch = deferred(), verification = deferred(), refresh = deferred();

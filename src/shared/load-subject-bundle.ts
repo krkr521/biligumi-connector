@@ -32,7 +32,7 @@ declare const mergePendingCollection: typeof import("./subject-data").mergePendi
 declare const refreshSubjectInfoLinksInBackground: typeof import("./subject-data").refreshSubjectInfoLinksInBackground;
 declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWatchProgress;
 
-  async function loadSubjectBundle(relayScope: RelayScope | null = null, confirmedEpisodes?: ReadonlyMap<number, 0 | 2>): Promise<void> {
+  async function loadSubjectBundle(relayScope: RelayScope | null = null, confirmedEpisodes?: ReadonlyMap<number, 0 | 2>, cleanupError = ""): Promise<void> {
     const deleting = state.collectionEditContext;
     if (deleting?.deleting && deleting.subjectId === Number(state.subjectId) && deleting.accountVersion === state.accountVersion) return;
     state.subjectSearchOpen = false;
@@ -64,14 +64,16 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
       existing.uiContext.searchSeq = subjectSearchSeq;
       return existing.promise;
     }
-    const uiContext = { searchSeq: subjectSearchSeq, confirmedEpisodes };
+    // The scheduled GET can confirm the PATCH, never a failed local cleanup.
+    // A retry before the timer fires may already have cleared the warning.
+    const uiContext = { searchSeq: subjectSearchSeq, confirmedEpisodes, cleanupError: state.error === cleanupError ? cleanupError : "" };
     const scope = relayScope || createBgmApiRelayScope();
     if (existing) {
       // A change in consent invalidates even the reservations for pending GETs.
       if (existing.automatic !== automatic) finishBgmApiRelayScope(existing.relayScope);
       else replaceBgmApiRelayScope(existing.relayScope, scope);
     }
-    const promise = loadSubjectBundleFresh(subjectId, state.token || "", routeContext, uiContext, scope)
+    const promise = loadSubjectBundleFresh(subjectId, state.token || "", routeContext, uiContext, scope, !!uiContext.cleanupError)
       .finally(() => {
         if (subjectBundleRequests.get(requestKey)?.promise === promise) subjectBundleRequests.delete(requestKey);
       });
@@ -89,6 +91,9 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
     const reusableWriteVersion = writes.count ? null : writes.version;
     let readVersion = reusableWriteVersion;
     const loading = "正在读取 Bangumi 数据...";
+    const refreshFailed = "章节进度已提交，暂时无法刷新最新数据，请稍后刷新。";
+    const ownsCleanupWarning = () => uiContext.cleanupError && state.error === uiContext.cleanupError
+      && uiContext.searchSeq === subjectSearchSeq && !state.busy;
     if (!preserveLocal) {
       if (state.apiRelayRetryNotice?.mode === "subject") state.apiRelayRetryNotice = null;
       setBusy(loading, relayScope);
@@ -260,12 +265,13 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
         state.busy = false;
         state.busyOwner = null;
       }
+      if (progressUnavailable && ownsCleanupWarning()) state.message = refreshFailed;
       render();
       if (publishSubject) {
         refreshSubjectInfoLinksInBackground(subjectId);
         refreshStandaloneEpisodeInference().catch(() => {});
       }
-      if (preserveLocal && (publishSubject || !superseded)) checkAutoWatchProgress().catch((error) => {
+      if (preserveLocal && !uiContext.cleanupError && (publishSubject || !superseded)) checkAutoWatchProgress().catch((error) => {
         if (!state.busy && isCurrentTarget() && uiContext.searchSeq === subjectSearchSeq) showError(error);
       });
     } catch (error) {
@@ -273,7 +279,13 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
         // A newer successful bundle has both halves of this response. Retire
         // the old foreground spinner without replacing the new data with an error.
         supersededFailure = readSeq > 0 && readSeq < writes.latestSubjectRead && readSeq < writes.publishedRead;
-        if (!supersededFailure) throw error;
+        if (!supersededFailure) {
+          if (!uiContext.cleanupError) throw error;
+          if (ownsCleanupWarning()) {
+            state.message = refreshFailed;
+            render();
+          }
+        }
       }
     } finally {
       const interrupted = !preserveLocal && !relayScope.closed && (supersededFailure || state.collectionRefreshContext !== collectionRefreshContext)

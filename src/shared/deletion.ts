@@ -626,7 +626,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     context.progressRefresh = { version, readSeq, publishedRead, confirmed, verifiedEarlier, createdAt: Date.now() };
     window.setTimeout(() => {
       if (!active() || state.collectionRefreshContext !== context || getPendingEpisodeProgress(writes) !== confirmed) return;
-      loadSubjectBundle(null, confirmed).catch(showError);
+      loadSubjectBundle(null, confirmed, cleanupError).catch(showError);
     }, 900);
   }
 
