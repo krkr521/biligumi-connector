@@ -80,7 +80,12 @@
     if (action === "search") searchSubjects().catch(showError);
     if (action === "open-bangumi-search") openBangumiSearchFromInput();
     if (action === "clear-search") clearSearchResults();
-    if (action === "bind") requestBindSubject(Number(target.dataset.subjectId)).catch(showError);
+    if (action === "bind" || (action === "edit-collection-mapping" && state.subjectId)) {
+      // An older ID lookup can still be in flight while a candidate is visible.
+      subjectSearchSeq += 1;
+      const subjectId = action === "bind" ? target.dataset.subjectId : state.subjectId;
+      requestBindSubject(Number(subjectId)).catch(showError);
+    }
     if (action === "inline-confirm-accept") settleInlineConfirm(true);
     if (action === "inline-confirm-cancel") settleInlineConfirm(false);
     if (action === "dismiss-api-relay") settleBgmApiRelayPrompt("cancel");
@@ -93,7 +98,6 @@
     if (action === "decline-long-video-bind") resolveLongVideoBindingPrompt(false).catch(showError);
     if (action === "retry-long-video-bind-wait") retryLongVideoBindingWait();
     if (action === "cancel-long-video-bind") cancelLongVideoBindingPrompt();
-    if (action === "edit-collection-mapping" && state.subjectId) requestBindSubject(Number(state.subjectId)).catch(showError);
     if (action === "unbind") unbindSubject().catch(showError);
     if (action === "edit-collection") openCollectionEditor();
     if (action === "collection-cancel") closeCollectionEditor();

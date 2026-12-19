@@ -6143,7 +6143,12 @@
     if (action === "search") searchSubjects().catch(showError);
     if (action === "open-bangumi-search") openBangumiSearchFromInput();
     if (action === "clear-search") clearSearchResults();
-    if (action === "bind") requestBindSubject(Number(target.dataset.subjectId)).catch(showError);
+    if (action === "bind" || (action === "edit-collection-mapping" && state.subjectId)) {
+      // An older ID lookup can still be in flight while a candidate is visible.
+      subjectSearchSeq += 1;
+      const subjectId = action === "bind" ? target.dataset.subjectId : state.subjectId;
+      requestBindSubject(Number(subjectId)).catch(showError);
+    }
     if (action === "inline-confirm-accept") settleInlineConfirm(true);
     if (action === "inline-confirm-cancel") settleInlineConfirm(false);
     if (action === "dismiss-api-relay") settleBgmApiRelayPrompt("cancel");
@@ -6156,7 +6161,6 @@
     if (action === "decline-long-video-bind") resolveLongVideoBindingPrompt(false).catch(showError);
     if (action === "retry-long-video-bind-wait") retryLongVideoBindingWait();
     if (action === "cancel-long-video-bind") cancelLongVideoBindingPrompt();
-    if (action === "edit-collection-mapping" && state.subjectId) requestBindSubject(Number(state.subjectId)).catch(showError);
     if (action === "unbind") unbindSubject().catch(showError);
     if (action === "edit-collection") openCollectionEditor();
     if (action === "collection-cancel") closeCollectionEditor();
@@ -6514,7 +6518,7 @@
     if (!isCurrentRequest()) return;
     ensureRouteContext(routeContext, "页面已切换，已取消绑定；请在当前页面重新操作。");
     if (subject?.id !== subjectId) throw new Error("Bangumi 条目 ID 异常，已取消绑定。");
-    await rememberBindingSubject(subject);
+    await rememberBindingSubject(subject, () => isRouteContextCurrent(routeContext) && isCurrentRequest());
     if (!isRouteContextCurrent(routeContext) || !isCurrentRequest()) return;
     state.searchResults = [subject];
     state.message = `已读取 Bangumi 条目，正在准备绑定：${displaySubjectName(subject)}`;

@@ -190,6 +190,58 @@ async function supersedeDirectSearch(api, requests, cancellation) {
   }
 }
 
+for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
+  test(label + ": choosing a visible candidate supersedes an unfinished lookup", { timeout: 5000 }, async () => {
+    for (const stage of ["lookup", "lookup-error", "cache", "title", "mapping"]) {
+      const { api, requests, gate, entered, bindingKey, storage, writes } = loadBindingSearch(file, "collection-proposal");
+      Object.assign(api, {
+        PANEL_ID: "panel", SETTINGS_ID: "settings", API_RELAY_ID: "relay",
+        document: { getElementById: (id) => id === "panel" ? { contains: () => true } : null },
+        shouldHandleModalAction: () => true, blockPanelEvent() {}, handlePlatformAction() {},
+      });
+      runInSandbox(extractFunction(readSource(file), "handlePanelClick"), api);
+      const bind = api.requestBindSubject;
+      const selections = [];
+      api.requestBindSubject = (...args) => {
+        const pending = bind(...args);
+        selections.push(pending);
+        return pending;
+      };
+      api.state.searchResults = [{ id: 202, name: "visible candidate" }];
+      api.keyword = stage === "title" ? "older search" : "123";
+      const old = api.searchSubjects().catch(api.showError);
+      const cached = deferred();
+      if (stage === "cache") {
+        const caching = deferred();
+        api.rememberBindingSubject = async (subject, current) => {
+          caching.resolve();
+          await cached.promise;
+          if (!current || current()) api.rememberedSubjects.push(subject.id);
+        };
+        requests[0].resolve({ id: 123, name: "old lookup" });
+        await caching.promise;
+      }
+      const action = stage === "mapping" ? "edit-collection-mapping" : "bind";
+      const target = { dataset: { action, subjectId: "202" }, closest() { return this; } };
+      api.handlePanelClick({ target, isTrusted: true });
+      await entered.promise;
+      if (stage === "cache") cached.resolve();
+      else if (stage === "lookup-error") requests[0].reject(new Error("old lookup failed"));
+      else if (stage === "title") requests[0].resolve({ data: [{ id: 123 }] });
+      else requests[0].resolve({ id: 123, name: "old lookup" });
+      await new Promise(setImmediate);
+      const candidate = api.state.searchResults[0]?.id;
+      gate.resolve();
+      await Promise.all([old, ...selections]);
+      assert.equal(storage.bindings[bindingKey], stage === "mapping" ? 101 : 202, stage);
+      assert.equal(candidate, 202, stage);
+      assert.equal(writes.length, 1, stage);
+      assert.deepEqual(api.rememberedSubjects, [], stage);
+      assert.equal(api.state.error, "", stage);
+    }
+  });
+}
+
 test("search request isolation through lookup, prompts and real binding storage", { timeout: 15000 }, async () => {
   for (const file of [USERSCRIPT_PATH, EXTENSION_PATH]) {
     for (const rejectOld of [false, true]) {
