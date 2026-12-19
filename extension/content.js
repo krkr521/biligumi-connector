@@ -16695,7 +16695,7 @@
     // binding here so a watch cannot recreate an alias removed by another tab.
     const stillBound = async () => {
       const bindings = normalizeBindings(await readJsonValueFresh(STORAGE.bindings, {}));
-      return isAutoWatchDirectBindingCurrent(bindings, context);
+      return isAutoWatchDirectBindingCurrent(bindings, context) && isAutoWatchLongVideoContextCurrent();
     };
     if (!context) {
       const layout = getCurrentCollectionLayoutContext();
@@ -17156,9 +17156,9 @@
     return getPageOwnerInfo();
   }
 
-  function getLongVideoOffsetSeconds(ownerKey = getLongVideoOwnerKey()) {
+  function getLongVideoOffsetSeconds(ownerKey = getLongVideoOwnerKey(), offsets = state.longVideoEpisodeOffsets) {
     if (!ownerKey) return DEFAULT_LONG_VIDEO_EPISODE_OFFSET_SECONDS;
-    return normalizeLongVideoOffsetSeconds(state.longVideoEpisodeOffsets?.[ownerKey]);
+    return normalizeLongVideoOffsetSeconds(offsets?.[ownerKey]);
   }
 
   function getCurrentVideoProgressKey() {
@@ -17179,15 +17179,15 @@
     return false;
   }
 
-  function getLongVideoVideoOffsetSeconds() {
-    if (!state.longVideoEpisodeVideoOffsets || typeof state.longVideoEpisodeVideoOffsets !== "object") return null;
+  function getLongVideoVideoOffsetSeconds(offsets = state.longVideoEpisodeVideoOffsets) {
+    if (!offsets || typeof offsets !== "object") return null;
     const key = getLongVideoDecisionKey();
-    if (key && Object.prototype.hasOwnProperty.call(state.longVideoEpisodeVideoOffsets, key)) {
-      return { key, seconds: normalizeLongVideoOffsetSeconds(state.longVideoEpisodeVideoOffsets[key]) };
+    if (key && Object.prototype.hasOwnProperty.call(offsets, key)) {
+      return { key, seconds: normalizeLongVideoOffsetSeconds(offsets[key]) };
     }
     const legacyKey = getLongVideoLegacyDecisionKey();
-    if (legacyKey && legacyKey !== key && Object.prototype.hasOwnProperty.call(state.longVideoEpisodeVideoOffsets, legacyKey)) {
-      return { key: legacyKey, seconds: normalizeLongVideoOffsetSeconds(state.longVideoEpisodeVideoOffsets[legacyKey]) };
+    if (legacyKey && legacyKey !== key && Object.prototype.hasOwnProperty.call(offsets, legacyKey)) {
+      return { key: legacyKey, seconds: normalizeLongVideoOffsetSeconds(offsets[legacyKey]) };
     }
     return null;
   }
@@ -17196,6 +17196,23 @@
     const videoOffset = getLongVideoVideoOffsetSeconds();
     if (videoOffset) return videoOffset.seconds;
     return getLongVideoOffsetSeconds(ownerKey);
+  }
+
+  // Called under the binding lock. Rebinding the same subject can change
+  // which episode a threshold belongs to, even with the same URL and ID.
+  async function isAutoWatchLongVideoContextCurrent() {
+    if (!getLongVideoLegacyDecisionKey()) return true;
+    const mode = getLongVideoEpisodeModeDecision();
+    const modes = normalizeStoredMap(await readJsonValueFresh(STORAGE.longVideoEpisodeModes, {}), initialBoolean);
+    if (getLongVideoEpisodeModeDecision(modes) !== mode) return false;
+    if (!mode) return true;
+
+    const start = state.longVideoEpisodeGuess?.timeline.startTime;
+    const videos = normalizeStoredMap(await readJsonValueFresh(STORAGE.longVideoEpisodeVideoOffsets, {}), initialNumber);
+    const videoOffset = getLongVideoVideoOffsetSeconds(videos);
+    if (videoOffset) return videoOffset.seconds === start;
+    const owners = normalizeStoredMap(await readJsonValueFresh(STORAGE.longVideoEpisodeOffsets, {}), initialNumber);
+    return getLongVideoOffsetSeconds(getLongVideoOwnerKey(), owners) === start;
   }
 
   // Each key stores a map shared by many videos and tabs. Publish the new

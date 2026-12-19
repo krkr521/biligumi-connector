@@ -51,6 +51,7 @@ declare const isCurrentOrdinaryEpisodeCollection: typeof import("./collection-la
 declare const inferCollectionRangeBindingStart: typeof import("./inference").inferCollectionRangeBindingStart;
 declare const getCurrentLongVideoRangeGroupContext: typeof import("./parts").getCurrentLongVideoRangeGroupContext;
 declare const getLongVideoEpisodeModeDecision: typeof import("./long-video").getLongVideoEpisodeModeDecision;
+declare const isAutoWatchLongVideoContextCurrent: typeof import("./long-video").isAutoWatchLongVideoContextCurrent;
 declare const getNormalEpisodes: typeof import("./episodes").getNormalEpisodes;
 declare const rememberBindingSubject: typeof import("./video-page").rememberBindingSubject;
 declare const displaySubjectName: typeof import("./episodes").displaySubjectName;
@@ -382,7 +383,7 @@ declare const withBindingsLock: Platform["withBindingsLock"];
     // binding here so a watch cannot recreate an alias removed by another tab.
     const stillBound = async () => {
       const bindings = normalizeBindings(await readJsonValueFresh(STORAGE.bindings, {}));
-      return isAutoWatchDirectBindingCurrent(bindings, context);
+      return isAutoWatchDirectBindingCurrent(bindings, context) && isAutoWatchLongVideoContextCurrent();
     };
     if (!context) {
       const layout = getCurrentCollectionLayoutContext();

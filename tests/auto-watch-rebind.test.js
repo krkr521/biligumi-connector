@@ -75,12 +75,19 @@ function directWatch(file, { av = false, group = false } = {}) {
   const path = av ? "/video/av123/" : "/video/BVtest";
   const part = "bili:BVTEST:p2";
   const range = "bili:BVTEST:range:s1:1-24";
-  const storage = { bindings: { [group ? range : av ? path : "BVtest"]: 101 }, reads: 0, writes: 0 };
+  const storage = {
+    bindings: { [group ? range : av ? path : "BVtest"]: 101 }, modes: {}, videos: {}, owners: {}, reads: 0, writes: 0,
+  };
   const patches = [];
   Object.assign(scope.state, { pageKey: path, bindings: structuredClone(storage.bindings) });
   Object.assign(scope, {
     location: new URL("https://www.bilibili.com" + path + (group ? "?p=2" : "")),
-    STORAGE: { bindings: "bindings" }, navigator: {}, bindingsUpdateQueue: Promise.resolve(),
+    STORAGE: {
+      bindings: "bindings", longVideoEpisodeModes: "modes", longVideoEpisodeVideoOffsets: "videos", longVideoEpisodeOffsets: "owners",
+    },
+    navigator: {}, bindingsUpdateQueue: Promise.resolve(), URL,
+    DEFAULT_LONG_VIDEO_EPISODE_OFFSET_SECONDS: 7200,
+    getLongVideoOwnerKey: () => "mid:42",
     getCurrentCollectionLayoutContext: () => group ? { currentKind: "long-range" } : null,
     getCurrentLongVideoPartBindingKey: () => group ? part : "",
     getCurrentLongVideoRangeGroupKey: () => range,
@@ -92,6 +99,9 @@ function directWatch(file, { av = false, group = false } = {}) {
   });
   const names = ["getBvIdFromUrl", "getDirectBindingKeysForCurrentPage", "getCurrentDirectBindingSubjectId",
     "normalizeBindings", "withBindingsLock", "isAutoWatchDirectBindingCurrent", "recordCurrentCollectionSegmentProgressIfNeeded",
+    "normalizeStoredMap", "initialBoolean", "initialNumber", "isInitialRecord", "normalizeLongVideoOffsetSeconds",
+    "getLongVideoLegacyDecisionKey", "getCurrentPartNoFromUrl", "getLongVideoDecisionKey", "isExplicitLongVideoPartRange",
+    "getLongVideoEpisodeModeDecision", "getLongVideoVideoOffsetSeconds", "getLongVideoOffsetSeconds", "isAutoWatchLongVideoContextCurrent",
     "mergeBindingKeys", "updateBindings"];
   runInSandbox(names.map(name => extractFunction(source, name, {
     async: source.includes("  async function " + name + "("),
@@ -100,6 +110,78 @@ function directWatch(file, { av = false, group = false } = {}) {
 }
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
+  test(label + ": short and explicitly ordinary videos do not read timeline offsets", async () => {
+    for (const modes of [{}, { "bvid:BVTEST": false }]) {
+      const { scope, storage, crossThreshold, patches } = directWatch(file);
+      scope.state.longVideoEpisodeModes = modes;
+      storage.modes = structuredClone(modes);
+      const read = scope.readJsonValueFresh;
+      scope.readJsonValueFresh = key => {
+        assert.ok(["bindings", "modes"].includes(key), "ordinary playback should not read " + key);
+        return read(key);
+      };
+      await crossThreshold();
+      assert.deepEqual(patches, [["/v0/users/-/collections/101/episodes", 1011]]);
+    }
+  });
+
+  test(label + ": rebinding the same subject in a different playback mode invalidates the sampled episode", async () => {
+    const key = "bvid:BVTEST";
+    const { scope, storage, crossThreshold, patches } = directWatch(file);
+    scope.state.longVideoEpisodeModes = { [key]: false };
+    const gate = Promise.withResolvers();
+    scope.bindingsUpdateQueue = gate.promise;
+    const pending = crossThreshold();
+    await flush();
+    storage.modes = { [key]: true };
+    gate.resolve();
+    await pending;
+    assert.deepEqual(patches, [], "the old whole-video threshold cannot mark the episode named in the title");
+
+    scope.state.longVideoEpisodeModes = { [key]: true };
+    scope.state.longVideoEpisodeGuess = { timeline: { startTime: 0 } };
+    storage.videos = { [key]: 0 };
+    storage.modes = { [key]: false };
+    assert.equal(await scope.recordCurrentCollectionSegmentProgressIfNeeded(), false, "the old timeline was disabled");
+    storage.modes = {};
+    assert.equal(await scope.recordCurrentCollectionSegmentProgressIfNeeded(), false, "the saved decision was cleared");
+    assert.equal(storage.writes, 0);
+  });
+
+  test(label + ": direct watches compare the sampled timeline with the effective saved start time", async () => {
+    const { scope, storage } = directWatch(file, { group: true });
+    const whole = "bvid:BVTEST", part = whole + ":p2";
+    scope.getCurrentVideoPartContext = () => ({
+      partCount: 3, partNo: 2, seasonNo: 1, episodeStart: 7, episodeEnd: 12,
+    });
+    const check = () => scope.recordCurrentCollectionSegmentProgressIfNeeded();
+    scope.state.longVideoEpisodeModes = { [part]: true };
+    scope.state.longVideoEpisodeGuess = { timeline: { startTime: 0 } };
+    storage.modes = { [whole]: false, [part]: true };
+    storage.videos = { [whole]: 60, [part]: "0" };
+    storage.owners = { "mid:42": 120 };
+    assert.equal(await check(), true, "a part-specific start wins over both whole-video and uploader defaults");
+    storage.videos[part] = 90;
+    assert.equal(await check(), false, "another tab calibrated this part");
+    delete storage.videos[part];
+    assert.equal(await check(), false, "removing the override reveals a different whole-video start");
+    storage.videos[whole] = 0;
+    assert.equal(await check(), true, "an equivalent effective start remains safe");
+    storage.videos = {};
+    assert.equal(await check(), false, "the uploader start now applies");
+    storage.owners["mid:42"] = "0";
+    assert.equal(await check(), true);
+    storage.owners = {};
+    assert.equal(await check(), false, "removing the uploader offset restores the default");
+    scope.state.longVideoEpisodeGuess.timeline.startTime = 7200;
+    assert.equal(await check(), true);
+    storage.modes = { [whole]: true };
+    assert.equal(await check(), false, "explicit ranges cannot inherit the whole-video mode");
+    scope.getCurrentVideoPartContext = () => ({ partCount: 3, partNo: 2, seasonNo: 1 });
+    assert.equal(await check(), true, "ordinary season parts can inherit it");
+    assert.equal(storage.writes, 0);
+  });
+
   for (const mode of ["BV removed", "BV replaced", "AV removed", "range removed", "part override"]) {
     test(label + ": a new direct binding decision in another tab blocks a stale PATCH (" + mode + ")", async () => {
       const { scope, crossThreshold, storage, patches, part } = directWatch(file, {

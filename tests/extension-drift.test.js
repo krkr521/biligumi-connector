@@ -156,6 +156,7 @@ for (const name of [
   "getSubjectDeclaredTotalEpisodeCountForMapping",
   "getSubjectMainEpisodeInfoForMapping",
   "recordCurrentCollectionSegmentProgressIfNeeded",
+  "isAutoWatchLongVideoContextCurrent",
   "clearCurrentCollectionSegmentProgress",
   "clearCollectionSegmentProgressForRule",
 ]) {

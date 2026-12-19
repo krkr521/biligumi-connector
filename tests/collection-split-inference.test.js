@@ -61,6 +61,7 @@ function setup(source, format = (episode, fragment) => `4.${episode}.${fragment}
     isCurrentOrdinaryEpisodeCollection: () => false,
     STORAGE: { bindings: "bindings", collectionMappings: "mappings", collectionSegmentProgress: "progress" },
     getDirectBindingKeysForCurrentPage: () => ["BVTEST"], canReuseOfficialDirectBinding: () => true,
+    isAutoWatchLongVideoContextCurrent: async () => true,
     withBindingsLock: async (work) => work(),
     readJsonValueFresh: async key => structuredClone(key === "bindings" ? api.state.bindings : api.state.collectionMappings),
     updateStoredCollectionSegmentProgress: async (update) => update(progress),
