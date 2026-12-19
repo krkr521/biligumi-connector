@@ -9421,6 +9421,12 @@
       state.autoWatchBoundary = null;
       return;
     }
+    // Playback events can precede the DOM notification for a page-world
+    // navigation. Never capture the new href with the old episode.
+    if (state.routeSelectionKey && state.routeSelectionKey !== getCurrentRouteSelectionKey()) {
+      resetAutoWatchObservationState();
+      return;
+    }
     // The official sidebar can keep the main series' ordinal visible on a
     // trailer or opening. Keep the display stable but never track the extra.
     const isOfficialExtra = () => /^\/bangumi\/play\//i.test(state.routeSelectionKey)

@@ -499,6 +499,30 @@ for (const [label, source] of [["userscript", userscriptSource], ["extension", e
     assert.deepEqual(writes, [11, 12]);
   });
 
+  test(label + ": a new URL cannot earn a watch before the panel observes the selection", async () => {
+    for (const [from, to] of [
+      ["/video/BV1TEST", "/video/BV1NEXT"], ["/video/BV1TEST", "/video/BV1TEST?p=2"],
+      ["/video/av000123", "/video/av123?p=2"], ["/bangumi/play/ep12", "/bangumi/play/ep13"],
+    ]) {
+      const sandbox = createSandbox(source);
+      sandbox.location = new URL(from, sandbox.location);
+      sandbox.getPageTitle = () => "第1集";
+      sandbox.isNonMainEpisodeTitle = () => false;
+      runInSandbox(["getCurrentPartNoFromUrl", "getCurrentRouteKey", "getCurrentRouteSelectionKey"]
+        .map(name => extractFunction(source, name)).join("\n"), sandbox);
+      sandbox.state.routeSelectionKey = sandbox.getCurrentRouteSelectionKey();
+      sandbox.video.duration = 100;
+      await playTo(sandbox, [48, 49]);
+      sandbox.location = new URL(to, sandbox.location);
+      await playTo(sandbox, [50, 51]);
+      assert.equal(sandbox.patchCalls, 0, to);
+      assert.equal(sandbox.segmentRecordCalls, 0, to);
+      sandbox.state.routeSelectionKey = sandbox.getCurrentRouteSelectionKey();
+      await playTo(sandbox, [48, 50]);
+      assert.equal(sandbox.patchCalls, 1, to);
+    }
+  });
+
   test(label + ": skip only the manually watched episode during cooldown", async () => {
     for (const watched of [11, 12]) {
       const { sandbox, writes } = await crossTwoRateLimitedEpisodes(source);

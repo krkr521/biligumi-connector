@@ -38,6 +38,7 @@ declare const handleAutoWatchSeekEnd: typeof import("./skip-controls").handleAut
 declare const isVideoCollectionSelectionAheadOfRoute: typeof import("./episode-recognition").isVideoCollectionSelectionAheadOfRoute;
 declare const refreshEpisodeContextIfChanged: typeof import("./episode-recognition").refreshEpisodeContextIfChanged;
 declare const isSupportedWatchPage: typeof import("./api").isSupportedWatchPage;
+declare const getCurrentRouteSelectionKey: typeof import("./api").getCurrentRouteSelectionKey;
 declare const isNonMainEpisodeTitle: typeof import("./titles").isNonMainEpisodeTitle;
 declare const resetAutoWatchObservationState: typeof import("./skip-controls").resetAutoWatchObservationState;
 declare const isCurrentVideoAutoProgressDisabled: typeof import("./long-video").isCurrentVideoAutoProgressDisabled;
@@ -211,6 +212,12 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
   async function checkAutoWatchProgress(): Promise<void> {
     if (state.routeRefreshPending || isVideoCollectionSelectionAheadOfRoute() || !isSupportedWatchPage() || isCurrentVideoAutoProgressDisabled()) {
       state.autoWatchBoundary = null;
+      return;
+    }
+    // Playback events can precede the DOM notification for a page-world
+    // navigation. Never capture the new href with the old episode.
+    if (state.routeSelectionKey && state.routeSelectionKey !== getCurrentRouteSelectionKey()) {
+      resetAutoWatchObservationState();
       return;
     }
     // The official sidebar can keep the main series' ordinal visible on a
