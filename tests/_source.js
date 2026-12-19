@@ -15,8 +15,14 @@ const repoRoot = path.resolve(__dirname, "..");
 const USERSCRIPT_PATH = path.join(repoRoot, "userscript", "biligumi-connector.user.js");
 const EXTENSION_PATH = path.join(repoRoot, "extension", "content.js");
 
+// These two generated scripts stay fixed within a test process. Reuse their
+// strings as index keys when hundreds of isolated VM fixtures load them.
+const installedSources = new Map();
+
 function readSource(filePath) {
-  return fs.readFileSync(filePath, "utf8");
+  if (filePath !== USERSCRIPT_PATH && filePath !== EXTENSION_PATH) return fs.readFileSync(filePath, "utf8");
+  if (!installedSources.has(filePath)) installedSources.set(filePath, fs.readFileSync(filePath, "utf8"));
+  return installedSources.get(filePath);
 }
 
 // Parse each installed script once per test process. Only index declarations
