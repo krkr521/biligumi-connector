@@ -5,7 +5,9 @@
     let lastPageKey = getPageKey();
     let lastSelectionKey = state.routeSelectionKey;
     const playingEpisode = () => /^\/bangumi\/play\/(?:ss|md)\d+\/?$/i.test(location.pathname) ? getCurrentVideoProgressKey() : "";
-    let lastPlayingEpisode = playingEpisode();
+    // A metadata or delayed recognition pass can advance an offscreen
+    // season without a list mutation. Compare against that EP on return.
+    state.observedSeasonEpisodeKey = playingEpisode();
     // An identical H1 can be rendered after the last scheduled page read.
     // Use the normal route pass so binding migration keeps its write context.
     document.addEventListener("loadedmetadata", event => {
@@ -35,12 +37,12 @@
       // cheaply unless the batch actually touches the official episode list.
       if (!hrefChanged && (!isOfficialBangumiPage() || !mutations.some(mutationTouchesOfficialBangumiEpisodeList))) return;
       const currentPageKey = getPageKey();
-      const previousEpisode = lastPlayingEpisode;
-      lastPlayingEpisode = playingEpisode();
+      const previousEpisode = state.observedSeasonEpisodeKey;
+      state.observedSeasonEpisodeKey = playingEpisode();
       if (!hrefChanged && lastPageKey === currentPageKey) {
         // SS/MD playback can advance without a URL or section change long
         // after the initial episode observer stopped. Drop the old sample.
-        if (previousEpisode !== lastPlayingEpisode && !state.routeRefreshPending) {
+        if (previousEpisode !== state.observedSeasonEpisodeKey && !state.routeRefreshPending) {
           state.rawTitle = getPageTitle();
           refreshVideoAutoProgressMode();
           scheduleEpisodeContextRefresh();
@@ -244,7 +246,7 @@
     state.routeSelectionKey = getCurrentRouteSelectionKey();
     state.rawTitle = rawTitle;
     state.pageTitle = resolveCurrentPageTitle(rawTitle);
-    state.currentEpisodeNo = isCurrentVideoAutoProgressDisabled()
+    state.currentEpisodeNo = isCurrentVideoAutoProgressDisabled({ observeSeasonEpisode: true })
       ? null
       : detectCurrentEpisodeNo(rawTitle);
     // Match the unbound search keyword without consulting the previous subject,

@@ -48,6 +48,7 @@ type BindReadiness =
 
 export type LongVideoState = Pick<CollectionState, "subjectId" | "message" | "error"> & Pick<EpisodeListState, "currentEpisodeNo"> & LongVideoMaps & {
   rawTitle: string;
+  observedSeasonEpisodeKey: string;
   subject: InferenceSubject | null;
   autoEpisodeSyncLastKey: string;
   longVideoEpisodeGuessEnabled: boolean;
@@ -105,10 +106,15 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
     return getLongVideoDecisionKey(true);
   }
 
-  function isCurrentVideoAutoProgressDisabled(): boolean {
+  function isCurrentVideoAutoProgressDisabled(options?: { observeSeasonEpisode: boolean }): boolean {
     const map = state.disabledAutoProgressVideos;
     if (!map || typeof map !== "object") return false;
     const key = getCurrentVideoProgressKey();
+    // Only recognition commits the EP. A pause-button render or a pending
+    // write can see the new row before the route observer has processed it.
+    if (options?.observeSeasonEpisode && /^\/bangumi\/play\/(?:ss|md)\d+$/i.test(state.routeSelectionKey)) {
+      state.observedSeasonEpisodeKey = key;
+    }
     // Two active EPs can overlap while the season player switches. Block
     // recognition and retries until they agree, without saving a pause.
     const playing = state.officialBangumiPlayingSection;
@@ -241,7 +247,7 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
   function refreshCurrentEpisodeRecognitionState(): void {
     state.autoEpisodeSyncLastKey = "";
     resetAutoWatchObservationState();
-    state.currentEpisodeNo = isCurrentVideoAutoProgressDisabled()
+    state.currentEpisodeNo = isCurrentVideoAutoProgressDisabled({ observeSeasonEpisode: true })
       ? null
       : detectCurrentEpisodeNo(state.rawTitle || getPageTitle());
     refreshStandaloneEpisodeInference().catch(() => {});

@@ -341,6 +341,7 @@
     rawTitle: "",
     pageTitle: "",
     officialBangumiPlayingSection: null,
+    observedSeasonEpisodeKey: "",
     officialBangumiSeasonMedia: null,
     username: "",
     accountId: null,
@@ -3339,7 +3340,9 @@
     let lastPageKey = getPageKey();
     let lastSelectionKey = state.routeSelectionKey;
     const playingEpisode = () => /^\/bangumi\/play\/(?:ss|md)\d+\/?$/i.test(location.pathname) ? getCurrentVideoProgressKey() : "";
-    let lastPlayingEpisode = playingEpisode();
+    // A metadata or delayed recognition pass can advance an offscreen
+    // season without a list mutation. Compare against that EP on return.
+    state.observedSeasonEpisodeKey = playingEpisode();
     // An identical H1 can be rendered after the last scheduled page read.
     // Use the normal route pass so binding migration keeps its write context.
     document.addEventListener("loadedmetadata", event => {
@@ -3369,12 +3372,12 @@
       // cheaply unless the batch actually touches the official episode list.
       if (!hrefChanged && (!isOfficialBangumiPage() || !mutations.some(mutationTouchesOfficialBangumiEpisodeList))) return;
       const currentPageKey = getPageKey();
-      const previousEpisode = lastPlayingEpisode;
-      lastPlayingEpisode = playingEpisode();
+      const previousEpisode = state.observedSeasonEpisodeKey;
+      state.observedSeasonEpisodeKey = playingEpisode();
       if (!hrefChanged && lastPageKey === currentPageKey) {
         // SS/MD playback can advance without a URL or section change long
         // after the initial episode observer stopped. Drop the old sample.
-        if (previousEpisode !== lastPlayingEpisode && !state.routeRefreshPending) {
+        if (previousEpisode !== state.observedSeasonEpisodeKey && !state.routeRefreshPending) {
           state.rawTitle = getPageTitle();
           refreshVideoAutoProgressMode();
           scheduleEpisodeContextRefresh();
@@ -3767,7 +3770,7 @@
     state.routeSelectionKey = getCurrentRouteSelectionKey();
     state.rawTitle = rawTitle;
     state.pageTitle = resolveCurrentPageTitle(rawTitle);
-    state.currentEpisodeNo = isCurrentVideoAutoProgressDisabled()
+    state.currentEpisodeNo = isCurrentVideoAutoProgressDisabled({ observeSeasonEpisode: true })
       ? null
       : detectCurrentEpisodeNo(rawTitle);
     // Match the unbound search keyword without consulting the previous subject,
@@ -16024,7 +16027,10 @@
     // The official series title can settle without a new episode or binding.
     if (!state.subjectId && state.characterStripEnabled) ensureOfficialCharacterStripPreview();
     refreshStandaloneEpisodeInference().catch(() => {});
-    if (isCurrentVideoAutoProgressDisabled()) {
+    const previousEpisode = state.observedSeasonEpisodeKey;
+    const disabled = isCurrentVideoAutoProgressDisabled({ observeSeasonEpisode: true });
+    if (previousEpisode !== state.observedSeasonEpisodeKey) resetAutoWatchObservationState();
+    if (disabled) {
       // A conflicting item and a confirmed paused EP both have no highlight,
       // but only the latter can enable the resume button.
       if (state.currentEpisodeNo !== null || (state.waitingForProgressKey && getCurrentVideoProgressKey())) {
@@ -18444,10 +18450,15 @@
     return getLongVideoDecisionKey(true);
   }
 
-  function isCurrentVideoAutoProgressDisabled() {
+  function isCurrentVideoAutoProgressDisabled(options) {
     const map = state.disabledAutoProgressVideos;
     if (!map || typeof map !== "object") return false;
     const key = getCurrentVideoProgressKey();
+    // Only recognition commits the EP. A pause-button render or a pending
+    // write can see the new row before the route observer has processed it.
+    if (options?.observeSeasonEpisode && /^\/bangumi\/play\/(?:ss|md)\d+$/i.test(state.routeSelectionKey)) {
+      state.observedSeasonEpisodeKey = key;
+    }
     // Two active EPs can overlap while the season player switches. Block
     // recognition and retries until they agree, without saving a pause.
     const playing = state.officialBangumiPlayingSection;
@@ -18580,7 +18591,7 @@
   function refreshCurrentEpisodeRecognitionState() {
     state.autoEpisodeSyncLastKey = "";
     resetAutoWatchObservationState();
-    state.currentEpisodeNo = isCurrentVideoAutoProgressDisabled()
+    state.currentEpisodeNo = isCurrentVideoAutoProgressDisabled({ observeSeasonEpisode: true })
       ? null
       : detectCurrentEpisodeNo(state.rawTitle || getPageTitle());
     refreshStandaloneEpisodeInference().catch(() => {});

@@ -115,6 +115,7 @@ declare const normalizeAnimeMovieClassifications: typeof import("./long-video").
     rawTitle: "",
     pageTitle: "",
     officialBangumiPlayingSection: null,
+    observedSeasonEpisodeKey: "",
     officialBangumiSeasonMedia: null,
     username: "",
     accountId: null,

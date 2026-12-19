@@ -43,7 +43,10 @@ declare const showError: typeof import("./relay").showError;
     // The official series title can settle without a new episode or binding.
     if (!state.subjectId && state.characterStripEnabled) ensureOfficialCharacterStripPreview();
     refreshStandaloneEpisodeInference().catch(() => {});
-    if (isCurrentVideoAutoProgressDisabled()) {
+    const previousEpisode = state.observedSeasonEpisodeKey;
+    const disabled = isCurrentVideoAutoProgressDisabled({ observeSeasonEpisode: true });
+    if (previousEpisode !== state.observedSeasonEpisodeKey) resetAutoWatchObservationState();
+    if (disabled) {
       // A conflicting item and a confirmed paused EP both have no highlight,
       // but only the latter can enable the resume button.
       if (state.currentEpisodeNo !== null || (state.waitingForProgressKey && getCurrentVideoProgressKey())) {

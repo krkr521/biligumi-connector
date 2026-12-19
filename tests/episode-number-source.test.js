@@ -523,6 +523,51 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       }
     });
 
+    test(label + ": " + path + " returning to an earlier playing row after an offscreen switch invalidates pending marks", async () => {
+      for (const update of ["metadata", "delayed", "paused"]) {
+        const { api, sample, marked, links, initial, row } = seasonPlayback();
+        links.length = 0;
+        api.rawTitle = "测试动画 第1集";
+        if (update !== "paused") api.state.disabledAutoProgressVideos = {};
+        api.document.addEventListener = (name, fn) => { if (name === "loadedmetadata") api.loaded = fn; };
+        Object.assign(api, {
+          getActiveEpisodeText: () => links[0]?.textContent || "", getPageKey: () => api.state.pageKey,
+          shouldUseRawTitleForPreview: () => false, getCurrentSeasonSearchKeyword: () => "测试动画",
+          MutationObserver: class { constructor(callback) { api.mutate = callback; } observe() {} },
+          hookHistoryNavigation: () => {}, mutationTouchesOfficialBangumiEpisodeList: () => true,
+          scheduleEpisodeContextRefresh: () => {},
+          scheduleRouteRefresh: () => {
+            api.refreshPageContext();
+            api.refreshCurrentEpisodeRecognitionState();
+          },
+        });
+        runInSandbox(["observeRouteChanges", "refreshPageContext", "refreshVideoAutoProgressMode",
+          "refreshCurrentEpisodeRecognitionState"].map(name => extractFunction(source, name)).join("\n"), api);
+        api.refreshPageContext();
+        api.observeRouteChanges();
+        api.rawTitle = "测试动画 第2集";
+        initial.epInfo = { id: 307455, title: "2" };
+        if (update === "delayed") api.refreshEpisodeContextIfChanged(1);
+        else api.loaded({ target: api.getActiveVideoElement() });
+        assert.equal(api.state.currentEpisodeNo, 2);
+
+        const lock = Promise.withResolvers();
+        api.recordCurrentCollectionSegmentProgressIfNeeded = () => lock.promise;
+        await sample(79);
+        const waiting = sample(81);
+        links.push(row(307454, "第1集"));
+        api.mutate([{ type: "childList" }]);
+        lock.resolve(true);
+        await waiting;
+        assert.deepEqual(marked, [], "the offscreen EP2 must not send after EP1 returns");
+        assert.equal(api.state.currentEpisodeNo, update === "paused" ? null : 1, update);
+        await sample(79);
+        api.mutate([{ type: "attributes" }]);
+        await sample(81);
+        assert.deepEqual(marked, update === "paused" ? [] : [1000], "the same row must preserve EP1 playback");
+      }
+    });
+
     function pausedSeason(headingFirst) {
       const playback = seasonPlayback();
       const { api, initial, links } = playback;
