@@ -1132,3 +1132,82 @@ test("userscript: keyboard space is capturable and alias lookup ignores the obje
   assert.equal(api.normalizeHotkeyKey("constructor"), "constructor");
   assert.equal(api.normalizeHotkeyKey("__proto__"), "__proto__");
 });
+
+function shortcutFixture(hotkey) {
+  const source = readSource(USERSCRIPT_PATH);
+  const { api, inputs, store, writes } = settingsFixture(source);
+  runInSandbox(functions(source, [
+    "bindPlatformHotkeyInput", "captureOpedSkipHotkeyInput", "setOpedSkipHotkeyInputValue",
+    "getKeyboardEventHotkey", "isModifierOnlyKey", "normalizeHotkeyKey", "normalizeHotkey", "formatHotkey",
+    "isCapturingOpedSkipHotkey", "isEditableTarget", "handleOpedSkipHotkey",
+  ]), api);
+  const input = inputs["oped-skip-hotkey"];
+  const settings = api.document.getElementById("settings");
+  const key = api.STORAGE.opedSkipHotkey;
+  store.set(key, hotkey);
+  api.state.opedSkipHotkey = hotkey;
+  api.bindPlatformHotkeyInput(settings);
+  api.settingsDialogSnapshots.delete(settings);
+  api.getSettingsDialogSnapshot(settings);
+  let skips = 0;
+  api.shouldShowOpedSkipButton = () => true;
+  api.skipOpedForActiveVideo = () => { skips++; };
+  return { api, input, store, key, writes, skips: () => skips };
+}
+
+function shortcutEvent(key, properties = {}) {
+  return {
+    key, target: {}, defaultPrevented: false, stopped: false,
+    preventDefault() { this.defaultPrevented = true; },
+    stopPropagation() { this.stopped = true; },
+    ...properties,
+  };
+}
+
+test("userscript: Tab navigation leaves the recorded shortcut intact", async () => {
+  const { api, input, store, key, writes } = shortcutFixture("Ctrl+Shift+L");
+  for (const shiftKey of [false, true]) {
+    const event = shortcutEvent("Tab", { shiftKey, currentTarget: input, target: input });
+    input.keydown(event);
+    assert.equal(event.defaultPrevented || event.stopped, false);
+    assert.equal(input.dataset.hotkey, "Ctrl+Shift+L");
+  }
+  await api.closeSettings();
+  assert.equal(store.get(key), "Ctrl+Shift+L");
+  assert.ok(!writes.includes(key));
+});
+
+test("userscript: a previously stored Tab shortcut cannot trap focus or skip playback", async () => {
+  for (const shiftKey of [false, true]) {
+    const stored = shiftKey ? "Shift+Tab" : "Tab";
+    const { api, skips, store, key, writes } = shortcutFixture(stored);
+    await api.closeSettings();
+    const event = shortcutEvent("Tab", { shiftKey });
+    api.handleOpedSkipHotkey(event);
+    assert.equal(event.defaultPrevented || event.stopped, false);
+    assert.equal(skips(), 0);
+    assert.equal(store.get(key), stored);
+    assert.ok(!writes.includes(key));
+  }
+});
+
+test("userscript: typing inside a shadow editor or composing text does not trigger a shortcut", async () => {
+  const { api, input, store, key, skips } = shortcutFixture("Ctrl+Shift+L");
+  input.keydown(shortcutEvent("k", { currentTarget: input, target: input }));
+  await api.closeSettings();
+  assert.equal(store.get(key), "K");
+
+  const editor = { closest: selector => selector.includes("textarea") ? editor : null };
+  const host = { closest: () => null };
+  for (const event of [
+    shortcutEvent("k", { target: editor }),
+    shortcutEvent("k", { target: host, composedPath: () => [editor, {}, host] }),
+    shortcutEvent("k", { isComposing: true }),
+  ]) {
+    api.handleOpedSkipHotkey(event);
+    assert.equal(event.defaultPrevented || event.stopped, false);
+    assert.equal(skips(), 0);
+  }
+  api.handleOpedSkipHotkey(shortcutEvent("k", { target: host, composedPath: () => [host] }));
+  assert.equal(skips(), 1);
+});

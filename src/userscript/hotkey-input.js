@@ -27,7 +27,7 @@
   }
 
   function captureOpedSkipHotkeyInput(event) {
-    if (event.isComposing) return;
+    if (event.isComposing || event.key === "Tab") return;
     event.preventDefault();
     event.stopPropagation();
     if (event.stopImmediatePropagation) event.stopImmediatePropagation();
