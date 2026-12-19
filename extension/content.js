@@ -10433,14 +10433,13 @@
     }
     const tokenSnapshot = state.token;
     const accountVersion = state.accountVersion;
-    await writeSettingsValues(values, (key) => {
+    await writeSettingsValues(values, (key, storedValue) => {
       const field = fields[key];
       if (field === "token") {
-        const nextToken = changes.token;
-        if (state.token === tokenSnapshot && state.accountVersion === accountVersion) setAccessTokenState(nextToken);
+        if (state.token === tokenSnapshot && state.accountVersion === accountVersion) setAccessTokenState(storedValue);
       } else if (field === "apiRelayAutoFallbackEnabled") {
         if (!changes[field]) state.apiRelayRevocationPending = false;
-        syncApiRelayAutoFallbackFromStorage(values[key]);
+        syncApiRelayAutoFallbackFromStorage(storedValue);
       } else if (field === "opedSkips") {
         state.opedSkips = normalizeStoredMap(changes[field], initialOpedSkip);
       } else if (field === "autoWatchThresholds" || field === "longVideoEpisodeOffsets") {
@@ -17312,7 +17311,12 @@
 
   async function writeSettingsValues(values, committed) {
     await GM_setValuesAsync(values);
-    for (const key of Object.keys(values)) committed(key);
+    // A conflicting onChanged event can trigger a newer, confirmed read
+    // while the write is pending. Report the value that won that race.
+    for (const key of Object.keys(values)) {
+      const stored = GM_getValue(key, "");
+      committed(key, typeof stored === "string" ? stored : "");
+    }
   }
 
   function readJsonValue(key, fallback, invalid = fallback) {

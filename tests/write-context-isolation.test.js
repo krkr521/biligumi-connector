@@ -323,6 +323,7 @@ function settingsSandbox(source, extension, store, tokenInput) {
     getAutoWatchThreshold: () => 80, getOpedSkipConfig: () => ({ enabled: true }),
     readJsonValueFresh: async (key, fallback) => JSON.parse(store[key] ?? JSON.stringify(fallback)),
     readValueFresh: async (key, fallback) => store[key] ?? fallback,
+    GM_getValue: (key, fallback) => store[key] ?? fallback,
     GM_setValuesAsync: async (values) => { Object.assign(store, values); },
     GM_setValue: (key, value) => { store[key] = value; },
     writeValueAsync: async (key, value) => { store[key] = value; },

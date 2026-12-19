@@ -45,11 +45,11 @@ declare function GM_deleteValue(key: string): void;
     }
   }
 
-  async function writeSettingsValues(values: Record<string, string>, committed: (key: string) => void): Promise<void> {
+  async function writeSettingsValues(values: Record<string, string>, committed: (key: string, value: string) => void): Promise<void> {
     // GM_setValue is synchronous. Publish each successful key even if a
     // later write fails, and leave the dialog open for the unsaved fields.
     for (const [key, value] of Object.entries(values)) {
       writeValue(key, value);
-      committed(key);
+      committed(key, value);
     }
   }

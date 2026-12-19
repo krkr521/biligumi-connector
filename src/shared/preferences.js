@@ -45,14 +45,13 @@
     }
     const tokenSnapshot = state.token;
     const accountVersion = state.accountVersion;
-    await writeSettingsValues(values, (key) => {
+    await writeSettingsValues(values, (key, storedValue) => {
       const field = fields[key];
       if (field === "token") {
-        const nextToken = changes.token;
-        if (state.token === tokenSnapshot && state.accountVersion === accountVersion) setAccessTokenState(nextToken);
+        if (state.token === tokenSnapshot && state.accountVersion === accountVersion) setAccessTokenState(storedValue);
       } else if (field === "apiRelayAutoFallbackEnabled") {
         if (!changes[field]) state.apiRelayRevocationPending = false;
-        syncApiRelayAutoFallbackFromStorage(values[key]);
+        syncApiRelayAutoFallbackFromStorage(storedValue);
       } else if (field === "opedSkips") {
         state.opedSkips = normalizeStoredMap(changes[field], initialOpedSkip);
       } else if (field === "autoWatchThresholds" || field === "longVideoEpisodeOffsets") {

@@ -44,7 +44,12 @@ declare const GM_setValueAsync: typeof import("./runtime").GM_setValueAsync;
     return GM_setValueAsync(key, value);
   }
 
-  async function writeSettingsValues(values: Record<string, string>, committed: (key: string) => void): Promise<void> {
+  async function writeSettingsValues(values: Record<string, string>, committed: (key: string, value: string) => void): Promise<void> {
     await GM_setValuesAsync(values);
-    for (const key of Object.keys(values)) committed(key);
+    // A conflicting onChanged event can trigger a newer, confirmed read
+    // while the write is pending. Report the value that won that race.
+    for (const key of Object.keys(values)) {
+      const stored = GM_getValue(key, "");
+      committed(key, typeof stored === "string" ? stored : "");
+    }
   }

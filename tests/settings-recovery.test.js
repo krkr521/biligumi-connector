@@ -68,6 +68,7 @@ function settingsFixture(source, store = new Map()) {
       reads.push(key);
       return store.get(key) ?? ([STORAGE.whitelist, STORAGE.whitelistLabels].includes(key) ? fallback : "{");
     },
+    GM_getValue: (key, fallback) => store.get(key) ?? fallback,
     GM_setValueAsync: async (key, value) => write(key, value),
     GM_setValue: write, GM_setValuesAsync: async values => Object.entries(values).forEach(([key, value]) => write(key, value)),
     DEFAULT_AUTO_WATCH_THRESHOLD: 80, DEFAULT_OPED_SKIP_HOTKEY: "",

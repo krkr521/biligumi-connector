@@ -74,6 +74,42 @@ test("extension: a settings batch uses one storage write and commits each still-
   assert.equal(requests.length, 3, "empty or invalid batches do not reach storage");
 });
 
+test("extension: late settings callbacks cannot revert the relay or token from a confirmed newer read", async () => {
+  for (const field of ["apiRelayAutoFallbackEnabled", "token"]) {
+    for (const enabling of [true, false]) {
+      const { api, notify, reply } = storageFixture();
+      const relay = field === "apiRelayAutoFallbackEnabled";
+      const key = relay ? api.STORAGE.apiRelayAutoFallback : api.STORAGE.token;
+      const before = relay ? (enabling ? "0" : "1") : (enabling ? "" : "old-token");
+      const after = relay ? (enabling ? "1" : "0") : (enabling ? "next-token" : "");
+      const input = {};
+      api.storageCache[key] = before;
+      Object.assign(api, {
+        SETTINGS_ID: "settings",
+        state: { token: relay ? "old-token" : before, accountVersion: 1, apiRelayAutoFallbackEnabled: before === "1", apiRelayRevocationPending: relay && !enabling },
+        document: { getElementById: () => ({ querySelector: selector => selector.includes("auto-fallback") ? input : null }) },
+        setAccessTokenState: value => { api.state.token = value; },
+      });
+      runInSandbox(["writeSettingsValues", "persistDialogSettings", "syncApiRelayAutoFallbackFromStorage"]
+        .map(name => extractFunction(content, name, { async: name !== "syncApiRelayAutoFallbackFromStorage" })).join("\n"), api);
+      api.relayStorageChangeHandler = api.syncApiRelayAutoFallbackFromStorage;
+      const saving = api.persistDialogSettings({ [field]: relay ? enabling : after });
+      notify(key, before, after);
+      notify(key, after, before);
+      await reply(0, {});
+      await reply(1, { [key]: after });
+      await reply(2, { [key]: before });
+      await saving;
+      assert.equal(api.storageCache[key], before);
+      if (relay) {
+        assert.equal(input.checked, !enabling);
+        assert.equal(api.state.apiRelayAutoFallbackEnabled, !enabling);
+        assert.equal(api.state.apiRelayRevocationPending, false);
+      } else assert.equal(api.state.token, before);
+    }
+  }
+});
+
 test("extension: writes and deletes publish only after success, including asynchronous lastError", async () => {
   const { api, read, complete } = storageFixture();
   for (const [index, action] of ["GM_setValue", "GM_deleteValue", "GM_setValueAsync", "GM_deleteValueAsync"].entries()) {
