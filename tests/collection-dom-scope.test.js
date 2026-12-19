@@ -916,6 +916,62 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
   }
 
   for (const legacy of [false, true]) {
+    test(label + ": a loading sibling cannot displace the selected " + (legacy ? "AV" : "BV") + " part with an old player label", () => {
+      for (const urlPart of [null, 1]) {
+        const titles = ["预告", "第2集"];
+        const player = playerPartList(["第1集", "第2集"], 0);
+        const api = legacy ? legacyPartFixture(titles, 0, CURRENT_BVID, 1).api
+          : setup(source, null, { titles, urlPart });
+        if (legacy && !urlPart) api.location = new URL("https://www.bilibili.com/video/av123/");
+        for (const reverse of [false, true]) {
+          const rows = titles.map((title, i) => {
+            const child = element("simple-base-item sub" + (i ? "" : " active"), reverse ? { href: "?p=" + (i + 1) } : {}, [], title);
+            if (reverse) child.tagName = "A";
+            return element("page-item", {}, [child]);
+          });
+          const list = element(urlPart ? "page-list" : "list-items", {}, reverse ? rows.reverse() : rows);
+          const container = urlPart ? list : element("page-list", {}, [list]);
+          const owner = element("multi-p", { "data-bvid": CURRENT_BVID }, [container]);
+          api.document = element("document", {}, [owner, player.root]);
+          const read = () => legacy ? api.getCurrentAvEpisodePart() : api.getCurrentVideoPartContext();
+          const heading = "作品 第1集";
+          assert.equal(read().title, "预告");
+          for (const sibling of [element("loading", {}, [], "加载中"), element("page-item", { "data-bvid": FIRST_BVID }, [], "第4集")]) {
+            sibling.parentElement = list;
+            for (const index of [1, 2]) {
+              list.children.splice(index, 0, sibling);
+              assert.equal(api.detectCurrentEpisodeNo(heading), null, sibling.className + " at " + index);
+              assert.equal(read()?.title, "预告");
+              assert.equal(api.isVideoCollectionSelectionAheadOfRoute(), false);
+              list.children.splice(index, 1);
+            }
+            // A replacement instead of an insertion leaves only one current
+            // row. Wait for P2 rather than consulting the hidden menu.
+            const other = reverse ? 0 : 1;
+            const original = list.children[other];
+            list.children[other] = sibling;
+            assert.equal(api.detectCurrentEpisodeNo(heading), null, "the active P1 is still loading its siblings");
+            assert.ok(!read()?.title);
+            list.children[other] = original;
+          }
+          assert.equal(read().title, "预告");
+        }
+      }
+    });
+
+    test(label + ": an idle " + (legacy ? "AV" : "BV") + " part list with a loading sibling leaves the selected player intact", () => {
+      const titles = ["第3集", "第2集"];
+      const { root, list } = partList(["预告", "第2集"], -1);
+      const loader = element("loading", {}, [], "加载中");
+      loader.parentElement = list;
+      list.children.unshift(loader);
+      const player = playerPartList(titles, 0, CURRENT_BVID);
+      const api = legacy ? legacyPartFixture(titles, 0, CURRENT_BVID, 1).api
+        : setup(source, null, { titles, urlPart: 1 });
+      api.document = element("document", {}, [root, player.root]);
+      assert.equal(api.detectCurrentEpisodeNo("作品 第1集"), 3);
+    });
+
     test(label + ": a selected but partial " + (legacy ? "AV" : "BV") + " sidebar cannot revive stale hidden player rows", () => {
       const titles = ["第1集", "第2集", "第3集"];
       const links = [2, 3].map(p => "/video/" + CURRENT_BVID + "/?p=" + p);

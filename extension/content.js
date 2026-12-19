@@ -18016,13 +18016,32 @@
         if (!container?.children) continue;
         if (!checked.has(container)) {
           checked.add(container);
-          const nodes = Array.from(container.children);
+          // A loading indicator is not a P. Including it can make a complete
+          // sidebar look too long and let a previous player's menu win.
+          let nodes = containerSelector === ".page-list"
+            ? Array.from(container.querySelectorAll(".page-item")).filter(node =>
+              node.parentElement === container || node.closest(".page-list") === container)
+            : Array.from(container.children);
+          if (containerSelector === ".page-list" && pageCount && nodes.length > pageCount) {
+            // A recycled row is safe to discard only if every owner is known
+            // and the current BV still has a full list with a selected row.
+            let identified = true;
+            const own = nodes.filter(node => {
+              const owner = ownerBvid(node, getVideoPartNodeHref(node));
+              if (!owner) identified = false;
+              return owner === bvid;
+            });
+            if (identified && own.length === pageCount && own.some(isActiveVideoPartNode)) nodes = own;
+          }
           if (validList(nodes, containerSelector)) return rememberList(nodes, markers.length > 1);
         }
         // A foreign sibling can reject the entire UGC list before the
         // active row is visited. Its conflicting IDs still rule out fallback.
         const row = active.closest?.(".page-item, .video-pod__item, .bpx-player-ctrl-eplist-multi-menu-item");
         if (row && getVideoPartNodeBvid(row, undefined, bvid) === null) pendingCount = Math.max(2, pendingCount, pageCount);
+        // The selected P can arrive before its siblings switch archives.
+        if (containerSelector === ".page-list" && pageCount > 1 && row
+          && ownerBvid(row, getVideoPartNodeHref(row)) === bvid) pendingCount = Math.max(pendingCount, pageCount);
         // A linked window such as P2-P3 still owns the current selection.
         // Wait for its rows even if another menu appears to be complete.
         if (pendingCount) return pendingRows();
