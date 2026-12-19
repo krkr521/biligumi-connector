@@ -797,6 +797,44 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(api.detectCurrentEpisodeNo("动画合集"), null, "foreign hidden player menu");
   });
 
+  test(`${label}: a 500-part menu checks shared ancestors once per scan even without an owner`, () => {
+    const titles = Array.from({ length: 500 }, (_, index) => "第" + (index + 1) + "集");
+    const { root, list } = partList(titles, 1);
+    const document = element("document", {}, [root]);
+    const api = setup(source, document, { titles, urlPart: 2 });
+    let reads = 0;
+    for (const ancestor of [list, root, document]) {
+      const get = ancestor.getAttribute;
+      ancestor.getAttribute = function (name) {
+        if (["data-key", "data-bvid", "href"].includes(name)) reads++;
+        return get.call(this, name);
+      };
+    }
+    assert.equal(api.getVideoPartListNodes().length, 500);
+    assert.ok(reads <= 9, "three owner attributes on three shared ancestors, got " + reads);
+  });
+
+  test(`${label}: each row overrides its parent and a reused menu rechecks its current BV`, () => {
+    const parent = { "data-bvid": CURRENT_BVID };
+    const first = {}, second = {};
+    const list = element("page-list", {}, [element("page-item active", first), element("page-item", second)]);
+    const document = element("document", {}, [element("multi-p", parent, [list])]);
+    const api = setup(source, document, { titles: ["P1", "P2"] });
+    assert.equal(api.getVideoPartListNodes().length, 2);
+    second.href = "/video/" + FIRST_BVID + "/?p=2";
+    assert.equal(api.getVideoPartListNodes().length, 0, "a sibling link names another BV");
+    delete second.href;
+    second["data-key"] = FIRST_BVID;
+    assert.equal(api.getVideoPartListNodes().length, 0, "a sibling key names another BV");
+    delete second["data-key"];
+    assert.equal(api.getVideoPartListNodes().length, 2);
+    parent["data-bvid"] = FIRST_BVID;
+    assert.equal(api.getVideoPartListNodes().length, 0, "the same parent now belongs to a different BV");
+    first["data-key"] = CURRENT_BVID;
+    second.href = "/video/" + CURRENT_BVID + "/?p=2";
+    assert.equal(api.getVideoPartListNodes().length, 2, "both rows have a closer direct owner");
+  });
+
   test(`${label}: ordinary multi-P lists retain DOM selection and URL p precedence`, () => {
     const titles = ["开头", "中间", "结尾"];
     const ordinary = partList(titles, 2);

@@ -142,12 +142,21 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
     const bvid = String(archiveBvid || "").toUpperCase();
     const pageCount = getArchivePartCount(bvid);
     if (pageCount === 1) return [];
+    // Rows share an ancestor chain, but can carry their own BV. Keep even
+    // empty parent results local to this scan as the SPA reuses menus.
+    const parentOwners = new Map<Element, string>();
     const ownerBvid = (node: Element): string => {
-      for (let current: Element | null = node; current; current = current.parentElement) {
-        const owner = getVideoPartNodeBvid(current);
-        if (owner) return owner;
+      let owner = getVideoPartNodeBvid(node);
+      const parent = node.parentElement;
+      if (owner || !parent) return owner;
+      const cached = parentOwners.get(parent);
+      if (cached !== undefined) return cached;
+      for (let current: Element | null = parent; current; current = current.parentElement) {
+        owner = getVideoPartNodeBvid(current);
+        if (owner) break;
       }
-      return "";
+      parentOwners.set(parent, owner);
+      return owner;
     };
     // SPA navigation can leave the old player's unlabelled menu mounted
     // after the new BV and title arrive. Only remember rows actually used,
