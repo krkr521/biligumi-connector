@@ -319,7 +319,7 @@ function settingsSandbox(source, extension, store, tokenInput) {
     "readSettingsHotkey", "setOpedSkipEnabled", "clearSavedAccessToken", "getApiRelayAutoFallbackSetting",
     "normalizeAccessTokenInput", "isValidAccessToken", "syncAccessTokenFromStorage", "syncApiRelayAutoFallbackFromStorage",
     "syncAutoWatchThresholdsFromStorage", "syncOpedSkipFromStorage", "getOpedSkipModeLabel", "tryParseJson",
-    "bindAccessTokenChanges", "queueClearSavedAccessToken", "showSettingsSaveError",
+    "bindAccessTokenChanges", "queueClearSavedAccessToken", "cancelDeleteLoginForTokenChange", "showSettingsSaveError",
     ...(extension ? ["bindStorageMirrorUpdates", "beginStorageCacheUpdate"] : ["writeValue"]),
   ], {
     BANGUMI_ACCESS_TOKEN_LENGTH: 40, requestInlineConfirm: async () => true,

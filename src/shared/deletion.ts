@@ -161,6 +161,8 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
 
   function getDeleteBridgeErrorMessage(task: DeleteBridgeError, expectedUsername: string): string {
     switch (String(task && task.errorCode || "")) {
+      case "account-change":
+        return "更改 Access Token 时已取消尚未提交的删除。请核对账号后重试。";
       case "account-mismatch":
         return `Bangumi 网页登录账号（${String(task.actualUsername || "未知")}）和 Access Token 账号（${String(expectedUsername || "未知")}）不一致，已停止删除。`;
       case "remove-token-missing":

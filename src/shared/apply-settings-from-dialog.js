@@ -113,11 +113,13 @@
         // storage here, since another tab's account change may not have
         // reached its listener yet. Keep unrelated settings in this save.
         if ("token" in changes) {
-          if (sameDraft() && sameAccount()) {
+          const canReplace = () => sameDraft() && sameAccount() && settings === document.getElementById(SETTINGS_ID);
+          if (canReplace()) {
             const stored = await readValueFresh(STORAGE.token, "");
             if (sameAccount() && stored !== originalToken) syncAccessTokenFromStorage(stored);
+            if (canReplace()) await cancelDeleteLoginForTokenChange(canReplace);
           }
-          if (!sameDraft() || !sameAccount()) delete changes.token;
+          if (!canReplace()) delete changes.token;
         }
         if (settings !== document.getElementById(SETTINGS_ID)) return false;
         if (!Object.keys(changes).length) return true;

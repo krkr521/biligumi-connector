@@ -2,7 +2,7 @@
 
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { USERSCRIPT_PATH, EXTENSION_PATH, readSource, extractFunction, extractObjectConstant, runInSandbox } = require("./_source");
+const { USERSCRIPT_PATH, EXTENSION_PATH, readSource, extractFunction, extractConstants, extractObjectConstant, runInSandbox } = require("./_source");
 
 const noop = () => {};
 const functions = (source, names) => names.map(name =>
@@ -50,7 +50,7 @@ function settingsFixture(source, store = new Map()) {
     "writeJsonValueAsync",
     "normalizeWhitelistToken", "isSuspiciousWhitelistToken", "cleanOwnerName", "isSuspiciousOwnerName",
     "pruneWhitelistLabels", "readJsonValueFresh", "tryParseJson", "parseStoredJsonForUpdate",
-    "queueClearSavedAccessToken", "clearSavedAccessToken", "setAccessTokenState", "syncAccessTokenFromStorage",
+    "queueClearSavedAccessToken", "clearSavedAccessToken", "cancelDeleteLoginForTokenChange", "setAccessTokenState", "syncAccessTokenFromStorage",
     "queueApiRelayRevocation", "clearOpedSkipSecondsOverride", "writeValueAsync",
   ]), {
     document: { getElementById: id => id === "settings" ? root : null },
@@ -95,8 +95,97 @@ function settingsFixture(source, store = new Map()) {
   return { api, inputs, errors, store, toggleRelay, reads: () => reads.length, writes, reopen };
 }
 
+function loginFixture(source, status = "awaiting-login") {
+  const fixture = settingsFixture(source);
+  const { api, store } = fixture;
+  const key = api.STORAGE.deleteBridge;
+  const task = { version: 1, nonce: "a".repeat(32), subjectId: 101,
+    expectedUsername: "account", createdAt: Date.now(), status };
+  store.set(key, JSON.stringify(task));
+  let locked = false;
+  const removals = [];
+  Object.assign(api, {
+    ...extractConstants(source, ["DELETE_BRIDGE_TTL_MS", "DELETE_BRIDGE_GRACE_MS", "DELETE_BRIDGE_PARAM"]),
+    withBindingsLock: async run => {
+      assert.equal(locked, false, "the token writer already holds the lock");
+      locked = true;
+      try { return await run(); } finally { locked = false; }
+    },
+    readValueFresh: async (key, fallback) => store.get(key) ?? fallback,
+    deleteValueAsync: async key => store.delete(key),
+    // Simulate a login page that cached the task before the account changed.
+    readJsonValue: () => task, URLSearchParams,
+    location: { pathname: "/subject/101", search: "?biligumi_delete_bridge=" + task.nonce },
+    parseBangumiWebUsername: () => "account", parseSubjectRemoveHash: html => html === "done" ? "" : "hash",
+    fetch: async path => { removals.push(path); return { ok: true, text: async () => "done" }; },
+    window: { setTimeout() {} }, closeBangumiDeleteBridgeTab: noop,
+  });
+  api.document.documentElement = { outerHTML: "logged in" };
+  runInSandbox(functions(source, ["runBangumiDeleteBridgePage", "isValidDeleteBridgeTask",
+    "updateDeleteBridgeTask", "isActiveDeleteBridgeTask", "withDeleteBridgeIntent"]), api);
+  return { ...fixture, task, key, removals };
+}
+
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
   const source = readSource(file);
+  test(label + ": clearing or replacing the token revokes an outstanding delete login even after the opener reloads", async () => {
+    for (const status of ["pending", "awaiting-login", "processing", "success", "error"]) {
+      for (const clear of [false, true]) {
+        const { api, store, inputs, key, task, removals } = loginFixture(source, status);
+        const next = clear ? "" : "B".repeat(40);
+        if (clear) await api.queueClearSavedAccessToken();
+        else {
+          inputs.token.value = next;
+          inputs.token.input();
+          await api.settingsPersistQueue;
+        }
+        assert.equal(store.get(api.STORAGE.token), next);
+        await api.runBangumiDeleteBridgePage();
+        assert.deepEqual(removals, [], status);
+        const result = JSON.parse(store.get(key));
+        if (["pending", "awaiting-login"].includes(status)) {
+          assert.equal(result.errorCode, "account-change");
+          assert.equal(result.status, "error");
+        } else assert.deepEqual(result, task);
+      }
+    }
+  });
+
+  test(label + ": a failed token replacement cannot revive a login or cancel another account's newer task on retry", async () => {
+    const { api, store, inputs, key, task, removals } = loginFixture(source);
+    const save = api.writeSettingsValues;
+    api.writeSettingsValues = async () => { throw new Error("quota"); };
+    inputs.token.value = "B".repeat(40);
+    assert.equal(await api.queueApplySettingsFromDialog(), false);
+    assert.equal(store.get(api.STORAGE.token), "A".repeat(40));
+    await api.runBangumiDeleteBridgePage();
+    assert.deepEqual(removals, []);
+    api.writeSettingsValues = save;
+    const replacement = { ...task, nonce: "c".repeat(32), expectedUsername: "another" };
+    // The other tab has committed both writes before its notification arrives.
+    store.set(api.STORAGE.token, "C".repeat(40));
+    store.set(key, JSON.stringify(replacement));
+    await api.queueApplySettingsFromDialog();
+    assert.equal(store.get(api.STORAGE.token), "C".repeat(40));
+    assert.deepEqual(JSON.parse(store.get(key)), replacement);
+  });
+
+  test(label + ": an overlapping first-party claim cannot race a token clear", async () => {
+    const { api, store, inputs, key, task } = loginFixture(source);
+    store.set(key + ".claim", JSON.stringify({ nonce: task.nonce, intent: "claim", createdAt: Date.now() }));
+    await api.queueClearSavedAccessToken();
+    assert.equal(inputs["save-error"].hidden, false);
+    assert.equal(store.get(api.STORAGE.token), "A".repeat(40));
+    assert.deepEqual(JSON.parse(store.get(key)), task);
+    assert.equal(store.has(key + ".cancel"), false);
+    const claimed = { ...task, status: "processing", processingAt: Date.now() };
+    store.set(key, JSON.stringify(claimed));
+    store.delete(key + ".claim");
+    await api.queueApplySettingsFromDialog({ closing: true });
+    assert.equal(store.get(api.STORAGE.token), "");
+    assert.deepEqual(JSON.parse(store.get(key)), claimed);
+  });
+
   test(label + ": unchanged settings close without touching corrupt storage", async () => {
     const { api, reads, errors } = settingsFixture(source);
     await api.closeSettings();

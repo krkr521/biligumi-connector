@@ -9,7 +9,7 @@ export interface DeleteBridgeTab {
   onclose?: () => void;
 }
 
-type DeleteBridgeFailure = "task-invalid" | "task-expired" | "remove-token-missing"
+type DeleteBridgeFailure = "account-change" | "task-invalid" | "task-expired" | "remove-token-missing"
   | "remove-request-failed" | "bridge-failed";
 
 export type DeleteBridgeError =

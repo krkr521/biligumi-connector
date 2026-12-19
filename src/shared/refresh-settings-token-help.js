@@ -72,6 +72,8 @@
           syncAccessTokenFromStorage(stored);
           return false;
         }
+        await cancelDeleteLoginForTokenChange(isCurrent);
+        if (!isCurrent()) return false;
         // A new paste can arrive after the clear was sent. Our own storage
         // notification must not invalidate that pending replacement.
         snapshot.savingToken = "";

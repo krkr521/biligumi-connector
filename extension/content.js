@@ -8983,8 +8983,30 @@
     });
   }
 
+  // Both settings writers already hold the Bilibili storage lock. Cancel
+  // before changing the credential, even if the opener has been reloaded.
+  // A failed token write must not reactivate a previously revoked login.
+  async function cancelDeleteLoginForTokenChange(isCurrent) {
+    const task = tryParseJson(await readValueFresh(STORAGE.deleteBridge, ""));
+    if (!isCurrent() || !task?.nonce || task.status === "processing" || !isActiveDeleteBridgeTask(task)) return;
+    const cancelled = await withDeleteBridgeIntent(task.nonce, "cancel", async valid => {
+      const current = await readJsonValueFresh(STORAGE.deleteBridge, null);
+      if (!valid()) return false;
+      if (!isCurrent() || !current || current.status === "processing" || !isActiveDeleteBridgeTask(current)) return true;
+      if (current.nonce !== task.nonce || current.createdAt !== task.createdAt
+        || current.subjectId !== task.subjectId || current.expectedUsername !== task.expectedUsername) return false;
+      await writeJsonValueAsync(STORAGE.deleteBridge, {
+        ...current, status: "error", errorCode: "account-change", completedAt: Date.now(),
+      });
+      return true;
+    });
+    if (!cancelled) throw new Error("正在处理 Bangumi 删除任务，请稍后重试更改 Access Token。");
+  }
+
   function getDeleteBridgeErrorMessage(task, expectedUsername) {
     switch (String(task && task.errorCode || "")) {
+      case "account-change":
+        return "更改 Access Token 时已取消尚未提交的删除。请核对账号后重试。";
       case "account-mismatch":
         return `Bangumi 网页登录账号（${String(task.actualUsername || "未知")}）和 Access Token 账号（${String(expectedUsername || "未知")}）不一致，已停止删除。`;
       case "remove-token-missing":
@@ -11777,11 +11799,13 @@
         // storage here, since another tab's account change may not have
         // reached its listener yet. Keep unrelated settings in this save.
         if ("token" in changes) {
-          if (sameDraft() && sameAccount()) {
+          const canReplace = () => sameDraft() && sameAccount() && settings === document.getElementById(SETTINGS_ID);
+          if (canReplace()) {
             const stored = await readValueFresh(STORAGE.token, "");
             if (sameAccount() && stored !== originalToken) syncAccessTokenFromStorage(stored);
+            if (canReplace()) await cancelDeleteLoginForTokenChange(canReplace);
           }
-          if (!sameDraft() || !sameAccount()) delete changes.token;
+          if (!canReplace()) delete changes.token;
         }
         if (settings !== document.getElementById(SETTINGS_ID)) return false;
         if (!Object.keys(changes).length) return true;
@@ -12114,6 +12138,8 @@
           syncAccessTokenFromStorage(stored);
           return false;
         }
+        await cancelDeleteLoginForTokenChange(isCurrent);
+        if (!isCurrent()) return false;
         // A new paste can arrive after the clear was sent. Our own storage
         // notification must not invalidate that pending replacement.
         snapshot.savingToken = "";
