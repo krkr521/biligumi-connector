@@ -145,7 +145,6 @@ const extensionRelayAutoSave = extractFunction(extensionSource, "bindSettingsAut
 for (const [label, relayAutoSave] of [["userscript", userscriptRelayAutoSave], ["extension", extensionRelayAutoSave]]) {
   assert.ok(relayAutoSave.includes("state.apiRelayAutoFallbackConfirmationPending = true"), label + " must enter a protected relay-confirmation state before awaiting consent");
   assert.ok(relayAutoSave.includes("state.apiRelayAutoFallbackConfirmationPending = false"), label + " must leave the protected relay-confirmation state after consent settles");
-  assert.ok(relayAutoSave.includes("relayAutoFallbackInput.checked = false"), label + " must restore the checkbox after cancellation");
 }
 assert.ok(extensionRelayAutoSave.includes("await queueApplySettingsFromDialog({ saveRelay: true })"), "extension must serialize the post-confirmation setting write");
 

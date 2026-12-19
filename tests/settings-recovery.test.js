@@ -163,8 +163,8 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
-  test(label + ": cancelling an enable shows the consent another tab saved during confirmation", async () => {
-    for (const failure of [false, true]) {
+  test(label + ": cancelling an enable restores the current consent even if another tab changed it", async () => {
+    for (const [remoteEnable, failure] of [[false, false], [false, true], [true, false], [true, true]]) {
       const { api, store, inputs, toggleRelay, writes, errors } = settingsFixture(source);
       const key = api.STORAGE.apiRelayAutoFallback;
       store.set(key, "0");
@@ -172,13 +172,15 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       const gate = Promise.withResolvers();
       api.requestInlineConfirm = () => gate.promise;
       const pending = toggleRelay(true);
-      store.set(key, "1");
-      api.syncApiRelayAutoFallbackFromStorage("1");
+      if (remoteEnable) {
+        store.set(key, "1");
+        api.syncApiRelayAutoFallbackFromStorage("1");
+      }
       if (failure) gate.reject(new Error("dialog closed"));
       else gate.resolve(false);
       await pending;
-      assert.equal(inputs["api-relay-auto-fallback"].checked, true);
-      assert.equal(await api.hasAutomaticRelayConsent(), true);
+      assert.equal(inputs["api-relay-auto-fallback"].checked, remoteEnable);
+      assert.equal(await api.hasAutomaticRelayConsent(), remoteEnable);
       assert.deepEqual(writes, []);
       assert.deepEqual(errors, failure ? ["dialog closed"] : []);
     }
