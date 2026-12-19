@@ -31,6 +31,7 @@ for (const name of [
   "renderBgmApiRelayPrompt",
   "renderBgmApiRelayRetryNotice",
   "dismissBgmApiRelayRetryNotice",
+  "isBehindDialog",
   "mountBgmApiRelayPrompt",
   "handleBgmApiRelayKeydown",
   "settleBgmApiRelayPrompt",
@@ -108,10 +109,11 @@ assert.ok(settleRelayPrompt.includes("state.apiRelayRetryNotice = {"), "collapse
 test("only a trusted Escape event dismisses the API fallback prompt", () => {
   const events = [];
   const scope = {
-    API_RELAY_ID: "relay", document: { getElementById: () => ({}) },
+    API_RELAY_ID: "relay", SETTINGS_ID: "settings", DANMAKU_FAVORITES_OVERLAY_ID: "favorites",
+    document: { getElementById: id => id === "relay" ? {} : null },
     settleBgmApiRelayPrompt: (choice) => events.push(choice),
   };
-  vm.runInNewContext(extractFunction(userscriptSource, "handleBgmApiRelayKeydown"), scope);
+  vm.runInNewContext(["isBehindDialog", "handleBgmApiRelayKeydown"].map(name => extractFunction(userscriptSource, name)).join("\n"), scope);
   const event = { key: "Escape", preventDefault: () => events.push("prevent"), stopPropagation: () => events.push("stop") };
   scope.handleBgmApiRelayKeydown({ ...event, isTrusted: false });
   assert.deepEqual(events, []);

@@ -346,9 +346,9 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     const api = load(source, [
       ...editingNames, "escapeHtml", "formatCollectionTargetEpisodeLabel", "formatCollectionSourceRange",
       "formatCollectionTargetRange", "renderCollectionBindingEditor", "renderInlineConfirm",
-      "requestInlineConfirm", "settleInlineConfirm", "focusInlineConfirmButton", "handleCollectionBindingStartChange",
+      "requestInlineConfirm", "settleInlineConfirm", "focusInlineConfirmButton", "isBehindDialog", "handleCollectionBindingStartChange",
     ], {
-      PANEL_ID: "fixture-panel", SETTINGS_ID: "fixture-settings", focused,
+      PANEL_ID: "fixture-panel", SETTINGS_ID: "fixture-settings", DANMAKU_FAVORITES_OVERLAY_ID: "favorites", focused,
       formatEpisodeSort: String,
       document: { getElementById: (id) => id === "fixture-panel" ? panel : null },
       renders: 0, render: () => { api.renders += 1; },

@@ -41,10 +41,6 @@ for (const [label, source] of [["userscript", userscriptSource], ["extension", e
     `${label} click dispatcher must settle cancels`,
   );
   assert.ok(
-    source.includes('if (event.key === "Escape") {') && source.includes("!(settings && settings.contains(event.target))"),
-    `${label} panel keydown must settle the pending panel confirm on Escape (even with focus on body)`,
-  );
-  assert.ok(
     source.includes("if (trapSettingsInlineConfirmFocus(event, wrapper))"),
     `${label} settings dialog must trap Tab focus inside the inline confirm`,
   );
@@ -87,12 +83,14 @@ for (const [label, source] of [["userscript", userscriptSource], ["extension", e
   );
 }
 
-const { SETTINGS_ID, PANEL_ID } = extractConstants(userscriptSource, ["SETTINGS_ID", "PANEL_ID"]);
+const { SETTINGS_ID, PANEL_ID, DANMAKU_FAVORITES_OVERLAY_ID } =
+  extractConstants(userscriptSource, ["SETTINGS_ID", "PANEL_ID", "DANMAKU_FAVORITES_OVERLAY_ID"]);
 
 const CONFIRM_SOURCE = [
   extractFunction(userscriptSource, "escapeHtml"),
   extractFunction(userscriptSource, "requestInlineConfirm"),
   extractFunction(userscriptSource, "settleInlineConfirm"),
+  extractFunction(userscriptSource, "isBehindDialog"),
   extractFunction(userscriptSource, "focusInlineConfirmButton"),
   extractFunction(userscriptSource, "renderInlineConfirm"),
   extractFunction(userscriptSource, "renderSettingsInlineConfirm"),
@@ -131,6 +129,7 @@ function createSandbox({ withSettings = false } = {}) {
   const sandbox = {
     SETTINGS_ID,
     PANEL_ID,
+    DANMAKU_FAVORITES_OVERLAY_ID,
     state: { inlineConfirm: null },
     renders: 0,
     render() {
@@ -396,11 +395,11 @@ function createSandbox({ withSettings = false } = {}) {
   }
 
   // 10) Escape settles a pending panel confirm even after re-render drops focus to body.
-  {
+  for (const source of [userscriptSource, extensionSource]) {
     const KEY_SOURCE = [
-      extractFunction(userscriptSource, "settleInlineConfirm"),
-      extractFunction(userscriptSource, "removeSettingsInlineConfirm"),
-      extractFunction(userscriptSource, "handlePanelKeydown"),
+      extractFunction(source, "settleInlineConfirm"),
+      extractFunction(source, "removeSettingsInlineConfirm"),
+      extractFunction(source, "handlePanelKeydown"),
     ].join("\n");
     const makeKeySandbox = (settingsNode) => {
       const sandbox = {
@@ -440,18 +439,20 @@ function createSandbox({ withSettings = false } = {}) {
 
   // 11) focusInlineConfirmButton focuses cancel for danger, accept otherwise.
   {
-    const FOCUS_SOURCE = extractFunction(userscriptSource, "focusInlineConfirmButton");
+    const FOCUS_SOURCE = ["isBehindDialog", "focusInlineConfirmButton"].map(name => extractFunction(userscriptSource, name)).join("\n");
     const makeFocusSandbox = (pending) => {
       const cancel = { focusCount: 0, focus() { this.focusCount += 1; } };
       const accept = { focusCount: 0, focus() { this.focusCount += 1; } };
       const sandbox = {
         SETTINGS_ID,
         PANEL_ID,
+        DANMAKU_FAVORITES_OVERLAY_ID,
         state: { inlineConfirm: pending },
         cancel,
         accept,
         document: {
-          getElementById: () => ({ querySelectorAll: () => [cancel, accept] }),
+          getElementById: id => id === (pending?.context === "settings" ? SETTINGS_ID : PANEL_ID)
+            ? { querySelectorAll: () => [cancel, accept] } : null,
         },
       };
       runInSandbox(`${FOCUS_SOURCE}\n;globalThis.api = { focusInlineConfirmButton };`, sandbox);

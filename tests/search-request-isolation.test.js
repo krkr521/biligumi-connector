@@ -290,6 +290,41 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     });
   }
 
+  test(label + ": a late binding must not replace an active settings confirmation or select only the current P", async () => {
+    for (const mode of ["group", "collection", "direct"]) {
+      const { api, requests, writes, bindingKey } = loadBindingSearch(file);
+      const group = { key: "group", sourceSignature: "parts" };
+      const trigger = { isConnected: true, focus() { api.restored = true; } };
+      Object.assign(api, {
+        SETTINGS_ID: "settings", document: { getElementById: () => ({}), activeElement: trigger },
+        mountSettingsInlineConfirm() {}, removeSettingsInlineConfirm() {}, focusInlineConfirmButton() {},
+        resetAutoWatchObservationState() {}, finishPanelLoad() {},
+        buildCollectionRangeBindingProposal: async () => mode === "collection" ? { startConfirmed: true } : null,
+        buildLongVideoRangeGroupBindingProposal: async () => mode === "group" ? group : null,
+        getCurrentLongVideoRangeGroupContext: () => group, ensureCollectionBindingSourceCurrent() {},
+        formatCollectionRangeBindingPrompt: () => "collection", formatLongVideoRangeGroupBindingPrompt: () => "group",
+      });
+      runInSandbox(["requestInlineConfirm", "settleInlineConfirm", "resetSubjectSessionState"]
+        .map(name => extractFunction(readSource(file), name)).join("\n"), api);
+      const search = api.searchSubjects({ keyword: "123" });
+      api.state.settingsOpen = true;
+      const settings = api.requestInlineConfirm({ context: "settings", message: "clear token" });
+      const active = api.state.inlineConfirm;
+      requests[0].resolve({ id: 123, name: "series" });
+      await new Promise(setImmediate);
+      assert.equal(api.state.inlineConfirm, active, mode);
+      assert.ok(!api.restored, "the modal still owns focus");
+      assert.equal(api.state.busy, false);
+      const expected = mode === "direct" ? [{ [bindingKey]: 123 }] : [];
+      assert.deepEqual(writes, expected);
+      api.settleInlineConfirm(false);
+      assert.equal(await settings, false);
+      assert.equal(api.restored, true);
+      await search;
+      assert.deepEqual(writes, expected);
+    }
+  });
+
   test(label + ": choosing another candidate retires the old duration prompt while checking the new one", async () => {
     const harness = loadInteractiveBindingSearch(file);
     const { api, readinessRequests, writes } = harness;

@@ -223,18 +223,23 @@ declare const trackCollectionWrite: typeof import("./api").trackCollectionWrite;
     }
   }
 
+  function isBehindDialog(element: Element): boolean {
+    const dialog = document.getElementById(SETTINGS_ID) || document.getElementById(DANMAKU_FAVORITES_OVERLAY_ID);
+    return Boolean(dialog && !dialog.contains(element));
+  }
+
   function mountBgmApiRelayPrompt(): void {
     if (!state.apiRelayPrompt) return;
     render();
     const wrapper = document.getElementById(API_RELAY_ID);
     const retry = wrapper && wrapper.querySelector<HTMLButtonElement>('[data-action="retry-official-api"]');
-    if (retry && retry.focus) retry.focus();
+    if (retry && !isBehindDialog(retry)) retry.focus();
   }
 
   function handleBgmApiRelayKeydown(event: KeyboardEvent): void {
     if (!event.isTrusted || event.isComposing || event.keyCode === 229) return;
     const wrapper = document.getElementById(API_RELAY_ID);
-    if (!wrapper || event.key !== "Escape") return;
+    if (!wrapper || event.key !== "Escape" || event.defaultPrevented || isBehindDialog(wrapper)) return;
     event.preventDefault();
     event.stopPropagation();
     settleBgmApiRelayPrompt("cancel");
@@ -279,7 +284,7 @@ declare const trackCollectionWrite: typeof import("./api").trackCollectionWrite;
     pending.waiters.clear();
     removeBgmApiRelayPrompt();
     render();
-    if (pending.returnFocus && pending.returnFocus.isConnected && pending.returnFocus.focus) pending.returnFocus.focus();
+    if (pending.returnFocus?.isConnected && !isBehindDialog(pending.returnFocus)) pending.returnFocus.focus?.();
   }
 
   function removeBgmApiRelayPrompt(): void {

@@ -72,10 +72,15 @@
     if (context === "settings" && !document.getElementById(SETTINGS_ID)) {
       return Promise.resolve(false);
     }
+    const secondaryLabel = context === "panel" && options.secondaryLabel ? String(options.secondaryLabel) : "";
+    // A lookup started before settings opened can finish over a newer
+    // confirmation. Dismiss that lookup without selecting the current P.
+    if (context === "panel" && state.inlineConfirm?.context === "settings") {
+      return Promise.resolve(secondaryLabel ? null : false);
+    }
     // Replacing a prompt is not a click on its secondary action. Ordinary
     // yes/no confirmations still treat an interrupted choice as a decline.
     settleInlineConfirm(false);
-    const secondaryLabel = context === "panel" && options.secondaryLabel ? String(options.secondaryLabel) : "";
     return new Promise((resolve) => {
       state.inlineConfirm = {
         message: String(options.message || ""),
@@ -133,6 +138,7 @@
     const pending = state.inlineConfirm;
     if (!pending) return;
     const root = document.getElementById(pending.context === "settings" ? SETTINGS_ID : PANEL_ID);
+    if (root && pending.context === "panel" && isBehindDialog(root)) return;
     const collectionStart = pending.collectionProposal && root
       ? root.querySelector("[data-role='collection-binding-start']") : null;
     if (collectionStart && !pending.collectionProposal.startConfirmed) {

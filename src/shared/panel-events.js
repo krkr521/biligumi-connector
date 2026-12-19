@@ -176,9 +176,12 @@
   function handlePanelKeydown(event) {
     if (state.routeRefreshPending) return;
     if (!event.isTrusted || event.isComposing || event.keyCode === 229) return;
+    if (event.key !== "Escape" && event.key !== "Enter") return;
+    // A redraw can leave focus on the body while a modal is still open.
+    if (document.getElementById(SETTINGS_ID)) return;
     if (event.key === "Escape") {
-      const settings = document.getElementById(SETTINGS_ID);
-      if (state.inlineConfirm && state.inlineConfirm.context === "panel" && !(settings && settings.contains(event.target))) {
+      if (state.inlineConfirm?.context === "panel") {
+        if (state.apiRelayPrompt && document.getElementById(API_RELAY_ID)?.contains(event.target)) return;
         event.preventDefault();
         event.stopPropagation();
         // Escape dismisses the prompt without taking its secondary action.
@@ -186,8 +189,6 @@
       }
       return;
     }
-    if (event.key !== "Enter") return;
-
     const panel = document.getElementById(PANEL_ID);
     if (!panel || !panel.contains(event.target)) return;
 

@@ -6731,9 +6731,12 @@
   function handlePanelKeydown(event) {
     if (state.routeRefreshPending) return;
     if (!event.isTrusted || event.isComposing || event.keyCode === 229) return;
+    if (event.key !== "Escape" && event.key !== "Enter") return;
+    // A redraw can leave focus on the body while a modal is still open.
+    if (document.getElementById(SETTINGS_ID)) return;
     if (event.key === "Escape") {
-      const settings = document.getElementById(SETTINGS_ID);
-      if (state.inlineConfirm && state.inlineConfirm.context === "panel" && !(settings && settings.contains(event.target))) {
+      if (state.inlineConfirm?.context === "panel") {
+        if (state.apiRelayPrompt && document.getElementById(API_RELAY_ID)?.contains(event.target)) return;
         event.preventDefault();
         event.stopPropagation();
         // Escape dismisses the prompt without taking its secondary action.
@@ -6741,8 +6744,6 @@
       }
       return;
     }
-    if (event.key !== "Enter") return;
-
     const panel = document.getElementById(PANEL_ID);
     if (!panel || !panel.contains(event.target)) return;
 
@@ -7350,10 +7351,15 @@
     if (context === "settings" && !document.getElementById(SETTINGS_ID)) {
       return Promise.resolve(false);
     }
+    const secondaryLabel = context === "panel" && options.secondaryLabel ? String(options.secondaryLabel) : "";
+    // A lookup started before settings opened can finish over a newer
+    // confirmation. Dismiss that lookup without selecting the current P.
+    if (context === "panel" && state.inlineConfirm?.context === "settings") {
+      return Promise.resolve(secondaryLabel ? null : false);
+    }
     // Replacing a prompt is not a click on its secondary action. Ordinary
     // yes/no confirmations still treat an interrupted choice as a decline.
     settleInlineConfirm(false);
-    const secondaryLabel = context === "panel" && options.secondaryLabel ? String(options.secondaryLabel) : "";
     return new Promise((resolve) => {
       state.inlineConfirm = {
         message: String(options.message || ""),
@@ -7411,6 +7417,7 @@
     const pending = state.inlineConfirm;
     if (!pending) return;
     const root = document.getElementById(pending.context === "settings" ? SETTINGS_ID : PANEL_ID);
+    if (root && pending.context === "panel" && isBehindDialog(root)) return;
     const collectionStart = pending.collectionProposal && root
       ? root.querySelector("[data-role='collection-binding-start']") : null;
     if (collectionStart && !pending.collectionProposal.startConfirmed) {
@@ -13629,18 +13636,23 @@
     }
   }
 
+  function isBehindDialog(element) {
+    const dialog = document.getElementById(SETTINGS_ID) || document.getElementById(DANMAKU_FAVORITES_OVERLAY_ID);
+    return Boolean(dialog && !dialog.contains(element));
+  }
+
   function mountBgmApiRelayPrompt() {
     if (!state.apiRelayPrompt) return;
     render();
     const wrapper = document.getElementById(API_RELAY_ID);
     const retry = wrapper && wrapper.querySelector('[data-action="retry-official-api"]');
-    if (retry && retry.focus) retry.focus();
+    if (retry && !isBehindDialog(retry)) retry.focus();
   }
 
   function handleBgmApiRelayKeydown(event) {
     if (!event.isTrusted || event.isComposing || event.keyCode === 229) return;
     const wrapper = document.getElementById(API_RELAY_ID);
-    if (!wrapper || event.key !== "Escape") return;
+    if (!wrapper || event.key !== "Escape" || event.defaultPrevented || isBehindDialog(wrapper)) return;
     event.preventDefault();
     event.stopPropagation();
     settleBgmApiRelayPrompt("cancel");
@@ -13685,7 +13697,7 @@
     pending.waiters.clear();
     removeBgmApiRelayPrompt();
     render();
-    if (pending.returnFocus && pending.returnFocus.isConnected && pending.returnFocus.focus) pending.returnFocus.focus();
+    if (pending.returnFocus?.isConnected && !isBehindDialog(pending.returnFocus)) pending.returnFocus.focus?.();
   }
 
   function removeBgmApiRelayPrompt() {
@@ -16270,7 +16282,8 @@
     if (state.collectionEditorOpen) removeModal();
     state.collectionEditorOpen = false;
     state.collectionEditorContext = null;
-    if (state.inlineConfirm) settleInlineConfirm(false);
+    // A same-page binding can finish while settings still owns its confirmation.
+    if (state.inlineConfirm && (!state.settingsOpen || state.inlineConfirm.context !== "settings")) settleInlineConfirm(false);
     if (state.apiRelayPrompt) removeBgmApiRelayPrompt();
     resetAutoWatchObservationState();
     state.collection = null;

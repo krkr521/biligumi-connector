@@ -143,7 +143,8 @@ declare const showError: typeof import("./relay").showError;
     if (state.collectionEditorOpen) removeModal();
     state.collectionEditorOpen = false;
     state.collectionEditorContext = null;
-    if (state.inlineConfirm) settleInlineConfirm(false);
+    // A same-page binding can finish while settings still owns its confirmation.
+    if (state.inlineConfirm && (!state.settingsOpen || state.inlineConfirm.context !== "settings")) settleInlineConfirm(false);
     if (state.apiRelayPrompt) removeBgmApiRelayPrompt();
     resetAutoWatchObservationState();
     state.collection = null;

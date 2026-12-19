@@ -12,7 +12,7 @@ function keyboard(source) {
     addEventListener(type, callback) { this[type] = callback; },
   };
   const api = {
-    state: {}, SETTINGS_ID: "settings", PANEL_ID: "panel", API_RELAY_ID: "relay",
+    state: {}, SETTINGS_ID: "settings", PANEL_ID: "panel", API_RELAY_ID: "relay", DANMAKU_FAVORITES_OVERLAY_ID: "favorites",
     document: { getElementById: (id) => ({ panel, relay: {} })[id] },
     handleModalPointerDown() {}, handleModalPointerUp() {}, bindPlatformHotkeyInput() {},
     bindSettingsAutoSave() {}, trapSettingsInlineConfirmFocus: () => false,
@@ -22,7 +22,7 @@ function keyboard(source) {
     settleBgmApiRelayPrompt: (choice) => actions.push(choice),
     searchSubjects: async () => actions.push("search"), showError: assert.fail,
   };
-  runInSandbox(["bindModalEvents", "closeCollectionEditor", "handlePanelKeydown", "handleBgmApiRelayKeydown"]
+  runInSandbox(["bindModalEvents", "closeCollectionEditor", "handlePanelKeydown", "handleBgmApiRelayKeydown", "isBehindDialog"]
     .map((name) => extractFunction(source, name)).join("\n"), api);
   api.bindModalEvents(wrapper);
   const key = (handler, name, flags = {}) => handler({
@@ -35,6 +35,70 @@ function keyboard(source) {
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
   const source = readSource(file);
+  for (const dialog of ["settings", "favorites"]) {
+    test(label + ": late panel and relay prompts leave focus and Escape with " + dialog, () => {
+      const { api, wrapper, actions, key } = keyboard(source);
+      const focus = () => actions.push("focus");
+      const panel = { contains: () => true, querySelectorAll: () => [{ focus }], querySelector: () => ({ focus }) };
+      const relay = { querySelector: () => ({ focus }) };
+      const modal = { contains: node => node === modal };
+      const roots = { panel, relay, [dialog]: modal };
+      api.document.getElementById = id => roots[id];
+      api.state.inlineConfirm = { context: "panel" };
+      api.state.apiRelayPrompt = {};
+      runInSandbox(["focusInlineConfirmButton", "mountBgmApiRelayPrompt"]
+        .map(name => extractFunction(source, name)).join("\n"), api);
+      api.focusInlineConfirmButton();
+      api.state.inlineConfirm.collectionProposal = { startConfirmed: false };
+      api.focusInlineConfirmButton();
+      api.mountBgmApiRelayPrompt();
+      key(api.handleBgmApiRelayKeydown, "Escape", { target: modal });
+      if (dialog === "settings") {
+        api.state.settingsOpen = true;
+        key(api.handlePanelKeydown, "Escape", { target: {} });
+        key(api.handlePanelKeydown, "Enter");
+        key(wrapper.keydown, "Escape");
+        assert.deepEqual(actions.splice(0), ["stop", "settings"]);
+      }
+      assert.deepEqual(actions, []);
+      delete roots[dialog];
+      api.focusInlineConfirmButton();
+      api.mountBgmApiRelayPrompt();
+      key(api.handleBgmApiRelayKeydown, "Escape", { target: relay });
+      assert.deepEqual(actions, ["focus", "focus", "prevent", "stop", "cancel"]);
+    });
+  }
+
+  test(label + ": the collection editor's own relay prompt remains accessible", () => {
+    const { api, actions, key } = keyboard(source);
+    const button = { focus: () => actions.push("focus") };
+    const relay = { querySelector: () => button };
+    const settings = { contains: node => node === relay || node === button };
+    api.document.getElementById = id => ({ settings, relay })[id];
+    api.state.apiRelayPrompt = {};
+    api.state.collectionEditorOpen = true;
+    runInSandbox(extractFunction(source, "mountBgmApiRelayPrompt"), api);
+    api.mountBgmApiRelayPrompt();
+    key(api.handleBgmApiRelayKeydown, "Escape", { target: relay });
+    assert.deepEqual(actions, ["focus", "prevent", "stop", "cancel"]);
+  });
+
+  test(label + ": one Escape dismisses only the focused prompt", () => {
+    const { api, actions } = keyboard(source);
+    const relay = { contains: node => node === relay };
+    api.document.getElementById = id => id === "relay" ? relay : null;
+    api.state.apiRelayPrompt = {};
+    api.state.inlineConfirm = { context: "panel" };
+    for (const target of [relay, {}]) {
+      const event = {
+        key: "Escape", isTrusted: true, target, preventDefault() { this.defaultPrevented = true; }, stopPropagation() {},
+      };
+      api.handlePanelKeydown(event);
+      api.handleBgmApiRelayKeydown(event);
+      assert.deepEqual(actions.splice(0), [target === relay ? "cancel" : false]);
+    }
+  });
+
   test(label + ": danmaku favorites contain keyboard actions without closing on IME Escape", () => {
     const actions = [];
     const first = { focus: () => actions.push("first") };
