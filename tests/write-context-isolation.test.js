@@ -35,7 +35,7 @@ function sandbox(source, extension, names, extra = {}) {
   };
   const functions = [...new Set([
     "captureCollectionOperationContext", "isCollectionOperationContextCurrent", "setAccessTokenState", "resetAutoWatchObservationState", "getCollectionWriteState", "trackCollectionWrite",
-    "writeCollectionEdit", "handleCollectionOperationFailure", "cancelPendingAutoWatch", "applyProgressTarget", "ensureToken", "hasCollection", "getCollectionType", "ensureCollectionForEpisodeSync",
+    "writeCollectionEdit", "handleCollectionOperationFailure", "cancelPendingAutoWatch", "getPendingEpisodeProgress", "applyProgressTarget", "ensureToken", "hasCollection", "getCollectionType", "ensureCollectionForEpisodeSync",
     "getEpisodeSortValue", "getNormalEpisodes", "getEpisodeCollectionType", "collectionMatchesPatch", "setBusy", "applySingleEpisodeProgress", "isEpisodeWriteUncertain", "acknowledgeEpisodeWrites", "readEpisodeWriteResult",
     "captureRouteContext", "isRouteContextCurrent", "ensureRouteContext",
     ...names,
@@ -1550,6 +1550,46 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       } else {
         await scope.api.loadSubjectBundle();
         assert.equal(scope.api.getEpisodeCollectionType(1002), 0);
+      }
+    }
+  });
+
+  test(label + ": consecutive automatic marks, batches and clicks retain every acknowledged change", async () => {
+    for (const first of ["automatic", "batch"]) {
+      for (const second of ["batch", "automatic", "click", "lost response"]) {
+        const patches = [], input = { value: "1" };
+        const scope = progressSandbox(source, extension, {
+          document: { querySelector: () => input },
+          bgmRequest: async (path, { method, body }) => {
+            if (method !== "PATCH") return path.startsWith("/v0/subjects/") ? { id: 101 } : { type: 3 };
+            patches.push([Array.from(body.episode_id), body.type]);
+            const lost = patches.length === 2 && second === "lost response";
+            const result = lost ? Promise.reject(Object.assign(new Error("lost"), { transportKind: "ipc" })) : Promise.resolve();
+            return scope.api.trackCollectionWrite(result, 101, scope.state.accountVersion);
+          },
+          bgmRequestPagedData: async (path, options) => {
+            if (path.startsWith("/v0/episodes?")) return { data: scope.state.episodes };
+            // Only the dedicated verification sees episode 2. Neither GET
+            // has caught up with the previous acknowledged episode 1.
+            return { data: options.maxRetries === 0 ? [{ episode: { id: 1002 }, type: 2 }] : [] };
+          },
+        }, [], true);
+        scope.getCurrentNormalEpisode = () => scope.state.episodes[0];
+        if (first === "automatic") await scope.api.checkAutoWatchProgress();
+        else await scope.api.saveProgressFromInput();
+        assert.equal(scope.state.manualProgressWrites.size, 0);
+        scope.getCurrentNormalEpisode = () => scope.state.episodes[1];
+        input.value = "2";
+        if (second === "automatic") await scope.api.checkAutoWatchProgress();
+        else if (second === "click") await scope.api.toggleEpisode(1002, false);
+        else await scope.api.saveProgressFromInput();
+        for (const callback of scope.timers.splice(0)) callback();
+        await new Promise(setImmediate);
+        assert.equal(scope.api.getEpisodeCollectionType(1001), 2, first + " then " + second);
+        assert.equal(scope.api.getEpisodeCollectionType(1002), 2);
+        input.value = "0";
+        await scope.api.saveProgressFromInput();
+        assert.deepEqual(patches, [[[1001], 2], [[1002], 2], [[1001, 1002], 0]]);
       }
     }
   });

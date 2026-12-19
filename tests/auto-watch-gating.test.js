@@ -50,6 +50,7 @@ const GATING_FUNCTIONS = [
   ["isSameAutoWatchTimeline"],
   ["observeLongVideoAutoWatch"],
   ["getCollectionWriteState"],
+  ["getPendingEpisodeProgress"],
   ["checkAutoWatchProgress", { async: true }],
   ["getAutoWatchProgressSample"],
   ["getAutoWatchFailureRecord"],

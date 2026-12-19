@@ -9,6 +9,7 @@ export type {
   SyncHistory,
   acknowledgeEpisodeWrites,
   applyLocalEpisodeProgress,
+  getPendingEpisodeProgress,
   patchEpisodes,
 };
 
@@ -404,11 +405,24 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     }
   }
 
+  // A second operation may start after the previous queue drained but
+  // before its scheduled read. Only inherit uninterrupted acknowledgements
+  // for the same page, subject and account, never a superseded snapshot.
+  function getPendingEpisodeProgress(writes: CollectionWriteState): Map<number, WatchedStatus> | undefined {
+    const owner = state.collectionRefreshContext;
+    const snapshot = owner?.progressRefresh;
+    if (!snapshot || writes.count || writes.version !== snapshot.version
+      || writes.readSeq !== snapshot.readSeq || writes.publishedRead !== snapshot.publishedRead
+      || !isCollectionOperationContextCurrent(owner)) return;
+    return snapshot.confirmed;
+  }
+
   async function applyProgressTarget(count: number, context: CollectionOperationContext, queue: ManualProgressQueue,
     episodeIds: readonly number[]): Promise<void> {
     if (queue.latest !== context || !isCollectionOperationContextCurrent(context) || state.collectionEditContext?.deleting) return;
     ensureCollectionForEpisodeSync();
     const writes = getCollectionWriteState(context.subjectId, context.accountVersion);
+    queue.confirmedEpisodes ??= new Map(getPendingEpisodeProgress(writes));
     const deletionVersion = writes.deletionVersion;
     const active = () => isCollectionOperationContextCurrent(context) && hasCollection()
       && deletionVersion === writes.deletionVersion && !state.collectionEditContext?.deleting;
@@ -532,9 +546,10 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     // confirmed changes and yield to any intervening read or write.
     const confirmed = new Map(queue.confirmedEpisodes);
     const { version, readSeq, publishedRead } = writes;
+    context.progressRefresh = { version, readSeq, publishedRead, confirmed };
     window.setTimeout(() => {
-      if (!active() || state.collectionRefreshContext !== context || writes.count || writes.version !== version
-        || writes.readSeq !== readSeq || writes.publishedRead !== publishedRead) return;
+      if (!active() || state.collectionRefreshContext !== context || getPendingEpisodeProgress(writes) !== confirmed) return;
+      delete context.progressRefresh;
       loadSubjectBundle(null, confirmed).catch(showError);
     }, 900);
   }
@@ -577,6 +592,10 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     }
     const writes = getCollectionWriteState(context.subjectId, context.accountVersion);
     const deletionVersion = writes.deletionVersion;
+    if (reload) {
+      const queue = state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`);
+      if (queue) queue.confirmedEpisodes ??= new Map(getPendingEpisodeProgress(writes));
+    }
     // Automatic retries run in a new request after the cooldown. A lost
     // previous reply still needs verification, without blocking a manual save.
     const id = episodeIds[0];

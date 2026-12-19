@@ -8857,11 +8857,24 @@
     }
   }
 
+  // A second operation may start after the previous queue drained but
+  // before its scheduled read. Only inherit uninterrupted acknowledgements
+  // for the same page, subject and account, never a superseded snapshot.
+  function getPendingEpisodeProgress(writes) {
+    const owner = state.collectionRefreshContext;
+    const snapshot = owner?.progressRefresh;
+    if (!snapshot || writes.count || writes.version !== snapshot.version
+      || writes.readSeq !== snapshot.readSeq || writes.publishedRead !== snapshot.publishedRead
+      || !isCollectionOperationContextCurrent(owner)) return;
+    return snapshot.confirmed;
+  }
+
   async function applyProgressTarget(count, context, queue,
     episodeIds) {
     if (queue.latest !== context || !isCollectionOperationContextCurrent(context) || state.collectionEditContext?.deleting) return;
     ensureCollectionForEpisodeSync();
     const writes = getCollectionWriteState(context.subjectId, context.accountVersion);
+    queue.confirmedEpisodes ??= new Map(getPendingEpisodeProgress(writes));
     const deletionVersion = writes.deletionVersion;
     const active = () => isCollectionOperationContextCurrent(context) && hasCollection()
       && deletionVersion === writes.deletionVersion && !state.collectionEditContext?.deleting;
@@ -8985,9 +8998,10 @@
     // confirmed changes and yield to any intervening read or write.
     const confirmed = new Map(queue.confirmedEpisodes);
     const { version, readSeq, publishedRead } = writes;
+    context.progressRefresh = { version, readSeq, publishedRead, confirmed };
     window.setTimeout(() => {
-      if (!active() || state.collectionRefreshContext !== context || writes.count || writes.version !== version
-        || writes.readSeq !== readSeq || writes.publishedRead !== publishedRead) return;
+      if (!active() || state.collectionRefreshContext !== context || getPendingEpisodeProgress(writes) !== confirmed) return;
+      delete context.progressRefresh;
       loadSubjectBundle(null, confirmed).catch(showError);
     }, 900);
   }
@@ -9030,6 +9044,10 @@
     }
     const writes = getCollectionWriteState(context.subjectId, context.accountVersion);
     const deletionVersion = writes.deletionVersion;
+    if (reload) {
+      const queue = state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`);
+      if (queue) queue.confirmedEpisodes ??= new Map(getPendingEpisodeProgress(writes));
+    }
     // Automatic retries run in a new request after the cooldown. A lost
     // previous reply still needs verification, without blocking a manual save.
     const id = episodeIds[0];
@@ -9402,11 +9420,7 @@
     // One delayed GET can cover several consecutive marks. Carry forward
     // only the confirmed IDs from an uninterrupted series on this page.
     const writes = getCollectionWriteState(context.subjectId, context.accountVersion);
-    const unchanged = (snapshot) => !!snapshot && !writes.count
-      && writes.version === snapshot.version && writes.readSeq === snapshot.readSeq && writes.publishedRead === snapshot.publishedRead;
-    const previous = state.collectionRefreshContext;
-    const confirmed = new Map(unchanged(previous?.autoProgress) && isCollectionOperationContextCurrent(previous)
-      ? previous.autoProgress.confirmed : undefined);
+    const confirmed = new Map(getPendingEpisodeProgress(writes));
 
     // Rebinding can start a new PATCH before the previous request settles.
     // Only the request that owns the slot may update the panel or release it.
@@ -9439,7 +9453,7 @@
       applySingleEpisodeProgress(Number(currentEpisode.id), 2);
       confirmed.set(currentEpisode.id, 2);
       const { version, readSeq, publishedRead } = writes;
-      context.autoProgress = { version, readSeq, publishedRead, confirmed };
+      context.progressRefresh = { version, readSeq, publishedRead, confirmed };
       releaseProgress();
       delete context.applied;
       clearAutoWatchFailureRecord(syncKey);
@@ -9463,8 +9477,8 @@
         // A successful reload rebuilds the timeline. Let other earned
         // episodes finish first so the refresh cannot invalidate their queue.
         if (isCollectionOperationContextCurrent(context) && state.collectionRefreshContext === context && !state.busy
-          && !state.autoWatchBoundary?.pending.size && unchanged(context.autoProgress)) {
-          delete context.autoProgress;
+          && !state.autoWatchBoundary?.pending.size && getPendingEpisodeProgress(writes) === confirmed) {
+          delete context.progressRefresh;
           loadSubjectBundle(null, confirmed).catch(showError);
         }
       }, 900);

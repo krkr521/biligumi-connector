@@ -23,6 +23,9 @@ export interface PendingCollection extends CollectionPatch {
 export type PageContext = { pageKey: string; routeSeq: number; href: string };
 
 export interface CollectionOperationContext {
+  progressRefresh?: Pick<CollectionWriteState, "version" | "readSeq" | "publishedRead"> & {
+    confirmed: Map<number, 0 | 2>;
+  };
   readonly deleting?: boolean;
   readonly subjectId: number;
   readonly token: string;
