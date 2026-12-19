@@ -28,7 +28,8 @@ function load(file) {
     showError: (error) => { sandbox.state.error = error.message; },
   };
   const source = readSource(file);
-  runInSandbox([extractFunction(source, "parseSubjectSearchResults"), extractFunction(source, "searchSubjects", { async: true }),
+  runInSandbox([extractFunction(source, "parseSubjectSearchResults"), extractFunction(source, "supersedeSubjectSearch"),
+    extractFunction(source, "searchSubjects", { async: true }),
     extractFunction(source, "clearSearchResults"), extractFunction(source, "captureVideoPartBindingGuard")].join("\n"), sandbox);
   return { api: sandbox, requests };
 }
@@ -192,16 +193,78 @@ async function supersedeDirectSearch(api, requests, cancellation) {
   }
 }
 
+function installPanelClick(file, api) {
+  Object.assign(api, {
+    PANEL_ID: "panel", SETTINGS_ID: "settings", API_RELAY_ID: "relay",
+    document: { getElementById: (id) => id === "panel" ? { contains: () => true } : null },
+    shouldHandleModalAction: () => true, blockPanelEvent() {}, handlePlatformAction() {},
+  });
+  runInSandbox(extractFunction(readSource(file), "handlePanelClick"), api);
+  return (action, subjectId) => {
+    const target = { dataset: { action, subjectId }, closest() { return this; } };
+    api.handlePanelClick({ target, isTrusted: true });
+  };
+}
+
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
+  test(label + ": choosing another candidate retires the old duration prompt while checking the new one", async () => {
+    const harness = loadInteractiveBindingSearch(file);
+    const { api, readinessRequests, writes } = harness;
+    const click = installPanelClick(file, api);
+    await startInteractiveSearch(harness, "prompt");
+    click("bind", "202");
+    assert.equal(api.state.longVideoBindingPrompt, null);
+    readinessRequests[1].resolve({ action: "prompt", durationSeconds: 8100 });
+    await new Promise(setImmediate);
+    assert.equal(api.state.longVideoBindingPrompt.subjectId, 202);
+    assert.equal(writes.length, 0);
+  });
+
+  test(label + ": replacing a search closes the obsolete binding confirmation before the next result", async () => {
+    for (const proposal of ["collection", "group"]) {
+      for (const action of ["search", "clear", "candidate"]) {
+        const { api, requests, writes } = loadBindingSearch(file);
+        const click = installPanelClick(file, api);
+        const group = { key: "group", sourceSignature: "parts" };
+        Object.assign(api, {
+          buildCollectionRangeBindingProposal: async () => proposal === "collection" ? { startConfirmed: true } : null,
+          buildLongVideoRangeGroupBindingProposal: async () => group,
+          getCurrentLongVideoRangeGroupContext: () => group,
+          ensureCollectionBindingSourceCurrent() {}, focusInlineConfirmButton() {},
+          formatCollectionRangeBindingPrompt: () => "collection", formatLongVideoRangeGroupBindingPrompt: () => "group",
+        });
+        runInSandbox(["requestInlineConfirm", "settleInlineConfirm"].map(name => extractFunction(readSource(file), name)).join("\n"), api);
+        api.state.subject = null;
+        api.keyword = "123";
+        const first = api.searchSubjects();
+        requests[0].resolve({ id: 123, name: "old title" });
+        await new Promise(setImmediate);
+        assert.equal(api.state.inlineConfirm?.message, proposal);
+        let next;
+        if (action === "search") next = api.searchSubjects({ keyword: "new title" }).catch(api.showError);
+        if (action === "clear") api.clearSearchResults();
+        if (action === "candidate") {
+          api.requestBindSubject = async id => { api.bound = id; };
+          click("bind", "202");
+          assert.equal(api.bound, 202);
+        }
+        assert.equal(api.state.inlineConfirm, null, proposal + "/" + action);
+        await first;
+        if (next) {
+          requests[1].reject(new Error("new search failed"));
+          await next;
+          assert.equal(api.state.error, "new search failed");
+          assert.equal(api.state.searchResults[0].id, 123, "the previous result is still selectable");
+        }
+        assert.equal(writes.length, 0, "dismissing a range prompt must not bind even the current part");
+      }
+    }
+  });
+
   test(label + ": choosing a visible candidate supersedes an unfinished lookup", { timeout: 5000 }, async () => {
     for (const stage of ["lookup", "lookup-error", "cache", "title", "mapping"]) {
       const { api, requests, gate, entered, bindingKey, storage, writes } = loadBindingSearch(file, "collection-proposal");
-      Object.assign(api, {
-        PANEL_ID: "panel", SETTINGS_ID: "settings", API_RELAY_ID: "relay",
-        document: { getElementById: (id) => id === "panel" ? { contains: () => true } : null },
-        shouldHandleModalAction: () => true, blockPanelEvent() {}, handlePlatformAction() {},
-      });
-      runInSandbox(extractFunction(readSource(file), "handlePanelClick"), api);
+      const click = installPanelClick(file, api);
       const bind = api.requestBindSubject;
       const selections = [];
       api.requestBindSubject = (...args) => {
@@ -224,8 +287,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         await caching.promise;
       }
       const action = stage === "mapping" ? "edit-collection-mapping" : "bind";
-      const target = { dataset: { action, subjectId: "202" }, closest() { return this; } };
-      api.handlePanelClick({ target, isTrusted: true });
+      click(action, "202");
       await entered.promise;
       if (stage === "cache") cached.resolve();
       else if (stage === "lookup-error") requests[0].reject(new Error("old lookup failed"));

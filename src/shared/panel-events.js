@@ -96,8 +96,9 @@
     if (action === "clear-search") clearSearchResults();
     if (action === "bind" || (action === "edit-collection-mapping" && state.subjectId)) {
       // An older ID lookup can still be in flight while a candidate is visible.
-      subjectSearchSeq += 1;
       const subjectId = action === "bind" ? target.dataset.subjectId : state.subjectId;
+      supersedeSubjectSearch();
+      if (state.longVideoBindingPrompt?.mode === "bind") clearLongVideoBindingPrompt({ render: true });
       // Once superseded the lookup cannot clear its own status. The new
       // binding may end early if the player switches parts before it loads.
       if (state.busy && !state.busyOwner) {
@@ -309,8 +310,18 @@
     return results;
   }
 
-  async function searchSubjects(options = {}) {
+  function supersedeSubjectSearch() {
+    // Invalidate before dismissing. Cancelling a current range prompt would
+    // otherwise bind just this part. Unrelated confirmations stay open.
     const searchId = ++subjectSearchSeq;
+    const pending = state.inlineConfirm;
+    if (pending?.context === "panel" && pending.isCurrent && !pending.isCurrent()) settleInlineConfirm(false);
+    return searchId;
+  }
+
+  async function searchSubjects(options = {}) {
+    const keyword = options.keyword ?? getSearchKeywordFromInput({ allowFallback: options.allowFallback !== false });
+    const searchId = supersedeSubjectSearch();
     const origin = {
       pageKey: state.pageKey,
       routeSeq: routeRefreshSeq,
@@ -327,7 +338,6 @@
       && origin.accountVersion === state.accountVersion;
     const isCurrent = () => isRequestActive() && origin.subjectId === state.subjectId;
     clearLongVideoBindingPrompt();
-    const keyword = options.keyword ?? getSearchKeywordFromInput({ allowFallback: options.allowFallback !== false });
     if (!keyword) throw new Error("请输入番名再搜索");
     // Keep replacement controls mounted when setBusy clears an earlier load error,
     // even if the old subject data arrives after the search.
@@ -371,7 +381,7 @@
   }
 
   function clearSearchResults() {
-    subjectSearchSeq += 1;
+    supersedeSubjectSearch();
     if (state.subject) state.subjectSearchOpen = false;
     state.searchResults = [];
     clearLongVideoBindingPrompt();

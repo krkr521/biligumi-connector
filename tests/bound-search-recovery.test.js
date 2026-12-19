@@ -8,7 +8,7 @@ function createTab(file) {
   const source = readSource(file);
   const functions = [
     "getCollectionWriteState", "loadSubjectBundle", "loadSubjectBundleFresh", "createBgmApiRelayScope", "finishBgmApiRelayScope",
-    "setBusy", "showError", "parseSubjectSearchResults", "searchSubjects", "clearSearchResults", "isSubjectDataLoading",
+    "setBusy", "showError", "parseSubjectSearchResults", "supersedeSubjectSearch", "searchSubjects", "clearSearchResults", "isSubjectDataLoading",
     "renderSearchOrSubject", "renderSubjectLoadingSkeleton", "renderSearchForm", "renderInlineAutoPreview",
     "renderSearchResults", "renderSearchResult", "renderNonMainCandidate", "displaySubjectName",
     "escapeHtml", "parseBangumiSubjectId", "getBangumiSearchUrl", "handlePanelClick",

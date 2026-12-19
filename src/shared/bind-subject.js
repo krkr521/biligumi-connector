@@ -60,7 +60,7 @@
       const useLongVideoRangeGroup = Boolean(
         longVideoRangeProposal
         && (longVideoRangeProposal.alreadyBound
-          || await requestInlineConfirm({ message: formatLongVideoRangeGroupBindingPrompt(longVideoRangeProposal, subjectId) }))
+          || await requestInlineConfirm({ message: formatLongVideoRangeGroupBindingPrompt(longVideoRangeProposal, subjectId), isCurrent }))
       );
       if (!isCurrent()) return;
       await updateBindings((bindings, mappings) => {

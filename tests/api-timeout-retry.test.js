@@ -121,7 +121,7 @@ function setupRelayPanel(source) {
     "pruneBgmApiRelayPrompt", "getCurrentBgmApiRelayRetryNotice", "finishBgmApiRelayScope",
     "mountBgmApiRelayPrompt", "removeBgmApiRelayPrompt", "handleBgmApiRelayKeydown",
     "renderBgmApiRelayPrompt", "renderBgmApiRelayRetryNotice", "retryBgmApiRelayNotice",
-    "loadSubjectBundle", "loadSubjectBundleFresh", "setBusy", "showError", "parseSubjectSearchResults", "searchSubjects",
+    "loadSubjectBundle", "loadSubjectBundleFresh", "setBusy", "showError", "parseSubjectSearchResults", "supersedeSubjectSearch", "searchSubjects",
     "getSearchKeywordFromInput", "renderSearchForm", "renderNonMainPreviewStatus",
     "parseBangumiSubjectId", "bindSubjectFromDirectInput",
     "retryNonMainPreviewSearch", "ensureNonMainPreviewSearch", "loadNonMainPreviewCandidates",
