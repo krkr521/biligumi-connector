@@ -144,6 +144,28 @@ declare let cancelBridgedInitialState: (() => void) | null;
     if (location.hostname !== "www.bilibili.com" || !isExtensionRuntimeAvailable()) return Promise.resolve({});
     const requestHref = location.href;
     const requestSeq = ++bridgedInitialStateRequestSeq;
+    const route = new URL(requestHref);
+    const av = /^\/video\/av\d+\/?$/i.test(route.pathname);
+    const needsVideoParts = (video: BridgedVideo) => {
+      if (!av && !/^\/video\/BV\w+\/?$/i.test(route.pathname)) return false;
+      const beyondCount = (url: URL) => {
+        const part = url.searchParams.get("p") || "";
+        return /^\d+$/.test(part) && Number.isSafeInteger(Number(part)) && Number(part) > video.videos;
+      };
+      if (!video.videos || beyondCount(route)) return true;
+      if (av && video.videos > 1 && (!video.aid || !video.bvid)) return true;
+      if (!video.bvid) return false;
+      // A partial pages array can undercount the archive. Only a higher
+      // part number explicitly linked to this BV contradicts the count.
+      const row = ":is(.multi-p .page-item, .video-pod__item, .bpx-player-ctrl-eplist-multi-menu-item)";
+      const links = document.querySelectorAll(`${row}[href*='p='], ${row} > a:only-child[href*='p=']`);
+      for (const link of links) {
+        const href = link.getAttribute("href") || "";
+        const bv = /^(?:(?:https?:)?\/\/www\.bilibili\.com)?\/video\/(BV\w+)\/?\?/i.exec(href)?.[1];
+        if (bv?.toUpperCase() === video.bvid.toUpperCase() && beyondCount(new URL(href, requestHref))) return true;
+      }
+      return false;
+    };
     const delays = retryDelays.map(Number).filter((delay) => Number.isFinite(delay) && delay >= 0);
     if (!delays.length) delays.push(0);
     // A slow first response can still win after another attempt has started.
@@ -151,25 +173,31 @@ declare let cancelBridgedInitialState: (() => void) | null;
     return new Promise((resolve) => {
       let settled = false;
       let remaining = delays.length;
+      let partial: BridgedPageState | undefined;
       const timerIds: number[] = [];
       const finish = (value: BridgedPageState) => {
         if (settled) return;
         settled = true;
         cancelBridgedInitialState = null;
         timerIds.forEach((timerId) => window.clearTimeout(timerId));
+        if (value.videoData) {
+          bridgedInitialState = value;
+          bridgedInitialStateHref = requestHref;
+        }
         resolve(value);
       };
       const isCurrent = () => requestSeq === bridgedInitialStateRequestSeq && location.href === requestHref;
+      const finishAvailable = () => finish(isCurrent() ? partial || getBridgedInitialState() : {});
       const receive = (snapshot?: PageSnapshot) => {
         if (settled || !isCurrent()) return finish({});
         const compatible = toInitialStateCompat(snapshot, requestHref);
-        if (Object.keys(compatible).length) {
-          bridgedInitialState = compatible;
-          bridgedInitialStateHref = requestHref;
-          finish(compatible);
-        } else if (--remaining === 0) {
-          finish(getBridgedInitialState());
+        if (compatible.videoData) {
+          if (!needsVideoParts(compatible.videoData)) return finish(compatible);
+          // Keep useful owner or duration data if subsequent reads fail.
+          // Do not publish a provisional snapshot across a route change.
+          partial = compatible;
         }
+        if (--remaining === 0) finishAvailable();
       };
       const attempt = () => {
         if (settled || !isCurrent() || !isExtensionRuntimeAvailable()) return finish({});
@@ -182,7 +210,7 @@ declare let cancelBridgedInitialState: (() => void) | null;
         }
       };
       cancelBridgedInitialState = () => finish({});
-      timerIds.push(window.setTimeout(() => finish(isCurrent() ? getBridgedInitialState() : {}), Math.max(1, Number(maxWaitMs) || 2500)));
+      timerIds.push(window.setTimeout(finishAvailable, Math.max(1, Number(maxWaitMs) || 2500)));
       delays.forEach((delay) => {
         if (settled) return;
         if (delay === 0) attempt();

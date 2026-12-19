@@ -34,7 +34,7 @@ function bootstrapFixture(hostname = "www.bilibili.com") {
     onMessage: { addListener: fn => messages.add(fn), removeListener: fn => messages.delete(fn) },
     sendMessage(message, done) {
       assert.equal(message.type, "biligumi-read-page-state-v1");
-      done({ ok: true, state: { schemaVersion: 1, href, identity: { bvid: "BV1TEST" } } });
+      done({ ok: true, state: { schemaVersion: 1, href, identity: { bvid: "BV1TEST" }, pageCount: 1 } });
     },
   };
   const storage = {
@@ -47,7 +47,7 @@ function bootstrapFixture(hostname = "www.bilibili.com") {
     starts, chrome: { runtime, storage }, location: { hostname, href }, URL, performance,
     window: { setTimeout, clearTimeout }, console: { warn() {} },
     document: {
-      getElementById: () => null, createElement: () => ({ style: {} }),
+      getElementById: () => null, createElement: () => ({ style: {} }), querySelectorAll: () => [],
       head: { appendChild() {} }, body: { appendChild: element => banners.push(element.id) },
     },
   });
