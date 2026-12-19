@@ -64,6 +64,7 @@ module.exports = async function ratings({ page, io, isExt, panel, url, video, ht
     await save.click();
     await save.waitFor({ state: "detached" });
     const patches = (await requests()).filter(req => req.method === "PATCH").map(req => req.body);
+    assert.deepEqual(patches.at(-1), { comment: "只改评论" });
     const expected = scenario === "navigation" ? 7 : 9;
     log(scenario === "navigation" ? "切 P 后等第二次评分结算再改评论" : "迟到的旧响应不能让评论覆盖新评分",
       [expected, expected, "只改评论"], [visible, await io.evaluate(() => fixture.rate), patches.at(-1).comment]);

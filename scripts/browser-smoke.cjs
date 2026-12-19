@@ -712,12 +712,11 @@ async function run(isExt, regression) {
       private: await page.locator('[data-role="edit-private"]').isChecked(),
     });
     log("切换条目后保留当前作品的收藏字段", { comment: "B 的原评论", tags: "tag-B", private: false }, await form());
+    const edits = async () => (await requests()).filter(x => x.p.endsWith("/collections/202") && x.method === "PATCH");
+    const count = (await edits()).length;
     await save.click();
     await save.waitFor({ state: "detached" });
-    const lastEdit = (await requests())
-      .filter((x) => x.p.endsWith("/collections/202") && x.method === "PATCH")
-      .at(-1);
-    log("再次保存新条目发出的评论", "B 的原评论", lastEdit?.body.comment);
+    log("切换条目后未修改表单，保存不会重写收藏", count, (await edits()).length);
     assert.deepEqual(errors, []);
   } catch (e) {
     console.error(

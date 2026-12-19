@@ -139,11 +139,15 @@ module.exports = async function requestsRegression({
   await panel.locator(".biligumi-title").filter({ hasText: "另一部动画" }).waitFor({ timeout: 8500 });
   await action("edit-collection").click();
   assert.equal(await page.locator('[data-role="edit-comment"]').inputValue(), "B 的原评论");
+  const nextRate = await page.locator('[data-role="edit-rate"]').inputValue() === "8" ? 9 : 8;
+  await page.locator('[data-action="edit-rate"][data-rate="' + nextRate + '"]').click();
   await page.locator('[data-action="collection-save"]').click();
   await panel.getByText("记录已保存。", { exact: true }).waitFor();
   await loading.waitFor({ state: "detached" });
   const task = JSON.parse(await readStorage(bridge));
   const reads = (await requests()).filter((req) => req.method === "GET" && req.p.endsWith("/collections/202"));
+  const edit = (await requests()).filter(req => req.method === "PATCH" && req.p.endsWith("/collections/202")).at(-1);
+  assert.deepEqual(edit?.body, { rate: nextRate });
   log("旧条目仍等待登录，新条目已加载并完成编辑回读", [101, "awaiting-login", true],
     [task.subjectId, task.status, reads.length >= 2]);
   if (login) await login.close();
