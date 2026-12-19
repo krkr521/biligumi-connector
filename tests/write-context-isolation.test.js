@@ -1267,6 +1267,73 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a batch target waits for earlier single toggles, including failed and unconfirmed ones", async () => {
+    for (const mode of ["mark", "undo", "rejected", "lost", "token", "route"]) {
+      const gate = deferred(), patches = [];
+      let remote = mode === "undo" ? 2 : 0;
+      const scope = progressSandbox(source, extension, {
+        document: { querySelector: () => ({ value: mode === "undo" ? "1" : "0" }) },
+        createBgmApiRelayScope: () => ({}), finishBgmApiRelayScope: noop,
+        bgmRequestPagedData: async () => ({ data: [{ episode: { id: 1001 }, type: remote }] }),
+        bgmRequest: async (_path, { body }) => {
+          patches.push(body.type);
+          if (patches.length === 1) {
+            await gate.promise;
+            if (mode === "rejected") throw new Error("rejected");
+          }
+          remote = body.type;
+          if (mode === "lost" && patches.length === 1) throw Object.assign(new Error("lost"), { transportKind: "ipc" });
+        },
+      });
+      scope.state.episodeCollections = [{ episode: { id: 1001 }, type: remote }];
+      const toggle = scope.api.toggleEpisode(1001, remote === 2).catch(scope.showError);
+      const batch = scope.api.saveProgressFromInput();
+      await new Promise(setImmediate);
+      assert.doesNotMatch(scope.state.message, /已经是/, mode);
+      assert.equal(patches.length, 1);
+      if (mode === "route" || mode === "token") changeContext(scope, mode);
+      gate.resolve();
+      await Promise.all([toggle, batch]);
+      assert.deepEqual(patches, mode === "undo" ? [0, 2] : ["rejected", "route", "token"].includes(mode) ? [2] : [2, 0], mode);
+      if (!["route", "token"].includes(mode)) {
+        assert.equal(remote, mode === "undo" ? 2 : 0, mode);
+        assert.equal(scope.api.getEpisodeCollectionType(1001), remote, mode);
+        assert.equal(scope.state.busy, false);
+      }
+      assert.equal(scope.state.manualProgressWrites.size, 0);
+    }
+  });
+
+  test(label + ": single toggles around a batch remain independent and respect the final target", async () => {
+    const gates = [deferred(), deferred(), deferred()];
+    const patches = [];
+    const scope = progressSandbox(source, extension, {
+      document: { querySelector: () => ({ value: "0" }) },
+      bgmRequest: async (_path, { body }) => {
+        patches.push([Array.from(body.episode_id), body.type]);
+        await gates[patches.length - 1]?.promise;
+      },
+    });
+    const a = scope.api.toggleEpisode(1001, false);
+    const b = scope.api.toggleEpisode(1002, false);
+    const batch = scope.api.saveProgressFromInput();
+    const last = scope.api.toggleEpisode(1001, false);
+    assert.deepEqual(patches, [[[1001], 2], [[1002], 2]]);
+    gates[1].resolve();
+    await b;
+    assert.equal(patches.length, 2);
+    gates[0].resolve();
+    await new Promise(setImmediate);
+    assert.deepEqual(patches, [[[1001], 2], [[1002], 2], [[1001, 1002], 0]]);
+    gates[2].resolve();
+    await Promise.all([a, batch, last]);
+    assert.equal(patches.length, 4);
+    assert.deepEqual(patches[3], [[1001], 2]);
+    assert.equal(scope.api.getEpisodeCollectionType(1001), 2);
+    assert.equal(scope.api.getEpisodeCollectionType(1002), 0);
+    assert.equal(scope.state.manualProgressWrites.size, 0);
+  });
+
   test(label + ": an undo already sent must settle before the next progress target computes its diff", async () => {
     for (const failed of [false, true]) {
       const undoStarted = deferred();

@@ -352,8 +352,10 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
   test(label + ": fractional labels, the current highlight and the clicked episode ID agree", async () => {
     const api = setupGrid(source, [1, 1.5, 2, 3]);
     const writes = [];
+    api.state.manualProgressWrites = new Map();
     Object.assign(api, {
       ensureToken() {}, ensureCollectionForEpisodeSync() {},
+      captureCollectionOperationContext: () => ({ accountVersion: 0, subjectId: 101 }),
       patchEpisodes: async (ids, type) => writes.push([Array.from(ids), type]),
     });
     runInSandbox(extractFunction(source, "toggleEpisode", { async: true }), api);

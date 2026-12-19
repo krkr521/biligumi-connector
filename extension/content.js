@@ -8442,12 +8442,17 @@
     queue.latest = context;
     queues.set(key, queue);
     const run = () => queues.get(key) === queue ? applyProgressTarget(count, context, queue) : Promise.resolve();
-    const current = queue.tail ? queue.tail.then(run, run) : run();
+    // A batch depends on every earlier toggle. Snapshot the set now so later
+    // clicks can wait for this batch without creating a circular dependency.
+    const earlier = [...(queue.singles || [])];
+    if (queue.tail) earlier.push(queue.tail);
+    const current = earlier.length ? Promise.allSettled(earlier).then(run) : run();
     queue.tail = current;
     try {
       await current;
     } finally {
-      if (queue.tail === current && queues.get(key) === queue) queues.delete(key);
+      if (queue.tail === current) queue.tail = null;
+      if (!queue.tail && !queue.singles?.size && queues.get(key) === queue) queues.delete(key);
     }
   }
 
@@ -8599,7 +8604,23 @@
   async function toggleEpisode(episodeId, isDone) {
     ensureToken();
     ensureCollectionForEpisodeSync();
-    await patchEpisodes([episodeId], isDone ? 0 : 2, isDone ? "正在取消章节标记..." : "正在标记章节看过...");
+    const context = captureCollectionOperationContext();
+    const key = `${context.accountVersion}:${context.subjectId}`;
+    const queues = state.manualProgressWrites;
+    const queue = queues.get(key) ?? { latest: context, tail: null };
+    queues.set(key, queue);
+    const singles = queue.singles ??= new Set();
+    const run = () => queues.get(key) === queue
+      ? patchEpisodes([episodeId], isDone ? 0 : 2, isDone ? "正在取消章节标记..." : "正在标记章节看过...", true, context)
+      : Promise.resolve(false);
+    const current = queue.tail ? queue.tail.then(run, run) : run();
+    singles.add(current);
+    try {
+      await current;
+    } finally {
+      singles.delete(current);
+      if (!queue.tail && !singles.size && queues.get(key) === queue) queues.delete(key);
+    }
   }
 
   async function patchEpisodes(episodeIds, type, message, reload = true,
@@ -8668,7 +8689,10 @@
     if (type === 2) recordEpisodeSync(episodeIds);
     if (reload) {
       for (const id of episodeIds) applySingleEpisodeProgress(id, type);
-      if (state.collectionRefreshContext === context) {
+      // A waiting batch needs the acknowledged change, not an immediate GET
+      // that can still reflect the pre-toggle progress.
+      const batch = state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`)?.tail;
+      if (state.collectionRefreshContext === context && !batch) {
         await loadSubjectBundle();
       } else {
         if (message && state.busyOwner === context) {

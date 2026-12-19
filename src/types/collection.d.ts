@@ -33,6 +33,7 @@ export interface CollectionOperationContext {
 export interface ManualProgressQueue {
   latest: CollectionOperationContext;
   tail: Promise<void> | null;
+  singles?: Set<Promise<boolean>>;
   verifying?: boolean;
 }
 
