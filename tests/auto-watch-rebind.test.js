@@ -49,6 +49,7 @@ function harness(file) {
   const names = [
     "checkAutoWatchProgress", "cancelPendingAutoWatch", "getLongVideoPartCacheKey", "getAutoWatchProgressSample", "getAutoWatchFailureRecord", "clearAutoWatchFailureRecord",
     "captureCollectionOperationContext", "isCollectionOperationContextCurrent", "patchEpisodes", "getCollectionWriteState", "getPendingEpisodeProgress", "isEpisodeWriteUncertain",
+    "expireEpisodeAcknowledgements", "confirmEpisodeProgress",
     "hasCollection", "ensureCollectionForEpisodeSync", "getEpisodeSortValue", "getNormalEpisodes", "getEpisodeCollectionType",
     "getCurrentNormalEpisode", "isCurrentEpisodeNumber", "updateAutoWatchJumpState", "applySingleEpisodeProgress",
     "resetSubjectSessionState", "writeCollectionEdit", "handleCollectionOperationFailure", "bindSubject", "unbindSubject", "refreshCurrentEpisodeRecognitionState", "resetAutoWatchObservationState",

@@ -12,7 +12,7 @@ export type {
 };
 
 type AutoWatchFailure = { count: number; retryAt: number; circuitOpen: boolean };
-type AutoEpisodeOperation = CollectionOperationContext & AutoWatchMapping & Pick<ManualProgressQueue, "confirmedEpisodes" | "verifiedEarlier"> & {
+type AutoEpisodeOperation = CollectionOperationContext & AutoWatchMapping & Pick<ManualProgressQueue, "progress"> & {
   writing?: boolean;
   failureCancelled?: boolean;
   trackingReady?: Promise<void>;
@@ -65,6 +65,7 @@ declare const formatEpisodeSort: typeof import("./episodes").formatEpisodeSort;
 declare const loadSubjectBundle: Platform["loadSubjectBundle"];
 declare const getCollectionWriteState: typeof import("./api").getCollectionWriteState;
 declare const getPendingEpisodeProgress: typeof import("./deletion").getPendingEpisodeProgress;
+declare const confirmEpisodeProgress: typeof import("./deletion").confirmEpisodeProgress;
 declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
 
   function bindAutoWatchProgressEvents(): void {
@@ -386,14 +387,15 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     // Either request can finish last and own the next refresh.
     const shared = manual?.refreshOwner && manual.refreshOwner === state.collectionRefreshContext
       && isCollectionOperationContextCurrent(manual.refreshOwner) ? manual : undefined;
-    const pending = shared?.confirmedEpisodes ? undefined : getPendingEpisodeProgress(writes);
+    const pending = shared?.progress ? undefined : getPendingEpisodeProgress(writes);
     // A rating or status edit may now own the same live manual queue.
-    const confirmed = shared?.confirmedEpisodes ?? (pending && pending === manual?.confirmedEpisodes ? pending : new Map(pending));
-    // A previous batch may have needed an official read to confirm it.
-    // Keep that evidence with its acknowledgements across the automatic mark.
-    const verifiedEarlier = pending ? previousRefresh?.verifiedEarlier : shared?.verifiedEarlier;
-    context.confirmedEpisodes = confirmed;
-    context.verifiedEarlier = verifiedEarlier;
+    const progress = shared?.progress ?? (pending && pending === manual?.progress?.confirmed ? manual.progress : {
+      confirmed: new Map(pending),
+      createdAt: pending && previousRefresh ? previousRefresh.createdAt : Date.now(),
+      verifiedEarlier: pending ? previousRefresh?.verifiedEarlier : undefined,
+    });
+    context.progress = progress;
+    const { confirmed } = progress;
 
     // Rebinding can start a new PATCH before the previous request settles.
     // Only the request that owns the slot may update the panel or release it.
@@ -419,8 +421,7 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
         if (state.collectionRefreshContext === context && writes.readSeq === previousRead) {
           if (writes.unverifiedEpisodes?.has(currentEpisode.id)) confirmed.delete(currentEpisode.id);
           const { version, readSeq, publishedRead } = writes;
-          if (confirmed.size) context.progressRefresh = { version: version + writes.count, readSeq, publishedRead, confirmed, verifiedEarlier,
-            createdAt: previousRefresh?.createdAt ?? Date.now() };
+          if (confirmed.size) context.progressRefresh = Object.assign(progress, { version: version + writes.count, readSeq, publishedRead });
         }
         if (!active || isCurrentVideoAutoProgressDisabled() || !hasCollection() || state.collectionEditContext?.deleting) return;
         // A new threshold or player invalidates this episode's retry, but
@@ -435,11 +436,15 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
         return;
       }
       applySingleEpisodeProgress(Number(currentEpisode.id), 2);
-      confirmed.set(currentEpisode.id, 2);
+      confirmEpisodeProgress(progress, [currentEpisode.id], 2);
       const { version, readSeq, publishedRead } = writes;
       // Each already-started transport advances the version once at settlement.
       // An overlapping edit may finish later, but any new write must invalidate it.
-      context.progressRefresh = { version: version + writes.count, readSeq, publishedRead, confirmed, verifiedEarlier, createdAt: Date.now() };
+      // A newer edit may already be reading with this same progress object.
+      // Its read sequence belongs to that edit, even while our PATCH settles.
+      if (state.collectionRefreshContext === context) {
+        context.progressRefresh = Object.assign(progress, { version: version + writes.count, readSeq, publishedRead });
+      }
       releaseProgress();
       delete context.applied;
       clearAutoWatchFailureRecord(syncKey);

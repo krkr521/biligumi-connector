@@ -149,7 +149,7 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
       // started before the PATCH settled. Only inherit its own live queue here,
       // after request selection, so subsequent manual refreshes stay independent.
       const manual = snapshot && state.manualProgressWrites?.get(`${accountVersion}:${subjectId}`);
-      const toggleRead = manual && manual.refreshOwner === collectionRefreshContext && manual.confirmedEpisodes === snapshot?.confirmed;
+      const toggleRead = manual && manual.refreshOwner === collectionRefreshContext && manual.progress?.confirmed === snapshot?.confirmed;
       const confirmed = uiContext.confirmedEpisodes ?? (snapshot && (preserveLocal || toggleRead) ? getPendingEpisodeProgress(writes) : undefined);
       const subjectRead = ++writes.readSeq;
       readSeq = subjectRead;
@@ -256,7 +256,7 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
           state.episodeCollections = episodeCollections?.data ?? [];
           const queue = collection ? state.manualProgressWrites?.get(`${accountVersion}:${subjectId}`) : undefined;
           if (collection && episodeCollections && writes.unverifiedEpisodes?.size) acknowledgeEpisodeWrites(writes, queue);
-          if (scheduled?.size || queue?.confirmedEpisodes?.size) {
+          if (scheduled?.size || queue?.progress?.confirmed.size) {
             reconcileEpisodeProgress(writes, canCarry ? readSeq : null, scheduled, queue, progressRechecked);
           }
         } else if ((currentProgress || alreadyRechecked) && snapshot && scheduled === snapshot.confirmed && writes.readSeq === readSeq) {

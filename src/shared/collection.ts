@@ -84,15 +84,14 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
       const writes = getCollectionWriteState(context.subjectId, context.accountVersion);
       const queue = state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`);
       const automatic = state.autoEpisodeSyncing;
-      // Share a pending write's map so only acknowledged IDs travel with
-      // the edit, even when the episode PATCH finishes after this one.
-      const activeProgress = queue?.refreshOwner === owner && queue.confirmedEpisodes ? queue
-        : automatic && automatic === owner && automatic.writing ? automatic : undefined;
-      const confirmed = activeProgress?.confirmedEpisodes ?? getPendingEpisodeProgress(writes);
-      if (confirmed) {
+      // The episode PATCH can finish after this edit. Keep its timestamp
+      // with the live IDs so only an accepted episode change renews them.
+      const active = queue?.refreshOwner === owner && queue.progress ? queue.progress
+        : automatic && automatic === owner && automatic.writing ? automatic.progress : undefined;
+      const progress = active ?? (getPendingEpisodeProgress(writes) && owner.progressRefresh);
+      if (progress) {
         const { version, readSeq, publishedRead } = writes;
-        const verifiedEarlier = activeProgress?.confirmedEpisodes ? activeProgress.verifiedEarlier : owner.progressRefresh?.verifiedEarlier;
-        context.progressRefresh = { version, readSeq, publishedRead, confirmed, verifiedEarlier, createdAt: owner.progressRefresh?.createdAt ?? Date.now() };
+        context.progressRefresh = Object.assign(progress, { version, readSeq, publishedRead });
       }
     }
     state.collectionEditContext = context;

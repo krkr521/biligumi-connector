@@ -51,6 +51,8 @@ const GATING_FUNCTIONS = [
   ["observeLongVideoAutoWatch"],
   ["getCollectionWriteState"],
   ["getPendingEpisodeProgress"],
+  ["expireEpisodeAcknowledgements"],
+  ["confirmEpisodeProgress"],
   ["checkAutoWatchProgress", { async: true }],
   ["getAutoWatchProgressSample"],
   ["getAutoWatchFailureRecord"],

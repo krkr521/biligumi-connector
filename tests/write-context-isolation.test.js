@@ -38,6 +38,7 @@ function sandbox(source, extension, names, extra = {}) {
   const functions = [...new Set([
     "captureCollectionOperationContext", "isCollectionOperationContextCurrent", "setAccessTokenState", "resetAutoWatchObservationState", "getCollectionWriteState", "trackCollectionWrite",
     "finishManualProgressQueue", "reconcileEpisodeProgress", "inheritPendingEpisodeProgress", "needsEpisodeProgressRecheck",
+    "expireEpisodeAcknowledgements", "confirmEpisodeProgress",
     "writeCollectionEdit", "handleCollectionOperationFailure", "cancelPendingAutoWatch", "getPendingEpisodeProgress", "applyProgressTarget", "ensureToken", "hasCollection", "getCollectionType", "ensureCollectionForEpisodeSync",
     "initialSyncEntry", "normalizeStoredMap", "initialNumber", "isInitialRecord",
     "getEpisodeSortValue", "getNormalEpisodes", "getEpisodeCollectionType", "collectionMatchesPatch", "setBusy", "applySingleEpisodeProgress", "isEpisodeWriteUncertain", "acknowledgeEpisodeWrites", "readEpisodeWriteResult",
@@ -2420,6 +2421,103 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       }
     });
   }
+
+  for (const action of ["single", "batch", "automatic"]) {
+    test(label + ": a rating taking over a pending " + action + " inherits the last accepted progress time", async () => {
+      for (const mode of ["rejected", "accepted", "expired", "refresh", "crossed", "late"]) {
+        const start = 1000000, gate = deferred(), patches = [], remote = new Set([1001]);
+        let now = start, playing = false;
+        const input = { value: "2" };
+        const scope = progressSandbox(source, extension, {
+          Date: { now: () => now }, document: { querySelector: () => input }, getRateLevel: () => "",
+          getCurrentNormalEpisode: () => playing ? scope.state.episodes[1] : null,
+          AUTO_WATCH_RATE_LIMIT_DEFAULT_SECONDS: 60,
+          bgmRequest: async (path, { method, body }) => {
+            if (method !== "PATCH") return path.startsWith("/v0/subjects/") ? { id: 101 } : { type: 3, rate: 7 };
+            const write = async () => {
+              if (!body.episode_id) return;
+              patches.push([Array.from(body.episode_id), body.type]);
+              if (body.type === 2) {
+                await gate.promise;
+                if (mode === "rejected") throw Object.assign(new Error("rate limited"), { status: 429 });
+              }
+              for (const id of body.episode_id) body.type === 2 ? remote.add(id) : remote.delete(id);
+            };
+            return scope.api.trackCollectionWrite(write(), 101, scope.state.accountVersion);
+          },
+          bgmRequestPagedData: async path => ({ data: path.startsWith("/v0/episodes?") ? scope.state.episodes
+            : [{ episode: { id: 1001 }, type: 2 }] }),
+        }, ["rateSubject", "handleAutoWatchSyncFailure", "showAutoWatchSyncNotice"], true);
+        scope.api.applySingleEpisodeProgress(1001, 2);
+        await scope.api.toggleEpisode(1001, true);
+        now = start + 299000;
+        playing = action === "automatic";
+        const marking = playing ? scope.api.checkAutoWatchProgress()
+          : action === "single" ? scope.api.toggleEpisode(1002, false) : scope.api.saveProgressFromInput();
+        await new Promise(setImmediate);
+        playing = false;
+        assert.equal(patches.length, 2);
+        // Another client restored EP1. Our earlier undo expires before
+        // either the rating starts or EP2 is acknowledged during it.
+        const crosses = mode === "crossed" || mode === "late";
+        if (crosses) remote.add(1001);
+        if (mode === "crossed") now = start + 301000;
+        const rating = scope.api.rateSubject(7);
+        await new Promise(setImmediate);
+        now = start + (crosses ? 301500 : 299500);
+        gate.resolve();
+        await Promise.all([rating, marking]);
+        const accepted = mode !== "rejected";
+        assert.equal(scope.state.collectionRefreshContext.progressRefresh.createdAt, accepted ? now : start, mode);
+        // An unchanged replica can lag a successful write. After expiry or
+        // an explicit refresh the same response can be a later edit elsewhere.
+        now += !accepted ? 1500 : mode === "expired" ? 300001 : 299501;
+        if (mode !== "accepted" && !crosses) {
+          remote.clear();
+          remote.add(1001);
+        }
+        if (mode === "refresh") await scope.api.loadSubjectBundle();
+        else await scope.api.rateSubject(7);
+        const watched = scope.state.episodes.filter(ep => scope.api.getEpisodeCollectionType(ep.id) === 2).map(ep => ep.id);
+        assert.deepEqual(watched, [...remote], mode);
+        input.value = "0";
+        await scope.api.saveProgressFromInput();
+        assert.deepEqual(patches.at(-1), [watched, 0], mode);
+        assert.equal(remote.size, 0, mode);
+      }
+    });
+  }
+
+  test(label + ": a slow rating read respects the last progress acknowledgement at publication", async () => {
+    for (const anotherMark of [false, true]) {
+      const start = 1000000, remote = new Set([1001]);
+      let now = start;
+      const scope = progressSandbox(source, extension, {
+        Date: { now: () => now }, document: { querySelector: () => ({ value: "0" }) }, getRateLevel: () => "",
+        bgmRequest: async (path, { method, body }) => {
+          if (method !== "PATCH") return path.startsWith("/v0/subjects/") ? { id: 101 } : { type: 3, rate: 7 };
+          for (const id of body.episode_id || []) body.type === 2 ? remote.add(id) : remote.delete(id);
+          return scope.api.trackCollectionWrite(Promise.resolve(), 101, scope.state.accountVersion);
+        },
+        bgmRequestPagedData: async path => {
+          if (path.startsWith("/v0/episodes?")) return { data: scope.state.episodes };
+          if (scope.state.collectionEditContext) now = start + 301500;
+          return { data: [{ episode: { id: 1001 }, type: 2 }] };
+        },
+      }, ["rateSubject"], true);
+      scope.api.applySingleEpisodeProgress(1001, 2);
+      await scope.api.toggleEpisode(1001, true);
+      now = start + 299000;
+      if (anotherMark) await scope.api.toggleEpisode(1002, false);
+      else remote.add(1001);
+      await scope.api.rateSubject(7);
+      assert.equal(now, start + 301500);
+      assert.equal(scope.api.getEpisodeCollectionType(1001), anotherMark ? 0 : 2);
+      assert.equal(scope.api.getEpisodeCollectionType(1002), anotherMark ? 2 : 0);
+      await scope.api.saveProgressFromInput();
+      assert.equal(remote.size, 0);
+    }
+  });
 
   test(label + ": a fresh episode starts its own expiry even when the manual queue finishes late", async () => {
     for (const mode of ["rating", "failed rating", "failed third click", "rejected only"]) {

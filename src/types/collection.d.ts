@@ -22,12 +22,14 @@ export interface PendingCollection extends CollectionPatch {
 
 export type PageContext = { pageKey: string; routeSeq: number; href: string };
 
+export interface EpisodeAcknowledgements {
+  createdAt: number;
+  confirmed: Map<number, 0 | 2>;
+  verifiedEarlier?: ReadonlyMap<number, 0 | 2>;
+}
+
 export interface CollectionOperationContext {
-  progressRefresh?: Pick<CollectionWriteState, "version" | "readSeq" | "publishedRead"> & {
-    createdAt: number;
-    confirmed: Map<number, 0 | 2>;
-    verifiedEarlier?: ReadonlyMap<number, 0 | 2>;
-  };
+  progressRefresh?: Pick<CollectionWriteState, "version" | "readSeq" | "publishedRead"> & EpisodeAcknowledgements;
   progressRechecked?: boolean;
   readonly deleting?: boolean;
   readonly subjectId: number;
@@ -42,9 +44,7 @@ export interface ManualProgressQueue {
   tail: Promise<void> | null;
   singles?: Set<Promise<boolean>>;
   marking?: Map<CollectionOperationContext, readonly number[]>;
-  confirmedEpisodes?: Map<number, 0 | 2>;
-  confirmedAt?: number;
-  verifiedEarlier?: ReadonlyMap<number, 0 | 2>;
+  progress?: EpisodeAcknowledgements;
   verifying?: boolean;
 }
 

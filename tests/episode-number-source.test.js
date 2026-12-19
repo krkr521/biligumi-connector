@@ -98,6 +98,7 @@ function setupAutoIdentification(source) {
     "captureVideoPartBindingGuard", "clearLongVideoBindingPrompt",
     "isInitialRecord", "normalizeStoredMap", "initialBoolean",
     "resolveLongVideoBindingPrompt", "stopLongVideoBindingWaitLoop", "checkAutoWatchProgress", "getCollectionWriteState", "getPendingEpisodeProgress",
+    "expireEpisodeAcknowledgements", "confirmEpisodeProgress",
     "isSameAutoWatchTimeline", "observeLongVideoAutoWatch", "getAutoWatchProgressSample", "getAutoWatchFailureRecord", "clearAutoWatchFailureRecord",
     "updateAutoWatchJumpState", "resetAutoWatchObservationState", "getEpisodeCollectionType", "applySingleEpisodeProgress",
   ];
