@@ -113,7 +113,7 @@ function html(isExt, video) {
     '<div class="video-info-container">简介</div><div id="comment">评论区</div></div>' +
     '<aside class="right-container"><div class="up-info-container"><a href="https://space.bilibili.com/123456">测试UP</a></div><div class="video-pod">测试动画 第1集</div></aside>' +
     '<script>window.sent=[];document.querySelector(".bpx-player-dm-tip-copy").onclick=()=>{const dt=new DataTransfer();dt.setData("text/plain",document.querySelector(".bili-danmaku-x-dm").textContent);document.dispatchEvent(new ClipboardEvent("copy",{clipboardData:dt}));};' +
-    'document.querySelector(".bpx-player-dm-btn-send").onclick=()=>{const el=document.querySelector(".bpx-player-dm-input");window.sent.push(el.value);el.value="";};</script></body></html>'
+    'document.querySelector(".bpx-player-dm-btn-send").onclick=function(){const el=this.closest(".bpx-player-dm-root").querySelector("input");window.sent.push(el.value);el.value="";};</script></body></html>'
   );
 }
 function mock({ isExt, store, scenario }) {
@@ -542,13 +542,22 @@ async function run(isExt, regression) {
     await page.mouse.up();
     await wait(480);
     log("中键或拖离不发送", [], await page.evaluate(() => window.sent));
+    // The live button sends its own editor's draft, even if a previous
+    // player left a hidden input that still has layout.
+    await page.evaluate(() => {
+      const old = document.createElement("div");
+      old.className = "bpx-player-dm-root";
+      old.style.cssText = "position:absolute;opacity:0;pointer-events:none";
+      old.innerHTML = '<input class="bpx-player-dm-input" value="旧输入">';
+      document.querySelector(".bpx-player-dm-root").before(old);
+    });
     await page.locator(".bili-danmaku-x-dm").hover();
     await repeat.click();
     await wait(580);
     log(
-      "左键只发一次且保留草稿",
-      { sent: ["模拟弹幕"], draft: "输入草稿" },
-      await page.evaluate(() => ({ sent: window.sent, draft: document.querySelector(".bpx-player-dm-input").value })),
+      "隐藏输入框仍在时左键只发弹幕并保留两个草稿",
+      { sent: ["模拟弹幕"], drafts: ["旧输入", "输入草稿"] },
+      await page.evaluate(() => ({ sent: window.sent, drafts: Array.from(document.querySelectorAll(".bpx-player-dm-input"), el => el.value) })),
     );
     await input.fill("");
     await action("save-progress").click();

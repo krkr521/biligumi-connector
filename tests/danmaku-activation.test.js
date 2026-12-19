@@ -27,6 +27,7 @@ function fixture(src, onWait = noop) {
     target, button: 0, detail: 1, isTrusted: true, isPrimary: true, preventDefault: noop,
     stopPropagation: noop, ...props,
   });
+  const button = { getAttribute: () => null, click() { sent.push(input.value); input.value = ""; } };
   const sandbox = {
     document: { addEventListener: (name, cb) => { events[name] = cb; }, removeEventListener: noop },
     window: { addEventListener: noop, clearTimeout: noop, setTimeout: noop, setInterval: noop },
@@ -39,7 +40,7 @@ function fixture(src, onWait = noop) {
     handleDanmakuPointerOut: noop, handleDanmakuEnhancementKeydown: noop, suppressOfficialDanmakuCopyTooltip: noop,
     hideOfficialDanmakuCopyTooltip: noop, showDanmakuToast: msg => notices.push(msg),
     wait: async ms => onWait({ ms, input, sandbox }), findBilibiliDanmakuInput: () => input,
-    findVisibleElement: () => ({ getAttribute: () => null, click() { sent.push(input.value); input.value = ""; } }),
+    findVisibleElement: () => button,
     setNativeInputValue: (el, text) => { el.value = text; },
   };
   const functions = [
@@ -51,7 +52,7 @@ function fixture(src, onWait = noop) {
   ];
   runInSandbox(functions.map(name => extractFunction(src, name, { async: src.includes("  async function " + name + "(") })).join("\n"), sandbox);
   sandbox.bindDanmakuEnhancementEvents();
-  return { events, event, sent, notices, input, draft, sandbox, tip, target };
+  return { events, event, sent, notices, input, draft, sandbox, tip, target, button };
 }
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
@@ -157,6 +158,33 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       assert.deepEqual(f.notices, []);
       assert.deepEqual(f.sent, ["弹幕"]);
       assert.equal(f.input.value, f.draft);
+    }
+  });
+  test(label + ": a send button from a different editor cannot submit that editor's draft", async () => {
+    const f = fixture(src);
+    f.input.closest = () => ({});
+    f.button.closest = () => ({ contains: () => false });
+    f.events.click(f.event());
+    await flush();
+    assert.deepEqual(f.sent, []);
+    assert.equal(f.input.value, f.draft);
+  });
+  test(label + ": do not send a different draft if the player changes its controls during input", async () => {
+    for (const change of ["rejected", "truncated", "button", "input", "disabled", "route"]) {
+      const f = fixture(src);
+      f.input.dispatchEvent = event => {
+        if (event.type !== "input" || f.input.value !== "弹幕") return;
+        if (change === "rejected") f.input.value = f.draft;
+        if (change === "truncated") f.input.value = "弹";
+        if (change === "button") f.sandbox.findVisibleElement = () => null;
+        if (change === "input") f.sandbox.findBilibiliDanmakuInput = () => ({ value: "新输入框" });
+        if (change === "disabled") f.button.disabled = true;
+        if (change === "route") f.sandbox.routeRefreshSeq++;
+      };
+      f.events.click(f.event());
+      await flush();
+      assert.deepEqual(f.sent, [], change);
+      if (change !== "input" && change !== "route") assert.equal(f.input.value, f.draft, change);
     }
   });
   test(label + ": never restore over a later edit, a cleared draft or a new page", async () => {

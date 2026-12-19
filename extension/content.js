@@ -10458,7 +10458,7 @@
 
   function findOfficialDanmakuActionBar() {
     const officialTip = Array.from(document.querySelectorAll(".bpx-player-dm-tip.bpx-player-showB, .bpx-player-dm-tip"))
-      .find((node) => isVisible(node) && node.querySelector(".bpx-player-dm-tip-copy, .bpx-player-dm-tip-back"));
+      .find((node) => isDanmakuControlVisible(node) && node.querySelector(".bpx-player-dm-tip-copy, .bpx-player-dm-tip-back"));
     if (officialTip) return officialTip;
     const selectors = [
       ".bpx-player-dm-tip.bpx-player-showB",
@@ -10485,7 +10485,7 @@
     const actionPattern = /复制|举报|copy|report/i;
     return Array.from(nodes)
       .filter((node) => {
-        if (!isVisible(node) || node.closest(`#${DANMAKU_FAVORITES_OVERLAY_ID}, .${DANMAKU_HOVER_BAR_CLASS}`)) return false;
+        if (!isDanmakuControlVisible(node) || node.closest(`#${DANMAKU_FAVORITES_OVERLAY_ID}, .${DANMAKU_HOVER_BAR_CLASS}`)) return false;
         const rect = node.getBoundingClientRect();
         if (rect.width < 24 || rect.height < 12 || rect.width > 720 || rect.height > 160) return false;
         if (!isNodeNearPlayerArea(node)) return false;
@@ -10654,11 +10654,20 @@
     const input = findBilibiliDanmakuInput();
     if (!input) throw new Error("没有找到 B 站弹幕输入框。");
     const previousValue = getBilibiliDanmakuInputText(input);
-    const sendButton = findVisibleElement([
+    const selectors = [
       ".bpx-player-dm-btn-send",
       ".bpx-player-dm-root [class*='btn-send']",
       ".bpx-player-sending-area [class*='send']",
-    ]);
+    ];
+    // A stale editor can coexist with the new player during navigation.
+    // A button in another editor would send that editor's private draft.
+    const findButton = () => {
+      const root = input.closest?.(".bpx-player-dm-root, .bpx-player-sending-area");
+      const button = (root && findVisibleElement(selectors, root)) || findVisibleElement(selectors);
+      const owner = button?.closest?.(".bpx-player-dm-root, .bpx-player-sending-area");
+      return owner && !owner.contains(input) ? null : button;
+    };
+    const sendButton = findButton();
     if (!sendButton) throw new Error("没有找到 B 站弹幕发送按钮。");
     if (isBilibiliDanmakuSendDisabled(sendButton)) throw new Error("B 站弹幕发送冷却中，等一下再试。");
     const route = routeRefreshSeq;
@@ -10667,6 +10676,16 @@
     input.addEventListener("input", onEdit);
     try {
       setBilibiliDanmakuInputText(value, { focus: false, input });
+      // Controlled inputs may reject or truncate the value, or replace
+      // either control while processing the synchronous input/change events.
+      if (edited || route !== routeRefreshSeq || state.routeRefreshPending || findBilibiliDanmakuInput() !== input) return;
+      const filled = getBilibiliDanmakuInputText(input);
+      if (filled !== value || findButton() !== sendButton || isBilibiliDanmakuSendDisabled(sendButton)) {
+        if (filled !== previousValue) {
+          setBilibiliDanmakuInputText(previousValue, { allowEmpty: true, preserveDraft: true, focus: false, input });
+        }
+        throw new Error("弹幕输入框或发送状态已变化，已取消发送。");
+      }
       sendButton.click();
       if (!options.restoreOnBlocked) return;
       await wait(320);
@@ -10725,10 +10744,22 @@
     }
   }
 
-  function findVisibleElement(selectors) {
+  function isDanmakuControlVisible(node) {
+    if (!isVisible(node)) return false;
+    if (typeof node.checkVisibility === "function") {
+      return node.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true });
+    }
+    for (let current = node; current; current = current.parentElement) {
+      const style = window.getComputedStyle(current);
+      if (style.visibility === "hidden" || style.visibility === "collapse" || style.opacity === "0") return false;
+    }
+    return true;
+  }
+
+  function findVisibleElement(selectors, root = document) {
     for (const selector of selectors) {
-      const node = Array.from(document.querySelectorAll(selector)).find((item) => isVisible(item));
-      if (node) return node;
+      const matches = Array.from(root.querySelectorAll(selector)).filter(isDanmakuControlVisible);
+      if (matches.length) return matches.length === 1 ? matches[0] : null;
     }
     return null;
   }
