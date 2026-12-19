@@ -635,6 +635,27 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": playback notices a verified AV part arriving after the last episode refresh", async () => {
+    const { api, marked, sample } = setupAutoIdentification(source);
+    api.location = new URL("https://www.bilibili.com/video/av123/");
+    api.state.routeSelectionKey = "/VIDEO/AV123:p1";
+    api.getCurrentRouteSelectionKey = () => api.state.routeSelectionKey;
+    api.getCurrentPartNoFromUrl = () => null;
+    api.getActiveVideoElement().duration = 100;
+    api.rawTitle = "测试动画 第1集";
+    api.getCurrentAvEpisodePart = () => null;
+    api.state.currentEpisodeNo = api.detectCurrentEpisodeNo(api.rawTitle);
+    await sample(79);
+    assert.equal(api.state.currentEpisodeNo, null);
+    api.getCurrentAvEpisodePart = () => ({ bvid: "BVTEST", partNo: 1, partCount: 2, title: "第2集" });
+    await sample(81);
+    assert.deepEqual(marked, [], "the unverified interval cannot earn a mark");
+    assert.equal(api.state.currentEpisodeNo, 2, "switch to the confirmed P1 title");
+    await sample(79);
+    await sample(81);
+    assert.deepEqual(marked, [1001]);
+  });
+
   test(label + ": legacy AV links save a usable mode per part and read only that part's duration", async () => {
     const { api, saves, sample, flush } = setupAutoIdentification(source);
     runInSandbox(["getCurrentPartNoFromUrl", "getCurrentAvEpisodePart", "getLongVideoDurationSeconds", "getCurrentVideoProgressKey",

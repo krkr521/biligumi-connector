@@ -890,6 +890,38 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(api.detectCurrentEpisodeNo("动画合集"), null, "foreign hidden player menu");
   });
 
+  test(label + ": implicit and explicit AV P1 wait for the selected archive's linked part list", () => {
+    const titles = ["第2集", "第3集"];
+    const heading = "测试动画 第1集";
+    const links = titles.map((_, i) => "/video/" + CURRENT_BVID + "/?from=sidebar&p=0" + (i + 1));
+    const { api } = legacyPartFixture(titles, 0, CURRENT_BVID, 1);
+    const full = api.getPageInitialState();
+    for (const query of ["", "?p=1"]) {
+      api.location.search = query;
+      for (const initial of [{}, { videoData: { aid: 123, bvid: CURRENT_BVID } }]) {
+        api.getPageInitialState = () => initial;
+        for (const menu of [
+          linkedVideoPod(titles, links, 0).document,
+          linkedVideoPod(titles.slice(1), links.slice(1), 0).document,
+          partList(titles.slice(1), 0, true, links.slice(1)).root,
+          linkedVideoPod(titles, links.map(() => "/video/" + CURRENT_BVID), -1).document,
+        ]) {
+          api.document = element("document", {}, [menu]);
+          assert.equal(api.detectCurrentEpisodeNo(heading), null, "the H1 is not the selected episode");
+        }
+      }
+      api.document = linkedVideoPod(titles, links, 0).document;
+      api.getPageInitialState = () => full;
+      assert.equal(api.detectCurrentEpisodeNo(heading), 2);
+      api.getPageInitialState = () => ({ videoData: { aid: 123, bvid: CURRENT_BVID, videos: 1 } });
+      assert.equal(api.detectCurrentEpisodeNo(heading), null, "metadata still contradicts the current menu");
+      api.document = linkedVideoPod(titles, links.map(link => link.replace(CURRENT_BVID, FIRST_BVID)), 0).document;
+      assert.equal(api.detectCurrentEpisodeNo(heading), 1, "the other BV's parts are irrelevant");
+      api.document = linkedVideoPod(titles, [FIRST_BVID, CURRENT_BVID].map(bv => "/video/" + bv), 1).document;
+      assert.equal(api.detectCurrentEpisodeNo(heading), 1, "standalone videos in a UGC list are not parts");
+    }
+  });
+
   test(`${label}: a 500-part menu checks shared ancestors once per scan even without an owner`, () => {
     const titles = Array.from({ length: 500 }, (_, index) => "第" + (index + 1) + "集");
     const { root, list } = partList(titles, 1);

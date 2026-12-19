@@ -332,12 +332,23 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
     if (partCount === 1) {
       // No p and p=1 name the same selection. Older single videos may
       // expose only an H1. Ignore menus known to belong to other UGC videos.
-      const rows = document.querySelectorAll(".multi-p .page-item, .bpx-player-ctrl-eplist-episodes-content > .bpx-player-ctrl-eplist-multi-menu-item");
-      if (rows.length > 1 && Array.from(rows).some((row) => {
+      const rows = document.querySelectorAll(".multi-p .page-item, .video-pod__list .video-pod__item, "
+        + ".bpx-player-ctrl-eplist-episodes-content > .bpx-player-ctrl-eplist-multi-menu-item");
+      const lists = new Map<Element | null, Set<string>>();
+      for (const row of rows) {
+        const href = row.getAttribute("href");
         const owner = row.closest("[data-bvid], [data-key], [href*='/video/BV']");
-        const key = owner && getVideoPartNodeBvid(owner);
-        return !verifiedBvid || !key || key === verifiedBvid;
-      })) return null;
+        const key = owner ? getVideoPartNodeBvid(owner) : "";
+        if (verifiedBvid && key && key !== verifiedBvid) continue;
+        // A single linked P2 is enough evidence while the other rows load.
+        if (Number(href?.match(/^[^#]*?[?&]p=(\d+)(?:[&#]|$)/)?.[1]) > 1) return null;
+        // Different BV entries in one video pod are separate uploads.
+        const group = row.classList.contains("video-pod__item") ? key : "";
+        const seen = lists.get(row.parentElement) || new Set<string>();
+        if (seen.has(group)) return null;
+        seen.add(group);
+        lists.set(row.parentElement, seen);
+      }
       return part;
     }
     if (!verifiedBvid) return null;
