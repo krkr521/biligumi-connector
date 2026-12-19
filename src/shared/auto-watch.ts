@@ -1,9 +1,10 @@
 import type { Platform } from "../types/platform";
 import type { CollectionOperationContext, CollectionState } from "../types/collection";
-import type { AutoWatchObservation, AutoWatchSample, Episode, LongVideoGuess } from "../types/episodes";
+import type { AutoWatchObservation, AutoWatchSample, LongVideoGuess, PlayingEpisode } from "../types/episodes";
 
 export type {
   AutoWatchFailure,
+  cancelPendingAutoWatch,
   checkAutoWatchProgress,
   getActiveVideoElement,
   getAutoWatchProgressSample,
@@ -89,6 +90,8 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     }, true);
     for (const eventName of ["emptied", "abort"]) {
       document.addEventListener(eventName, (event) => {
+        // The player can reuse the same element after unloading its media.
+        if (state.autoWatchBoundary?.video === event.target) state.autoWatchBoundary = null;
         const video = state.autoWatchSeekVideo;
         if (video && event.target === video) handleAutoWatchSeekEnd(video, true);
       }, true);
@@ -101,6 +104,88 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     window.setInterval(() => {
       checkAutoWatchProgress().catch(showError);
     }, 5000);
+  }
+
+  // A manual count covers the entire list, including episodes beyond the
+  // cutoff. A single toggle supersedes only the matching automatic mark.
+  function cancelPendingAutoWatch(episodeId?: number): void {
+    const boundary = state.autoWatchBoundary;
+    if (!boundary) return;
+    for (const [key, entry] of boundary.pending) {
+      if (episodeId != null && episodeId !== entry.episode.id) continue;
+      boundary.pending.delete(key);
+      // Repeated samples above the threshold must not enqueue it again.
+      if (boundary.syncKey === key) state.autoWatchBlockedKey = key;
+    }
+  }
+
+  function isSameAutoWatchTimeline(before: LongVideoGuess, after: LongVideoGuess): boolean {
+    const a = before.timeline;
+    const b = after.timeline;
+    if (a === b) return true;
+    // A progress refresh replaces the chapter objects even if the player,
+    // chapter order and timing are unchanged. Compare only on a rebuild.
+    if (!a.safeForAutoMark || !b.safeForAutoMark || a.items.length !== b.items.length
+      || before.duration !== after.duration
+      || getLongVideoPartCacheKey(before.segment.part) !== getLongVideoPartCacheKey(after.segment.part)) return false;
+    return a.items.every((item, index) => {
+      const other = b.items[index];
+      return item.episode.id === other.episode.id && item.localNo === other.localNo
+        && item.startTime === other.startTime && item.endTime === other.endTime;
+    });
+  }
+
+  // Sample the live episode even while an older PATCH is waiting for a retry.
+  // Pending entries belong to one continuous playback of one safe timeline.
+  function observeLongVideoAutoWatch(video: HTMLVideoElement, guess: LongVideoGuess, threshold: number): PlayingEpisode | null {
+    const now = Date.now();
+    if (guess.episode && !isCurrentCollectionPartAutoMarkEligible(guess)) {
+      state.autoWatchBoundary = null;
+      return null;
+    }
+    const scopeKey = getAutoWatchScopeKey();
+    const previous = state.autoWatchBoundary;
+    const advance = previous ? guess.currentTime - previous.guess.currentTime : 0;
+    const continuous = previous && previous.video === video && isSameAutoWatchTimeline(previous.guess, guess)
+      && previous.scopeKey === scopeKey && previous.threshold === threshold && isCollectionOperationContextCurrent(previous.context)
+      && advance >= 0 && advance < AUTO_WATCH_LARGE_FORWARD_JUMP_SECONDS
+      && advance <= Math.max(0, (now - previous.observedAt) / 1000) * 4 + 2;
+    const pending = continuous ? previous.pending : new Map<string, PlayingEpisode>();
+    // At 100% the player already points at the next episode or the outro.
+    // Only the immediately preceding, unblocked sample can prove a crossing.
+    if (continuous && threshold === 100 && advance > 0 && previous.guess.episode
+      && previous.guess.episode.id !== guess.episode?.id && previous.syncKey && previous.syncKey === state.autoWatchLastVideoKey
+      && previous.syncKey !== state.autoWatchBlockedKey) {
+      pending.set(previous.syncKey, previous.guess);
+    }
+    let syncKey = "";
+    if (guess.episode && getEpisodeCollectionType(guess.episode.id) !== 2) {
+      const progress = getAutoWatchProgressSample(video, guess);
+      if (progress) {
+        const key = `${state.subjectId}:${guess.episode.id}:${scopeKey}`;
+        updateAutoWatchJumpState(video, key, progress.watchedPercent);
+        if (state.autoWatchBlockedKey !== key) {
+          syncKey = key;
+          if (progress.watchedPercent >= threshold && !pending.has(key)) pending.set(key, guess);
+        }
+      }
+    }
+    state.autoWatchBoundary = {
+      video, guess, syncKey, scopeKey, threshold, observedAt: now, pending,
+      context: continuous ? previous.context : captureCollectionOperationContext(),
+    };
+
+    let next: PlayingEpisode | null = null;
+    for (const [key, entry] of pending) {
+      const failure = getAutoWatchFailureRecord(key);
+      if (getEpisodeCollectionType(entry.episode.id) === 2 || failure?.circuitOpen
+        || (!state.autoEpisodeSyncing && state.autoEpisodeSyncLastKey === key)) {
+        pending.delete(key);
+      } else if (!next && (!failure || failure.retryAt <= now)) {
+        next = entry;
+      }
+    }
+    return state.autoWatchAuthBlocked || now < state.autoWatchRateLimitRetryAt ? null : next;
   }
 
   async function checkAutoWatchProgress(): Promise<void> {
@@ -138,60 +223,46 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     }
     let longVideoGuess = video ? refreshLongVideoEpisodeGuess(video) : null;
     const longVideoModeEnabled = getLongVideoEpisodeModeDecision() === true;
-    if (!video) return;
+    if (!video) {
+      if (state.autoWatchBoundary?.video.isConnected === false) state.autoWatchBoundary = null;
+      return;
+    }
     if (!state.token || !state.subjectId || !hasCollection() || state.collectionEditContext?.deleting
       || video.seeking || state.autoWatchSeekStartTime != null) {
       state.autoWatchBoundary = null;
       return;
     }
-    const previous = state.autoWatchBoundary;
     const threshold = getAutoWatchThreshold();
-    const trackBoundary = longVideoModeEnabled && threshold === 100 && longVideoGuess?.active
-      && longVideoGuess.autoMarkSafe && longVideoGuess.timeline && !video.seeking && state.autoWatchSeekStartTime == null;
-    // At 100% inference already points at the next episode or the outro. Only
-    // complete the previous episode on a continuous advance in the same timeline.
-    let finishedEpisode: Episode | null = null;
-    if (trackBoundary && longVideoGuess && previous && previous.video === video && previous.guess.timeline === longVideoGuess.timeline
-        && previous.guess.episode !== longVideoGuess.episode && previous.syncKey === state.autoWatchLastVideoKey
-        && isCollectionOperationContextCurrent(previous.context)) {
-      // After a proven crossing the player can be stationary (including at
-      // the outro) for the entire retry delay. Compare to the latest sample.
-      const advance = longVideoGuess.currentTime - state.autoWatchLastVideoTime;
-      const elapsed = Math.max(0, (Date.now() - state.autoWatchLastObservedAt) / 1000);
-      if ((advance > 0 || (previous.completed && advance === 0))
-        && advance < AUTO_WATCH_LARGE_FORWARD_JUMP_SECONDS && advance <= elapsed * 4 + 2
-        && getEpisodeCollectionType(previous.guess.episode.id) !== 2) {
-        previous.completed = true;
-        finishedEpisode = previous.guess.episode;
-        longVideoGuess = { ...previous.guess, episodeElapsed: previous.guess.episodeDuration };
-      }
+    if (longVideoModeEnabled && longVideoGuess?.active && longVideoGuess.autoMarkSafe && longVideoGuess.timeline) {
+      longVideoGuess = observeLongVideoAutoWatch(video, longVideoGuess, threshold);
+      if (!longVideoGuess) return;
+    } else {
+      state.autoWatchBoundary = null;
     }
-    if (!finishedEpisode) state.autoWatchBoundary = null;
-    if (!isCurrentCollectionPartAutoMarkEligible(longVideoGuess)) return;
+    const boundary = state.autoWatchBoundary;
+    if (!isCurrentCollectionPartAutoMarkEligible(longVideoGuess)) {
+      state.autoWatchBoundary = null;
+      return;
+    }
     if (longVideoModeEnabled && (!longVideoGuess || !longVideoGuess.active || !longVideoGuess.episode || !longVideoGuess.autoMarkSafe)) return;
-    const currentEpisode = finishedEpisode || getCurrentNormalEpisode();
+    const currentEpisode = boundary ? longVideoGuess?.episode : getCurrentNormalEpisode();
     if (!currentEpisode || getEpisodeCollectionType(currentEpisode.id) === 2) return;
     if (longVideoGuess && longVideoGuess.active && (!longVideoGuess.episode || !longVideoGuess.autoMarkSafe)) return;
-    const progress = getAutoWatchProgressSample(video, longVideoGuess);
-    if (!progress) return;
-    const watchedPercent = progress.watchedPercent;
     const context: AutoEpisodeOperation = captureCollectionOperationContext();
     const syncKey = `${state.subjectId}:${Number(currentEpisode.id)}:${getAutoWatchScopeKey()}`;
-    if (finishedEpisode && previous?.syncKey !== syncKey) {
-      state.autoWatchBoundary = null;
-      return;
+    if (!boundary) {
+      const progress = getAutoWatchProgressSample(video, longVideoGuess);
+      if (!progress) return;
+      updateAutoWatchJumpState(video, syncKey, progress.watchedPercent);
+      if (state.autoWatchBlockedKey === syncKey || progress.watchedPercent < threshold) return;
     }
-    updateAutoWatchJumpState(video, syncKey, watchedPercent);
-    if (state.autoWatchBlockedKey === syncKey) {
-      state.autoWatchBoundary = null;
-      return;
-    }
-    if (watchedPercent < threshold) {
-      if (trackBoundary && longVideoGuess?.episode) state.autoWatchBoundary = { video, guess: longVideoGuess, syncKey, context, completed: false };
-      return;
-    }
-    const verifyingProgress = () => state.manualProgressWrites?.get(`${state.accountVersion}:${state.subjectId}`)?.verifying;
-    if (state.autoEpisodeSyncing || verifyingProgress()) return;
+    const manualProgressPending = () => {
+      const queue = state.manualProgressWrites?.get(`${state.accountVersion}:${state.subjectId}`);
+      // A queued count can still fail its list check. Keep earlier retries
+      // pending until the target is validated or rejected.
+      return queue?.verifying || (boundary && queue?.tail);
+    };
+    if (state.autoEpisodeSyncing || manualProgressPending()) return;
     const generation = state.autoWatchGeneration;
     // A reused player can change its selected P or title before the URL
     // changes, including while a fragment write or network retry is waiting.
@@ -207,20 +278,16 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
       && !state.routeRefreshPending && !isVideoCollectionSelectionAheadOfRoute() && !isOfficialExtra()
       && isCollectionOperationContextCurrent(context) && hasCollection() && !state.collectionEditContext?.deleting
       && partKey === getLongVideoPartCacheKey()
+      && (!boundary || (state.autoWatchBoundary?.pending === boundary.pending && boundary.pending.get(syncKey) === longVideoGuess
+        && video.isConnected !== false && !video.seeking && getActiveVideoElement() === video && getAutoWatchThreshold() === threshold
+        && getAutoWatchScopeKey() === boundary.scopeKey))
       && (longVideoGuess?.active || getCurrentNormalEpisode()?.id === currentEpisode.id)
       && isCurrentCollectionPartAutoMarkEligible(longVideoGuess);
     if (!(await recordCurrentCollectionSegmentProgressIfNeeded(canAutoMark, context))) return;
     if (!canAutoMark()
-      || state.autoEpisodeSyncing || verifyingProgress() || getEpisodeCollectionType(currentEpisode.id) === 2) return;
-    if (finishedEpisode && (state.autoWatchBoundary !== previous || video.seeking || getActiveVideoElement() !== video)) return;
-    const clearCompletedBoundary = () => {
-      if (finishedEpisode && state.autoWatchBoundary === previous) state.autoWatchBoundary = null;
-    };
+      || state.autoEpisodeSyncing || manualProgressPending() || getEpisodeCollectionType(currentEpisode.id) === 2) return;
     const failure = getAutoWatchFailureRecord(syncKey);
-    if (state.autoEpisodeSyncLastKey === syncKey || failure?.circuitOpen) {
-      clearCompletedBoundary();
-      return;
-    }
+    if (state.autoEpisodeSyncLastKey === syncKey || failure?.circuitOpen) return;
     if (state.autoWatchAuthBlocked) return;
     const now = Date.now();
     if (state.autoWatchRateLimitRetryAt && now < state.autoWatchRateLimitRetryAt) return;
@@ -249,7 +316,7 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
         return;
       }
       if (!ownsSync()) return;
-      clearCompletedBoundary();
+      boundary?.pending.delete(syncKey);
       if (!hasCollection() || state.collectionEditContext?.deleting) {
         state.autoEpisodeSyncLastKey = "";
         return;
@@ -275,7 +342,10 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
       state.error = cleanupFailed ? "章节已标记，但未能清除本地分段记录。" : "";
       render();
       window.setTimeout(() => {
-        if (isCollectionOperationContextCurrent(context) && state.collectionRefreshContext === context && !state.busy) {
+        // A successful reload rebuilds the timeline. Let other earned
+        // episodes finish first so the refresh cannot invalidate their queue.
+        if (isCollectionOperationContextCurrent(context) && state.collectionRefreshContext === context && !state.busy
+          && !state.autoWatchBoundary?.pending.size) {
           loadSubjectBundle().catch(showError);
         }
       }, 900);

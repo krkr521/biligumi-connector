@@ -35,7 +35,7 @@ function sandbox(source, extension, names, extra = {}) {
   };
   const functions = [...new Set([
     "captureCollectionOperationContext", "isCollectionOperationContextCurrent", "setAccessTokenState", "resetAutoWatchObservationState", "getCollectionWriteState", "trackCollectionWrite",
-    "writeCollectionEdit", "handleCollectionOperationFailure", "applyProgressTarget", "ensureToken", "hasCollection", "getCollectionType", "ensureCollectionForEpisodeSync",
+    "writeCollectionEdit", "handleCollectionOperationFailure", "cancelPendingAutoWatch", "applyProgressTarget", "ensureToken", "hasCollection", "getCollectionType", "ensureCollectionForEpisodeSync",
     "getNormalEpisodes", "getEpisodeCollectionType", "collectionMatchesPatch", "setBusy", "applySingleEpisodeProgress", "isEpisodeWriteUncertain", "acknowledgeEpisodeWrites", "readEpisodeWriteResult",
     "captureRouteContext", "isRouteContextCurrent", "ensureRouteContext",
     ...names,

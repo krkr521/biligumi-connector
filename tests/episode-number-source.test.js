@@ -97,7 +97,7 @@ function setupAutoIdentification(source) {
     "captureVideoPartBindingGuard", "clearLongVideoBindingPrompt",
     "isInitialRecord", "normalizeStoredMap", "initialBoolean",
     "resolveLongVideoBindingPrompt", "stopLongVideoBindingWaitLoop", "checkAutoWatchProgress",
-    "getAutoWatchProgressSample", "getAutoWatchFailureRecord", "clearAutoWatchFailureRecord",
+    "isSameAutoWatchTimeline", "observeLongVideoAutoWatch", "getAutoWatchProgressSample", "getAutoWatchFailureRecord", "clearAutoWatchFailureRecord",
     "updateAutoWatchJumpState", "resetAutoWatchObservationState", "getEpisodeCollectionType", "applySingleEpisodeProgress",
   ];
   runInSandbox(names.map((name) => extractFunction(source, name, {
@@ -170,6 +170,45 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         await sample(81);
         assert.deepEqual(marked, [1001]);
       }
+    }
+  });
+
+  test(label + ": refreshing unchanged chapters preserves pending retries without inventing a 100% crossing", async () => {
+    for (const change of ["metadata", "id", "timing", "part", "watched", "boundary"]) {
+      const { api, sample, marked } = setupAutoIdentification(source);
+      const video = api.getActiveVideoElement();
+      const { state } = api;
+      state.longVideoEpisodeModes = { "bvid:BVTEST": true };
+      api.getAutoWatchThreshold = () => change === "boundary" ? 100 : 90;
+      api.Date = { now: () => 100000 + video.currentTime * 1000 };
+      if (change === "boundary") {
+        await sample(1438);
+      } else {
+        state.autoWatchRateLimitRetryAt = 100000 + 1445000;
+        for (const time of [1295, 1296, 1440, 1441]) await sample(time);
+      }
+      // A complete progress refresh also republishes a fresh chapter array.
+      const previous = state.longVideoEpisodeGuess.timeline;
+      state.episodes = structuredClone(state.episodes);
+      state.longVideoDetectionCache = null;
+      state.longVideoDetectionKeyMemo = null;
+      state.episodes[0].name = "updated";
+      if (change === "id") state.episodes[0].id = 2000;
+      if (change === "timing") {
+        state.episodes[0].duration_seconds -= 10;
+        state.episodes[1].duration_seconds += 10;
+      }
+      if (change === "part") api.part = { bvid: "BVTEST", partNo: 2, partCount: 2, title: "P2" };
+      if (change === "watched") state.episodeCollections = [{ episode: { id: 1000 }, type: 2 }];
+      if (change === "boundary") {
+        await sample(1439);
+        assert.deepEqual(marked, [], "fresh chapter objects are not a boundary");
+        await sample(1440);
+      } else {
+        await sample(1445);
+      }
+      assert.notEqual(state.longVideoEpisodeGuess.timeline, previous);
+      assert.deepEqual(marked, change === "metadata" || change === "boundary" ? [1000] : [], change);
     }
   });
 
@@ -618,7 +657,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       isCollectionOperationContextCurrent: context => context.subjectId === 101,
       patchEpisodes: async (ids, type) => writes.push([Array.from(ids), type]),
     });
-    runInSandbox(extractFunction(source, "toggleEpisode", { async: true }), api);
+    runInSandbox(extractFunction(source, "cancelPendingAutoWatch") + "\n" + extractFunction(source, "toggleEpisode", { async: true }), api);
     assert.equal(currentSort(api, "番名 第2集"), 2);
     const buttons = [...api.renderEpisodeGrid().matchAll(/class="biligumi-episode ([^"]*)"[^>]*data-episode-id="(\d+)"[^>]*>([^<]+)<\/button>/g)];
     assert.deepEqual(buttons.map((match) => match[3]), ["01", "01.5", "02", "03"]);

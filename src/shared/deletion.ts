@@ -55,6 +55,7 @@ declare const isCollectionOperationContextCurrent: Platform["isCollectionOperati
 declare const handleCollectionOperationFailure: typeof import("./collection").handleCollectionOperationFailure;
 declare const getNormalEpisodes: typeof import("./episodes").getNormalEpisodes;
 declare const getEpisodeCollectionType: typeof import("./episodes").getEpisodeCollectionType;
+declare const cancelPendingAutoWatch: typeof import("./auto-watch").cancelPendingAutoWatch;
 declare const applySingleEpisodeProgress: typeof import("./skip-controls").applySingleEpisodeProgress;
 declare const loadSubjectBundle: Platform["loadSubjectBundle"];
 declare const showError: typeof import("./relay").showError;
@@ -445,6 +446,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     if (episodes.length !== episodeIds.length || episodes.some((ep, index) => ep.id !== episodeIds[index])) {
       throw new Error("章节列表已变化，请重新输入观看进度。");
     }
+    cancelPendingAutoWatch();
     const wantedDone = new Set(episodes.slice(0, count).map((ep) => Number(ep.id)));
     const toDone: number[] = [];
     const toUndone: number[] = [];
@@ -534,6 +536,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       // A refresh ahead of the batch can remove a queued toggle's target.
       // Reordering alone is safe because the click specified an episode ID.
       if (!getNormalEpisodes().some(ep => ep.id === episodeId)) throw new Error("章节列表已变化，请重新选择章节。");
+      cancelPendingAutoWatch(episodeId);
       return patchEpisodes([episodeId], isDone ? 0 : 2, isDone ? "正在取消章节标记..." : "正在标记章节看过...", true, context);
     };
     const current = queue.tail ? queue.tail.then(run, run) : run();

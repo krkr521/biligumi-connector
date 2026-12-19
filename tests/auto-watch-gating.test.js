@@ -1,11 +1,12 @@
 "use strict";
 
 // Auto-watch gating state machine tests.
-// All production code under test is extracted from the userscript source; the
+// All production code under test is extracted from the installed scripts; the
 // extraction helpers fail loudly when an anchor disappears, so these tests can
 // never silently degrade into testing stale hand-copied logic.
 
 const assert = require("node:assert/strict");
+const test = require("node:test");
 
 const {
   USERSCRIPT_PATH,
@@ -34,9 +35,20 @@ const GATING_CONSTANTS = extractConstants(userscriptSource, [
 // ---------------------------------------------------------------------------
 
 const GATING_FUNCTIONS = [
+  ["captureCollectionOperationContext"],
+  ["isCollectionOperationContextCurrent"],
+  ["captureRouteContext"],
+  ["isRouteContextCurrent"],
+  ["skipOpedForActiveVideo"],
+  ["extractApiError"],
+  ["tryParseJson"],
+  ["isOfficialBangumiPage"],
   ["bindAutoWatchProgressEvents"],
   ["getActiveVideoElement"],
   ["inferLongVideoEpisode"],
+  ["cancelPendingAutoWatch"],
+  ["isSameAutoWatchTimeline"],
+  ["observeLongVideoAutoWatch"],
   ["checkAutoWatchProgress", { async: true }],
   ["getAutoWatchProgressSample"],
   ["getAutoWatchFailureRecord"],
@@ -84,35 +96,10 @@ assert.ok(
 // Functional tests against the extracted production code.
 // ---------------------------------------------------------------------------
 
-const GATING_SOURCE = [
-  extractFunction(userscriptSource, "captureCollectionOperationContext"),
-  extractFunction(userscriptSource, "isCollectionOperationContextCurrent"),
-  extractFunction(userscriptSource, "captureRouteContext"),
-  extractFunction(userscriptSource, "isRouteContextCurrent"),
-  extractFunction(userscriptSource, "bindAutoWatchProgressEvents"),
-  extractFunction(userscriptSource, "skipOpedForActiveVideo"),
-  extractFunction(userscriptSource, "inferLongVideoEpisode"),
-  extractFunction(userscriptSource, "checkAutoWatchProgress", { async: true }),
-  extractFunction(userscriptSource, "getAutoWatchProgressSample"),
-  extractFunction(userscriptSource, "getAutoWatchFailureRecord"),
-  extractFunction(userscriptSource, "writeAutoWatchFailureRecord"),
-  extractFunction(userscriptSource, "clearAutoWatchFailureRecord"),
-  extractFunction(userscriptSource, "handleAutoWatchSyncFailure"),
-  extractFunction(userscriptSource, "showAutoWatchSyncNotice"),
-  extractFunction(userscriptSource, "isRetryableApiError"),
-  extractFunction(userscriptSource, "makeApiError"),
-  extractFunction(userscriptSource, "parseRetryAfterSeconds"),
-  extractFunction(userscriptSource, "extractApiError"),
-  extractFunction(userscriptSource, "tryParseJson"),
-  extractFunction(userscriptSource, "handleAutoWatchSeekEnd"),
-  extractFunction(userscriptSource, "isNaturalAutoWatchTimeAdvance"),
-  extractFunction(userscriptSource, "updateAutoWatchJumpState"),
-  extractFunction(userscriptSource, "resetAutoWatchObservationState"),
-  extractFunction(userscriptSource, "isSupportedWatchPage"),
-  extractFunction(userscriptSource, "isOfficialBangumiPage"),
-].join("\n");
-
-function createSandbox() {
+function createSandbox(source = userscriptSource) {
+  // Tests control the active player independently of document layout.
+  const code = GATING_FUNCTIONS.filter(([name]) => name !== "getActiveVideoElement")
+    .map(([name, options]) => extractFunction(source, name, options)).join("\n");
   const sandbox = {
     ...GATING_CONSTANTS,
     URL,
@@ -184,7 +171,7 @@ function createSandbox() {
     loadSubjectBundle: async () => {},
     showError: () => { throw new Error("showError must not be reached from the gating paths"); },
   });
-  runInSandbox(`${GATING_SOURCE}\n;globalThis.api = {
+  runInSandbox(`${code}\n;globalThis.api = {
     checkAutoWatchProgress,
     handleAutoWatchSeekEnd,
     updateAutoWatchJumpState,
@@ -195,19 +182,21 @@ function createSandbox() {
   return sandbox;
 }
 
-function createLongPlayback(threshold) {
-  const sandbox = createSandbox();
+function createLongPlayback(threshold, source, durations = Array(6).fill(1440)) {
+  const sandbox = createSandbox(source);
   sandbox.longVideoMode = true;
   sandbox.autoWatchThreshold = threshold;
-  sandbox.video.duration = 6 * 1440;
+  sandbox.video.duration = durations.reduce((sum, duration) => sum + duration, 0);
   sandbox.video.tagName = "VIDEO";
   sandbox.video.isConnected = true;
+  let endTime = 0;
   const timeline = {
     startTime: 0, endTime: sandbox.video.duration,
-    items: Array.from({ length: 6 }, (_, index) => ({
-      episode: { id: 11 + index, sort: index + 1 }, localNo: index + 1,
-      startTime: 1440 * index, endTime: 1440 * (index + 1), duration: 1440,
-    })),
+    items: durations.map((duration, index) => {
+      const startTime = endTime;
+      endTime += duration;
+      return { episode: { id: 11 + index, sort: index + 1 }, localNo: index + 1, startTime, endTime, duration };
+    }),
   };
   const detection = { active: true, autoMarkSafe: true, timeline };
   sandbox.refreshLongVideoEpisodeGuess = (video) => {
@@ -247,7 +236,181 @@ function rejectWith(status, extra = {}) {
   };
 }
 
-(async () => {
+async function crossTwoRateLimitedEpisodes(source) {
+  const playback = createLongPlayback(90, source, [60, 60, 1440, 1440, 1440, 1440, 1440]);
+  const { sandbox } = playback;
+  sandbox.Date = { now: () => 100000 + sandbox.video.currentTime * 1000 };
+  const success = sandbox.patchImpl;
+  sandbox.patchImpl = rejectWith(429, { retryAfterSeconds: 75 });
+  await playTo(sandbox, [53, 54, 60, 61, 90, 114, 120, 121]);
+  assert.equal(sandbox.patchCalls, 1, "do not retry either episode during the global cooldown");
+  sandbox.patchImpl = success;
+  return playback;
+}
+
+function addManualControls(source, { sandbox, detection }) {
+  // The first two episodes earned a mark before the limit cleared. Keep the
+  // progress read stale to prove that each manual action supersedes a retry.
+  Object.assign(sandbox.state, {
+    episodes: detection.timeline.items.map(item => item.episode),
+    manualProgressWrites: new Map(), collectionWrites: new Map(),
+  });
+  sandbox.document.querySelector = () => ({ value: "0" });
+  Object.assign(sandbox, {
+    PANEL_ID: "panel", ensureToken() {}, ensureCollectionForEpisodeSync() {},
+    getNormalEpisodes: () => sandbox.state.episodes,
+  });
+  runInSandbox(["saveProgressFromInput", "applyProgressTarget", "toggleEpisode", "getCollectionWriteState"]
+    .map(name => extractFunction(source, name, { async: source.includes("  async function " + name + "(") })).join("\n"), sandbox);
+}
+
+for (const [label, source] of [["userscript", userscriptSource], ["extension", extensionSource]]) {
+  for (const threshold of [90, 100]) {
+    test(label + ": recover each earned episode after a 429 spanning a boundary at " + threshold + "%", async () => {
+      const { sandbox, writes } = createLongPlayback(threshold, source, [1440, 120, 2760, 1440, 1440, 1440]);
+      const start = 1440 * threshold / 100;
+      const retryAt = threshold === 100 ? 1565 : 1446;
+      let now = 100000;
+      sandbox.Date = { now: () => now };
+      const attempts = [];
+      sandbox.patchImpl = async ([id]) => {
+        attempts.push([sandbox.video.currentTime, id]);
+        if (attempts.length === 1) throw Object.assign(new Error("slow down"), { status: 429, retryAfterSeconds: retryAt - start });
+        writes.push(id);
+      };
+      sandbox.getEpisodeCollectionType = id => writes.includes(id) ? 2 : 0;
+      for (let time = start - 1; time <= 1568; time++) {
+        await playTo(sandbox, [time]);
+        now += 1000;
+      }
+      assert.deepEqual(attempts.slice(0, 2), [[start, 11], [retryAt, 11]], "retry the original episode when the cooldown ends");
+      assert.deepEqual(writes, [11, 12], "the next episode was watched continuously while the earlier retry waited");
+      assert.equal(sandbox.currentEpisode.id, 13);
+    });
+  }
+  test(label + ": delayed retries stop after a playback, eligibility or account change", async () => {
+    for (const reason of ["seek", "jump", "rewind", "pause", "route", "account", "scope", "threshold", "deleted",
+      "player", "detached", "emptied", "abort", "timeline", "unsafe", "ineligible", "reset", "seek during storage"]) {
+      const { sandbox, listeners, writes, detection } = await crossTwoRateLimitedEpisodes(source);
+      if (reason === "seek") {
+        listeners.seeking({ target: sandbox.video });
+        listeners.seeked({ target: sandbox.video });
+      }
+      if (reason === "jump") await playTo(sandbox, [430]);
+      if (reason === "rewind") await playTo(sandbox, [120.5]);
+      if (reason === "pause") sandbox.autoProgressDisabled = true;
+      if (reason === "route") sandbox.routeRefreshSeq++;
+      if (reason === "account") sandbox.state.accountVersion = 2;
+      if (reason === "scope") sandbox.getAutoWatchScopeKey = () => "new-scope";
+      if (reason === "threshold") sandbox.autoWatchThreshold = 100;
+      if (reason === "deleted") sandbox.hasCollection = () => false;
+      if (reason === "player") sandbox.video = { ...sandbox.video };
+      if (reason === "detached") {
+        const original = sandbox.video;
+        original.isConnected = false;
+        sandbox.video = null;
+        await sandbox.api.checkAutoWatchProgress();
+        sandbox.video = original;
+        original.isConnected = true;
+      }
+      if (reason === "ineligible") sandbox.isCurrentCollectionPartAutoMarkEligible = () => false;
+      if (reason === "emptied" || reason === "abort") listeners[reason]({ target: sandbox.video });
+      if (reason === "timeline") detection.timeline = { ...detection.timeline };
+      if (reason === "unsafe") detection.autoMarkSafe = false;
+      if (reason === "reset") sandbox.api.resetAutoWatchObservationState();
+      if (reason === "seek during storage") {
+        sandbox.recordCurrentCollectionSegmentProgressIfNeeded = async () => {
+          listeners.seeking({ target: sandbox.video });
+          return true;
+        };
+      }
+      await playTo(sandbox, [129]);
+      sandbox.hasCollection = () => true;
+      sandbox.isCurrentCollectionPartAutoMarkEligible = () => true;
+      sandbox.autoProgressDisabled = false;
+      detection.autoMarkSafe = true;
+      await playTo(sandbox, [130, 131]);
+      assert.deepEqual(writes, [], reason);
+    }
+  });
+
+  test(label + ": overlapping samples and follow-up reads cannot duplicate or erase a queued chapter", async () => {
+    const { sandbox, writes } = await crossTwoRateLimitedEpisodes(source);
+    const refresh = [];
+    sandbox.window.setTimeout = callback => refresh.push(callback);
+    let reloads = 0;
+    sandbox.loadSubjectBundle = async () => { reloads++; };
+    await Promise.all([playTo(sandbox, [129]), playTo(sandbox, [129])]);
+    refresh.splice(0).forEach(callback => callback());
+    assert.equal(reloads, 0, "a reload would rebuild the timeline before the other episode is saved");
+    await Promise.all([playTo(sandbox, [130]), playTo(sandbox, [130])]);
+    await playTo(sandbox, [131, 132]);
+    refresh.splice(0).forEach(callback => callback());
+    assert.equal(reloads, 1);
+    assert.deepEqual(writes, [11, 12]);
+    assert.equal(sandbox.currentEpisode.id, 13);
+  });
+
+  test(label + ": manual progress supersedes older 429 retries, including an unchanged target", async () => {
+    for (const action of ["batch", "undo"]) {
+      const playback = await crossTwoRateLimitedEpisodes(source);
+      const { sandbox, writes } = playback;
+      addManualControls(source, playback);
+      if (action === "batch") {
+        await sandbox.saveProgressFromInput();
+        assert.match(sandbox.state.message, /已经是 0/);
+      } else {
+        sandbox.patchImpl = async ([id], type) => { if (type === 2) writes.push(id); };
+        await sandbox.toggleEpisode(11, true);
+      }
+      await playTo(sandbox, [129, 130, 131]);
+      assert.deepEqual(writes, action === "batch" ? [] : [12], action);
+    }
+  });
+
+  test(label + ": repeated samples cannot restore a manually reset episode or block the next one", async () => {
+    const playback = createLongPlayback(90, source, [60, 60, 1440, 1440, 1440, 1440, 1440]);
+    const { sandbox, writes } = playback;
+    addManualControls(source, playback);
+    sandbox.Date = { now: () => 100000 + sandbox.video.currentTime * 1000 };
+    const success = sandbox.patchImpl;
+    sandbox.patchImpl = rejectWith(429, { retryAfterSeconds: 3 });
+    await playTo(sandbox, [53, 54]);
+    await sandbox.saveProgressFromInput();
+    sandbox.patchImpl = success;
+    await playTo(sandbox, [55, 57, 59, 60, 61, 90, 114]);
+    assert.deepEqual(writes, [12]);
+  });
+
+  test(label + ": a queued target cannot discard retries if its episode order changes", async () => {
+    const playback = await crossTwoRateLimitedEpisodes(source);
+    const { sandbox, writes } = playback;
+    addManualControls(source, playback);
+    const { state } = sandbox;
+    const earlier = Promise.withResolvers();
+    state.manualProgressWrites.set(`${state.accountVersion}:${state.subjectId}`, { singles: new Set([earlier.promise]), tail: null });
+    const batch = sandbox.saveProgressFromInput();
+    await playTo(sandbox, [129]);
+    assert.deepEqual(writes, [], "wait for the newer manual target to resolve");
+    state.episodes.reverse();
+    earlier.resolve();
+    await assert.rejects(batch, /章节列表已变化/);
+    state.episodes.reverse();
+    await playTo(sandbox, [130, 131]);
+    assert.deepEqual(writes, [11, 12]);
+  });
+
+  test(label + ": skip only the manually watched episode during cooldown", async () => {
+    for (const watched of [11, 12]) {
+      const { sandbox, writes } = await crossTwoRateLimitedEpisodes(source);
+      sandbox.getEpisodeCollectionType = id => id === watched ? 2 : 0;
+      await playTo(sandbox, [129, 130, 131]);
+      assert.deepEqual(writes, watched === 11 ? [12] : [11]);
+    }
+  });
+}
+
+test("auto-watch gating and recovery", async () => {
   for (const source of [userscriptSource, extensionSource]) {
     const state = {
       token: "old", accountVersion: 1, autoWatchAuthBlocked: true,
@@ -488,7 +651,7 @@ function rejectWith(status, extra = {}) {
       const resumed = Math.min(end + 6.5, sandbox.video.duration);
       await playTo(sandbox, [resumed, resumed]);
       assert.deepEqual(writes, [end === 1440 ? 11 : 16], "retry exactly the completed episode after " + reason);
-      assert.notEqual(state.autoWatchBoundary?.completed, true);
+      assert.equal(state.autoWatchBoundary?.pending.size ?? 0, 0);
     }
   }
   for (const reason of ["seek", "route", "route pending", "subject", "account", "video", "timeline", "watched", "deleted", "jump"]) {
@@ -499,7 +662,7 @@ function rejectWith(status, extra = {}) {
     const original = sandbox.patchImpl;
     sandbox.patchImpl = rejectWith(503);
     await playTo(sandbox, [1439, 1440]);
-    assert.equal(state.autoWatchBoundary.completed, true);
+    assert.equal(state.autoWatchBoundary.pending.size, 1);
     sandbox.patchImpl = original;
     if (reason === "route") sandbox.routeRefreshSeq++;
     if (reason === "route pending") state.routeRefreshPending = true;
@@ -957,6 +1120,4 @@ function rejectWith(status, extra = {}) {
     sandbox.api.updateAutoWatchJumpState({ currentTime: 7200 }, "7:11:scope", 50);
     assert.equal(sandbox.state.autoWatchBlockedKey, "7:11:scope", "first observation at/above threshold stays blocked");
   }
-
-  console.log("auto-watch gating tests passed");
-})().catch((err) => { console.error(err); process.exit(1); });
+});

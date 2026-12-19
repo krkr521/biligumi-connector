@@ -120,10 +120,13 @@ export interface AutoWatchObservation {
   error: string;
   autoWatchBoundary: {
     video: HTMLVideoElement;
-    guess: PlayingEpisode;
+    guess: LongVideoGuess;
     syncKey: string;
+    scopeKey: string;
+    threshold: number;
+    observedAt: number;
     context: import("./collection").CollectionOperationContext;
-    completed: boolean;
+    pending: Map<string, PlayingEpisode>;
   } | null;
   autoWatchLastVideo: HTMLVideoElement | null;
   autoWatchLastPlaybackTime: number;
