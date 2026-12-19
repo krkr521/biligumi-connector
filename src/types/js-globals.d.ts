@@ -85,7 +85,7 @@ declare global {
   function getBilibiliCollectionTitle(): string;
   function getBvIdFromUrl(): string;
   function getCollectionBindingStartOptions(context: CollectionPart): { sourceStart: number }[];
-  function getCurrentBinding(): number | null;
+  function getCurrentBinding(scheduleMigration?: (run: () => void) => void): number | null;
   function getDeclaredTotalEpisodeCount(subject: InferenceSubject): number | null;
   function getDirectBindingKeysForCurrentPage(): string[];
   function getInitialOwnerInfo(initial: BilibiliPageState, videoData: BilibiliVideo): VideoOwner;

@@ -165,12 +165,17 @@ declare const showError: typeof import("./relay").showError;
   }
 
   function refreshCurrentBindingIfChanged() {
-    const nextSubjectId = Number(getCurrentBinding()) || null;
+    let migrate: (() => void) | undefined;
+    const nextSubjectId = Number(getCurrentBinding(run => { migrate = run; })) || null;
     const currentSubjectId = Number(state.subjectId) || null;
-    if (nextSubjectId === currentSubjectId) return false;
     // The multi-P list can appear after the panel has already read a legacy
     // whole-BV binding. Invalidate that early load once the real layout settles.
-    routeRefreshSeq += 1;
+    const changed = nextSubjectId !== currentSubjectId;
+    if (changed) routeRefreshSeq += 1;
+    // A late title may first resolve on the last refresh. Its migration
+    // must capture this session before it waits for the binding lock.
+    migrate?.();
+    if (!changed) return false;
     resetSubjectSessionState(nextSubjectId);
     removeSubjectInfoPanel();
     removeCharacterStrip();

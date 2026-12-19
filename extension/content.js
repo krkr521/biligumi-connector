@@ -3734,7 +3734,7 @@
     }
   }
 
-  function getCurrentBinding() {
+  function getCurrentBinding(scheduleMigration = run => run()) {
     if (state.message === state.bindingGuardMessage) state.message = "";
     state.bindingGuardMessage = "";
     if (state.unconfirmedVideoTitle) {
@@ -3778,6 +3778,7 @@
     const collectionLayout = getCurrentCollectionLayoutContext();
     const directKeys = getDirectBindingKeysForCurrentPage();
     if (directKeys.some(key => state.bindings["unbound:" + key])) return null;
+    const migrate = (...args) => scheduleMigration(() => migrateCurrentBindingKeys(...args));
     for (const key of directKeys) {
       const raw = state.bindings[key];
       const directSubjectId = typeof raw === "string" ? Number(raw) : raw;
@@ -3785,7 +3786,7 @@
       // A later exact key (for example ss after md) can still be valid.
       if (state.message === state.bindingGuardMessage) state.message = "";
       state.bindingGuardMessage = "";
-      if (hasUsableCache(directSubjectId) && !/^bili:BV[\w]+:range:s\d+:\d+-\d+$/i.test(key)) migrateCurrentBindingKeys(directSubjectId, key);
+      if (hasUsableCache(directSubjectId) && !/^bili:BV[\w]+:range:s\d+:\d+-\d+$/i.test(key)) migrate(directSubjectId, key);
       return directSubjectId;
     }
     if (collectionLayout || state.unconfirmedVideoTitle) return null;
@@ -3803,17 +3804,17 @@
     const sameOwner = titleKey && state.bindings[titleKey];
     const sameOwnerSubjectId = typeof sameOwner === "string" ? Number(sameOwner) : sameOwner;
     if (Number.isSafeInteger(sameOwnerSubjectId) && sameOwnerSubjectId > 0 && canInfer(sameOwnerSubjectId)) {
-      migrateCurrentBindingKeys(sameOwnerSubjectId, titleKey);
+      migrate(sameOwnerSubjectId, titleKey);
       return sameOwnerSubjectId;
     }
     const crossOwnerSubjectId = getCrossOwnerTitleBinding();
     if (crossOwnerSubjectId && canInfer(crossOwnerSubjectId)) {
-      migrateCurrentBindingKeys(crossOwnerSubjectId, "", getTitleBindingTitleToken());
+      migrate(crossOwnerSubjectId, "", getTitleBindingTitleToken());
       return crossOwnerSubjectId;
     }
     const nonMainSubjectId = getNonMainTitleBinding();
     if (nonMainSubjectId && canInfer(nonMainSubjectId)) {
-      migrateCurrentBindingKeys(nonMainSubjectId, "", getNonMainPreviewTitleToken());
+      migrate(nonMainSubjectId, "", getNonMainPreviewTitleToken());
       return nonMainSubjectId;
     }
     const titleInfo = getTitleBindingInfo();
@@ -15294,12 +15295,17 @@
   }
 
   function refreshCurrentBindingIfChanged() {
-    const nextSubjectId = Number(getCurrentBinding()) || null;
+    let migrate;
+    const nextSubjectId = Number(getCurrentBinding(run => { migrate = run; })) || null;
     const currentSubjectId = Number(state.subjectId) || null;
-    if (nextSubjectId === currentSubjectId) return false;
     // The multi-P list can appear after the panel has already read a legacy
     // whole-BV binding. Invalidate that early load once the real layout settles.
-    routeRefreshSeq += 1;
+    const changed = nextSubjectId !== currentSubjectId;
+    if (changed) routeRefreshSeq += 1;
+    // A late title may first resolve on the last refresh. Its migration
+    // must capture this session before it waits for the binding lock.
+    migrate?.();
+    if (!changed) return false;
     resetSubjectSessionState(nextSubjectId);
     removeSubjectInfoPanel();
     removeCharacterStrip();

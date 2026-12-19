@@ -264,6 +264,44 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.deepEqual(patches, [["/v0/users/-/collections/101/episodes", 1011]]);
   });
 
+  for (const change of ["none", "other owner", "unbound", "replaced", "new route", "new session"]) {
+    test(label + ": a title resolved at the last episode refresh migrates only while current (" + change + ")", async () => {
+      const { scope, storage, crossThreshold, patches } = directWatch(file);
+      const source = readSource(file);
+      const names = ["refreshEpisodeContextIfChanged", "refreshCurrentBindingIfChanged", "getCurrentBinding",
+        "migrateCurrentBindingKeys", "getBindingKeysForCurrentPage", "getCrossOwnerTitleBinding",
+        "getUniqueTitleBindingByToken", "getTitleBindingSubjectIdsByToken"];
+      runInSandbox(names.map(name => extractFunction(source, name)).join("\n"), scope);
+      const title = "title:123|work";
+      storage.bindings = { [change === "other owner" ? "title:456|work" : title]: 101 };
+      scope.resetSubjectSessionState(null);
+      Object.assign(scope, {
+        episodeContextRefreshSeq: 1, readJsonValue: (key, fallback) => storage[key] ?? fallback,
+        normalizeBindingSubjects: value => value, normalizeCollectionMappings: value => value,
+        isOfficialBangumiPage: () => false, isWhitelistedOwner: () => true, canReuseTitleBinding: () => true,
+        getTitleBindingKey: () => title, getTitleBindingTitleToken: () => "work",
+        shouldRenderFullPanel: () => true, showError: assert.fail,
+      });
+      const gate = Promise.withResolvers();
+      scope.bindingsUpdateQueue = gate.promise;
+      scope.refreshEpisodeContextIfChanged(1);
+      assert.equal(scope.state.subjectId, 101);
+      assert.equal(scope.routeRefreshSeq, 2, "the previous session must still be invalidated");
+      const pending = crossThreshold();
+      await flush();
+      if (change === "unbound") storage.bindings["unbound:BVtest"] = 101;
+      if (change === "replaced") storage.bindings.BVtest = 202;
+      if (change === "new route") scope.location.search = "?p=2";
+      if (change === "new session") scope.routeRefreshSeq++;
+      gate.resolve();
+      await pending;
+      const current = change === "none" || change === "other owner";
+      assert.equal(storage.writes, current ? 1 : 0);
+      assert.equal(storage.bindings.BVtest, current ? 101 : change === "replaced" ? 202 : undefined);
+      assert.deepEqual(patches, current ? [["/v0/users/-/collections/101/episodes", 1011]] : []);
+    });
+  }
+
   test(label + ": deleting a collection before or during fragment tracking cannot consume a watch", async () => {
     for (const phase of ["before", "pending", "removed"]) {
       const { scope, writes, crossThreshold } = harness(file);
