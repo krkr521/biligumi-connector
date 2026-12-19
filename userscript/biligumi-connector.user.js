@@ -13332,9 +13332,10 @@
 
   function getCurrentRouteSelectionKey() {
     const routeKey = getCurrentRouteKey();
-    return /^\/video\/(?:BV[\w]+|av[1-9]\d*)\/?$/i.test(routeKey)
-      ? `${routeKey.replace(/\/$/, "").toUpperCase()}:p${getCurrentPartNoFromUrl() || 1}`
-      : routeKey;
+    const av = /^\/video\/av0*([1-9]\d*)\/?$/i.exec(routeKey);
+    if (!av && !/^\/video\/BV[\w]+\/?$/i.test(routeKey)) return routeKey;
+    const archive = av ? `/VIDEO/AV${av[1]}` : routeKey.replace(/\/$/, "").toUpperCase();
+    return `${archive}:p${getCurrentPartNoFromUrl() || 1}`;
   }
 
   function getCurrentRouteKey() {
@@ -17248,7 +17249,7 @@
   function getLongVideoLegacyDecisionKey() {
     const match = location.pathname.match(/\/video\/(BV[\w]+)/i);
     if (match) return `bvid:${match[1].toUpperCase()}`;
-    const av = location.pathname.match(/^\/video\/av([1-9]\d*)\/?$/i);
+    const av = location.pathname.match(/^\/video\/av0*([1-9]\d*)\/?$/i);
     return av ? `aid:${av[1]}` : "";
   }
 

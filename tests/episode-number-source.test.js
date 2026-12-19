@@ -457,6 +457,14 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     await save;
     assert.equal(api.getLongVideoEpisodeModeDecision(), false);
     assert.deepEqual(structuredClone(api.state.longVideoEpisodeModes), { "aid:123:p1": true, "aid:123:p2": false });
+    // A padded AV link is the same numeric archive, with the same P settings.
+    api.location = new URL("https://www.bilibili.com/video/av000123?p=02");
+    assert.equal(api.getCurrentVideoProgressKey(), "aid:123:p2");
+    assert.equal(api.getLongVideoEpisodeModeDecision(), false);
+    api.location.search = "";
+    assert.equal(api.getLongVideoEpisodeModeDecision(), true);
+    api.location.pathname = "/video/av0000/";
+    assert.equal(api.getCurrentVideoProgressKey(), "");
   });
 
   test(label + ": cancelling a metadata wait resumes safely for short and automatically identified videos", async () => {

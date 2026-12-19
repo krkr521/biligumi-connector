@@ -315,6 +315,11 @@ for (const [label, file, extension] of [["userscript", USERSCRIPT_PATH, false], 
     scope.location.href += "?p=2";
     assert.notEqual(scope.getCurrentRouteSelectionKey(), first);
     assert.equal(scope.getCurrentRouteKey(), archive);
+    const second = scope.getCurrentRouteSelectionKey();
+    scope.location.href = "https://www.bilibili.com/video/av000123?p=2";
+    assert.equal(scope.getCurrentRouteSelectionKey(), second);
+    scope.location.href = "https://www.bilibili.com/video/AV000123/";
+    assert.equal(scope.getCurrentRouteSelectionKey(), first);
   });
 
   test(`${label}: a sidebar BV or P selection ahead of the URL is recognized as a partial transition`, () => {

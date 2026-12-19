@@ -276,7 +276,7 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
   function getLongVideoLegacyDecisionKey(): string {
     const match = location.pathname.match(/\/video\/(BV[\w]+)/i);
     if (match) return `bvid:${match[1].toUpperCase()}`;
-    const av = location.pathname.match(/^\/video\/av([1-9]\d*)\/?$/i);
+    const av = location.pathname.match(/^\/video\/av0*([1-9]\d*)\/?$/i);
     return av ? `aid:${av[1]}` : "";
   }
 
