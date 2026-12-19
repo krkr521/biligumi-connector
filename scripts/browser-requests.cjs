@@ -43,6 +43,28 @@ module.exports = async function requestsRegression({
     await progress.inputValue(), await panel.locator(".biligumi-notice.error").count(),
   ]);
 
+  // Commit the rating but lose its response in the platform transport.
+  // Automatic fallback must verify the result before sending another write.
+  await io.evaluate(() => {
+    const original = globalThis.fetch;
+    globalThis.fetch = async (url, init) => {
+      const result = await original(url, init);
+      if (init.method === "PATCH" && new URL(url).pathname === "/v0/users/-/collections/101") {
+        globalThis.fetch = original;
+        throw new TypeError("connection reset after commit");
+      }
+      return result;
+    };
+  });
+  const start = (await requests()).length;
+  await panel.locator('[data-action="rate-star"][data-rate="8"]').click();
+  await panel.getByText(/评分已更新为 8/).first().waitFor();
+  const rating = (await requests()).slice(start).filter(req => req.p.endsWith("/collections/101"));
+  log("评分提交后断连，中继先核对且不重复写入", [1, "GET", "api.bgmapi.com", 8], [
+    rating.filter(req => req.method === "PATCH").length, rating[1]?.method, rating[1]?.host,
+    await io.evaluate(() => fixture.rate),
+  ]);
+
   // Return the same episode at offsets 0 and 1 after a lost PATCH response.
   // Exercise the native timeout signal for each adapter and the actual click
   // path, including verification via the already-consented relay.

@@ -961,20 +961,24 @@ for (const [label, source] of sources) {
   const rating = (rate) => ({ method: "PATCH", body: { type: 3, rate }, auth: true });
   const episodes = (ids, type) => ({ method: "PATCH", body: { episode_id: ids, type }, auth: true });
 
-  test(label + ": a 5xx collection write needs a fresh read before any replay", async () => {
-    for (const status of [500, 502, 503, 504, 599]) {
+  test(label + ": a lost connection or 5xx collection write needs a fresh read before any replay", async () => {
+    for (const status of [0, 500, 502, 503, 504, 599]) {
       for (const request of [{ method: "POST", auth: true, body: { type: 3 } }, rating(6), episodes([1001], 2)]) {
         for (const result of ["saved", "not saved", "unavailable"]) {
           const api = setup(source);
           api.state.username = "account";
           const progress = Boolean(request.body.episode_id);
           api.respond = async ({ method }) => {
-            if (api.calls.length === 1 || result === "unavailable") throw Object.assign(new Error("gateway"), { status });
+            if (api.calls.length === 1 || result === "unavailable") {
+              throw Object.assign(new Error("gateway"), status ? { status }
+                : { status: 0, transportKind: "connection", isTransportFailure: true });
+            }
             if (method !== "GET") return null;
             const saved = result === "saved";
             if (progress) return { data: saved ? [{ episode: { id: 1001 }, type: 2 }] : [], total: saved ? 1 : 0 };
             return saved ? { type: 3, rate: 6 } : null;
           };
+          api.requestBgmApiFallbackChoice = async () => "cancel";
           const call = api.bgmRequest(progress ? path + "/episodes" : path, request);
           if (result === "unavailable") await assert.rejects(call, /gateway/);
           else await call;
@@ -985,6 +989,23 @@ for (const [label, source] of sources) {
         }
       }
     }
+  });
+
+  test(label + ": automatic fallback checks whether a disconnected POST succeeded before replaying it", async () => {
+    const api = setup(source);
+    api.state.apiRelayAutoFallbackEnabled = true;
+    api.state.username = "account";
+    api.respond = async () => {
+      if (api.calls.length === 1) throw Object.assign(new Error("lost response"), {
+        status: 0, transportKind: "connection", isTransportFailure: true,
+      });
+      return { type: 3 };
+    };
+    await api.bgmRequest(path, { method: "POST", auth: true, body: { type: 3 } });
+    assert.deepEqual(api.calls.map(({ method, url }) => [method, url]), [
+      ["POST", api.API_BASE + path],
+      ["GET", "https://api.bgmapi.com/v0/users/account/collections/100"],
+    ]);
   });
 
   test(label + ": returning to the same token cannot replay or display an older account's retry", async () => {

@@ -11910,13 +11910,13 @@
         } catch (error) {
           const failure = error;
           const kind = failure?.transportKind;
-          const status = Number(failure?.status);
-          // A gateway can fail after the origin has committed the write.
-          // Check the saved fields before any retry, including a relay replay.
-          if (write && (kind === "timeout" || kind === "ipc" || (status >= 500 && status < 600))) write.uncertain = true;
+          const retryable = isRetryableApiError(error);
+          // A connection can drop while reading the response, after the server
+          // committed the write. Verify before any retry, including a relay replay.
+          if (write && (retryable || kind)) write.uncertain = true;
           // An error during verification can mask the original failure.
           if (write?.uncertain && error instanceof Error) (error).writeUncertain = true;
-          if (!isRetryableApiError(error) || attempt >= maxRetries || !canRetry()) throw error;
+          if (!retryable || attempt >= maxRetries || !canRetry()) throw error;
           const message = kind === "timeout"
             ? "Bangumi API 请求超时，正在自动重试…"
             : "Bangumi API 请求暂时失败，正在自动重试…";
