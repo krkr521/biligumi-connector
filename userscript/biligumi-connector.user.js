@@ -15718,7 +15718,18 @@
     const rawId = episode.id || episode.ep_id || episode.epId || initial.ep_id || initial.epId;
     const id = /^(?:ep)?([1-9]\d*)$/i.exec(String(rawId || ""))?.[1];
     if (route[1].toLowerCase() === "ep" && id !== route[2]) return null;
-    return id ? { id, title: String(episode.title || "") } : null;
+    return id ? {
+      id, title: String(episode.title || ""),
+      longTitle: String(episode.long_title || episode.longTitle || ""),
+    } : null;
+  }
+
+  function isOfficialBangumiExtraTitle(value) {
+    // Episode subtitles can begin with an apparent keyword (情报战, EDEN).
+    // Require a label boundary, including for insert songs.
+    const title = normalizeTitleText(value).normalize("NFKC");
+    return NON_MAIN_EPISODE_PATTERN.test(title)
+      || /(?:^|[^A-Za-z])插入[曲歌](?:$|[\s\d【】\[\]()「」『』《》._&+-])/.test(title);
   }
 
   function isOfficialBangumiEpisodeExtra(episodeId) {
@@ -15727,11 +15738,11 @@
     getOfficialBangumiPlayingSectionTitle();
     const playing = state.officialBangumiPlayingSection;
     if (playing?.episodeId === episodeId && playing.href === location.href
-      && (isNonMainEpisodeTitle(playing.episodeText) || isNonMainEpisodeTitle(playing.title))) return true;
+      && (isOfficialBangumiExtraTitle(playing.episodeText) || isOfficialBangumiExtraTitle(playing.title))) return true;
     const initial = getOfficialBangumiInitialEpisode();
-    if (initial?.id === episodeId && isNonMainEpisodeTitle(initial.title)) return true;
+    if (initial?.id === episodeId && (isOfficialBangumiExtraTitle(initial.title) || isOfficialBangumiExtraTitle(initial.longTitle))) return true;
     const progress = getOfficialBangumiProgress();
-    return !!progress && isNonMainEpisodeTitle(progress.text);
+    return !!progress && isOfficialBangumiExtraTitle(progress.text);
   }
 
   function extractOfficialBangumiSectionTitleFromPageTitle(rawTitle = getPageTitle(), seriesTitle = getSeriesTitle()) {

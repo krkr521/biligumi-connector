@@ -743,8 +743,23 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": official episode labels distinguish complete extras from subtitle prefixes", () => {
+    const { isOfficialBangumiExtraTitle } = loadParsingFixture(source,
+      ["isOfficialBangumiExtraTitle", "normalizeTitleText"], {}, ["NON_MAIN_EPISODE_PATTERN"]);
+    for (const title of ["第2集 幕后的黑手", "情报战", "OPERATION STRIX", "EDEN", "插入曲的故事"]) {
+      assert.equal(isOfficialBangumiExtraTitle(title), false, title);
+    }
+    for (const title of ["第2集 预告片", "幕后 (1/1)", "情报【第二季】", "ＮＣＯＰ", "ED2", "插入曲「测试」", "插入歌"]) {
+      assert.equal(isOfficialBangumiExtraTitle(title), true, title);
+    }
+  });
+
   test(label + ": a direct EP with a series-only heading checks the matching row before auto marking", async () => {
-    for (const mode of ["row", "late", "section", "preload", "progress", "foreign", "hidden", "normal", "offscreen"]) {
+    for (const [mode, subtitle] of [
+      ["row"], ["late"], ["section"], ["preload"], ["progress"], ["foreign", "第2集 预告片"], ["hidden"], ["normal"], ["offscreen"],
+      ["normal", "幕后的黑手"], ["normal", "情报战"], ["normal", "OPERATION STRIX"], ["normal", "EDEN"],
+      ["longTitle", "第2集 预告片"], ["longTitle", "插入曲「测试」"], ["longTitle", "插入歌"],
+    ]) {
       const { api, marked, sample } = setupAutoIdentification(source);
       const route = "/bangumi/play/ep222";
       api.state.routeSelectionKey = route;
@@ -757,8 +772,9 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         getAttribute: () => "/bangumi/play/ep" + id,
         closest: () => ({ querySelector: () => ({ textContent: mode === "section" ? "预告" : "正片" }) }),
       };
-      const info = { id, title: ["preload", "foreign"].includes(mode) ? "PV2" : "2" };
-      const links = mode === "preload" || mode === "progress" ? [] : [row];
+      if (mode === "normal" && subtitle) row.textContent += " " + subtitle;
+      const info = { id, title: ["preload", "foreign"].includes(mode) ? "PV2" : "2", long_title: subtitle };
+      const links = ["preload", "longTitle", "progress"].includes(mode) ? [] : [row];
       const ordinal = { textContent: mode === "progress" ? "预告 (2/6)" : "正片 (2/6)" };
       Object.assign(api, {
         URL, location: new URL("https://www.bilibili.com" + route), getCurrentRouteSelectionKey: () => route,
@@ -769,7 +785,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
           : selector.includes("eplist_ep_list_progress") ? [ordinal] : [] },
       });
       runInSandbox(["getOfficialBangumiProgressEpisodeNo", "getOfficialBangumiProgress", "parseOfficialBangumiProgressEpisodeNo",
-        "isOfficialBangumiEpisodeExtra",
+        "isOfficialBangumiEpisodeExtra", "isOfficialBangumiExtraTitle",
         "getOfficialBangumiPlayingSectionTitle", "stripOfficialBangumiProgressSuffix", "getOfficialBangumiInitialEpisode",
         "getInitialBangumiIds", "stripBiliPrefix", "getRouteHrefWithoutTracking"]
         .map(name => extractFunction(source, name)).join("\n"), api);
@@ -782,7 +798,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       await sample(79);
       if (mode === "offscreen") links.length = 0;
       await sample(81);
-      assert.deepEqual(marked, ["normal", "hidden", "foreign"].includes(mode) ? [1001] : [], mode);
+      assert.deepEqual(marked, ["normal", "hidden", "foreign"].includes(mode) ? [1001] : [], subtitle || mode);
     }
   });
 

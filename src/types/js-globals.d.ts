@@ -93,6 +93,7 @@ declare global {
   function getInitialOwnerInfo(initial: BilibiliPageState, videoData: BilibiliVideo): VideoOwner;
   function getOfficialBangumiSectionTitle(): string;
   function getOfficialBangumiPlayingEpisodeId(): string;
+  function isOfficialBangumiExtraTitle(value: string): boolean;
   function isOfficialBangumiEpisodeExtra(episodeId: string): boolean;
   function getOpedSkipConfig(): { enabled: boolean; seconds: number };
   function getPageInitialState(): BilibiliPageState;
