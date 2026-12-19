@@ -72,6 +72,7 @@ type StorageRevision = {
 declare const storageCacheRevisions: Map<string, StorageRevision>;
 declare let tokenStorageChangeHandler: ((value: unknown) => void) | null;
 declare let relayStorageChangeHandler: ((value: unknown) => void) | null;
+declare let videoProgressStorageChangeHandler: ((value: unknown) => void) | null;
 declare let bridgedInitialState: BridgedPageState;
 declare let bridgedInitialStateHref: string;
 declare let bridgedInitialStateRequestSeq: number;
@@ -250,6 +251,7 @@ declare let cancelBridgedInitialState: (() => void) | null;
         const notify = (value: unknown) => {
           if (key === STORAGE.token) tokenStorageChangeHandler?.(value);
           if (key === STORAGE.apiRelayAutoFallback) relayStorageChangeHandler?.(value);
+          if (key === STORAGE.disabledAutoProgressVideos) videoProgressStorageChangeHandler?.(value);
         };
         // Delivery order alone cannot tell whether this event predates an
         // outstanding operation. Resolve disagreements with a new snapshot.

@@ -55,6 +55,8 @@ export type LongVideoState = Pick<CollectionState, "subjectId" | "message" | "er
 };
 declare const state: LongVideoState;
 declare const normalizeStoredMap: typeof import("./initial-state").normalizeStoredMap;
+declare const isInitialRecord: typeof import("./initial-state").isInitialRecord;
+declare const tryParseJson: typeof import("./episodes").tryParseJson;
 declare const initialBoolean: typeof import("./initial-state").initialBoolean;
 declare const initialNumber: typeof import("./initial-state").initialNumber;
 declare const animeMovieClassificationRequests: Map<string, Promise<boolean>>;
@@ -238,10 +240,22 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
       }
       return next;
     });
-    if (key !== getCurrentVideoProgressKey()) return;
-    if (disabled) {
-      if (state.longVideoEpisodeGuess) resetLongVideoEpisodeGuess(false);
-    }
+    if (key === getCurrentVideoProgressKey()) refreshVideoAutoProgressMode();
+  }
+
+  function syncVideoAutoProgressFromStorage(value: unknown): void {
+    // Removing the key clears the preferences. A damaged notification must
+    // not resume a paused video or erase its last usable preferences.
+    const stored = value == null ? {} : typeof value === "string" ? tryParseJson(value) : null;
+    if (!isInitialRecord(stored)) return;
+    const wasDisabled = isCurrentVideoAutoProgressDisabled();
+    state.disabledAutoProgressVideos = normalizeStoredMap(stored, initialBoolean);
+    if (wasDisabled !== isCurrentVideoAutoProgressDisabled()) refreshVideoAutoProgressMode();
+  }
+
+  function refreshVideoAutoProgressMode(): void {
+    const disabled = isCurrentVideoAutoProgressDisabled();
+    if (disabled && state.longVideoEpisodeGuess) resetLongVideoEpisodeGuess(false);
     refreshCurrentEpisodeRecognitionState();
     if (!disabled) {
       const video = getActiveVideoElement();

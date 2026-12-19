@@ -764,8 +764,18 @@ async function tabs({ ctx, io, page, isExt, log }) {
   const second = await ctx.newPage();
   second.setDefaultTimeout(6000);
   await page.goto(url + "?case=tabs");
-  await second.goto(url.replace(video, other) + "?case=tabs");
   const pause = '[data-action="set-auto-progress-mode"][data-mode="paused"]';
+  const auto = '[data-action="set-auto-progress-mode"][data-mode="auto"]';
+  await second.goto(url + "?case=tabs");
+  await second.locator(auto + ".active").waitFor();
+  await page.bringToFront();
+  await page.locator(pause).click();
+  await second.locator(pause + ".active").waitFor();
+  await second.bringToFront();
+  await second.locator(auto).click();
+  await page.locator(auto + ".active").waitFor();
+  log("同一视频跨标签页暂停后恢复", 1, await page.locator(auto + ".active").count());
+  await second.goto(url.replace(video, other) + "?case=tabs");
   const favorite = '[data-action="danmaku-favorite"]';
   for (const tab of [page, second]) await tab.locator(pause).waitFor();
   for (const [index, tab] of [page, second].entries()) {

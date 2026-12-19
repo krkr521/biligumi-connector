@@ -10737,6 +10737,9 @@
 
   function bindAccessTokenChanges() {
     if (typeof GM_addValueChangeListener !== "function") return;
+    GM_addValueChangeListener(STORAGE.disabledAutoProgressVideos, (_key, _previous, value, remote) => {
+      if (remote) syncVideoAutoProgressFromStorage(value);
+    });
     GM_addValueChangeListener(STORAGE.apiRelayAutoFallback, (_key, _previous, value, remote) => {
       if (remote) syncApiRelayAutoFallbackFromStorage(value);
     });
@@ -16466,10 +16469,22 @@
       }
       return next;
     });
-    if (key !== getCurrentVideoProgressKey()) return;
-    if (disabled) {
-      if (state.longVideoEpisodeGuess) resetLongVideoEpisodeGuess(false);
-    }
+    if (key === getCurrentVideoProgressKey()) refreshVideoAutoProgressMode();
+  }
+
+  function syncVideoAutoProgressFromStorage(value) {
+    // Removing the key clears the preferences. A damaged notification must
+    // not resume a paused video or erase its last usable preferences.
+    const stored = value == null ? {} : typeof value === "string" ? tryParseJson(value) : null;
+    if (!isInitialRecord(stored)) return;
+    const wasDisabled = isCurrentVideoAutoProgressDisabled();
+    state.disabledAutoProgressVideos = normalizeStoredMap(stored, initialBoolean);
+    if (wasDisabled !== isCurrentVideoAutoProgressDisabled()) refreshVideoAutoProgressMode();
+  }
+
+  function refreshVideoAutoProgressMode() {
+    const disabled = isCurrentVideoAutoProgressDisabled();
+    if (disabled && state.longVideoEpisodeGuess) resetLongVideoEpisodeGuess(false);
     refreshCurrentEpisodeRecognitionState();
     if (!disabled) {
       const video = getActiveVideoElement();

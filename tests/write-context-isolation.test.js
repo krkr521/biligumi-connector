@@ -329,6 +329,7 @@ function settingsSandbox(source, extension, store, tokenInput) {
     writeValueAsync: async (key, value) => { store[key] = value; },
     writeListValue: noop, writeListValueAsync: async () => {}, writeJsonValueAsync: async () => {},
     settingsPersistQueue: Promise.resolve(), tokenStorageChangeHandler: null, relayStorageChangeHandler: null,
+    videoProgressStorageChangeHandler: null, syncVideoAutoProgressFromStorage: noop,
   });
   Object.assign(scope.state, { token: "A".repeat(40), subjectId: null, characterStripEnabled: true,
     subjectInfoPanelEnabled: false, longVideoEpisodeGuessEnabled: false, longVideoEpisodeOffsets: {}, whitelist: [], whitelistLabels: {} });
@@ -975,7 +976,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
   });
 
   test(label + ": pausing while a fragment is saved retires the automatic write, even after resuming", async () => {
-    for (const resume of [false, true]) {
+    for (const mode of ["pause", "resume", "remote pause", "remote resume"]) {
       const gate = deferred();
       const patches = [];
       const scope = progressSandbox(source, extension, {
@@ -986,10 +987,15 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         getCurrentVideoProgressKey: () => "video-a", getLongVideoLegacyDecisionKey: () => "video-a",
         refreshStandaloneEpisodeInference: async () => {}, detectCurrentEpisodeNo: () => 1, getPageTitle: () => "episode 1",
       }, ["setCurrentVideoAutoProgressDisabled", "isCurrentVideoAutoProgressDisabled", "updateLongVideoMap", "refreshCurrentEpisodeRecognitionState",
-        "isInitialRecord", "normalizeStoredMap", "initialBoolean"]);
+        "isInitialRecord", "normalizeStoredMap", "initialBoolean", "tryParseJson", "syncVideoAutoProgressFromStorage", "refreshVideoAutoProgressMode"]);
       const check = scope.api.checkAutoWatchProgress();
-      await scope.api.setCurrentVideoAutoProgressDisabled(true);
-      if (resume) await scope.api.setCurrentVideoAutoProgressDisabled(false);
+      if (mode.startsWith("remote")) {
+        scope.api.syncVideoAutoProgressFromStorage(JSON.stringify({ "video-a": true }));
+        if (mode.endsWith("resume")) scope.api.syncVideoAutoProgressFromStorage("{}");
+      } else {
+        await scope.api.setCurrentVideoAutoProgressDisabled(true);
+        if (mode === "resume") await scope.api.setCurrentVideoAutoProgressDisabled(false);
+      }
       gate.resolve(true);
       await check;
       assert.deepEqual(patches, []);

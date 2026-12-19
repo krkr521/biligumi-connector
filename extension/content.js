@@ -38,6 +38,7 @@
   const storageCache = Object.create(null);
   let tokenStorageChangeHandler = null;
   let relayStorageChangeHandler = null;
+  let videoProgressStorageChangeHandler = null;
   let bridgedInitialState = {};
   let bridgedInitialStateHref = "";
   let bridgedInitialStateRequestSeq = 0;
@@ -10528,6 +10529,7 @@
   function bindAccessTokenChanges() {
     tokenStorageChangeHandler = syncAccessTokenFromStorage;
     relayStorageChangeHandler = syncApiRelayAutoFallbackFromStorage;
+    videoProgressStorageChangeHandler = syncVideoAutoProgressFromStorage;
   }
 
   function getApiRelayAutoFallbackSetting(input) {
@@ -16124,10 +16126,22 @@
       }
       return next;
     });
-    if (key !== getCurrentVideoProgressKey()) return;
-    if (disabled) {
-      if (state.longVideoEpisodeGuess) resetLongVideoEpisodeGuess(false);
-    }
+    if (key === getCurrentVideoProgressKey()) refreshVideoAutoProgressMode();
+  }
+
+  function syncVideoAutoProgressFromStorage(value) {
+    // Removing the key clears the preferences. A damaged notification must
+    // not resume a paused video or erase its last usable preferences.
+    const stored = value == null ? {} : typeof value === "string" ? tryParseJson(value) : null;
+    if (!isInitialRecord(stored)) return;
+    const wasDisabled = isCurrentVideoAutoProgressDisabled();
+    state.disabledAutoProgressVideos = normalizeStoredMap(stored, initialBoolean);
+    if (wasDisabled !== isCurrentVideoAutoProgressDisabled()) refreshVideoAutoProgressMode();
+  }
+
+  function refreshVideoAutoProgressMode() {
+    const disabled = isCurrentVideoAutoProgressDisabled();
+    if (disabled && state.longVideoEpisodeGuess) resetLongVideoEpisodeGuess(false);
     refreshCurrentEpisodeRecognitionState();
     if (!disabled) {
       const video = getActiveVideoElement();
@@ -17741,6 +17755,7 @@
         const notify = (value) => {
           if (key === STORAGE.token) tokenStorageChangeHandler?.(value);
           if (key === STORAGE.apiRelayAutoFallback) relayStorageChangeHandler?.(value);
+          if (key === STORAGE.disabledAutoProgressVideos) videoProgressStorageChangeHandler?.(value);
         };
         // Delivery order alone cannot tell whether this event predates an
         // outstanding operation. Resolve disagreements with a new snapshot.

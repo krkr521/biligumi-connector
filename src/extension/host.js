@@ -38,6 +38,7 @@
   const storageCache = Object.create(null);
   let tokenStorageChangeHandler = null;
   let relayStorageChangeHandler = null;
+  let videoProgressStorageChangeHandler = null;
   let bridgedInitialState = {};
   let bridgedInitialStateHref = "";
   let bridgedInitialStateRequestSeq = 0;

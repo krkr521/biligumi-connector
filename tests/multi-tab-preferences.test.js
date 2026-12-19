@@ -62,6 +62,7 @@ function fixture(file, favorites = [], paused = {}) {
     };
     const names = [
       "withBindingsLock", "isCurrentVideoAutoProgressDisabled", "setCurrentVideoAutoProgressDisabled",
+      "syncVideoAutoProgressFromStorage", "refreshVideoAutoProgressMode",
       "runDanmakuEnhancementAction", "addCurrentDanmakuInputToFavorites", "addDanmakuFavorite",
       "deleteDanmakuFavorite", "normalizeDanmakuFavorites", "normalizeDanmakuText", "normalizeStoredDanmakuFavoriteText",
       "tryParseJson", "readJsonValue", "parseStoredJsonForUpdate", "readValueFresh", "readJsonValueFresh",
@@ -80,6 +81,27 @@ function fixture(file, favorites = [], paused = {}) {
 }
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
+  test(label + ": cross-tab pauses invalidate the active video without resetting other observations", async () => {
+    const { tab } = fixture(file);
+    const api = tab("A:p2");
+    let refreshes = 0;
+    api.refreshCurrentEpisodeRecognitionState = () => { refreshes++; };
+    api.syncVideoAutoProgressFromStorage('{"B":true}');
+    assert.equal(refreshes, 0);
+    api.syncVideoAutoProgressFromStorage('{"A":true}');
+    assert.equal(api.isCurrentVideoAutoProgressDisabled(), true, "legacy video key applies to P2");
+    for (const value of ['{"A":true,"B":true}', "{", "[]", "null"]) api.syncVideoAutoProgressFromStorage(value);
+    assert.equal(api.isCurrentVideoAutoProgressDisabled(), true);
+    assert.equal(refreshes, 1);
+    api.syncVideoAutoProgressFromStorage('{"A":true,"A:p2":false}');
+    assert.equal(api.isCurrentVideoAutoProgressDisabled(), false);
+    api.key = "A:p3";
+    assert.equal(api.isCurrentVideoAutoProgressDisabled(), true);
+    api.syncVideoAutoProgressFromStorage(undefined);
+    assert.equal(api.isCurrentVideoAutoProgressDisabled(), false);
+    assert.equal(refreshes, 3);
+  });
+
   test(label + ": two tabs can change independent offsets, modes and movie classifications without overwriting each other", async () => {
     const { tab, STORAGE, read } = fixture(file);
     const a = tab("A:p2"), b = tab("B");
