@@ -8670,12 +8670,12 @@
       const automatic = state.autoEpisodeSyncing;
       // Share a pending write's map so only acknowledged IDs travel with
       // the edit, even when the episode PATCH finishes after this one.
-      const confirmed = (queue?.refreshOwner === owner && queue.confirmedEpisodes)
-        || (automatic && automatic === owner && automatic.writing && automatic.confirmedEpisodes)
-        || getPendingEpisodeProgress(writes);
+      const activeProgress = queue?.refreshOwner === owner && queue.confirmedEpisodes ? queue
+        : automatic && automatic === owner && automatic.writing ? automatic : undefined;
+      const confirmed = activeProgress?.confirmedEpisodes ?? getPendingEpisodeProgress(writes);
       if (confirmed) {
         const { version, readSeq, publishedRead } = writes;
-        const verifiedEarlier = queue?.refreshOwner === owner ? queue.verifiedEarlier : owner.progressRefresh?.verifiedEarlier;
+        const verifiedEarlier = activeProgress?.confirmedEpisodes ? activeProgress.verifiedEarlier : owner.progressRefresh?.verifiedEarlier;
         context.progressRefresh = { version, readSeq, publishedRead, confirmed, verifiedEarlier, createdAt: owner.progressRefresh?.createdAt ?? Date.now() };
       }
     }
@@ -9728,8 +9728,11 @@
     if (manual && state.autoEpisodeSyncing !== context) {
       manual.refreshOwner = context;
       const automatic = state.autoEpisodeSyncing;
-      if (automatic && automatic.writing && automatic.applied && automatic === state.collectionRefreshContext
-        && isCollectionOperationContextCurrent(automatic)) manual.confirmedEpisodes ??= automatic.confirmedEpisodes;
+      if (!manual.confirmedEpisodes && automatic && automatic.writing && automatic.applied && automatic === state.collectionRefreshContext
+        && isCollectionOperationContextCurrent(automatic)) {
+        manual.confirmedEpisodes = automatic.confirmedEpisodes;
+        manual.verifiedEarlier = automatic.verifiedEarlier;
+      }
       inheritPendingEpisodeProgress(manual, writes);
     }
     // Automatic retries run in a new request after the cooldown. A lost
@@ -10227,10 +10230,15 @@
     const manual = state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`);
     // The automatic PATCH may overlap a click on a different episode.
     // Either request can finish last and own the next refresh.
-    const confirmed = manual?.refreshOwner && manual.refreshOwner === state.collectionRefreshContext
-      && isCollectionOperationContextCurrent(manual.refreshOwner) && manual.confirmedEpisodes
-      || new Map(getPendingEpisodeProgress(writes));
+    const shared = manual?.refreshOwner && manual.refreshOwner === state.collectionRefreshContext
+      && isCollectionOperationContextCurrent(manual.refreshOwner) ? manual : undefined;
+    const pending = shared?.confirmedEpisodes ? undefined : getPendingEpisodeProgress(writes);
+    const confirmed = shared?.confirmedEpisodes ?? new Map(pending);
+    // A previous batch may have needed an official read to confirm it.
+    // Keep that evidence with its acknowledgements across the automatic mark.
+    const verifiedEarlier = pending ? previousRefresh?.verifiedEarlier : shared?.verifiedEarlier;
     context.confirmedEpisodes = confirmed;
+    context.verifiedEarlier = verifiedEarlier;
 
     // Rebinding can start a new PATCH before the previous request settles.
     // Only the request that owns the slot may update the panel or release it.
@@ -10256,7 +10264,7 @@
         if (state.collectionRefreshContext === context && !writes.count) {
           if (writes.unverifiedEpisodes?.has(currentEpisode.id)) confirmed.delete(currentEpisode.id);
           const { version, readSeq, publishedRead } = writes;
-          if (confirmed.size) context.progressRefresh = { version, readSeq, publishedRead, confirmed, createdAt: previousRefresh?.createdAt ?? Date.now() };
+          if (confirmed.size) context.progressRefresh = { version, readSeq, publishedRead, confirmed, verifiedEarlier, createdAt: previousRefresh?.createdAt ?? Date.now() };
         }
         if (!active || isCurrentVideoAutoProgressDisabled() || !hasCollection() || state.collectionEditContext?.deleting) return;
         // A new threshold or player invalidates this episode's retry, but
@@ -10273,7 +10281,7 @@
       applySingleEpisodeProgress(Number(currentEpisode.id), 2);
       confirmed.set(currentEpisode.id, 2);
       const { version, readSeq, publishedRead } = writes;
-      context.progressRefresh = { version, readSeq, publishedRead, confirmed, createdAt: Date.now() };
+      context.progressRefresh = { version, readSeq, publishedRead, confirmed, verifiedEarlier, createdAt: Date.now() };
       releaseProgress();
       delete context.applied;
       clearAutoWatchFailureRecord(syncKey);

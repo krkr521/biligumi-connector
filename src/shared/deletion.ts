@@ -699,8 +699,11 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     if (manual && state.autoEpisodeSyncing !== context) {
       manual.refreshOwner = context;
       const automatic = state.autoEpisodeSyncing;
-      if (automatic && automatic.writing && automatic.applied && automatic === state.collectionRefreshContext
-        && isCollectionOperationContextCurrent(automatic)) manual.confirmedEpisodes ??= automatic.confirmedEpisodes;
+      if (!manual.confirmedEpisodes && automatic && automatic.writing && automatic.applied && automatic === state.collectionRefreshContext
+        && isCollectionOperationContextCurrent(automatic)) {
+        manual.confirmedEpisodes = automatic.confirmedEpisodes;
+        manual.verifiedEarlier = automatic.verifiedEarlier;
+      }
       inheritPendingEpisodeProgress(manual, writes);
     }
     // Automatic retries run in a new request after the cooldown. A lost

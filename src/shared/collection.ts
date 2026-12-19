@@ -86,12 +86,12 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
       const automatic = state.autoEpisodeSyncing;
       // Share a pending write's map so only acknowledged IDs travel with
       // the edit, even when the episode PATCH finishes after this one.
-      const confirmed = (queue?.refreshOwner === owner && queue.confirmedEpisodes)
-        || (automatic && automatic === owner && automatic.writing && automatic.confirmedEpisodes)
-        || getPendingEpisodeProgress(writes);
+      const activeProgress = queue?.refreshOwner === owner && queue.confirmedEpisodes ? queue
+        : automatic && automatic === owner && automatic.writing ? automatic : undefined;
+      const confirmed = activeProgress?.confirmedEpisodes ?? getPendingEpisodeProgress(writes);
       if (confirmed) {
         const { version, readSeq, publishedRead } = writes;
-        const verifiedEarlier = queue?.refreshOwner === owner ? queue.verifiedEarlier : owner.progressRefresh?.verifiedEarlier;
+        const verifiedEarlier = activeProgress?.confirmedEpisodes ? activeProgress.verifiedEarlier : owner.progressRefresh?.verifiedEarlier;
         context.progressRefresh = { version, readSeq, publishedRead, confirmed, verifiedEarlier, createdAt: owner.progressRefresh?.createdAt ?? Date.now() };
       }
     }

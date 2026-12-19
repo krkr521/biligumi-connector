@@ -1,5 +1,5 @@
 import type { Platform } from "../types/platform";
-import type { CollectionOperationContext, CollectionState } from "../types/collection";
+import type { CollectionOperationContext, CollectionState, ManualProgressQueue } from "../types/collection";
 import type { AutoWatchObservation, AutoWatchSample, LongVideoGuess, PlayingEpisode } from "../types/episodes";
 
 export type {
@@ -11,12 +11,11 @@ export type {
 };
 
 type AutoWatchFailure = { count: number; retryAt: number; circuitOpen: boolean };
-type AutoEpisodeOperation = CollectionOperationContext & {
+type AutoEpisodeOperation = CollectionOperationContext & Pick<ManualProgressQueue, "confirmedEpisodes" | "verifiedEarlier"> & {
   writing?: boolean;
   failureCancelled?: boolean;
   trackingReady?: Promise<void>;
   applied?: Promise<void>;
-  confirmedEpisodes?: Map<number, 0 | 2>;
   segmentProgressKey?: string;
   revalidateBinding?: () => Promise<boolean>;
 };
@@ -385,10 +384,15 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     const manual = state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`);
     // The automatic PATCH may overlap a click on a different episode.
     // Either request can finish last and own the next refresh.
-    const confirmed = manual?.refreshOwner && manual.refreshOwner === state.collectionRefreshContext
-      && isCollectionOperationContextCurrent(manual.refreshOwner) && manual.confirmedEpisodes
-      || new Map(getPendingEpisodeProgress(writes));
+    const shared = manual?.refreshOwner && manual.refreshOwner === state.collectionRefreshContext
+      && isCollectionOperationContextCurrent(manual.refreshOwner) ? manual : undefined;
+    const pending = shared?.confirmedEpisodes ? undefined : getPendingEpisodeProgress(writes);
+    const confirmed = shared?.confirmedEpisodes ?? new Map(pending);
+    // A previous batch may have needed an official read to confirm it.
+    // Keep that evidence with its acknowledgements across the automatic mark.
+    const verifiedEarlier = pending ? previousRefresh?.verifiedEarlier : shared?.verifiedEarlier;
     context.confirmedEpisodes = confirmed;
+    context.verifiedEarlier = verifiedEarlier;
 
     // Rebinding can start a new PATCH before the previous request settles.
     // Only the request that owns the slot may update the panel or release it.
@@ -414,7 +418,7 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
         if (state.collectionRefreshContext === context && !writes.count) {
           if (writes.unverifiedEpisodes?.has(currentEpisode.id)) confirmed.delete(currentEpisode.id);
           const { version, readSeq, publishedRead } = writes;
-          if (confirmed.size) context.progressRefresh = { version, readSeq, publishedRead, confirmed, createdAt: previousRefresh?.createdAt ?? Date.now() };
+          if (confirmed.size) context.progressRefresh = { version, readSeq, publishedRead, confirmed, verifiedEarlier, createdAt: previousRefresh?.createdAt ?? Date.now() };
         }
         if (!active || isCurrentVideoAutoProgressDisabled() || !hasCollection() || state.collectionEditContext?.deleting) return;
         // A new threshold or player invalidates this episode's retry, but
@@ -431,7 +435,7 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
       applySingleEpisodeProgress(Number(currentEpisode.id), 2);
       confirmed.set(currentEpisode.id, 2);
       const { version, readSeq, publishedRead } = writes;
-      context.progressRefresh = { version, readSeq, publishedRead, confirmed, createdAt: Date.now() };
+      context.progressRefresh = { version, readSeq, publishedRead, confirmed, verifiedEarlier, createdAt: Date.now() };
       releaseProgress();
       delete context.applied;
       clearAutoWatchFailureRecord(syncKey);

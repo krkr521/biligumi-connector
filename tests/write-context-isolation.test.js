@@ -2043,7 +2043,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
   }
 
   test(label + ": intervening edits and episode writes keep the batch verification through a lagging read", async () => {
-    for (const action of ["editor", "status", "rating", "click", "batch", "other tab", "manual", "offline", "refresh during edit"]) {
+    for (const action of ["auto", "editor", "status", "rating", "click", "batch", "other tab", "manual", "offline", "refresh during edit"]) {
       const input = { value: "1" }, remote = new Set(), patches = [];
       let checks = 0, reads = 0;
       const scope = progressSandbox(source, extension, {
@@ -2088,6 +2088,10 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         const edit = scope.api.captureCollectionOperationContext();
         await scope.api.writeCollectionEdit(edit, { comment: "new" }, "saving");
         await scope.api.refreshCollectionAfterSave(edit);
+      } else if (action === "auto") {
+        scope.getCurrentNormalEpisode = () => scope.state.episodes[2];
+        await scope.api.checkAutoWatchProgress();
+        assert.equal(remote.has(1003), true);
       } else if (action === "rating") await scope.api.rateSubject(6);
       else if (action === "status") await scope.api.updateCollection({ type: 4 });
       else if (action === "click") await scope.api.toggleEpisode(1003, false);
