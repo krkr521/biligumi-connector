@@ -6355,8 +6355,11 @@
   function addEditorTag(tag) {
     const input = document.querySelector(`#${SETTINGS_ID} [data-role='edit-tags']`);
     if (!input || !tag) return;
-    const tags = parseTags(input.value);
-    if (!tags.includes(tag) && tags.length < 10) tags.push(tag);
+    const editor = state.collectionEditorContext;
+    const tags = parseTags(input.value, editor?.selectedTags || editor?.initialCollection?.tags);
+    if (tags.includes(tag) || tags.length >= 10) return;
+    tags.push(tag);
+    if (editor) editor.selectedTags = tags;
     input.value = tags.join(" ");
   }
 
@@ -11522,7 +11525,7 @@
     const payload = {
       type: Number(typeInput && typeInput.value) || getCollectionType(),
       rate: Math.max(0, Math.min(10, Math.round(Number(rateInput && rateInput.value) || 0))),
-      tags: parseTags(tagsInput && tagsInput.value),
+      tags: parseTags(tagsInput && tagsInput.value, editorContext.selectedTags || editorContext.initialCollection?.tags),
       comment,
       private: Boolean(privateInput && privateInput.checked),
     };
@@ -11535,13 +11538,21 @@
     if (initial?.type) {
       const displayed = {
         ...initial,
-        tags: parseTags(Array.isArray(initial.tags) ? initial.tags.join(" ") : ""),
+        tags: parseTags(Array.isArray(initial.tags) ? initial.tags.join(" ") : "", initial.tags),
         comment: String(initial.comment || "").replace(/\r\n?/g, "\n"),
       };
       for (const key of Object.keys(payload)) {
         if (collectionMatchesPatch(displayed, { [key]: payload[key] }, "editor")) delete payload[key];
       }
       if (!Object.keys(payload).length) return closeCollectionEditor();
+    }
+    // Existing tags can be outside today's API constraints. An unrelated
+    // edit leaves them untouched. A tag edit must be valid as a whole.
+    if (payload.tags && payload.tags.length > 10) {
+      throw new Error(`标签至多 10 个，当前 ${payload.tags.length} 个。请减少后再保存。`);
+    }
+    if (payload.tags?.some(tag => tag.includes(" "))) {
+      throw new Error("Bangumi 单个标签不能包含空格。请修改该标签，或用逗号将它拆成多个标签。");
     }
     if (payload.comment !== undefined && comment.length > COLLECTION_COMMENT_MAX_LENGTH) {
       throw new Error(`吐槽最多 ${COLLECTION_COMMENT_MAX_LENGTH} 字，当前 ${comment.length} 字。`);
@@ -18063,13 +18074,29 @@
     return match ? cleanOwnerName(match[1]) : "";
   }
 
-  function parseTags(value) {
-    return String(value || "")
-      .split(/[\s,，;；]+/)
-      .map((item) => item.trim())
-      .filter(Boolean)
-      .filter((item, index, list) => list.indexOf(item) === index)
-      .slice(0, 10);
+  function parseTags(value, knownTags) {
+    const text = String(value || "");
+    const separator = /[\s,，;；]/;
+    const labels = Array.isArray(knownTags) ? knownTags
+      .filter(tag => typeof tag === "string" && separator.test(tag))
+      .sort((a, b) => b.length - a.length) : [];
+    const tags = new Set();
+    const words = /[^\s,，;；]+|./gs;
+    let word;
+    // Keep overflow visible to the editor instead of removing a saved tag
+    // from the end when the user inserts another one at the beginning.
+    while ((word = words.exec(text))) {
+      // A saved or clicked label can contain the same separators used to
+      // enter new tags. Prefer the longest exact label at a boundary.
+      const offset = word.index;
+      const known = labels.find(tag => text.startsWith(tag, offset)
+        && (offset + tag.length === text.length || separator.test(text[offset + tag.length])));
+      if (!known && separator.test(word[0])) continue;
+      const tag = known || word[0];
+      words.lastIndex = offset + tag.length;
+      tags.add(tag);
+    }
+    return Array.from(tags);
   }
 
   function bindExtensionBridge() {

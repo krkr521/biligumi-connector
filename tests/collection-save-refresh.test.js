@@ -163,6 +163,89 @@ for (const [label, sourcePath] of [["userscript", USERSCRIPT_PATH], ["extension"
     }
   });
 
+  test(label + ": adding a tag keeps existing and selected compound labels intact", async () => {
+    for (const [before, added] of [
+      [["A,B", "已看"], "Other"],
+      [["旧标签"], "A,B"],
+      [["A,B", "City；Pop"], "Love,Live!"],
+      [["，前缀", "结尾;"], "A,B"],
+      [["New", "York"], "New;York"],
+      [["New,York", "二", "三", "四", "五", "六", "七", "八", "九"], "最后一个"],
+    ]) {
+      const expected = [...before, added];
+      const harness = createHarness(sourcePath, { collection: () => ({ ...oldFields, tags: expected }) });
+      const { scope, state, calls } = harness;
+      state.collection = { ...oldFields, tags: before };
+      state.subject = { tags: [{ name: added, count: 10 }] };
+      openRenderedEditor(sourcePath, harness);
+      scope.addEditorTag(added);
+      await scope.api.saveCollectionEditor();
+      assert.deepEqual(plain(calls[0]?.options.body ?? {}), { tags: expected });
+      assert.equal(state.pendingCollection, null);
+    }
+  });
+
+  test(label + ": manually entered tags still split on separators and deduplicate after a failed save", async () => {
+    const expected = ["New,York", "City，Pop", "新番", "动画", "配乐"];
+    const harness = createHarness(sourcePath, {
+      write: (count) => { if (count === 1) throw apiError(400); },
+      collection: () => ({ ...oldFields, tags: expected }),
+    });
+    const { scope, state, calls, controls } = harness;
+    state.collection = { ...oldFields, tags: ["New,York"] };
+    openRenderedEditor(sourcePath, harness);
+    scope.addEditorTag("City，Pop");
+    controls.tags.value += " 新番，动画;配乐,新番";
+    await assert.rejects(scope.api.saveCollectionEditor(), /400/);
+    assert.equal(state.collectionEditorOpen, true);
+    await scope.api.saveCollectionEditor();
+    for (const call of calls.slice(0, 2)) assert.deepEqual(plain(call.options.body), { tags: expected });
+    assert.equal(state.pendingCollection, null);
+  });
+
+  test(label + ": saved tags with spaces stay untouched and cannot be resubmitted as one API tag", async () => {
+    for (const before of [["New York"], []]) {
+      const expected = ["New", "York", "动画"];
+      const harness = createHarness(sourcePath, { collection: () => ({ ...oldFields, tags: expected }) });
+      const { scope, state, calls, controls } = harness;
+      state.collection = { ...oldFields, tags: before };
+      openRenderedEditor(sourcePath, harness);
+      if (!before.length) scope.addEditorTag("New York");
+      scope.addEditorTag("动画");
+      await assert.rejects(scope.api.saveCollectionEditor(), /标签.*空格/);
+      assert.equal(calls.length, 0);
+      assert.equal(state.collectionEditorOpen, true);
+      assert.equal(controls.tags.value, "New York 动画");
+      controls.tags.value = "New,York 动画";
+      await scope.api.saveCollectionEditor();
+      assert.deepEqual(plain(calls[0].options.body), { tags: expected });
+    }
+  });
+
+  test(label + ": removing a shorter tag does not split a longer tag with the same prefix", async () => {
+    const expected = ["A,B", "C,D,E"];
+    const harness = createHarness(sourcePath, { collection: () => ({ ...oldFields, tags: expected }) });
+    const { scope, state, calls, controls } = harness;
+    state.collection = { ...oldFields, tags: ["A", "A,B", "C,D", "C,D,E"] };
+    openRenderedEditor(sourcePath, harness);
+    controls.tags.value = expected.join(" ");
+    await scope.api.saveCollectionEditor();
+    assert.deepEqual(plain(calls[0].options.body), { tags: expected });
+  });
+
+  test(label + ": an eleventh tag cannot silently evict a saved tag", async () => {
+    const harness = createHarness(sourcePath);
+    const { scope, state, calls, controls } = harness;
+    const tags = Array.from({ length: 10 }, (_, i) => "tag" + i);
+    state.collection = { ...oldFields, tags };
+    openRenderedEditor(sourcePath, harness);
+    controls.tags.value = "extra " + tags.join(" ");
+    await assert.rejects(scope.api.saveCollectionEditor(), /标签.*10/);
+    assert.equal(calls.length, 0);
+    assert.equal(controls.tags.value, "extra " + tags.join(" "));
+    assert.equal(state.collectionEditorOpen, true);
+  });
+
   test(`${label}: a comment edit never sends stale untouched fields from an open dialog`, async () => {
     for (const mode of ["stable", "refreshed", "explicit rating"]) {
       const before = { ...plain(oldFields), rate: 9 };

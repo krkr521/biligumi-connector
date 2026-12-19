@@ -34,7 +34,7 @@ declare const parseTags: typeof import("./input").parseTags;
     const payload: CollectionPatch = {
       type: Number(typeInput && typeInput.value) || getCollectionType(),
       rate: Math.max(0, Math.min(10, Math.round(Number(rateInput && rateInput.value) || 0))),
-      tags: parseTags(tagsInput && tagsInput.value),
+      tags: parseTags(tagsInput && tagsInput.value, editorContext.selectedTags || editorContext.initialCollection?.tags),
       comment,
       private: Boolean(privateInput && privateInput.checked),
     };
@@ -47,13 +47,21 @@ declare const parseTags: typeof import("./input").parseTags;
     if (initial?.type) {
       const displayed = {
         ...initial,
-        tags: parseTags(Array.isArray(initial.tags) ? initial.tags.join(" ") : ""),
+        tags: parseTags(Array.isArray(initial.tags) ? initial.tags.join(" ") : "", initial.tags),
         comment: String(initial.comment || "").replace(/\r\n?/g, "\n"),
       };
       for (const key of Object.keys(payload) as (keyof CollectionPatch)[]) {
         if (collectionMatchesPatch(displayed, { [key]: payload[key] }, "editor")) delete payload[key];
       }
       if (!Object.keys(payload).length) return closeCollectionEditor();
+    }
+    // Existing tags can be outside today's API constraints. An unrelated
+    // edit leaves them untouched. A tag edit must be valid as a whole.
+    if (payload.tags && payload.tags.length > 10) {
+      throw new Error(`标签至多 10 个，当前 ${payload.tags.length} 个。请减少后再保存。`);
+    }
+    if (payload.tags?.some(tag => tag.includes(" "))) {
+      throw new Error("Bangumi 单个标签不能包含空格。请修改该标签，或用逗号将它拆成多个标签。");
     }
     if (payload.comment !== undefined && comment.length > COLLECTION_COMMENT_MAX_LENGTH) {
       throw new Error(`吐槽最多 ${COLLECTION_COMMENT_MAX_LENGTH} 字，当前 ${comment.length} 字。`);

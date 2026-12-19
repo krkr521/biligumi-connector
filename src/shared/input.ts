@@ -137,11 +137,27 @@ export type {
     return match ? cleanOwnerName(match[1]) : "";
   }
 
-  function parseTags(value: unknown): string[] {
-    return String(value || "")
-      .split(/[\s,，;；]+/)
-      .map((item) => item.trim())
-      .filter(Boolean)
-      .filter((item, index, list) => list.indexOf(item) === index)
-      .slice(0, 10);
+  function parseTags(value: unknown, knownTags?: readonly string[]): string[] {
+    const text = String(value || "");
+    const separator = /[\s,，;；]/;
+    const labels: string[] = Array.isArray(knownTags) ? knownTags
+      .filter(tag => typeof tag === "string" && separator.test(tag))
+      .sort((a, b) => b.length - a.length) : [];
+    const tags = new Set<string>();
+    const words = /[^\s,，;；]+|./gs;
+    let word;
+    // Keep overflow visible to the editor instead of removing a saved tag
+    // from the end when the user inserts another one at the beginning.
+    while ((word = words.exec(text))) {
+      // A saved or clicked label can contain the same separators used to
+      // enter new tags. Prefer the longest exact label at a boundary.
+      const offset = word.index;
+      const known = labels.find(tag => text.startsWith(tag, offset)
+        && (offset + tag.length === text.length || separator.test(text[offset + tag.length])));
+      if (!known && separator.test(word[0])) continue;
+      const tag = known || word[0];
+      words.lastIndex = offset + tag.length;
+      tags.add(tag);
+    }
+    return Array.from(tags);
   }

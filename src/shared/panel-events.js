@@ -243,8 +243,11 @@
   function addEditorTag(tag) {
     const input = document.querySelector(`#${SETTINGS_ID} [data-role='edit-tags']`);
     if (!input || !tag) return;
-    const tags = parseTags(input.value);
-    if (!tags.includes(tag) && tags.length < 10) tags.push(tag);
+    const editor = state.collectionEditorContext;
+    const tags = parseTags(input.value, editor?.selectedTags || editor?.initialCollection?.tags);
+    if (tags.includes(tag) || tags.length >= 10) return;
+    tags.push(tag);
+    if (editor) editor.selectedTags = tags;
     input.value = tags.join(" ");
   }
 

@@ -33,6 +33,7 @@ export interface TransportRequest {
 export type CollectionEditorContext = PageContext & {
   subjectId: number | null;
   initialCollection: CollectionState["collection"];
+  selectedTags?: string[];
   saving?: boolean;
 };
 export type EditorState = Pick<CollectionState,
