@@ -351,13 +351,13 @@ declare const refreshEpisodeContextIfChanged: typeof import("./episode-recogniti
     return WHITELIST_NEWS_NON_MAIN_PATTERN.test(normalizeTitleText(value));
   }
 
-  function shouldUseRawTitleForPreview(rawTitle: string = state.rawTitle || getPageTitle()): boolean {
+  function shouldUseRawTitleForPreview(rawTitle: string = state.rawTitle || getPageTitle(), whitelist?: string[]): boolean {
     return state.nonMainPreviewEnabled
-      && (isNonMainEpisodeTitle(rawTitle) || (isWhitelistedPage() && isWhitelistNewsNonMainTitle(rawTitle)));
+      && (isNonMainEpisodeTitle(rawTitle) || (isWhitelistedPage(whitelist) && isWhitelistNewsNonMainTitle(rawTitle)));
   }
 
-  function isNonMainPreviewPage(): boolean {
-    return shouldUseRawTitleForPreview();
+  function isNonMainPreviewPage(whitelist?: string[]): boolean {
+    return shouldUseRawTitleForPreview(undefined, whitelist);
   }
 
   function getNonMainPreviewKeyword(): string {

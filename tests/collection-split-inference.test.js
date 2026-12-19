@@ -62,6 +62,7 @@ function setup(source, format = (episode, fragment) => `4.${episode}.${fragment}
     STORAGE: { bindings: "bindings", collectionMappings: "mappings", collectionSegmentProgress: "progress" },
     getDirectBindingKeysForCurrentPage: () => ["BVTEST"], canReuseOfficialDirectBinding: () => true,
     isAutoWatchLongVideoContextCurrent: async () => true,
+    isAutoWatchPageAllowed: async () => true,
     withBindingsLock: async (work) => work(),
     readJsonValueFresh: async key => structuredClone(key === "bindings" ? api.state.bindings : api.state.collectionMappings),
     updateStoredCollectionSegmentProgress: async (update) => update(progress),
@@ -127,6 +128,10 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
 
       storage.mappings = editedMappings;
       last.api.state.collectionMappings = structuredClone(storage.mappings);
+      last.api.isAutoWatchPageAllowed = async () => false;
+      assert.equal(await last.api.recordCurrentCollectionSegmentProgressIfNeeded(), false);
+      assert.deepEqual(storage.progress, before, "removing the page from the whitelist also prevents fragment credit");
+      last.api.isAutoWatchPageAllowed = async () => true;
       const operation = {};
       assert.equal(await last.api.recordCurrentCollectionSegmentProgressIfNeeded(undefined, operation, options), fragments === 1);
       assert.equal(rejected, 1, "incomplete fragments do not invalidate a valid watch");

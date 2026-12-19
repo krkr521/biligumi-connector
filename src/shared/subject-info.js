@@ -686,8 +686,16 @@
     return String(url || "").replace(/\/r\/(?:100|200|400)\//, "/");
   }
 
-  function shouldRenderFullPanel() {
-    return isWhitelistedPage() || isOfficialBangumiPage() || (isNonMainPreviewPage() && Boolean(state.subjectId));
+  function shouldRenderFullPanel(whitelist) {
+    return isWhitelistedPage(whitelist) || isOfficialBangumiPage() || (isNonMainPreviewPage(whitelist) && Boolean(state.subjectId));
+  }
+
+  async function isAutoWatchPageAllowed() {
+    // A loaded collection can outlive a whitelist removal in this or another
+    // tab. Recheck under the binding lock before recording a watch or retry.
+    if (isOfficialBangumiPage()) return true;
+    const stored = await readValueFresh(STORAGE.whitelist, "[]");
+    return shouldRenderFullPanel(parseList(storedWhitelistText(stored)));
   }
 
   function shouldAutoShowOfficialBangumiPanel() {

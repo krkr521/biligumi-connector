@@ -560,9 +560,9 @@ declare const getNonMainPreviewTitleToken: typeof import("./titles").getNonMainP
     return candidates.some(candidate => candidate.includes(normalized));
   }
 
-  function isWhitelistedPage(): boolean {
-    if (!state.whitelist.length) return false;
+  function isWhitelistedPage(whitelist = state.whitelist): boolean {
+    if (!whitelist.length) return false;
     const owner = getPageOwnerInfo();
     const candidates = getWhitelistCandidates(owner).map(normalizeWhitelistToken).filter(Boolean);
-    return state.whitelist.some(entry => matchesWhitelistEntry(entry, owner, candidates, true));
+    return whitelist.some(entry => matchesWhitelistEntry(entry, owner, candidates, true));
   }

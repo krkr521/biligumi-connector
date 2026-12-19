@@ -316,6 +316,7 @@ const sandbox = {
   Date,
   state: { accountId: 100, collectionMappings: {}, longVideoEpisodeGuess: null },
   STORAGE: { collectionMappings: "mappings" },
+  isAutoWatchPageAllowed: async () => true,
   readJsonValueFresh: async () => structuredClone(sandbox.state.collectionMappings),
   withBindingsLock: async (work) => work(),
   inferCollectionRangeBindingStart: async () => null,

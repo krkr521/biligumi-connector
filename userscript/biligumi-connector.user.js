@@ -5318,8 +5318,16 @@
     return String(url || "").replace(/\/r\/(?:100|200|400)\//, "/");
   }
 
-  function shouldRenderFullPanel() {
-    return isWhitelistedPage() || isOfficialBangumiPage() || (isNonMainPreviewPage() && Boolean(state.subjectId));
+  function shouldRenderFullPanel(whitelist) {
+    return isWhitelistedPage(whitelist) || isOfficialBangumiPage() || (isNonMainPreviewPage(whitelist) && Boolean(state.subjectId));
+  }
+
+  async function isAutoWatchPageAllowed() {
+    // A loaded collection can outlive a whitelist removal in this or another
+    // tab. Recheck under the binding lock before recording a watch or retry.
+    if (isOfficialBangumiPage()) return true;
+    const stored = await readValueFresh(STORAGE.whitelist, "[]");
+    return shouldRenderFullPanel(parseList(storedWhitelistText(stored)));
   }
 
   function shouldAutoShowOfficialBangumiPanel() {
@@ -14565,11 +14573,11 @@
     return candidates.some(candidate => candidate.includes(normalized));
   }
 
-  function isWhitelistedPage() {
-    if (!state.whitelist.length) return false;
+  function isWhitelistedPage(whitelist = state.whitelist) {
+    if (!whitelist.length) return false;
     const owner = getPageOwnerInfo();
     const candidates = getWhitelistCandidates(owner).map(normalizeWhitelistToken).filter(Boolean);
-    return state.whitelist.some(entry => matchesWhitelistEntry(entry, owner, candidates, true));
+    return whitelist.some(entry => matchesWhitelistEntry(entry, owner, candidates, true));
   }
 
   function isWhitelistedOwner() {
@@ -15544,13 +15552,13 @@
     return WHITELIST_NEWS_NON_MAIN_PATTERN.test(normalizeTitleText(value));
   }
 
-  function shouldUseRawTitleForPreview(rawTitle = state.rawTitle || getPageTitle()) {
+  function shouldUseRawTitleForPreview(rawTitle = state.rawTitle || getPageTitle(), whitelist) {
     return state.nonMainPreviewEnabled
-      && (isNonMainEpisodeTitle(rawTitle) || (isWhitelistedPage() && isWhitelistNewsNonMainTitle(rawTitle)));
+      && (isNonMainEpisodeTitle(rawTitle) || (isWhitelistedPage(whitelist) && isWhitelistNewsNonMainTitle(rawTitle)));
   }
 
-  function isNonMainPreviewPage() {
-    return shouldUseRawTitleForPreview();
+  function isNonMainPreviewPage(whitelist) {
+    return shouldUseRawTitleForPreview(undefined, whitelist);
   }
 
   function getNonMainPreviewKeyword() {
@@ -17463,7 +17471,7 @@
     // can become ready when another tab records a different part.
     const guard = (read) => {
       const check = async () => {
-        if (await read()) return true;
+        if (await read() && await isAutoWatchPageAllowed()) return true;
         options.onBindingChange?.();
         return false;
       };

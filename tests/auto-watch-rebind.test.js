@@ -77,14 +77,20 @@ function directWatch(file, { av = false, group = false } = {}) {
   const range = "bili:BVTEST:range:s1:1-24";
   const storage = {
     bindings: { [group ? range : av ? path : "BVtest"]: 101 }, modes: {}, videos: {}, owners: {}, reads: 0, writes: 0,
+    whitelist: '["42"]', listReads: 0,
   };
   const patches = [];
-  Object.assign(scope.state, { pageKey: path, bindings: structuredClone(storage.bindings) });
+  Object.assign(scope.state, { pageKey: path, bindings: structuredClone(storage.bindings), whitelist: ["42"] });
   Object.assign(scope, {
     location: new URL("https://www.bilibili.com" + path + (group ? "?p=2" : "")),
     STORAGE: {
       bindings: "bindings", longVideoEpisodeModes: "modes", longVideoEpisodeVideoOffsets: "videos", longVideoEpisodeOffsets: "owners",
+      whitelist: "whitelist",
     },
+    getPageOwnerInfo: () => ({ mid: "42" }),
+    isNonMainEpisodeTitle: title => title === "PV",
+    isWhitelistNewsNonMainTitle: title => title === "news",
+    readValueFresh: async key => { storage.listReads++; return storage[key]; },
     navigator: {}, bindingsUpdateQueue: Promise.resolve(), URL,
     DEFAULT_LONG_VIDEO_EPISODE_OFFSET_SECONDS: 7200,
     getLongVideoOwnerKey: () => "mid:42",
@@ -98,6 +104,9 @@ function directWatch(file, { av = false, group = false } = {}) {
     bgmRequest: async (url, { body }) => { patches.push([url, body.episode_id[0]]); },
   });
   const names = ["getBvIdFromUrl", "getDirectBindingKeysForCurrentPage", "getCurrentDirectBindingSubjectId",
+    "getWhitelistCandidates", "normalizeWhitelistToken", "isWhitelistedPage", "matchesWhitelistEntry",
+    "stripWhitelistComment", "sanitizeWhitelistToken", "isSuspiciousWhitelistToken", "storedWhitelistText", "parseList", "tryParseJson",
+    "isOfficialBangumiPage", "isNonMainPreviewPage", "shouldUseRawTitleForPreview", "shouldRenderFullPanel", "isAutoWatchPageAllowed",
     "normalizeBindings", "withBindingsLock", "isAutoWatchDirectBindingCurrent", "recordCurrentCollectionSegmentProgressIfNeeded",
     "normalizeStoredMap", "initialBoolean", "initialNumber", "isInitialRecord", "normalizeLongVideoOffsetSeconds",
     "getLongVideoLegacyDecisionKey", "getCurrentPartNoFromUrl", "getLongVideoDecisionKey", "isExplicitLongVideoPartRange",
@@ -110,6 +119,46 @@ function directWatch(file, { av = false, group = false } = {}) {
 }
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
+  test(label + ": removing a whitelist entry blocks fresh automatic writes and retries in already loaded tabs", async () => {
+    for (const local of [true, false]) {
+      const { scope, storage, crossThreshold, patches } = directWatch(file);
+      storage.whitelist = '["420"]';
+      if (local) scope.state.whitelist = ["420"];
+      scope.getActiveVideoElement().currentTime = 60;
+      await scope.checkAutoWatchProgress();
+      assert.equal(storage.listReads, 0, "no storage reads for ordinary playback below the threshold");
+      await crossThreshold();
+      assert.deepEqual(patches, [], local ? "removed here" : "removed in another tab");
+      storage.whitelist = '["42"]';
+      await scope.checkAutoWatchProgress();
+      assert.deepEqual(patches, [], "re-adding the uploader cannot claim a previous crossing");
+      await crossThreshold();
+      assert.equal(patches.length, 1);
+    }
+    const { scope, storage, crossThreshold } = directWatch(file);
+    let retry;
+    scope.bgmRequest = async (_url, options) => { retry = options.revalidateBinding; };
+    await crossThreshold();
+    storage.whitelist = '[]';
+    assert.equal(await retry(), false, "the uploader was removed during backoff");
+    assert.equal(storage.writes, 0);
+  });
+
+  test(label + ": automatic writes keep the same video and preview exceptions as the full panel", async () => {
+    const { scope, storage } = directWatch(file);
+    scope.state.nonMainPreviewEnabled = true;
+    storage.whitelist = '[]';
+    scope.state.rawTitle = "news";
+    assert.equal(await scope.recordCurrentCollectionSegmentProgressIfNeeded(), false, "whitelist-only news is no longer eligible");
+    scope.state.rawTitle = "PV";
+    assert.equal(await scope.recordCurrentCollectionSegmentProgressIfNeeded(), true, "bound previews remain eligible");
+    scope.state.rawTitle = "normal";
+    scope.location = new URL("https://www.bilibili.com/video/BV1D4bV6AE8p/");
+    storage.bindings = { BV1D4bV6AE8p: 101 };
+    storage.whitelist = '["/video/BV1D4bV6AE8p"]';
+    assert.equal(await scope.recordCurrentCollectionSegmentProgressIfNeeded(), true, "a remaining video entry still applies");
+  });
+
   test(label + ": a blocked whole episode does not queue binding reads on every timeupdate", async () => {
     for (const reason of ["auth", "rate limit", "circuit", "cooldown", "already sent"]) {
       const { scope, storage, crossThreshold, patches } = directWatch(file);

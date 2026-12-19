@@ -384,7 +384,7 @@ declare const withBindingsLock: Platform["withBindingsLock"];
     // can become ready when another tab records a different part.
     const guard = (read: () => Promise<boolean>) => {
       const check = async () => {
-        if (await read()) return true;
+        if (await read() && await isAutoWatchPageAllowed()) return true;
         options.onBindingChange?.();
         return false;
       };

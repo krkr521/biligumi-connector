@@ -129,7 +129,8 @@ declare global {
   function setCollectionEditorSaving(context: CollectionEditorContext, saving: boolean): void;
   function settleInlineConfirm(confirmed: boolean): void;
   function shouldAutoShowOfficialBangumiPanel(): boolean;
-  function shouldRenderFullPanel(): boolean;
+  function shouldRenderFullPanel(whitelist?: string[]): boolean;
+  function isAutoWatchPageAllowed(): Promise<boolean>;
   function showLongVideoBindingPrompt(subjectId: number, context: RouteContext, options: BindingPrompt): void;
   function stripOfficialBangumiProgressSuffix(value: string): string;
   function syncCharacterStrip(): void;
