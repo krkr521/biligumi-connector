@@ -98,11 +98,11 @@ function setupProgress(source) {
   const names = ["getCurrentVideoProgressKey", "getLongVideoLegacyDecisionKey",
     "isCurrentVideoAutoProgressDisabled", "getOfficialBangumiPlayingEpisodeId",
     "getNormalEpisodes", "getEpisodeSortValue", "getOfficialBangumiProgressEpisodeNo", "parseOfficialBangumiProgressEpisodeNo",
-    "detectEpisodeNo", "isNonMainEpisodeTitle", "isTotalEpisodeCountMatch", "isEpisodeRangeMatch", "hasEpisodeRangeMarker",
+    "detectEpisodeNo", "isNonMainEpisodeTitle", "isAutoPreviewTitle", "isTotalEpisodeCountMatch", "isEpisodeRangeMatch", "hasEpisodeRangeMarker",
     "normalizeEpisodeSeparators", "isSeasonMarker", "hasMultipleEpisodeLabels", "parseChineseNumber", "isCommonResolutionNumber"];
   return loadParsingFixture(source, names, api, [
     "EPISODE_PATTERNS", "EPISODE_NUMBER_SOURCE", "EPISODE_MARKER_SOURCE", "EPISODE_RANGE_MARKER_SOURCE",
-    "LABELED_EPISODE_RANGE_SOURCE", "COMMON_RESOLUTIONS", "NON_MAIN_EPISODE_PATTERN", "NON_MAIN_KEYWORD_PATTERN",
+    "LABELED_EPISODE_RANGE_SOURCE", "COMMON_RESOLUTIONS", "NON_MAIN_EPISODE_PATTERN", "NON_MAIN_KEYWORD_PATTERN", "AUTO_PREVIEW_TITLE_PATTERN",
   ]);
 }
 
@@ -209,6 +209,44 @@ for (const [label, source] of sources) {
       assert.equal(api.isCurrentVideoAutoProgressDisabled(), false, "the trailer's pause belongs to the trailer");
       api.state.disabledAutoProgressVideos["bangumi:ep307455"] = true;
       assert.equal(api.isCurrentVideoAutoProgressDisabled(), true, "the main feature keeps its own pause");
+    }
+  });
+
+  test(label + ": only a verified single feature can replace a cached offscreen trailer", () => {
+    for (const path of ["ss29308", "md28224078"]) {
+      const api = setupProgress(source);
+      api.visit(path);
+      api.state.episodes = [{ id: 101, type: 0, sort: 1 }];
+      api.state.subject = { total_episodes: 1 };
+      api.rawTitle = seriesTitle + " 预告片";
+      api.initial.epInfo = { id: 307454, title: "预告片" };
+      const trailer = makePanel("预告", [{ id: 307454, active: true, text: "预告片" }]);
+      api.panels = [trailer];
+      assert.equal(api.getCurrentVideoProgressKey(), "bangumi:ep307454");
+      api.panels = [];
+      api.rawTitle = seriesTitle;
+      api.progress = [{ textContent: "正片 (1/1)", offsetWidth: 80 }];
+      api.location.href += "?spm_id_from=333.337.0.0";
+      assert.equal(api.getCurrentVideoProgressKey(), "bangumi:ep307454", "the preload still points at the trailer");
+      assert.equal(api.isCurrentVideoAutoProgressDisabled(), true);
+      api.initial.epInfo = { id: 307455, title: "正片" };
+      api.state.subject.total_episodes = 12;
+      assert.equal(api.getCurrentVideoProgressKey(), "", "a bare title cannot identify a multi-episode season");
+      api.state.subject.total_episodes = 1;
+      api.progress.push({ textContent: "预告 (1/1)", offsetWidth: 80 });
+      assert.equal(api.getCurrentVideoProgressKey(), "", "both progress labels are visible");
+      api.progress.pop();
+      api.rawTitle = seriesTitle + " 预告片";
+      assert.equal(api.getCurrentVideoProgressKey(), "", "the heading still identifies the trailer");
+      api.rawTitle = seriesTitle;
+      assert.equal(api.getCurrentVideoProgressKey(), "bangumi:ep307455");
+      assert.equal(api.getOfficialBangumiPlayingSectionTitle(), "");
+      assert.equal(api.isCurrentVideoAutoProgressDisabled(), false);
+      assert.equal(api.state.disabledAutoProgressVideos["bangumi:ep307454"], true);
+      api.panels = [trailer, makePanel("正片", [{ id: 307455, active: true, text: "正片" }])];
+      assert.equal(api.getCurrentVideoProgressKey(), "", "conflicting active items");
+      api.panels = [];
+      assert.equal(api.getCurrentVideoProgressKey(), "", "losing both items cannot resolve the conflict");
     }
   });
 

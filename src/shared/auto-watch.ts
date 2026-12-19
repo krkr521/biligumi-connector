@@ -29,6 +29,7 @@ declare const state: AutoWatchObservation & AutoWatchSync & Pick<CollectionState
   "token" | "busy" | "collectionRefreshContext" | "collectionEditContext" | "accountVersion" | "manualProgressWrites"> & {
   routeSelectionKey: string;
   routePlayback?: object | null;
+  officialBangumiPlayingSection: import("../types/initial-state").ConnectorState["officialBangumiPlayingSection"];
   unconfirmedVideoTitle: string;
   rawTitle: string;
   currentEpisodePartKey?: string;
@@ -263,8 +264,15 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     }
     // The official sidebar can keep the main series' ordinal visible on a
     // trailer or opening. Keep the display stable but never track the extra.
-    const isOfficialExtra = () => /^\/bangumi\/play\//i.test(state.routeSelectionKey)
-      && isNonMainEpisodeTitle(getPageTitle() || state.rawTitle);
+    const isOfficialExtra = () => {
+      if (!/^\/bangumi\/play\//i.test(state.routeSelectionKey)) return false;
+      if (isNonMainEpisodeTitle(getPageTitle() || state.rawTitle)) return true;
+      // The pause check just resolved the playing row, including a cached
+      // offscreen EP on a season page where the heading may never change.
+      const playing = state.officialBangumiPlayingSection;
+      return /^\/bangumi\/play\/(?:ss|md)\d+$/i.test(state.routeSelectionKey)
+        && !!playing?.episodeId && playing.href === location.href && isNonMainEpisodeTitle(playing.episodeText);
+    };
     if (isOfficialExtra()) {
       resetAutoWatchObservationState();
       return;

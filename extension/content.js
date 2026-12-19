@@ -10219,8 +10219,15 @@
     }
     // The official sidebar can keep the main series' ordinal visible on a
     // trailer or opening. Keep the display stable but never track the extra.
-    const isOfficialExtra = () => /^\/bangumi\/play\//i.test(state.routeSelectionKey)
-      && isNonMainEpisodeTitle(getPageTitle() || state.rawTitle);
+    const isOfficialExtra = () => {
+      if (!/^\/bangumi\/play\//i.test(state.routeSelectionKey)) return false;
+      if (isNonMainEpisodeTitle(getPageTitle() || state.rawTitle)) return true;
+      // The pause check just resolved the playing row, including a cached
+      // offscreen EP on a season page where the heading may never change.
+      const playing = state.officialBangumiPlayingSection;
+      return /^\/bangumi\/play\/(?:ss|md)\d+$/i.test(state.routeSelectionKey)
+        && !!playing?.episodeId && playing.href === location.href && isNonMainEpisodeTitle(playing.episodeText);
+    };
     if (isOfficialExtra()) {
       resetAutoWatchObservationState();
       return;
@@ -15285,7 +15292,12 @@
     // the same season URL. Ambiguous active items cannot identify an EP.
     getOfficialBangumiPlayingSectionTitle();
     const playing = state.officialBangumiPlayingSection;
-    if (playing && (!playing.offscreen || playing.episodeId)) return playing.episodeConflict ? "" : playing.episodeId;
+    if (playing && (!playing.offscreen || playing.episodeId)) {
+      if (!playing.episodeConflict) return playing.episodeId;
+      // Only a confirmed trailer that left the virtual list can yield to
+      // the single-feature checks below. Keep any resumed main EP intact.
+      if (!playing.offscreen || playing.initialEpisodeId !== playing.episodeId || !isAutoPreviewTitle(playing.episodeText)) return "";
+    }
     // Some season players never mount a list. Track a verified heading and
     // preload together, without treating a preload as a live episode label.
     const initial = getOfficialBangumiInitialEpisode();
@@ -15300,7 +15312,7 @@
       // A film may have no numbered label after its trailer. A bare series
       // title alone cannot clear a conflict on a multi-episode season.
       const series = normalizeTitleText(getSeriesTitle());
-      if (nextNo != null || initial.title.trim() !== "正片" || !series || normalizeTitleText(heading) !== series
+      if (nextNo != null || initial.title.trim() !== "正片" || initial.id === playing.episodeId || !series || normalizeTitleText(heading) !== series
         || Number(state.subject?.total_episodes) > 1 || Number(state.subject?.eps) > 1 || getNormalEpisodes().length !== 1) return "";
       const progress = Array.from(document.querySelectorAll("[class*='eplist_ep_list_progress'], [class*='eplist_list_title']"))
         .filter(isVisible).map(node => node.textContent?.trim()).filter(text => text && text !== "正片");
@@ -15308,6 +15320,7 @@
       state.officialBangumiPlayingSection = null;
       return initial.id;
     }
+    if (playing?.episodeId) return "";
     // An unconfirmed first load has no cached EP. Recheck on the next
     // observation, but never bypass conflicting active rows above.
     const episodeId = nextNo != null && nextNo === initialNo ? initial.id : "";

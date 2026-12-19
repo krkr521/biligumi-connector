@@ -8,12 +8,12 @@ const { loadParsingFixture } = require("./_parsing-fixture");
 const constants = [
   "EPISODE_PATTERNS", "EPISODE_NUMBER_SOURCE", "EPISODE_MARKER_SOURCE",
   "EPISODE_RANGE_MARKER_SOURCE", "LABELED_EPISODE_RANGE_SOURCE", "COMMON_RESOLUTIONS",
-  "NON_MAIN_EPISODE_PATTERN", "NON_MAIN_KEYWORD_PATTERN", "LONG_VIDEO_MIN_DURATION_SECONDS", "DEFAULT_EPISODE_DURATION_SECONDS",
+  "NON_MAIN_EPISODE_PATTERN", "NON_MAIN_KEYWORD_PATTERN", "AUTO_PREVIEW_TITLE_PATTERN", "LONG_VIDEO_MIN_DURATION_SECONDS", "DEFAULT_EPISODE_DURATION_SECONDS",
   "DEFAULT_LONG_VIDEO_EPISODE_OFFSET_SECONDS", "LONG_VIDEO_DISPLAY_OVERFLOW_TOLERANCE_SECONDS", "ANIME_MOVIE_MIN_EPISODE_DURATION_SECONDS",
   "LONG_VIDEO_AUTO_MARK_OVERFLOW_TOLERANCE_SECONDS", "MAX_COLLECTION_SEGMENTS",
 ];
 const functions = [
-  "detectCurrentEpisodeNo", "detectEpisodeNo", "isNonMainEpisodeTitle", "normalizeTitleText", "isTotalEpisodeCountMatch",
+  "detectCurrentEpisodeNo", "detectEpisodeNo", "isNonMainEpisodeTitle", "isAutoPreviewTitle", "normalizeTitleText", "isTotalEpisodeCountMatch",
   "isEpisodeRangeMatch", "hasEpisodeRangeMarker", "normalizeEpisodeSeparators", "isSeasonMarker", "hasMultipleEpisodeLabels", "parseChineseNumber", "isCommonResolutionNumber",
   "getEpisodeSortValue", "getNormalEpisodes", "getCurrentNormalEpisode", "isCurrentEpisodeNumber", "getEpisodeLabelLocalNo", "getEpisodeCollectionTypes",
   "getCollectionMappedEpisodeNo", "parseLongVideoPartTitle", "isExplicitLongVideoPartRange", "getLongVideoPartCacheKey",
@@ -420,6 +420,63 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         "stripOfficialBangumiProgressSuffix"].map(name => extractFunction(source, name)).join("\n"), api);
       return { api, marked, sample, links, initial, row };
     }
+
+    function singleFeaturePlayback() {
+      const playback = seasonPlayback();
+      const { api, links } = playback;
+      const progress = { textContent: "正片 (1/1)" };
+      api.state.episodes = episodes([1]);
+      api.state.subject.total_episodes = 1;
+      api.state.disabledAutoProgressVideos = {};
+      api.rawTitle = "测试动画";
+      api.getActiveEpisodeText = () => links[0]?.textContent || "";
+      api.document.querySelectorAll = selector => selector.includes("eplist_") ? [progress] : links;
+      runInSandbox(["getOfficialBangumiProgressEpisodeNo", "parseOfficialBangumiProgressEpisodeNo"]
+        .map(name => extractFunction(source, name)).join("\n"), api);
+      return { ...playback, progress };
+    }
+
+    test(label + ": " + path + " an offscreen trailer cannot block its verified single feature", async () => {
+      const { api, links, initial, row, marked, sample } = singleFeaturePlayback();
+      links[0] = row(307454, "预告片");
+      initial.epInfo = { id: 307454, title: "预告片" };
+      api.state.disabledAutoProgressVideos = { "bangumi:ep307454": true };
+      api.refreshEpisodeContextIfChanged(1);
+      links.length = 0;
+      initial.epInfo = { id: 307455, title: "正片" };
+      api.refreshEpisodeContextIfChanged(1);
+      await sample(79);
+      await sample(81);
+      assert.deepEqual(marked, [1000]);
+      assert.equal(api.getCurrentVideoProgressKey(), "bangumi:ep307455");
+      assert.equal(api.state.disabledAutoProgressVideos["bangumi:ep307454"], true);
+    });
+
+    test(label + ": " + path + " a playing trailer overrides the feature ordinal even with an unchanged heading", async () => {
+      for (const offscreen of [false, true]) {
+        const { api, links, initial, row, marked, sample, progress } = singleFeaturePlayback();
+        links[0] = row(307455, "正片");
+        initial.epInfo = { id: 307455, title: "正片" };
+        api.refreshEpisodeContextIfChanged(1);
+        await sample(1);
+        links[0] = row(307454, "预告片");
+        initial.epInfo = { id: 307454, title: "预告片" };
+        if (!offscreen) progress.textContent = "预告 (1/1)";
+        api.refreshEpisodeContextIfChanged(1);
+        assert.equal(api.getCurrentVideoProgressKey(), "bangumi:ep307454");
+        if (offscreen) links.length = 0;
+        await sample(79);
+        await sample(81);
+        assert.deepEqual(marked, [], "a visible or cached trailer must not count towards the feature");
+        links[0] = row(307455, "第1集 特典的秘密");
+        initial.epInfo = { id: 307455, title: "正片" };
+        progress.textContent = "正片 (1/1)";
+        api.refreshEpisodeContextIfChanged(1);
+        await sample(79);
+        await sample(81);
+        assert.deepEqual(marked, [1000], "a normal episode can still contain 特典 in its name");
+      }
+    });
 
     function pausedSeason(headingFirst) {
       const playback = seasonPlayback();
