@@ -212,4 +212,16 @@ module.exports = async function settings({ ctx, page, io, isExt, log, panel, act
   assert.ok(lookups.some(row => row.host === "api.bgm.tv" && row.p === "/v0/me"));
   log("撤销后重新加载，官方接口离线也不自动转发账号请求", [],
     lookups.filter(row => row.host === "api.bgmapi.com").map(row => row.p));
+
+  // The fixture's short sidebar has no anchor. The relay prompt can push
+  // the footer below the viewport even when the page itself is scrolled.
+  await page.setViewportSize({ width: 1280, height: 500 });
+  const statusLink = panel.locator(".biligumi-status-link");
+  await statusLink.hover();
+  const reachedFooter = await statusLink.evaluate(link => {
+    const rect = link.getBoundingClientRect();
+    return rect.top >= 0 && rect.bottom <= window.innerHeight;
+  });
+  await action("retry-official-api").hover();
+  log("固定面板展开中继提示后仍能滚动查看站点状态并返回重试按钮", true, reachedFooter);
 };

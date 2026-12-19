@@ -536,6 +536,9 @@
         panel.style.position = "fixed";
         panel.style.margin = "0";
         panel.style.top = "96px";
+        // Page scrolling cannot reveal a fixed footer below the viewport.
+        panel.style.maxHeight = "calc(100vh - 112px)";
+        panel.style.overflowY = "auto";
         if (
           fixedRect
           && Number.isFinite(fixedRect.left)
@@ -557,6 +560,8 @@
 
     panel.style.position = "absolute";
     panel.style.margin = "0";
+    panel.style.maxHeight = "";
+    panel.style.overflowY = "";
 
     const scrollX = window.scrollX || window.pageXOffset || 0;
     const scrollY = window.scrollY || window.pageYOffset || 0;

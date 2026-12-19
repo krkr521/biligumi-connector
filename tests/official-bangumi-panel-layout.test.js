@@ -63,7 +63,11 @@ function exerciseFallbackLayout(filePath, officialPage, rightColumnAvailable = t
   };
   runInSandbox(`${functionSource}\n;globalThis.layoutPanelWithoutOwningBiliDom = layoutPanelWithoutOwningBiliDom;`, sandbox);
   sandbox.layoutPanelWithoutOwningBiliDom();
-  return { panel, fallback, fallbackCalls, reservedTarget, cleared };
+  const attachAnchor = () => {
+    sandbox.findOfficialBangumiLayoutAnchor = () => fallback;
+    sandbox.layoutPanelWithoutOwningBiliDom();
+  };
+  return { panel, fallback, fallbackCalls, reservedTarget, cleared, attachAnchor };
 }
 
 for (const [label, filePath] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
@@ -114,6 +118,12 @@ for (const [label, filePath] of [["userscript", USERSCRIPT_PATH], ["extension", 
   assert.equal(officialMissingAnchor.panel.style.width, "350px", `${label}: the aligned fallback keeps the right-column width`);
   assert.equal(officialMissingAnchor.reservedTarget, null, `${label}: a missing official anchor cannot reserve layout space`);
   assert.equal(officialMissingAnchor.cleared, true, `${label}: the safe fallback clears any earlier reserved space`);
+  assert.equal(officialMissingAnchor.panel.style.maxHeight, "calc(100vh - 112px)", `${label}: fixed panels leave space below the footer`);
+  assert.equal(officialMissingAnchor.panel.style.overflowY, "auto", `${label}: a tall fixed panel can scroll to its status link`);
+  officialMissingAnchor.attachAnchor();
+  assert.equal(officialMissingAnchor.panel.style.position, "absolute");
+  assert.equal(officialMissingAnchor.panel.style.maxHeight, "", `${label}: restored anchors reserve the full panel height`);
+  assert.equal(officialMissingAnchor.panel.style.overflowY, "", `${label}: anchored panels scroll with the page`);
 
   const ordinaryFallback = exerciseFallbackLayout(filePath, false);
   assert.equal(ordinaryFallback.fallbackCalls, 1, `${label}: ordinary pages retain the generic fallback`);
