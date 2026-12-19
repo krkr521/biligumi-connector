@@ -10574,7 +10574,9 @@
   }
 
   function skipOpedForActiveVideo(selectedVideo) {
-    if (state.routeRefreshPending || isVideoCollectionSelectionAheadOfRoute()) return;
+    // The page can update history before the connector observes a DOM change.
+    if (state.routeRefreshPending || (state.routeSelectionKey && state.routeSelectionKey !== getCurrentRouteSelectionKey())
+      || isVideoCollectionSelectionAheadOfRoute()) return;
     const config = getOpedSkipConfig();
     if (!config.enabled) return;
     const video = selectedVideo || getActiveVideoElement(true);
@@ -18335,7 +18337,10 @@
       selection.path !== location.pathname.replace(/\/+$/, "")
       || (selection.part != null && selection.part !== (getCurrentPartNoFromUrl() || 1))
     );
-    if (state.routeRefreshPending || changed) return { ok: false, handled: true, reason: "switching" };
+    // Even a command for the new URL must wait for its subject's settings.
+    if (state.routeRefreshPending || changed || (state.routeSelectionKey && state.routeSelectionKey !== getCurrentRouteSelectionKey())) {
+      return { ok: false, handled: true, reason: "switching" };
+    }
     if (!shouldShowOpedSkipButton()) return { ok: false, handled: true, reason: "disabled" };
     const config = getOpedSkipConfig();
     const video = getActiveVideoElement(true);

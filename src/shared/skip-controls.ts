@@ -13,10 +13,12 @@ type EpisodeInference = { episodeId: number };
 type SkipButtonPlacement = { host: HTMLElement; after: Element };
 
 declare const state: EpisodeListState & AutoWatchObservation & {
+  routeSelectionKey: string;
   longVideoEpisodeGuess?: LongVideoGuess | null;
   standaloneEpisodeInference: { result: EpisodeInference | null } | null;
 };
 declare const getActiveVideoElement: typeof import("./auto-watch").getActiveVideoElement;
+declare const getCurrentRouteSelectionKey: typeof import("./api").getCurrentRouteSelectionKey;
 declare const showError: typeof import("./relay").showError;
 declare const isVideoCollectionSelectionAheadOfRoute: typeof import("./episode-recognition").isVideoCollectionSelectionAheadOfRoute;
 declare const isCurrentVideoAutoProgressDisabled: typeof import("./long-video").isCurrentVideoAutoProgressDisabled;
@@ -45,7 +47,9 @@ declare const isCurrentEpisodeNumber: typeof import("./episodes").isCurrentEpiso
   // @userscript oped-hotkey.ts
 
   function skipOpedForActiveVideo(selectedVideo?: HTMLVideoElement): void {
-    if (state.routeRefreshPending || isVideoCollectionSelectionAheadOfRoute()) return;
+    // The page can update history before the connector observes a DOM change.
+    if (state.routeRefreshPending || (state.routeSelectionKey && state.routeSelectionKey !== getCurrentRouteSelectionKey())
+      || isVideoCollectionSelectionAheadOfRoute()) return;
     const config = getOpedSkipConfig();
     if (!config.enabled) return;
     const video = selectedVideo || getActiveVideoElement(true);

@@ -153,7 +153,10 @@
       selection.path !== location.pathname.replace(/\/+$/, "")
       || (selection.part != null && selection.part !== (getCurrentPartNoFromUrl() || 1))
     );
-    if (state.routeRefreshPending || changed) return { ok: false, handled: true, reason: "switching" };
+    // Even a command for the new URL must wait for its subject's settings.
+    if (state.routeRefreshPending || changed || (state.routeSelectionKey && state.routeSelectionKey !== getCurrentRouteSelectionKey())) {
+      return { ok: false, handled: true, reason: "switching" };
+    }
     if (!shouldShowOpedSkipButton()) return { ok: false, handled: true, reason: "disabled" };
     const config = getOpedSkipConfig();
     const video = getActiveVideoElement(true);

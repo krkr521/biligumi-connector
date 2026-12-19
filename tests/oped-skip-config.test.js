@@ -251,6 +251,51 @@ function makeVideo(currentTime, width) {
 }
 
 for (const [label, source] of [["userscript", userscriptSource], ["extension", extensionSource]]) {
+  test(label + ": an updated URL cannot use the previous selection's skip settings before route observers run", () => {
+    const { sandbox, state } = buildApi(source);
+    const video = makeVideo(10, 720);
+    const names = ["getCurrentRouteSelectionKey", "getCurrentRouteKey", "getCurrentPartNoFromUrl",
+      "shouldShowOpedSkipButton", "skipOpedForActiveVideo",
+      label === "extension" ? "executeExtensionOpedSkipCommand" : "handleOpedSkipHotkey"];
+    runInSandbox(names.map(name => extractFunction(source, name)).join("\n"), sandbox);
+    Object.assign(sandbox, {
+      URL, document: {}, getActiveVideoElement: () => video, notifyExtensionPageState() {}, render() {},
+      isCapturingOpedSkipHotkey: () => false, isEditableTarget: () => false, getKeyboardEventHotkey: () => "K",
+    });
+    state.opedSkipHotkey = "K";
+    state.opedSkips = { 101: { enabled: false }, 202: { enabled: true, seconds: 60 } };
+    for (const [from, to] of [
+      ["/video/BV1OLD", "/video/BV1NEW"],
+      ["/video/BV1OLD?p=1", "/video/BV1OLD?p=2"],
+      ["/bangumi/play/ep123", "/bangumi/play/ep124"],
+    ]) {
+      video.currentTime = 10;
+      state.subjectId = 202;
+      sandbox.location = new URL(from, "https://www.bilibili.com");
+      state.routeSelectionKey = sandbox.getCurrentRouteSelectionKey();
+      sandbox.location = new URL(to, sandbox.location);
+      const selection = { path: sandbox.location.pathname, part: sandbox.getCurrentPartNoFromUrl() ?? 1 };
+      const shortcut = () => label === "extension"
+        ? sandbox.executeExtensionOpedSkipCommand(selection)
+        : sandbox.handleOpedSkipHotkey({ key: "k", preventDefault() {}, stopPropagation() {} });
+      const reply = shortcut();
+      assert.equal(video.currentTime, 10, "shortcut during navigation to " + to);
+      if (label === "extension") assert.deepEqual(snapshot(reply), { ok: false, handled: true, reason: "switching" });
+      sandbox.skipOpedForActiveVideo();
+      assert.equal(video.currentTime, 10, "button during navigation to " + to);
+      state.routeSelectionKey = sandbox.getCurrentRouteSelectionKey();
+      state.subjectId = 101;
+      shortcut();
+      assert.equal(video.currentTime, 10, "disabled after navigation");
+      state.subjectId = 202;
+      sandbox.location.searchParams.set("vd_source", "tracking");
+      shortcut();
+      assert.equal(video.currentTime, 70, "tracking changes alone do not block the current selection");
+    }
+  });
+}
+
+for (const [label, source] of [["userscript", userscriptSource], ["extension", extensionSource]]) {
   test(label + ": the skip button and playback tracker ignore a larger hidden player", () => {
     const { sandbox, state } = buildApi(source);
     const names = ["getActiveVideoElement", "skipOpedForActiveVideo", "handleOpedSkipButtonClick", "releaseOpedSkipButtonFocus"];
