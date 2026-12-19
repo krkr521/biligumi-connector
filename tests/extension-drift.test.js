@@ -78,6 +78,7 @@ const IDENTICAL_FUNCTIONS = [
   "isCurrentCollectionPartAutoMarkEligible",
   "getCollectionSegmentCount",
   "getCollectionSegmentProgressKey",
+  "isAutoWatchDirectBindingCurrent",
   "isNaturalAutoWatchTimeAdvance",
   "renderCollectionMappingHint",
   "detectCurrentEpisodeNo",

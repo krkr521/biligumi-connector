@@ -16227,9 +16227,9 @@
     return bvid && Number.isInteger(partNo) && partNo > 0 ? `bili:${bvid}:p${partNo}` : "";
   }
 
-  function getCollectionPartDirectBindingSubjectId(context = getCurrentCollectionPartContext()) {
+  function getCollectionPartDirectBindingSubjectId(context = getCurrentCollectionPartContext(), bindings = state.bindings) {
     const key = getCollectionPartBindingKey(context);
-    const raw = key && state.bindings && state.bindings[key];
+    const raw = key && bindings && bindings[key];
     const subjectId = typeof raw === "string" ? Number(raw) : raw;
     return Number.isSafeInteger(subjectId) && subjectId > 0 ? subjectId : null;
   }
@@ -17013,14 +17013,30 @@
     return Math.max(1, Number(context.fragmentCount) || 1, Number(rule.segmentCount) || 1);
   }
 
+  function isAutoWatchDirectBindingCurrent(
+    bindings,
+    context = getCurrentCollectionPartContext(),
+    subjectId = state.subjectId,
+  ) {
+    const part = context && getCollectionPartDirectBindingSubjectId(context, bindings);
+    return subjectId != null && (part ?? getCurrentDirectBindingSubjectId(bindings)) === subjectId;
+  }
+
   async function recordCurrentCollectionSegmentProgressIfNeeded(
     canRecord,
     operation,
   ) {
     const context = getCurrentCollectionPartContext();
+    // Wait behind any initial title migration. Only read the current direct
+    // binding here so a watch cannot recreate an alias removed by another tab.
+    const stillBound = async () => {
+      const bindings = normalizeBindings(await readJsonValueFresh(STORAGE.bindings, {}));
+      return isAutoWatchDirectBindingCurrent(bindings, context);
+    };
     if (!context) {
       const layout = getCurrentCollectionLayoutContext();
-      return !layout || layout.currentKind === "long-range";
+      if (layout && layout.currentKind !== "long-range") return false;
+      return withBindingsLock(stillBound);
     }
     // Invalid numbering cannot contribute watched fragments: after an uploader
     // repairs the labels, old indexes could otherwise stand for different parts.
@@ -17035,7 +17051,7 @@
       const latest = normalizeCollectionMappings(await readJsonValueFresh(STORAGE.collectionMappings, {}));
       const { rule: stored, ambiguous } = getCollectionMappingResolution(context, latest);
       // A whole-archive binding loses precedence when a new range covers this P.
-      if (!rule) return !stored && !ambiguous;
+      if (!rule) return !stored && !ambiguous && stillBound();
       // A pure extension preserves the identity of every earlier episode.
       return !!stored && stored.sourceEnd >= rule.sourceEnd
         && sameCollectionMappingRule({ ...rule, sourceEnd: stored.sourceEnd }, stored);

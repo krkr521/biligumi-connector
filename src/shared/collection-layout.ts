@@ -615,9 +615,9 @@ declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").nor
     return bvid && Number.isInteger(partNo) && partNo > 0 ? `bili:${bvid}:p${partNo}` : "";
   }
 
-  function getCollectionPartDirectBindingSubjectId(context = getCurrentCollectionPartContext()) {
+  function getCollectionPartDirectBindingSubjectId(context = getCurrentCollectionPartContext(), bindings = state.bindings) {
     const key = getCollectionPartBindingKey(context);
-    const raw = key && state.bindings && state.bindings[key];
+    const raw = key && bindings && bindings[key];
     const subjectId = typeof raw === "string" ? Number(raw) : raw;
     return Number.isSafeInteger(subjectId) && subjectId > 0 ? subjectId : null;
   }

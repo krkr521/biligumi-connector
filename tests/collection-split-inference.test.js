@@ -12,13 +12,14 @@ const names = [
   "getCollectionMappingRules", "getCollectionMappingResolution", "getCollectionMappingRule",
   "getCollectionMappedEpisodeNo", "normalizeCollectionMappingRule", "normalizeCollectionMappings",
   "sameCollectionMappingRule", "putCollectionMappingRule",
+  "normalizeBindings", "getCollectionPartBindingKey", "getCollectionPartDirectBindingSubjectId", "getCurrentDirectBindingSubjectId",
   "getCollectionInferenceSeasonInfo", "getCollectionInferenceSubjectTitles", "getCollectionInferenceSubjectIdentity",
   "collectionInferenceTitlesMatch", "collectionInferenceSourceMatches", "getCollectionInferenceSourceCount",
   "getCollectionInferenceAirDay", "getCollectionInferenceEpisodeEvidence",
   "inferCollectionRangeBindingStartFromEvidence", "loadCollectionInferenceChain", "inferCollectionRangeBindingStart",
   "getCollectionBindingStartOptions", "reviseCollectionRangeBindingProposal", "buildCollectionRangeBindingProposal",
   "getCollectionSegmentCount", "getCollectionSegmentProgressKey", "clearCurrentCollectionSegmentProgress",
-  "recordCurrentCollectionSegmentProgressIfNeeded", "isCurrentCollectionPartAutoMarkEligible",
+  "isAutoWatchDirectBindingCurrent", "recordCurrentCollectionSegmentProgressIfNeeded", "isCurrentCollectionPartAutoMarkEligible",
 ];
 
 function setup(source, format = (episode, fragment) => `4.${episode}.${fragment}`, fragmentCount = 2) {
@@ -58,9 +59,10 @@ function setup(source, format = (episode, fragment) => `4.${episode}.${fragment}
     getSubjectDeclaredTotalEpisodeCountForMapping: async () => 8,
     getSubjectMainEpisodeInfoForMapping: async () => ({ episodeCount: 8, hasEpisodeZero: false }),
     isCurrentOrdinaryEpisodeCollection: () => false,
-    STORAGE: { collectionMappings: "mappings", collectionSegmentProgress: "progress" },
+    STORAGE: { bindings: "bindings", collectionMappings: "mappings", collectionSegmentProgress: "progress" },
+    getDirectBindingKeysForCurrentPage: () => ["BVTEST"], canReuseOfficialDirectBinding: () => true,
     withBindingsLock: async (work) => work(),
-    readJsonValueFresh: async () => structuredClone(api.state.collectionMappings),
+    readJsonValueFresh: async key => structuredClone(key === "bindings" ? api.state.bindings : api.state.collectionMappings),
     updateStoredCollectionSegmentProgress: async (update) => update(progress),
     bgmRequest: async (path) => {
       assert.ok(Object.hasOwn(responses, path), path);
@@ -144,9 +146,16 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     api.state.subjectId = 300;
     runInSandbox(["isOrdinaryEpisodeCollectionForTotal", "isCurrentOrdinaryEpisodeCollection"]
       .map(name => extractFunction(source, name)).join("\n"), api);
-    const storage = { mappings: {}, progress: {} };
+    const storage = { mappings: {}, progress: {}, bindings: { BVTEST: 300 } };
     shareProgress(source, storage, api);
     assert.equal(api.isCurrentOrdinaryEpisodeCollection(), true);
+    storage.bindings.BVTEST = 200;
+    assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), false, "archive rebound");
+    storage.bindings["bili:BVTEST:p7"] = 300;
+    assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), true, "the current P still has its own binding");
+    storage.bindings = { BVTEST: 300, "bili:BVTEST:p7": 200 };
+    assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), false, "a new part override wins");
+    storage.bindings = { BVTEST: 300 };
     const rule = { bvid: "BVTEST", seasonKey: "default", subjectId: 200, targetStart: 1 };
     api.putCollectionMappingRule(storage.mappings, { ...rule, sourceStart: 8, sourceEnd: 15 });
     assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), true, "part 7 is still in the original archive");
@@ -252,6 +261,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), false);
     assert.deepEqual(progress, {});
     api.getCurrentVideoPartContext = () => ({ bvid: "BVTEST", partCount: 1, partNo: 1, title: "ordinary video" });
+    Object.assign(api.state, { subjectId: 200, bindings: { BVTEST: 200 } });
     assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), true, "ordinary standalone videos retain their existing path");
   });
 
@@ -447,6 +457,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
 
   test(label + ": short split and EP0 uploads cannot inherit an archive binding or mark the whole episode", async () => {
     const { api } = setup(source);
+    Object.assign(api.state, { subjectId: 200, bindings: { BVTEST: 200 } });
     const names = ["getDirectBindingKeysForCurrentPage", "getBindingKeysForCurrentPage"];
     runInSandbox(names.map(name => extractFunction(source, name)).join("\n"), api);
     Object.assign(api, {

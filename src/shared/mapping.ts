@@ -7,6 +7,7 @@ import type { CollectionPart, MappingDraft, MappingProposal, MappingRule } from 
 export type {
   RangeProposal,
   clearCurrentCollectionSegmentProgress,
+  isAutoWatchDirectBindingCurrent,
   isCurrentCollectionPartAutoMarkEligible,
   recordCurrentCollectionSegmentProgressIfNeeded,
 };
@@ -35,6 +36,9 @@ declare const state: Pick<CollectionState, "accountId" | "subjectId"> & Pick<Epi
   longVideoEpisodeGuess: LongVideoGuess | null;
 };
 declare const getCurrentCollectionPartContext: typeof import("./collection-layout").getCurrentCollectionPartContext;
+declare const getCollectionPartDirectBindingSubjectId: typeof import("./collection-layout").getCollectionPartDirectBindingSubjectId;
+declare const getCurrentDirectBindingSubjectId: typeof import("./collection-layout").getCurrentDirectBindingSubjectId;
+declare const normalizeBindings: typeof import("./initial-state").normalizeBindings;
 declare const getCurrentCollectionLayoutContext: typeof import("./collection-layout").getCurrentCollectionLayoutContext;
 declare const getCollectionMappingResolution: typeof import("./collection-layout").getCollectionMappingResolution;
 declare const normalizeCollectionMappings: typeof import("./episode-recognition").normalizeCollectionMappings;
@@ -360,14 +364,30 @@ declare const withBindingsLock: Platform["withBindingsLock"];
     return Math.max(1, Number(context.fragmentCount) || 1, Number(rule.segmentCount) || 1);
   }
 
+  function isAutoWatchDirectBindingCurrent(
+    bindings: Record<string, number>,
+    context = getCurrentCollectionPartContext(),
+    subjectId = state.subjectId,
+  ): boolean {
+    const part = context && getCollectionPartDirectBindingSubjectId(context, bindings);
+    return subjectId != null && (part ?? getCurrentDirectBindingSubjectId(bindings)) === subjectId;
+  }
+
   async function recordCurrentCollectionSegmentProgressIfNeeded(
     canRecord?: () => boolean,
     operation?: { segmentProgressKey?: string },
   ): Promise<boolean> {
     const context = getCurrentCollectionPartContext();
+    // Wait behind any initial title migration. Only read the current direct
+    // binding here so a watch cannot recreate an alias removed by another tab.
+    const stillBound = async () => {
+      const bindings = normalizeBindings(await readJsonValueFresh(STORAGE.bindings, {}));
+      return isAutoWatchDirectBindingCurrent(bindings, context);
+    };
     if (!context) {
       const layout = getCurrentCollectionLayoutContext();
-      return !layout || layout.currentKind === "long-range";
+      if (layout && layout.currentKind !== "long-range") return false;
+      return withBindingsLock(stillBound);
     }
     // Invalid numbering cannot contribute watched fragments: after an uploader
     // repairs the labels, old indexes could otherwise stand for different parts.
@@ -382,7 +402,7 @@ declare const withBindingsLock: Platform["withBindingsLock"];
       const latest = normalizeCollectionMappings(await readJsonValueFresh(STORAGE.collectionMappings, {}));
       const { rule: stored, ambiguous } = getCollectionMappingResolution(context, latest);
       // A whole-archive binding loses precedence when a new range covers this P.
-      if (!rule) return !stored && !ambiguous;
+      if (!rule) return !stored && !ambiguous && stillBound();
       // A pure extension preserves the identity of every earlier episode.
       return !!stored && stored.sourceEnd >= rule.sourceEnd
         && sameCollectionMappingRule({ ...rule, sourceEnd: stored.sourceEnd }, stored);

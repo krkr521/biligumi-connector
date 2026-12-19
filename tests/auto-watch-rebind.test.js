@@ -37,7 +37,7 @@ function harness(file) {
       return done.promise;
     },
     getCurrentCollectionPartContext: () => null, getCollectionPartBindingKey: () => "",
-    getCurrentVideoPartContext: () => null,
+    getCurrentVideoPartContext: () => null, getCurrentAvEpisodePart: () => null,
     getCurrentLongVideoBindingSource: () => null, getBindingKeysForCurrentPage: () => ["BVtest"],
     requestInlineConfirm: async () => true, updateBindings: update,
     buildCollectionRangeBindingProposal: async () => null, buildLongVideoRangeGroupBindingProposal: async () => null,
@@ -69,7 +69,106 @@ function harness(file) {
   return { scope, writes, recorded, timers, crossThreshold };
 }
 
+function directWatch(file, { av = false, group = false } = {}) {
+  const source = readSource(file);
+  const { scope, crossThreshold } = harness(file);
+  const path = av ? "/video/av123/" : "/video/BVtest";
+  const part = "bili:BVTEST:p2";
+  const range = "bili:BVTEST:range:s1:1-24";
+  const storage = { bindings: { [group ? range : av ? path : "BVtest"]: 101 }, reads: 0, writes: 0 };
+  const patches = [];
+  Object.assign(scope.state, { pageKey: path, bindings: structuredClone(storage.bindings) });
+  Object.assign(scope, {
+    location: new URL("https://www.bilibili.com" + path + (group ? "?p=2" : "")),
+    STORAGE: { bindings: "bindings" }, navigator: {}, bindingsUpdateQueue: Promise.resolve(),
+    getCurrentCollectionLayoutContext: () => group ? { currentKind: "long-range" } : null,
+    getCurrentLongVideoPartBindingKey: () => group ? part : "",
+    getCurrentLongVideoRangeGroupKey: () => range,
+    getOfficialBangumiSectionBindingKeys: () => [], getOfficialBangumiBaseBindingKeys: () => [],
+    getStableBiliSubjectKey: () => "", canReuseOfficialDirectBinding: () => true,
+    readJsonValueFresh: async key => { storage.reads++; return structuredClone(storage[key]); },
+    writeJsonValueAsync: async (key, values) => { storage.writes++; storage[key] = structuredClone(values); },
+    bgmRequest: async (url, { body }) => { patches.push([url, body.episode_id[0]]); },
+  });
+  const names = ["getBvIdFromUrl", "getDirectBindingKeysForCurrentPage", "getCurrentDirectBindingSubjectId",
+    "normalizeBindings", "withBindingsLock", "isAutoWatchDirectBindingCurrent", "recordCurrentCollectionSegmentProgressIfNeeded",
+    "mergeBindingKeys", "updateBindings"];
+  runInSandbox(names.map(name => extractFunction(source, name, {
+    async: source.includes("  async function " + name + "("),
+  })).join("\n"), scope);
+  return { scope, crossThreshold, storage, patches, part };
+}
+
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
+  for (const mode of ["BV removed", "BV replaced", "AV removed", "range removed", "part override"]) {
+    test(label + ": a new direct binding decision in another tab blocks a stale PATCH (" + mode + ")", async () => {
+      const { scope, crossThreshold, storage, patches, part } = directWatch(file, {
+        av: mode.startsWith("AV"), group: mode.startsWith("range") || mode.startsWith("part"),
+      });
+      scope.getActiveVideoElement().currentTime = 60;
+      await scope.checkAutoWatchProgress();
+      assert.equal(storage.reads, 0, "no binding reads below the threshold");
+      const gate = Promise.withResolvers();
+      scope.bindingsUpdateQueue = gate.promise;
+      const pending = crossThreshold();
+      await flush();
+      if (mode === "BV removed") storage.bindings = { "unbound:BVtest": 101, "/video/BVtest": 101 };
+      else if (mode === "BV replaced") storage.bindings = { BVtest: 202 };
+      else if (mode === "part override") storage.bindings[part] = 202;
+      else storage.bindings = {};
+      gate.resolve();
+      await pending;
+      await scope.checkAutoWatchProgress();
+      assert.deepEqual(patches, []);
+      assert.equal(storage.writes, 0, "an automatic watch cannot migrate or recreate a binding");
+    });
+  }
+
+  test(label + ": saved AV and inherited range bindings still allow a watch", async () => {
+    for (const options of [{ av: true }, { group: true }]) {
+      const { crossThreshold, patches, storage } = directWatch(file, options);
+      await crossThreshold();
+      assert.deepEqual(patches, [["/v0/users/-/collections/101/episodes", 1011]]);
+      assert.equal(storage.writes, 0);
+    }
+  });
+
+  test(label + ": an official watch respects the current section and live MD/SS aliases", async () => {
+    for (const [section, bindings, expected] of [
+      [false, { "bili:md11": 101, "bili:ss22": 202 }, 1],
+      [false, { "bili:md11": 202, "bili:ss22": 101 }, 0],
+      [false, { "unbound:bili:md11": 101, "bili:ss22": 101 }, 0],
+      [true, { "bili:md11": 101 }, 0],
+      [true, { "bili:md11": 202, "bili:ss22|section:mini": 101 }, 1],
+    ]) {
+      const { scope, storage, crossThreshold, patches } = directWatch(file);
+      scope.location = new URL("https://www.bilibili.com/bangumi/play/ss22");
+      scope.getOfficialBangumiSectionBindingKeys = () => section ? ["bili:md11|section:mini", "bili:ss22|section:mini"] : [];
+      scope.getOfficialBangumiBaseBindingKeys = () => ["bili:md11", "bili:ss22"];
+      storage.bindings = bindings;
+      await crossThreshold();
+      assert.equal(patches.length, expected, JSON.stringify(bindings));
+    }
+  });
+
+  test(label + ": initial title migration can finish before a direct watch is checked", async () => {
+    const { scope, crossThreshold, storage, patches } = directWatch(file);
+    const title = "title:123|work";
+    storage.bindings = { [title]: 101 };
+    scope.state.bindings = structuredClone(storage.bindings);
+    const gate = Promise.withResolvers();
+    scope.bindingsUpdateQueue = gate.promise;
+    const migration = scope.mergeBindingKeys(["BVtest"], 101, title, scope.captureRouteContext());
+    const pending = crossThreshold();
+    await flush();
+    assert.deepEqual(patches, []);
+    gate.resolve();
+    await Promise.all([migration, pending]);
+    assert.equal(storage.bindings.BVtest, 101);
+    assert.equal(storage.writes, 1, "only the initial migration writes");
+    assert.deepEqual(patches, [["/v0/users/-/collections/101/episodes", 1011]]);
+  });
+
   test(label + ": deleting a collection before or during fragment tracking cannot consume a watch", async () => {
     for (const phase of ["before", "pending", "removed"]) {
       const { scope, writes, crossThreshold } = harness(file);
