@@ -4016,6 +4016,8 @@
     if (!panel) return;
     panel.inert = Boolean(state.routeRefreshPending);
     const inputDrafts = capturePanelInputDrafts(panel);
+    // A replacement input can restore text, but not the IME's composition range.
+    if (inputDrafts.some(draft => draft.focused && draft.role === "search-keyword")) preserveContent = true;
     updateCurrentWhitelistLabel();
     syncSettingsDialog();
 
@@ -4203,7 +4205,18 @@
         let match = current && current.nextSibling;
         while (match && key(match) !== nextKey) match = match.nextSibling;
         const node = match || next.cloneNode(true);
-        parent.insertBefore(node, current);
+        if (match && match.contains(document.activeElement)) {
+          // Moving the focused row would detach it and commit unfinished IME
+          // text. Move the preceding siblings past it instead (e.g. a retry notice).
+          const after = match.nextSibling;
+          while (current !== match) {
+            const sibling = current.nextSibling;
+            parent.insertBefore(current, after);
+            current = sibling;
+          }
+        } else {
+          parent.insertBefore(node, current);
+        }
         current = node;
       }
       if (!current.isEqualNode(next)) {
@@ -4270,6 +4283,7 @@
       if (!isPanelInputDraftContextCurrent(draft.context)) return;
       const input = panel.querySelector(`[data-role='${draft.role}']`);
       if (!input) return;
+      if (draft.focused && document.activeElement === input && input.value === draft.value) return;
       if (draft.edited && input.value !== draft.value) input.value = draft.value;
       if (!draft.focused) return;
       input.focus({ preventScroll: true });

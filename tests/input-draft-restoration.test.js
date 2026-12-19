@@ -125,3 +125,66 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     });
   }
 }
+
+for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
+  for (const standalone of [false, true]) {
+    test(label + ": a late render leaves the focused " + (standalone ? "standalone " : "") + "search input composing", () => {
+      const api = load(file);
+      const search = input("新作donghua", "新作");
+      const panel = api.panel({ "search-keyword": search });
+      api.state.standaloneSearchExpanded = true;
+      api.document.activeElement = search;
+      api.document.getElementById = () => panel;
+      const preserve = [];
+      Object.assign(api, {
+        PANEL_ID: "panel", SCRIPT_VERSION: "test", BGM_WEB_BASE: "https://bgm.tv",
+        shouldRenderFullPanel: () => !standalone, getProgressInfo: () => ({ summary: "" }),
+        updatePanelHtml: (_panel, _html, keep) => preserve.push(keep),
+        bindPanelEvents: () => api.bindPanelInputDrafts(panel),
+      });
+      for (const name of [
+        "hideEpisodeTooltip", "updateCurrentWhitelistLabel", "syncSettingsDialog", "removeSubjectInfoPanel",
+        "removeCharacterStrip", "getNonMainPreviewKeyword", "renderStandaloneSearchPanel", "layoutPanelWithoutOwningBiliDom",
+        "refreshOpedSkipButton", "isPanelLoadActive", "escapeHtml", "renderPanelProgressSlot", "renderSearchOrSubject",
+        "renderCollectionMappingHint", "renderFooterLinks", "syncSubjectInfoPanel", "syncCharacterStrip", "getInlineAutoPreviewKeyword",
+      ]) api[name] = () => "";
+      runInSandbox(extractFunction(readSource(file), "render"), api);
+      api.render();
+      assert.deepEqual(preserve, [true], "replacing the input commits unfinished pinyin");
+      assert.equal(search.focusCalls, 0);
+      assert.deepEqual(search.selectionCalls, []);
+      api.routeRefreshSeq++;
+      api.render();
+      assert.deepEqual(preserve, [true, false], "a new route may replace the input");
+      assert.equal(search.value, "新作");
+    });
+  }
+
+  test(label + ": removing a retry notice never detaches the active search row", () => {
+    const api = load(file);
+    runInSandbox(extractFunction(readSource(file), "reconcilePanelChildren"), api);
+    api.document.activeElement = input("新作donghua");
+    const nodes = [];
+    function element(className) {
+      return {
+        nodeType: 1, nodeName: "DIV", getAttribute: (name) => name === "class" ? className : null,
+        get nextSibling() { return nodes[nodes.indexOf(this) + 1] || null; },
+        isEqualNode: (other) => className === other.getAttribute("class"),
+        contains: (field) => className === "biligumi-row" && field === api.document.activeElement,
+        remove() { nodes.splice(nodes.indexOf(this), 1); },
+      };
+    }
+    const row = element("biligumi-row");
+    nodes.push(element("biligumi-notice"), row);
+    const parent = {
+      get firstChild() { return nodes[0]; },
+      insertBefore(node, before) {
+        assert.notEqual(node, row, "insertBefore detaches even a reused row and ends the IME session");
+        node.remove();
+        nodes.splice(before ? nodes.indexOf(before) : nodes.length, 0, node);
+      },
+    };
+    api.reconcilePanelChildren(parent, { childNodes: [element("biligumi-row")] });
+    assert.deepEqual(nodes, [row]);
+  });
+}
