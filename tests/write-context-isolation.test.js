@@ -2044,6 +2044,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
 
   test(label + ": intervening edits and episode writes keep the batch verification through a lagging read", async () => {
     for (const action of ["auto", "during auto click", "during auto rating", "during auto status",
+      "click then auto", "click then remote edit", "click then refresh",
       "editor", "status", "rating", "click", "batch", "other tab", "manual", "offline", "refresh during edit"]) {
       const input = { value: "1" }, remote = new Set(), patches = [];
       const automatic = deferred();
@@ -2102,6 +2103,18 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         await new Promise(setImmediate);
         automatic.resolve();
         await Promise.all([mark, next]);
+      } else if (action.startsWith("click then")) {
+        scope.state.episodes.push({ id: 1004, type: 0, sort: 4 });
+        await scope.api.toggleEpisode(1004, false);
+        assert.equal(checks, 2);
+        if (action === "click then refresh") {
+          remote.clear();
+          await scope.api.loadSubjectBundle();
+        } else {
+          if (action === "click then remote edit") remote.delete(1001);
+          scope.getCurrentNormalEpisode = () => scope.state.episodes[2];
+          await scope.api.checkAutoWatchProgress();
+        }
       } else if (action === "auto") {
         scope.getCurrentNormalEpisode = () => scope.state.episodes[2];
         await scope.api.checkAutoWatchProgress();
@@ -2115,10 +2128,11 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       }
       for (const timer of scope.timers.splice(0)) timer();
       await new Promise(setImmediate);
-      assert.equal(checks, action === "manual" ? 1 : 2, action);
-      assert.equal(reads, action === "refresh during edit" ? 2 : 1, action);
+      const repeated = action.startsWith("click then");
+      assert.equal(checks, action === "manual" ? 1 : repeated && action !== "click then refresh" ? 3 : 2, action);
+      assert.equal(reads, action === "refresh during edit" || repeated ? 2 : 1, action);
       if (action === "offline") assert.match(scope.state.message, /暂时无法读取观看进度/);
-      for (const id of [1001, 1002, 1003]) assert.equal(scope.api.getEpisodeCollectionType(id), remote.has(id) ? 2 : 0, action);
+      for (const { id } of scope.state.episodes) assert.equal(scope.api.getEpisodeCollectionType(id), remote.has(id) ? 2 : 0, action);
       input.value = "0";
       await scope.api.saveProgressFromInput();
       assert.equal(remote.size, 0, action + ": the reset must include the previously verified first episode");

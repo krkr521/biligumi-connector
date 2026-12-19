@@ -479,19 +479,28 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
   // Overlay only changes not yet reflected by this GET. A matching row
   // retires the acknowledgement so another tab's later edits can appear.
   function reconcileEpisodeProgress(writes: CollectionWriteState, readSeq: number | null,
-    scheduled?: ReadonlyMap<number, WatchedStatus>, queue?: ManualProgressQueue): void {
+    scheduled?: ReadonlyMap<number, WatchedStatus>, queue?: ManualProgressQueue, rechecked = false): void {
     const owner = state.collectionRefreshContext;
     const pending = new Map(scheduled);
     queue?.confirmedEpisodes?.forEach((type, id) => pending.set(id, type));
     const remote = new Map(state.episodeCollections.map(row => [row.episode.id, row.type]));
+    // A replica that lagged this read can lag the next mark too. Keep
+    // matching IDs as evidence for a fresh check, never as local overrides.
+    const verifiedEarlier = rechecked ? new Map<number, WatchedStatus>() : undefined;
+    if (verifiedEarlier) {
+      owner?.progressRefresh?.verifiedEarlier?.forEach((type, id) => {
+        if ((remote.get(id) ?? 0) === type) verifiedEarlier.set(id, type);
+      });
+    }
     for (const [id, type] of pending) {
       if ((remote.get(id) ?? 0) !== type) continue;
+      verifiedEarlier?.set(id, type);
       pending.delete(id);
       queue?.confirmedEpisodes?.delete(id);
     }
     if (owner && writes.readSeq === readSeq) {
-      owner.progressRefresh = pending.size ? {
-        version: writes.version, readSeq, publishedRead: readSeq, confirmed: pending,
+      owner.progressRefresh = pending.size || verifiedEarlier?.size ? {
+        version: writes.version, readSeq, publishedRead: readSeq, confirmed: pending, verifiedEarlier,
         createdAt: scheduled && owner.progressRefresh ? owner.progressRefresh.createdAt : Date.now(),
       } : undefined;
     }

@@ -8229,6 +8229,7 @@
       let episodeCollections = initialProgress;
       const stable = () => !writes.count && readVersion === writes.version;
       let conflictingProgress = false;
+      let progressRechecked = false;
       // A delayed GET missing both the newly verified batch and an older
       // change seen in the same verification may predate both. Check once
       // before publishing it, without masking a later edit from another tab.
@@ -8240,8 +8241,10 @@
           if (!isCurrent()) return;
           if (eligible()) {
             if (preserveLocal) collectionRefreshContext.progressRechecked = true;
-            if (checked) episodeCollections = { ...initialProgress, data: checked, total: checked.length };
-            else conflictingProgress = true;
+            if (checked) {
+              progressRechecked = true;
+              episodeCollections = { ...initialProgress, data: checked, total: checked.length };
+            } else conflictingProgress = true;
           }
         }
       }
@@ -8294,7 +8297,7 @@
           const queue = collection ? state.manualProgressWrites?.get(`${accountVersion}:${subjectId}`) : undefined;
           if (collection && episodeCollections && writes.unverifiedEpisodes?.size) acknowledgeEpisodeWrites(writes, queue);
           if (scheduled?.size || queue?.confirmedEpisodes?.size) {
-            reconcileEpisodeProgress(writes, canCarry ? readSeq : null, scheduled, queue);
+            reconcileEpisodeProgress(writes, canCarry ? readSeq : null, scheduled, queue, progressRechecked);
           }
         } else if ((currentProgress || alreadyRechecked) && snapshot && scheduled === snapshot.confirmed && writes.readSeq === readSeq) {
           // An unavailable progress page cannot confirm a watch or undo.
@@ -9518,19 +9521,28 @@
   // Overlay only changes not yet reflected by this GET. A matching row
   // retires the acknowledgement so another tab's later edits can appear.
   function reconcileEpisodeProgress(writes, readSeq,
-    scheduled, queue) {
+    scheduled, queue, rechecked = false) {
     const owner = state.collectionRefreshContext;
     const pending = new Map(scheduled);
     queue?.confirmedEpisodes?.forEach((type, id) => pending.set(id, type));
     const remote = new Map(state.episodeCollections.map(row => [row.episode.id, row.type]));
+    // A replica that lagged this read can lag the next mark too. Keep
+    // matching IDs as evidence for a fresh check, never as local overrides.
+    const verifiedEarlier = rechecked ? new Map() : undefined;
+    if (verifiedEarlier) {
+      owner?.progressRefresh?.verifiedEarlier?.forEach((type, id) => {
+        if ((remote.get(id) ?? 0) === type) verifiedEarlier.set(id, type);
+      });
+    }
     for (const [id, type] of pending) {
       if ((remote.get(id) ?? 0) !== type) continue;
+      verifiedEarlier?.set(id, type);
       pending.delete(id);
       queue?.confirmedEpisodes?.delete(id);
     }
     if (owner && writes.readSeq === readSeq) {
-      owner.progressRefresh = pending.size ? {
-        version: writes.version, readSeq, publishedRead: readSeq, confirmed: pending,
+      owner.progressRefresh = pending.size || verifiedEarlier?.size ? {
+        version: writes.version, readSeq, publishedRead: readSeq, confirmed: pending, verifiedEarlier,
         createdAt: scheduled && owner.progressRefresh ? owner.progressRefresh.createdAt : Date.now(),
       } : undefined;
     }
@@ -12716,7 +12728,7 @@
               // before applying any locally acknowledged progress.
               if (collection && writes.unverifiedEpisodes?.size) acknowledgeEpisodeWrites(writes, queue);
               if (state.collection && (scheduled?.size || queue?.confirmedEpisodes?.size)) {
-                reconcileEpisodeProgress(writes, readSeq, scheduled, queue);
+                reconcileEpisodeProgress(writes, readSeq, scheduled, queue, context.progressRechecked);
               }
             } else if ((currentProgress || alreadyRechecked) && scheduled && scheduled === context.progressRefresh?.confirmed && writes.readSeq === readSeq) {
               context.progressRefresh.publishedRead = readSeq;

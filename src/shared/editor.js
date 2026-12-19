@@ -91,7 +91,7 @@
               // before applying any locally acknowledged progress.
               if (collection && writes.unverifiedEpisodes?.size) acknowledgeEpisodeWrites(writes, queue);
               if (state.collection && (scheduled?.size || queue?.confirmedEpisodes?.size)) {
-                reconcileEpisodeProgress(writes, readSeq, scheduled, queue);
+                reconcileEpisodeProgress(writes, readSeq, scheduled, queue, context.progressRechecked);
               }
             } else if ((currentProgress || alreadyRechecked) && scheduled && scheduled === context.progressRefresh?.confirmed && writes.readSeq === readSeq) {
               context.progressRefresh.publishedRead = readSeq;
