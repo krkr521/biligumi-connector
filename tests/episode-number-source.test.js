@@ -295,6 +295,34 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a blank heading cannot preserve a watch across a corrected or lost part", async () => {
+    for (const av of [true, false]) for (const scheduled of [true, false]) {
+      for (const next of ["", "花絮", "第2集", "第3集"]) {
+        const { api, sample, marked } = setupAutoIdentification(source);
+        api.location = new URL("https://www.bilibili.com/video/" + (av ? "av123" : "BVTEST") + "/?p=2");
+        api.state.routeSelectionKey = av ? "/VIDEO/AV123:p2" : "/VIDEO/BVTEST:p2";
+        api.getCurrentRouteSelectionKey = () => api.state.routeSelectionKey;
+        api.getCurrentPartNoFromUrl = () => 2;
+        api.getActiveVideoElement().duration = 100;
+        let part = { bvid: "BVTEST", partNo: 2, partCount: 2, title: "第2集" };
+        if (av) api.getCurrentAvEpisodePart = () => part;
+        else api.getCurrentVideoPartContext = () => part;
+        api.state.currentEpisodeNo = api.detectCurrentEpisodeNo("测试动画 第1集");
+        assert.equal(api.state.currentEpisodeNo, 2);
+        await sample(75);
+        api.rawTitle = "";
+        part = av && !next ? null : { ...part, title: next };
+        if (scheduled) api.refreshEpisodeContextIfChanged(1);
+        await sample(77);
+        await sample(79);
+        await sample(81);
+        const expected = next === "第2集" ? 2 : next === "第3集" ? 3 : null;
+        assert.equal(api.state.currentEpisodeNo, expected, api.state.routeSelectionKey + " / " + next);
+        assert.deepEqual(marked, expected ? [999 + expected] : []);
+      }
+    }
+  });
+
   test(label + ": refreshing unchanged chapters preserves pending retries without inventing a 100% crossing", async () => {
     for (const change of ["metadata", "id", "timing", "part", "watched", "boundary"]) {
       const { api, sample, marked } = setupAutoIdentification(source);

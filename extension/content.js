@@ -10138,7 +10138,7 @@
     const progressPartReady = state.waitingForProgressPart && getCurrentVideoProgressKey();
     if ((previousPartKey && previousPartKey !== partKey) || progressPartReady) {
       resetAutoWatchObservationState();
-      refreshEpisodeContextIfChanged(episodeContextRefreshSeq);
+      refreshEpisodeContextIfChanged(episodeContextRefreshSeq, previousPartKey);
       // Paused and compilation videos may keep the same subject and
       // episode, so the context refresh need not have redrawn the controls.
       if (progressPartReady && state.waitingForProgressPart) {
@@ -15755,16 +15755,11 @@
     // advances. A part's own marker or explicit exclusion is more specific.
     const avPage = /^\/video\/av\d+:p\d+$/i.test(routeKey);
     const part = avPage ? getCurrentAvEpisodePart() : getCurrentVideoPartContext();
-    // A late AV menu can become verifiable after the scheduled refreshes.
-    // Playback must still notice this change even when no episode was found.
-    if (avPage) state.currentEpisodePartKey = getLongVideoPartCacheKey(part);
+    // Track corrections even when a missing or newly excluded P no longer
+    // identifies an episode. Playback can see menus after the final refresh.
+    if (typeof state !== "undefined" && (avPage || part)) state.currentEpisodePartKey = getLongVideoPartCacheKey(part);
     if (part && part.partCount > 1) {
-      if (!part.title) {
-        // Retain the unresolved selection so playback can recognize a menu
-        // that arrives after the last scheduled episode refresh.
-        if (typeof state !== "undefined") state.currentEpisodePartKey = getLongVideoPartCacheKey(part);
-        return null;
-      }
+      if (!part.title) return null;
       if (isNonMainEpisodeTitle(part.title) || hasEpisodeRangeMarker(part.title)
         || (part.episodeStart != null && part.episodeEnd !== part.episodeStart)) return null;
       const partEpisodeNo = detectEpisodeNo(part.title, { allowBare: true, allowZero: true });
@@ -15806,7 +15801,7 @@
     }, 8000);
   }
 
-  function refreshEpisodeContextIfChanged(seq) {
+  function refreshEpisodeContextIfChanged(seq, previousPartKey = state.currentEpisodePartKey) {
     if (state.routeRefreshPending || seq !== episodeContextRefreshSeq) return;
     // A collection click can select the next BV or P in the sidebar more than a
     // second before Bilibili changes the URL. The old page must not adopt that
@@ -15839,7 +15834,9 @@
       const keepEpisode = officialOrdinal
         ? state.routeSelectionKey === getCurrentRouteSelectionKey()
           && (!rawTitle.trim() || (normalizeTitleText(rawTitle) === normalizeTitleText(state.rawTitle) && !isNonMainEpisodeTitle(rawTitle)))
-        : !rawTitle.trim();
+        // A blank heading alone is transient. A menu that now names an
+        // extra or loses the selected P also invalidates the old episode.
+        : !rawTitle.trim() && (!previousPartKey || previousPartKey === state.currentEpisodePartKey);
       if (!keepEpisode || layout?.currentKind === "unmapped" || layout?.currentKind === "long-range"
         || (part && !isCurrentOrdinaryEpisodeCollection(part) && !getCollectionMappingRule(part))) {
         state.rawTitle = rawTitle;

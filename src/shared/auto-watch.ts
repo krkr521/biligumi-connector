@@ -248,7 +248,7 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     const progressPartReady = state.waitingForProgressPart && getCurrentVideoProgressKey();
     if ((previousPartKey && previousPartKey !== partKey) || progressPartReady) {
       resetAutoWatchObservationState();
-      refreshEpisodeContextIfChanged(episodeContextRefreshSeq);
+      refreshEpisodeContextIfChanged(episodeContextRefreshSeq, previousPartKey);
       // Paused and compilation videos may keep the same subject and
       // episode, so the context refresh need not have redrawn the controls.
       if (progressPartReady && state.waitingForProgressPart) {

@@ -611,16 +611,11 @@ declare const refreshEpisodeContextIfChanged: typeof import("./episode-recogniti
     // advances. A part's own marker or explicit exclusion is more specific.
     const avPage = /^\/video\/av\d+:p\d+$/i.test(routeKey);
     const part = avPage ? getCurrentAvEpisodePart() : getCurrentVideoPartContext();
-    // A late AV menu can become verifiable after the scheduled refreshes.
-    // Playback must still notice this change even when no episode was found.
-    if (avPage) state.currentEpisodePartKey = getLongVideoPartCacheKey(part);
+    // Track corrections even when a missing or newly excluded P no longer
+    // identifies an episode. Playback can see menus after the final refresh.
+    if (typeof state !== "undefined" && (avPage || part)) state.currentEpisodePartKey = getLongVideoPartCacheKey(part);
     if (part && part.partCount > 1) {
-      if (!part.title) {
-        // Retain the unresolved selection so playback can recognize a menu
-        // that arrives after the last scheduled episode refresh.
-        if (typeof state !== "undefined") state.currentEpisodePartKey = getLongVideoPartCacheKey(part);
-        return null;
-      }
+      if (!part.title) return null;
       if (isNonMainEpisodeTitle(part.title) || hasEpisodeRangeMarker(part.title)
         || (part.episodeStart != null && part.episodeEnd !== part.episodeStart)) return null;
       const partEpisodeNo = detectEpisodeNo(part.title, { allowBare: true, allowZero: true });

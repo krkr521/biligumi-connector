@@ -32,7 +32,7 @@ declare const refreshCurrentEpisodeRecognitionState: typeof import("./long-video
 declare const loadSubjectBundle: Platform["loadSubjectBundle"];
 declare const showError: typeof import("./relay").showError;
 
-  function refreshEpisodeContextIfChanged(seq: number) {
+  function refreshEpisodeContextIfChanged(seq: number, previousPartKey = state.currentEpisodePartKey) {
     if (state.routeRefreshPending || seq !== episodeContextRefreshSeq) return;
     // A collection click can select the next BV or P in the sidebar more than a
     // second before Bilibili changes the URL. The old page must not adopt that
@@ -65,7 +65,9 @@ declare const showError: typeof import("./relay").showError;
       const keepEpisode = officialOrdinal
         ? state.routeSelectionKey === getCurrentRouteSelectionKey()
           && (!rawTitle.trim() || (normalizeTitleText(rawTitle) === normalizeTitleText(state.rawTitle) && !isNonMainEpisodeTitle(rawTitle)))
-        : !rawTitle.trim();
+        // A blank heading alone is transient. A menu that now names an
+        // extra or loses the selected P also invalidates the old episode.
+        : !rawTitle.trim() && (!previousPartKey || previousPartKey === state.currentEpisodePartKey);
       if (!keepEpisode || layout?.currentKind === "unmapped" || layout?.currentKind === "long-range"
         || (part && !isCurrentOrdinaryEpisodeCollection(part) && !getCollectionMappingRule(part))) {
         state.rawTitle = rawTitle;
