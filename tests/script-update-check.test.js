@@ -208,7 +208,7 @@ test("userscript: a malformed primary version falls back without being cached", 
   const cached = [];
   const api = runInSandbox([pureFunctions, checkScriptUpdate].join("\n"), {
     ...constants, SCRIPT_VERSION: "1.2.3",
-    scriptUpdateState: { status: "idle" }, scriptUpdateCheckPromise: null, scriptUpdateCheckSeq: 0,
+    scriptUpdateState: { status: "idle" }, scriptUpdateCheckPromise: null, scriptUpdateCheckSeq: 0, scriptUpdateCheckFailed: false,
     isScriptUpdateCheckActive: () => true, syncSettingsUpdateUi() {}, render() {},
     resolveScriptUpdateSource: async source => source,
     cacheScriptUpdateState: result => cached.push(result.remoteVersion),
@@ -221,18 +221,21 @@ test("userscript: a malformed primary version falls back without being cached", 
   assert.deepEqual(cached, ["1.2.4"]);
 });
 
-test("userscript: neither source offers a downgrade as a reinstall, but an equal release is usable", async () => {
+function createUpdateUi(fetchScriptSource) {
   const controls = {};
   for (const key of ["settings-update-status", "settings-update-now", "settings-update-gitcode"]) {
+    const classes = new Set();
     controls[key] = {
-      classList: { add() {}, remove() {}, toggle() {} }, setAttribute(key, value) { this[key] = value; },
-      replaceChildren() {}, append(value) { this.message = value; }, appendChild() {},
+      classes,
+      classList: { add: name => classes.add(name), remove: (...names) => names.forEach(name => classes.delete(name)), toggle() {} },
+      setAttribute(key, value) { this[key] = value; },
+      replaceChildren() { this.retry = null; }, append(value) { this.message = value; }, appendChild(button) { this.retry = button; },
     };
   }
-  let version = "1.2.2";
   const api = runInSandbox([pureFunctions, checkScriptUpdate, resolvePreferredScriptUpdateSource,
     extractFunction(source, "normalizeScriptUpdateSource"), extractFunction(source, "syncSettingsUpdateUi")].join("\n"), {
     ...constants, SCRIPT_VERSION: "1.2.3", SETTINGS_ID: "settings",
+    scriptUpdateCheckFailed: false,
     scriptUpdateState: { status: "idle" }, scriptUpdateCheckPromise: null, scriptUpdateCheckSeq: 0, scriptUpdateOpening: false,
     isScriptUpdateCheckActive: () => true, isSettingsDialogOpen: () => true, render() {}, cacheScriptUpdateState() {},
     document: {
@@ -240,9 +243,14 @@ test("userscript: neither source offers a downgrade as a reinstall, but an equal
       createTextNode: text => text, createElement: () => ({ dataset: {}, setAttribute() {} }),
     },
     resolveScriptUpdateSource: async source => source,
-    fetchScriptSource: async () => "// ==UserScript==\n// @version " + version + "\n// ==/UserScript==",
+    fetchScriptSource,
   });
-  const button = controls["settings-update-now"];
+  return { api, button: controls["settings-update-now"], status: controls["settings-update-status"] };
+}
+
+test("userscript: neither source offers a downgrade as a reinstall, but an equal release is usable", async () => {
+  let version = "1.2.2";
+  const { api, button } = createUpdateUi(async () => "// ==UserScript==\n// @version " + version + "\n// ==/UserScript==");
   assert.equal((await api.checkScriptUpdate()).status, "older");
   assert.equal(button.disabled, true);
   assert.match(button["aria-label"], /1\.2\.2.*低于.*1\.2\.3/);
@@ -260,12 +268,53 @@ test("userscript: neither source offers a downgrade as a reinstall, but an equal
   await assert.rejects(api.resolvePreferredScriptUpdateSource("gitcode"), /尚未同步/);
 });
 
+test("userscript: failed rechecks show retry and retain the verified script without allowing downgrades", async () => {
+  for (const remoteVersion of ["1.2.3", "1.2.4", "1.2.2"]) {
+    const attempts = [];
+    const { api, status, button } = createUpdateUi(async source => {
+      attempts.push(source.id);
+      throw new Error("offline");
+    });
+    const previous = api.scriptUpdateState = {
+      status: api.getScriptUpdateStatus(remoteVersion), remoteVersion, checkedAt: cacheNow,
+      source: { id: "gitcode", url: validGitcodeUrl },
+    };
+    api.Date = { now: () => cacheNow };
+    await api.checkScriptUpdate();
+    assert.deepEqual(attempts, []);
+    // Settings checks again after six hours. Older versions expose a manual retry immediately.
+    const older = previous.status === "older";
+    if (!older) api.Date.now = () => cacheNow + constants.SCRIPT_UPDATE_CACHE_TTL_MS + 1;
+    assert.equal(await api.checkScriptUpdate({ force: older }), previous);
+    assert.deepEqual(attempts, ["github", "gitcode"]);
+    assert.match(status.message, /无法检查|检查失败/);
+    assert.doesNotMatch(status.message, /已是最新版本/);
+    assert.equal(status.classes.has("warning"), true);
+    assert.equal(status.classes.has("available"), false);
+    assert.equal(status.retry?.dataset.action, "check-script-update");
+    assert.equal(button.disabled, older);
+    if (older) {
+      assert.match(status.message, /上次.*1\.2\.2.*低于/);
+      await assert.rejects(api.resolvePreferredScriptUpdateSource(), /低于/);
+    } else {
+      if (previous.status === "available") assert.match(status.message, /上次.*1\.2\.4.*GitCode/);
+      assert.equal((await api.resolvePreferredScriptUpdateSource()).url, validGitcodeUrl);
+    }
+    api.fetchScriptSource = async () => "// ==UserScript==\n// @version 1.2.3\n// ==/UserScript==";
+    await api.checkScriptUpdate({ force: true });
+    assert.match(status.message, /已是最新版本/);
+    assert.equal(status.classes.has("warning"), false);
+    assert.equal(status.retry, null);
+    assert.equal(button.disabled, false);
+  }
+});
+
 test("userscript: overlapping forced checks never discard a previous valid result or restore a checking state", async () => {
   for (const status of ["current", "available"]) {
     const previous = { status, remoteVersion: status === "current" ? "1.0" : "2.0", source: { id: "github" } };
     const reads = [];
     const api = runInSandbox([extractFunction(source, "getScriptUpdateStatus"), checkScriptUpdate].join("\n"), {
-      scriptUpdateState: previous, scriptUpdateCheckPromise: null, scriptUpdateCheckSeq: 0,
+      scriptUpdateState: previous, scriptUpdateCheckPromise: null, scriptUpdateCheckSeq: 0, scriptUpdateCheckFailed: false,
       SCRIPT_UPDATE_SOURCES: [{ id: "github" }], SCRIPT_VERSION: "1.0",
       isScriptUpdateCheckActive: () => true, syncSettingsUpdateUi() {}, render() {},
       resolveScriptUpdateSource: async source => source, parseUserscriptVersion: value => value,
@@ -282,10 +331,12 @@ test("userscript: overlapping forced checks never discard a previous valid resul
     reads[0].resolve("3.0");
     await first;
     assert.equal(api.scriptUpdateState, previous);
+    assert.equal(api.scriptUpdateCheckFailed, true, "a stale success cannot hide a newer failure");
     assert.equal(api.scriptUpdateCheckPromise, null);
     const next = api.checkScriptUpdate({ force: true });
     await new Promise(setImmediate);
     reads[2].resolve("4.0");
     assert.equal((await next).remoteVersion, "4.0", "cache failure cannot invalidate a fresh response");
+    assert.equal(api.scriptUpdateCheckFailed, false);
   }
 });

@@ -3306,6 +3306,7 @@
   let subjectSearchSeq = 0;
   let subjectBindRequestSeq = 0;
   let scriptUpdateCheckPromise = null;
+  let scriptUpdateCheckFailed = false;
   let scriptUpdateOpening = false;
   let scriptUpdateReturn = null;
   let scriptUpdateState = readCachedScriptUpdateState();
@@ -11481,6 +11482,7 @@
             render();
             return scriptUpdateState;
           }
+          scriptUpdateCheckFailed = false;
           scriptUpdateState = {
             status: getScriptUpdateStatus(remoteVersion),
             remoteVersion,
@@ -11500,6 +11502,8 @@
         }
       }
       if (checkSeq === scriptUpdateCheckSeq) {
+        // Keep the verified installation target separate from the latest check outcome.
+        scriptUpdateCheckFailed = true;
         scriptUpdateState = previousState && previousState.source
           ? previousState
           : { status: "error", remoteVersion: "", source: null };
@@ -11529,20 +11533,22 @@
     status.setAttribute("aria-busy", scriptUpdateState.status === "checking" ? "true" : "false");
     const sourceSuffix = scriptUpdateState.source && scriptUpdateState.source.id === "gitcode" ? "（来自 GitCode）" : "";
     const older = scriptUpdateState.status === "older";
+    const hasUpdate = scriptUpdateState.status === "available";
+    const failed = scriptUpdateCheckFailed && scriptUpdateState.status !== "checking";
     let message = "打开设置后自动检查更新。";
     if (scriptUpdateState.status === "checking") message = "正在检查更新…";
     if (scriptUpdateState.status === "current") message = `已是最新版本${sourceSuffix}`;
     if (older) message = `更新源版本 v${scriptUpdateState.remoteVersion}${sourceSuffix} 低于当前版本 v${SCRIPT_VERSION}。`;
-    if (scriptUpdateState.status === "available") {
+    if (hasUpdate) {
       message = `发现新版本 v${scriptUpdateState.remoteVersion}${sourceSuffix}`;
-      status.classList.add("available");
+      if (!failed) status.classList.add("available");
     }
-    if (scriptUpdateState.status === "error") {
-      message = "暂时无法检查更新。";
+    if (failed) {
+      message = hasUpdate || older ? "本次检查失败。上次" + message : "暂时无法检查更新。";
       status.classList.add("warning");
     }
     status.append(document.createTextNode(message));
-    if (scriptUpdateState.status === "error" || older) {
+    if (failed || older) {
       const retry = document.createElement("button");
       retry.type = "button";
       retry.dataset.action = "check-script-update";
@@ -11551,7 +11557,6 @@
       status.appendChild(retry);
     }
 
-    const hasUpdate = scriptUpdateState.status === "available";
     updateButton.classList.toggle("primary", hasUpdate);
     updateButton.disabled = scriptUpdateOpening || older || scriptUpdateState.status === "checking" || scriptUpdateState.status === "error";
     gitcodeButton.disabled = scriptUpdateOpening;

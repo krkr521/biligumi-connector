@@ -4,6 +4,7 @@
   let subjectSearchSeq = 0;
   let subjectBindRequestSeq = 0;
   let scriptUpdateCheckPromise = null;
+  let scriptUpdateCheckFailed = false;
   let scriptUpdateOpening = false;
   let scriptUpdateReturn = null;
   let scriptUpdateState = readCachedScriptUpdateState();
