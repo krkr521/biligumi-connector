@@ -9233,39 +9233,66 @@
     return isCollectionOperationContextCurrent(context);
   }
 
-  function recordEpisodeSync(episodeIds) {
-    const byId = new Map(getNormalEpisodes().map((ep) => [Number(ep.id), ep]));
-    const now = Date.now();
-    let changed = false;
-    for (const episodeId of episodeIds) {
-      const ep = byId.get(Number(episodeId));
-      if (!ep) continue;
-      const sort = Number(ep.sort);
-      const key = `${state.subjectId}_${Number.isFinite(sort) ? sort : episodeId}`;
-      state.syncHistory[key] = {
-        subjectId: state.subjectId,
-        episodeId: Number(episodeId),
-        episodeSort: Number.isFinite(sort) ? sort : null,
-        subjectName: state.subject ? displaySubjectName(state.subject) : "",
-        syncedAt: now,
-      };
-      changed = true;
-    }
-    if (changed) {
-      pruneSyncHistory();
-      try {
-        writeJsonValue(STORAGE.syncHistory, state.syncHistory);
-      } catch (_) {
-        // History is local bookkeeping. The successful PATCH still owns the
-        // progress update and must not be retried or lost from the next diff.
+  // Callers deliberately do not await local history. A PATCH is already
+  // confirmed and its progress must not wait for another storage operation.
+  async function recordEpisodeSync(episodeIds) {
+    try {
+      const byId = new Map(getNormalEpisodes().map((ep) => [Number(ep.id), ep]));
+      const syncedAt = Date.now();
+      const subjectId = state.subjectId;
+      const subjectName = state.subject ? displaySubjectName(state.subject) : "";
+      const additions = [];
+      for (const id of episodeIds) {
+        const episodeId = Number(id);
+        const ep = byId.get(episodeId);
+        if (!ep) continue;
+        const sort = getEpisodeSortValue(ep);
+        additions.push({ subjectId, episodeId, episodeSort: Number.isFinite(sort) ? sort : null, subjectName, syncedAt });
       }
+      if (!additions.length) return;
+
+      const local = pruneSyncHistory({ ...state.syncHistory }, additions);
+      state.syncHistory = local;
+      await withBindingsLock(async () => {
+        // A stale tab must never reinsert pruned history or overwrite a
+        // different tab's confirmations with its own startup snapshot.
+        const stored = await readJsonValueFresh(STORAGE.syncHistory, {});
+        const merged = pruneSyncHistory(stored, additions);
+        await writeJsonValueAsync(STORAGE.syncHistory, stored);
+        if (state.syncHistory === local) state.syncHistory = merged;
+      });
+    } catch (_) {
+      // Never replay a successful progress update because local history failed.
     }
   }
 
-  function pruneSyncHistory() {
-    const entries = Object.entries(state.syncHistory || {})
-      .sort((a, b) => Number(b[1] && b[1].syncedAt || 0) - Number(a[1] && a[1].syncedAt || 0));
-    state.syncHistory = Object.fromEntries(entries.slice(0, 300));
+  function pruneSyncHistory(stored, additions) {
+    // Keep unrecognized records and untouched legacy fields on disk. Only
+    // validated entries participate in the in-memory view and the size cap.
+    const history = normalizeStoredMap(stored, initialSyncEntry);
+    const identity = (entry) => `${entry.subjectId}_id:${entry.episodeId}`;
+    const existing = new Map(Object.entries(history).map(([key, entry]) => [identity(entry), key]));
+    for (const entry of additions) {
+      const id = identity(entry);
+      let key = existing.get(id);
+      if (key === undefined) {
+        // Ordinary numbered episodes retain their original keys. An unknown
+        // or reused number cannot displace another episode, including EP0.
+        key = `${entry.subjectId}_${entry.episodeSort}`;
+        if (entry.episodeSort === null || Object.hasOwn(stored, key)) key = id;
+        // A damaged record can occupy even the ID-based fallback.
+        for (let n = 1; Object.hasOwn(stored, key); n++) key = `${id}:${n}`;
+        existing.set(id, key);
+      } else if (history[key].syncedAt > entry.syncedAt) continue;
+      history[key] = entry;
+      stored[key] = { ...(stored[key]), ...entry };
+    }
+    const newest = Object.keys(history).reverse().sort((a, b) => history[b].syncedAt - history[a].syncedAt);
+    for (const key of newest.slice(300)) {
+      delete history[key];
+      delete stored[key];
+    }
+    return history;
   }
 
   function applyLocalEpisodeProgress(changes) {

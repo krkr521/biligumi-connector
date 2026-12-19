@@ -28,7 +28,8 @@ function sandbox(source, extension, names, extra = {}) {
     PANEL_ID: "panel", SETTINGS_ID: "settings", STORAGE: extractObjectConstant(source, "STORAGE"),
     pendingRequests: new Map(), subjectBundleRequests: new Map(), render: noop, showError: noop,
     isVideoCollectionSelectionAheadOfRoute: () => false,
-    writeJsonValue: noop, displaySubjectName: (subject) => subject.name,
+    withBindingsLock: callback => callback(), readJsonValueFresh: async () => ({}), writeJsonValueAsync: async () => {},
+    displaySubjectName: (subject) => subject.name,
     loadSubjectBundle: async () => {}, loadSubjectBundlePreservingLocal: async () => {}, refreshCollectionAfterSave: async () => {},
     refreshSettingsTokenHelp: noop, shouldRenderFullPanel: () => false,
     ...extra,
@@ -37,6 +38,7 @@ function sandbox(source, extension, names, extra = {}) {
     "captureCollectionOperationContext", "isCollectionOperationContextCurrent", "setAccessTokenState", "resetAutoWatchObservationState", "getCollectionWriteState", "trackCollectionWrite",
     "finishManualProgressQueue",
     "writeCollectionEdit", "handleCollectionOperationFailure", "cancelPendingAutoWatch", "getPendingEpisodeProgress", "applyProgressTarget", "ensureToken", "hasCollection", "getCollectionType", "ensureCollectionForEpisodeSync",
+    "initialSyncEntry", "normalizeStoredMap", "initialNumber", "isInitialRecord",
     "getEpisodeSortValue", "getNormalEpisodes", "getEpisodeCollectionType", "collectionMatchesPatch", "setBusy", "applySingleEpisodeProgress", "isEpisodeWriteUncertain", "acknowledgeEpisodeWrites", "readEpisodeWriteResult",
     "captureRouteContext", "isRouteContextCurrent", "ensureRouteContext",
     ...names,
@@ -832,6 +834,36 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a blocked or failed history save cannot stall or replay a confirmed PATCH", async () => {
+    for (const failure of ["read", "write", "lock"]) {
+      const gate = deferred();
+      let locks = 0, patches = 0;
+      const scope = progressSandbox(source, extension, {
+        bgmRequest: async () => { patches++; },
+        withBindingsLock(callback) {
+          locks++;
+          if (failure === "lock") throw new Error("lock unavailable");
+          return gate.promise.then(callback);
+        },
+        readJsonValueFresh: async () => {
+          if (failure === "read") throw new Error("read error");
+          return {};
+        },
+        writeJsonValueAsync: async () => { throw new Error("write error"); },
+      });
+      await scope.api.saveProgressFromInput();
+      assert.equal(locks, 1);
+      assert.equal(scope.api.getEpisodeCollectionType(1001), 2);
+      assert.equal(scope.state.syncHistory["101_1"].episodeId, 1001);
+      assert.match(scope.state.message, /已提交/);
+      gate.resolve();
+      await new Promise(setImmediate);
+      await scope.api.saveProgressFromInput();
+      assert.equal(patches, 1);
+      assert.equal(scope.state.error, "");
+    }
+  });
+
   test(label + ": a queued undo checks lost replies and keeps confirmed writes despite a history failure", async () => {
     for (const failure of ["history", "ipc", "verification", "stale read", "rejected"]) {
       const gate = deferred();
@@ -841,7 +873,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       let reads = 0;
       const scope = progressSandbox(source, extension, {
         document: { querySelector: () => input },
-        writeJsonValue: () => { if (failure === "history") throw new Error("storage full"); },
+        writeJsonValueAsync: async () => { if (failure === "history") throw new Error("storage full"); },
         bgmRequest: async (_path, { body }) => {
           writes.push(body.type);
           assert.deepEqual(Array.from(body.episode_id), [1001]);
@@ -924,7 +956,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         getCurrentRouteSelectionKey: () => "page-A", bgmApiRetryRequests: new Map(),
         Date: { now: () => clock }, getCurrentNormalEpisode: () => scope.state.episodes[0],
         readValueFresh: async () => requests.length && result === "token-changed" ? "TOKEN_B" : "TOKEN_A",
-        writeJsonValue: () => { histories++; },
+        writeJsonValueAsync: async () => { histories++; },
         bgmRequestOnce: async (method, url, _data, options) => {
           requests.push(method);
           assert.equal(options.authToken, "TOKEN_A");
@@ -1044,7 +1076,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
   test(label + ": a full refresh acknowledges only matching writes and records confirmed history once", async () => {
     let histories = 0;
     const scope = bundleSandbox(source, extension, {
-      writeJsonValue: () => { histories++; },
+      writeJsonValueAsync: async () => { histories++; },
       bgmRequestPagedData: async path => ({ data: path.startsWith("/v0/episodes?") ? scope.state.episodes
         : [{ episode: { id: 1001 }, type: 2 }, { episode: { id: 1002 }, type: 2 }] }),
     }, ["recordEpisodeSync", "pruneSyncHistory"]);

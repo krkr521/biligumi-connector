@@ -61,6 +61,7 @@ function fixture(file, favorites = [], paused = {}) {
       },
     };
     const names = [
+      "recordEpisodeSync", "pruneSyncHistory", "initialSyncEntry", "getNormalEpisodes", "getEpisodeSortValue", "displaySubjectName", "writeJsonValue",
       "withBindingsLock", "isCurrentVideoAutoProgressDisabled", "setCurrentVideoAutoProgressDisabled",
       "syncVideoAutoProgressFromStorage", "refreshVideoAutoProgressMode",
       "runDanmakuEnhancementAction", "addCurrentDanmakuInputToFavorites", "addDanmakuFavorite",
@@ -81,6 +82,83 @@ function fixture(file, favorites = [], paused = {}) {
 }
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
+  function episodeTab(db, subjectId, sorts) {
+    const api = db.tab("tab-" + subjectId);
+    Object.assign(api.state, {
+      subjectId, subject: { id: subjectId, name: "Title " + subjectId }, syncHistory: {},
+      episodes: sorts.map((sort, index) => ({ sort, id: subjectId * 10 + index, type: 0 })),
+    });
+    return api;
+  }
+
+  test(label + ": sync history distinguishes EP0, missing numbers, duplicate sorts and ordinary episodes", async () => {
+    const db = fixture(file);
+    const a = episodeTab(db, 101, [0, null, "", "  ", "1", 1, 1011, 1.5]);
+    const ids = a.state.episodes.map(ep => ep.id);
+    await a.recordEpisodeSync(ids);
+    assert.equal(a.state.syncHistory["101_0"].episodeId, 1010);
+    await a.recordEpisodeSync(ids.toReversed());
+    const stored = db.read(db.STORAGE.syncHistory);
+    assert.equal(stored["101_0"].episodeId, 1010);
+    assert.equal(stored["101_1"].episodeId, 1014);
+    assert.equal(stored["101_1011"].episodeId, 1016, "the ID of an unnumbered episode cannot occupy a sort key");
+    assert.equal(stored["101_1.5"].episodeId, 1017);
+    const entries = Object.values(stored).sort((left, right) => left.episodeId - right.episodeId);
+    assert.deepEqual(entries.map(entry => entry.episodeId), ids);
+    assert.deepEqual(entries.map(entry => entry.episodeSort), [0, null, null, null, 1, 1, 1011, 1.5]);
+    assert.deepEqual(structuredClone(a.state.syncHistory), stored);
+  });
+
+  test(label + ": stale tabs merge only newly confirmed episodes under the shared lock before pruning", async () => {
+    const db = fixture(file);
+    const old = Object.fromEntries(Array.from({ length: 300 }, (_, i) => ["old_" + i,
+      { subjectId: 7, episodeId: i + 1, syncedAt: i, extra: "legacy" }]));
+    db.store.set(db.STORAGE.syncHistory, JSON.stringify(old));
+    const a = episodeTab(db, 101, [1, 2]), b = episodeTab(db, 202, [1]);
+    a.state.syncHistory = structuredClone(old);
+    b.state.syncHistory = structuredClone(old);
+    b.state.syncHistory.removed = { subjectId: 90, episodeId: 999, syncedAt: b.Date.now() };
+    const first = a.recordEpisodeSync([1010]);
+    const other = b.recordEpisodeSync([2020]);
+    const last = a.recordEpisodeSync([1011]);
+    Object.assign(a.state, { subjectId: 303, subject: { id: 303, name: "Different" }, episodes: [] });
+    await Promise.all([first, other, last]);
+    const saved = db.read(db.STORAGE.syncHistory);
+    assert.equal(Object.keys(saved).length, 300);
+    assert.equal(saved["101_1"].episodeId, 1010);
+    assert.equal(saved["101_2"].subjectName, "Title 101");
+    assert.equal(saved["202_1"].episodeId, 2020);
+    assert.equal(saved.removed, undefined, "stale local records must not reappear");
+    assert.deepEqual(saved.old_3, old.old_3);
+    for (const key of ["old_0", "old_1", "old_2"]) assert.equal(saved[key], undefined);
+    assert.equal(a.state.syncHistory["202_1"].episodeId, 2020);
+  });
+
+  test(label + ": damaged sync history and newer records survive stale or conflicting updates", async () => {
+    const db = fixture(file);
+    const a = episodeTab(db, 101, [1, 2, 3]);
+    for (const damaged of ["{", "[]", "null", { native: "map" }]) {
+      db.store.set(db.STORAGE.syncHistory, damaged);
+      await a.recordEpisodeSync([1010]);
+      assert.equal(db.store.get(db.STORAGE.syncHistory), damaged);
+    }
+    const old = {
+      "101_1": { subjectId: 101, episodeId: 4321, syncedAt: 1, legacy: true },
+      "101_2": { broken: true },
+      "101_id:1011": { damaged: true },
+      "101_3": { subjectId: 101, episodeId: "1012", syncedAt: a.Date.now() + 1, note: "newer" },
+      unrelated: null,
+    };
+    db.store.set(db.STORAGE.syncHistory, JSON.stringify(old));
+    await a.recordEpisodeSync([1010, 1011, 1012]);
+    await a.recordEpisodeSync([1011]);
+    const saved = db.read(db.STORAGE.syncHistory);
+    for (const key of Object.keys(old)) assert.deepEqual(saved[key], old[key]);
+    assert.deepEqual(Object.values(saved).map(entry => entry?.episodeId).filter(id => typeof id === "number").sort(), [1010, 1011, 4321]);
+    assert.equal(Object.keys(saved).length, 7);
+    assert.equal(a.state.syncHistory.unrelated, undefined);
+  });
+
   test(label + ": cross-tab pauses invalidate the active video without resetting other observations", async () => {
     const { tab } = fixture(file);
     const api = tab("A:p2");

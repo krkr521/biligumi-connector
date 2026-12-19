@@ -4,7 +4,7 @@ import type { ConnectorState } from "../types/initial-state";
 import type { BindingEvidence } from "../types/storage";
 
 export type {
-  initialBoolean, initialNumber, isInitialRecord, normalizeStoredMap,
+  initialBoolean, initialNumber, initialSyncEntry, isInitialRecord, normalizeStoredMap,
   isUsableBindingEvidence, normalizeBindings, normalizeBindingEpisodeTotal, normalizeBindingSubjects,
 };
 
