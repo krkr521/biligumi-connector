@@ -80,7 +80,116 @@ function setup(source) {
   return api;
 }
 
+function setupOfficialPreview(source) {
+  const api = setup(source);
+  const panel = { contains: () => true };
+  const host = { insertAdjacentElement(_where, el) { api.strip = el; } };
+  Object.assign(api, {
+    PANEL_ID: "panel", SUBJECT_INFO_ID: "info", CHARACTER_STRIP_ID: "strip", API_RELAY_ID: "relay",
+    characterStripSyncTimer: 0, collapsedPanelDrafts: new WeakMap(), strip: null,
+    document: {
+      getElementById(id) { return id === "panel" ? panel : id === "strip" ? api.strip : null; },
+      createElement() { return { remove() { api.strip = null; } }; },
+    },
+    findCharacterStripInsertHost: () => ({ mode: "after", node: host }),
+    shouldRenderFullPanel: () => true, displaySubjectName: item => item.name,
+    updatePanelHtml(el, html) { el.innerHTML = html; },
+    render() { api.syncCharacterStrip(); },
+    shouldHandleModalAction: () => true, handlePlatformAction() {}, refreshBangumiStatus() {},
+    pruneBgmApiRelayPrompt: () => null, getCurrentBgmApiRelayRetryNotice: () => null,
+    refresh() {
+      const target = { dataset: { action: "refresh" }, closest() { return this; } };
+      api.handlePanelClick({ target, isTrusted: true, preventDefault() {}, stopPropagation() {} });
+    },
+  });
+  Object.assign(api.state, { subjectId: null, previewCharacterFailedKey: "" });
+  const names = ["syncCharacterStrip", "removeCharacterStrip", "cancelCharacterStripSyncRetry", "renderCharacterStrip",
+    "getCharacterStripSubject", "getCharacterStripSubjectId", "getCharacterStripError", "getDisplayCharacters",
+    "handlePanelClick", "blockPanelEvent"];
+  return runInSandbox(names.map(name => extractFunction(source, name)).join("\n"), api);
+}
+
 for (const [label, source] of sources) {
+  for (const initial of ["search failure", "character failure", "relay"]) {
+    test(`${label}: refresh restores an unbound official character preview after ${initial}`, async () => {
+      const api = setupOfficialPreview(source);
+      const respond = api.respond;
+      api.respond = call => {
+        if (initial === "search failure" && call.url.includes("/search/")) throw new Error("offline");
+        if (initial === "character failure" && call.url.endsWith("/characters")) throw new Error("offline");
+        if (initial === "relay" && call.url.startsWith(api.API_BASE)) throw transportError();
+        return respond(call);
+      };
+      api.render();
+      await new Promise(setImmediate);
+      if (initial === "relay") assert.match(api.strip.innerHTML, /api\.bgmapi\.com\/pic\/crt\//);
+      else assert.ok(api.state.previewCharacterFailedKey);
+      const attempts = api.calls.length;
+      api.render();
+      await new Promise(setImmediate);
+      assert.equal(api.calls.length, attempts, "ordinary rerenders never poll a failed or cached preview");
+      api.pendingRequests.clear();
+      api.respond = respond;
+      api.refresh();
+      api.refresh();
+      await new Promise(setImmediate);
+      assert.equal(api.state.previewCharacterFailedKey, "");
+      assert.equal(api.state.previewImageRelayBase, "");
+      assert.match(api.strip?.innerHTML || "", /lain\.bgm\.tv\/pic\/crt\//);
+      assert.equal(api.calls.length, attempts + 2);
+    });
+  }
+
+  test(`${label}: a pending preview has one relay choice and cannot restart on an unsettled route`, async () => {
+    const api = setupOfficialPreview(source);
+    const gate = deferred();
+    let prompts = 0;
+    api.requestBgmApiFallbackChoice = async () => { prompts++; return "api.bgmapi.com"; };
+    api.respond = call => {
+      if (call.url.startsWith(api.API_BASE)) throw transportError();
+      return gate.promise;
+    };
+    api.state.previewCharacterFailedKey = "series";
+    api.refresh();
+    await new Promise(setImmediate);
+    const scope = api.state.previewCharacterBusy;
+    assert.ok(scope);
+    api.refresh();
+    api.render();
+    await new Promise(setImmediate);
+    assert.equal(api.state.previewCharacterBusy, scope);
+    assert.equal(prompts, 1);
+    api.routeRefreshSeq++;
+    api.state.routeRefreshPending = true;
+    gate.resolve({ data: [api.subject] });
+    await new Promise(setImmediate);
+    assert.equal(api.state.previewCharacterBusy, false);
+    assert.equal(api.calls.length, 2, "no character lookup, new search or relay after navigation");
+    assert.equal(prompts, 1);
+    assert.equal(api.state.previewSubject, null);
+    assert.equal(api.state.previewImageRelayBase, "");
+    assert.equal(api.strip, null);
+  });
+
+  test(`${label}: an unbound official page cannot retain a previous character strip when the next search fails`, async () => {
+    const api = setupOfficialPreview(source);
+    api.render();
+    await new Promise(setImmediate);
+    assert.match(api.strip.innerHTML, /subject\/253\/characters/);
+    api.routeRefreshSeq++;
+    Object.assign(api.state, {
+      pageKey: "season:B", previewSubject: null, previewCharacterKey: "", previewImageRelayBase: "",
+      previewCharacters: [], previewCharacterError: "", previewCharacterBusy: false, previewCharacterFailedKey: "",
+    });
+    api.getOfficialBangumiCharacterKeyword = () => "Other series";
+    api.respond = () => { throw new Error("offline"); };
+    api.render();
+    await new Promise(setImmediate);
+    assert.equal(api.state.previewCharacterFailedKey, "other series");
+    assert.equal(api.strip, null);
+  });
+
+
   test(`${label}: actual relay selection routes role images and covers without changing API data`, () => {
     const api = setup(source);
     api.state.apiRelayAutoFallbackEnabled = true;

@@ -4368,11 +4368,9 @@
       return;
     }
     if (!getCharacterStripSubjectId() || !getCharacterStripSubject()) {
-      if (isOfficialBangumiPage() && !state.subjectId) {
-        ensureOfficialCharacterStripPreview();
-        return;
-      }
+      // The host can survive SPA navigation even when the next preview fails.
       removeCharacterStrip();
+      if (!state.routeRefreshPending && isOfficialBangumiPage() && !state.subjectId) ensureOfficialCharacterStripPreview();
       return;
     }
 
@@ -6202,7 +6200,18 @@
       const pending = pruneBgmApiRelayPrompt();
       if (pending) settleBgmApiRelayPrompt("official", { readsOnly: true });
       if (getCurrentBgmApiRelayRetryNotice()) retryBgmApiRelayNotice().catch(showError);
-      else if (!pending || state.subjectId) loadSubjectBundle().catch(showError);
+      else if (!pending || state.subjectId) {
+        // On an unbound official page the render below starts the preview.
+        // Release its cached result or failure only on an explicit refresh.
+        if (!state.subjectId && state.characterStripEnabled && !state.previewCharacterBusy && isOfficialBangumiPage()) {
+          state.previewSubject = null;
+          state.previewImageRelayBase = "";
+          state.previewCharacters = [];
+          state.previewCharacterError = "";
+          state.previewCharacterFailedKey = "";
+        }
+        loadSubjectBundle().catch(showError);
+      }
     }
     if (action === "refresh-non-main") retryNonMainPreviewSearch();
     if (action === "search") searchSubjects().catch(showError);

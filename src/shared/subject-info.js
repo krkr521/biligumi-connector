@@ -25,11 +25,9 @@
       return;
     }
     if (!getCharacterStripSubjectId() || !getCharacterStripSubject()) {
-      if (isOfficialBangumiPage() && !state.subjectId) {
-        ensureOfficialCharacterStripPreview();
-        return;
-      }
+      // The host can survive SPA navigation even when the next preview fails.
       removeCharacterStrip();
+      if (!state.routeRefreshPending && isOfficialBangumiPage() && !state.subjectId) ensureOfficialCharacterStripPreview();
       return;
     }
 
