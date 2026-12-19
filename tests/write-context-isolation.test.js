@@ -1137,6 +1137,44 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(histories, 1);
   });
 
+  test(label + ": editor readback acknowledges a lost episode reply before the next progress target", async () => {
+    for (const mode of ["mark", "undo", "mismatch", "unavailable"]) {
+      const undo = mode !== "mark", patches = [];
+      let reads = 0;
+      const watched = [{ episode: { id: 1001 }, type: 2 }];
+      const scope = progressSandbox(source, extension, {
+        document: { querySelector: () => ({ value: undo ? "0" : "1" }) },
+        bgmRequest: async (path, { method, body }) => {
+          if (method !== "PATCH") return { type: 3, comment: "new" };
+          if (body.episode_id) patches.push([Array.from(body.episode_id), body.type]);
+          const lost = body.episode_id && patches.length === 1;
+          const result = lost ? Promise.reject(Object.assign(new Error("lost"), { transportKind: "ipc" })) : Promise.resolve();
+          return scope.api.trackCollectionWrite(result, 101, scope.state.accountVersion);
+        },
+        bgmRequestPagedData: async () => {
+          // A later replica can still show the state before the toggle.
+          if (++reads > 1) return { data: undo ? watched : [] };
+          if (mode === "unavailable") return { data: [], notFound: true };
+          if (mode === "mismatch") return { data: [{ episode: { id: 1001 }, type: 1 }] };
+          return { data: undo ? [] : watched };
+        },
+      }, ["refreshCollectionAfterSave"], true);
+      if (undo) scope.state.episodeCollections = watched;
+      await assert.rejects(scope.api.toggleEpisode(1001, undo), /lost/);
+      const edit = scope.api.captureCollectionOperationContext();
+      await scope.api.writeCollectionEdit(edit, { comment: "new" }, "saving");
+      await scope.api.refreshCollectionAfterSave(edit);
+      const pending = scope.api.getCollectionWriteState(101).unverifiedEpisodes;
+      if (mode === "mark" || mode === "undo") {
+        await scope.api.saveProgressFromInput();
+        assert.deepEqual(patches, [[[1001], undo ? 0 : 2]], mode);
+        assert.equal(reads, 1);
+        assert.equal(pending.size, 0);
+      } else assert.equal(pending.get(1001), 0, mode);
+      assert.deepEqual(Object.keys(scope.state.syncHistory), undo ? [] : ["101_1"]);
+    }
+  });
+
   test(label + ": immediate verification after a lost episode reply records only newly confirmed watches", async () => {
     const scope = progressSandbox(source, extension, {
       createBgmApiRelayScope: () => ({}), finishBgmApiRelayScope: noop,

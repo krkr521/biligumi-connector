@@ -12837,6 +12837,9 @@
               && (collection || !state.collection || episodeCollections.data?.length)) {
               state.episodeCollections = episodeCollections.data || [];
               const queue = state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`);
+              // Confirm lost episode replies from the complete server read
+              // before applying any locally acknowledged progress.
+              if (collection && writes.unverifiedEpisodes?.size) acknowledgeEpisodeWrites(writes, queue);
               if (state.collection && (scheduled?.size || queue?.confirmedEpisodes?.size)) {
                 reconcileEpisodeProgress(writes, readSeq, scheduled, queue);
               }
