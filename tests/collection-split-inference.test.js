@@ -143,6 +143,27 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     });
   }
 
+  test(label + ": an API cooldown still saves watched fragments but leaves whole episodes alone", async () => {
+    for (const fragments of [1, 2]) {
+      const { api, move } = setup(source, fragments === 1 ? episode => "S4E" + episode : undefined, fragments);
+      const storage = { mappings: {}, progress: {} };
+      const proposal = await api.buildCollectionRangeBindingProposal(200);
+      api.putCollectionMappingRule(storage.mappings, proposal.rule);
+      shareProgress(source, storage, api);
+      if (fragments === 2) move(31);
+      const read = api.readJsonValueFresh;
+      let reads = 0;
+      api.readJsonValueFresh = key => { reads++; return read(key); };
+      assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(undefined, {}, true), false);
+      if (fragments === 1) assert.equal(reads, 0);
+      else {
+        assert.deepEqual(Array.from(Object.values(storage.progress)[0].completed), [1]);
+        move(32);
+      }
+      assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), true);
+    }
+  });
+
   test(label + ": a new range supersedes an open tab's ordinary archive only on covered parts", async () => {
     const { api } = setup(source);
     const nodes = Array.from({ length: 15 }, (_, index) => ({ title: String(index + 1) }));

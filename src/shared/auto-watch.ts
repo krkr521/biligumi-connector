@@ -338,15 +338,17 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
         && video.isConnected !== false && !video.seeking && getActiveVideoElement() === video && scopeKey === boundary.scopeKey))
       && (longVideoGuess?.active || getCurrentNormalEpisode()?.id === currentEpisode.id)
       && isCurrentCollectionPartAutoMarkEligible(longVideoGuess);
-    if (!(await recordCurrentCollectionSegmentProgressIfNeeded(canAutoMark, context))) return;
+    const syncBlocked = () => {
+      const failure = getAutoWatchFailureRecord(syncKey);
+      const now = Date.now();
+      return state.autoEpisodeSyncLastKey === syncKey || state.autoWatchAuthBlocked || !!failure?.circuitOpen
+        || now < state.autoWatchRateLimitRetryAt || now < (failure?.retryAt ?? 0);
+    };
+    // A blocked request can still earn a local fragment. Whole episodes
+    // need no storage lock until a PATCH is possible again.
+    if (!(await recordCurrentCollectionSegmentProgressIfNeeded(canAutoMark, context, syncBlocked()))) return;
     if (!canAutoMark()
-      || state.autoEpisodeSyncing || manualProgressPending() || getEpisodeCollectionType(currentEpisode.id) === 2) return;
-    const failure = getAutoWatchFailureRecord(syncKey);
-    if (state.autoEpisodeSyncLastKey === syncKey || failure?.circuitOpen) return;
-    if (state.autoWatchAuthBlocked) return;
-    const now = Date.now();
-    if (state.autoWatchRateLimitRetryAt && now < state.autoWatchRateLimitRetryAt) return;
-    if (failure && failure.retryAt && now < failure.retryAt) return;
+      || state.autoEpisodeSyncing || manualProgressPending() || getEpisodeCollectionType(currentEpisode.id) === 2 || syncBlocked()) return;
 
     // One delayed GET can cover several consecutive marks. Carry forward
     // only the confirmed IDs from an uninterrupted series on this page.

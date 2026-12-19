@@ -9915,15 +9915,17 @@
         && video.isConnected !== false && !video.seeking && getActiveVideoElement() === video && scopeKey === boundary.scopeKey))
       && (longVideoGuess?.active || getCurrentNormalEpisode()?.id === currentEpisode.id)
       && isCurrentCollectionPartAutoMarkEligible(longVideoGuess);
-    if (!(await recordCurrentCollectionSegmentProgressIfNeeded(canAutoMark, context))) return;
+    const syncBlocked = () => {
+      const failure = getAutoWatchFailureRecord(syncKey);
+      const now = Date.now();
+      return state.autoEpisodeSyncLastKey === syncKey || state.autoWatchAuthBlocked || !!failure?.circuitOpen
+        || now < state.autoWatchRateLimitRetryAt || now < (failure?.retryAt ?? 0);
+    };
+    // A blocked request can still earn a local fragment. Whole episodes
+    // need no storage lock until a PATCH is possible again.
+    if (!(await recordCurrentCollectionSegmentProgressIfNeeded(canAutoMark, context, syncBlocked()))) return;
     if (!canAutoMark()
-      || state.autoEpisodeSyncing || manualProgressPending() || getEpisodeCollectionType(currentEpisode.id) === 2) return;
-    const failure = getAutoWatchFailureRecord(syncKey);
-    if (state.autoEpisodeSyncLastKey === syncKey || failure?.circuitOpen) return;
-    if (state.autoWatchAuthBlocked) return;
-    const now = Date.now();
-    if (state.autoWatchRateLimitRetryAt && now < state.autoWatchRateLimitRetryAt) return;
-    if (failure && failure.retryAt && now < failure.retryAt) return;
+      || state.autoEpisodeSyncing || manualProgressPending() || getEpisodeCollectionType(currentEpisode.id) === 2 || syncBlocked()) return;
 
     // One delayed GET can cover several consecutive marks. Carry forward
     // only the confirmed IDs from an uninterrupted series on this page.
@@ -17156,6 +17158,7 @@
   async function recordCurrentCollectionSegmentProgressIfNeeded(
     canRecord,
     operation,
+    fragmentsOnly = false,
   ) {
     const context = getCurrentCollectionPartContext();
     // Wait behind any initial title migration. Only read the current direct
@@ -17165,6 +17168,7 @@
       return isAutoWatchDirectBindingCurrent(bindings, context) && isAutoWatchLongVideoContextCurrent();
     };
     if (!context) {
+      if (fragmentsOnly) return false;
       const layout = getCurrentCollectionLayoutContext();
       if (layout && layout.currentKind !== "long-range") return false;
       if (operation) operation.revalidateBinding = () => withBindingsLock(stillBound);
@@ -17192,7 +17196,7 @@
     // a record another tab has already completed and cleared.
     if (operation) operation.revalidateBinding = () => withBindingsLock(stillMapped);
     const segmentCount = rule ? getCollectionSegmentCount(context, rule) : 1;
-    if (!rule || segmentCount <= 1) return withBindingsLock(stillMapped);
+    if (!rule || segmentCount <= 1) return !fragmentsOnly && withBindingsLock(stillMapped);
     const fragmentIndex = Math.max(1, Number(context.fragmentIndex) || 1);
     const key = getCollectionSegmentProgressKey(context, rule);
     if (!key) return false;

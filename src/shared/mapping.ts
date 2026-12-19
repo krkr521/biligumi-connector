@@ -377,6 +377,7 @@ declare const withBindingsLock: Platform["withBindingsLock"];
   async function recordCurrentCollectionSegmentProgressIfNeeded(
     canRecord?: () => boolean,
     operation?: { segmentProgressKey?: string; revalidateBinding?: () => Promise<boolean> },
+    fragmentsOnly = false,
   ): Promise<boolean> {
     const context = getCurrentCollectionPartContext();
     // Wait behind any initial title migration. Only read the current direct
@@ -386,6 +387,7 @@ declare const withBindingsLock: Platform["withBindingsLock"];
       return isAutoWatchDirectBindingCurrent(bindings, context) && isAutoWatchLongVideoContextCurrent();
     };
     if (!context) {
+      if (fragmentsOnly) return false;
       const layout = getCurrentCollectionLayoutContext();
       if (layout && layout.currentKind !== "long-range") return false;
       if (operation) operation.revalidateBinding = () => withBindingsLock(stillBound);
@@ -413,7 +415,7 @@ declare const withBindingsLock: Platform["withBindingsLock"];
     // a record another tab has already completed and cleared.
     if (operation) operation.revalidateBinding = () => withBindingsLock(stillMapped);
     const segmentCount = rule ? getCollectionSegmentCount(context, rule) : 1;
-    if (!rule || segmentCount <= 1) return withBindingsLock(stillMapped);
+    if (!rule || segmentCount <= 1) return !fragmentsOnly && withBindingsLock(stillMapped);
     const fragmentIndex = Math.max(1, Number(context.fragmentIndex) || 1);
     const key = getCollectionSegmentProgressKey(context, rule);
     if (!key) return false;

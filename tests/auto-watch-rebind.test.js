@@ -110,6 +110,28 @@ function directWatch(file, { av = false, group = false } = {}) {
 }
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
+  test(label + ": a blocked whole episode does not queue binding reads on every timeupdate", async () => {
+    for (const reason of ["auth", "rate limit", "circuit", "cooldown", "already sent"]) {
+      const { scope, storage, crossThreshold, patches } = directWatch(file);
+      const key = "101:1011:scope";
+      if (reason === "auth") scope.state.autoWatchAuthBlocked = true;
+      if (reason === "rate limit") scope.state.autoWatchRateLimitRetryAt = Date.now() + 60000;
+      if (reason === "circuit") scope.state.autoWatchFailures[key] = { circuitOpen: true };
+      if (reason === "cooldown") scope.state.autoWatchFailures[key] = { retryAt: Date.now() + 60000 };
+      if (reason === "already sent") scope.state.autoEpisodeSyncLastKey = key;
+      await crossThreshold();
+      for (let i = 0; i < 10; i++) await scope.checkAutoWatchProgress();
+      assert.equal(storage.reads, 0, reason);
+      assert.deepEqual(patches, [], reason);
+      Object.assign(scope.state, {
+        autoWatchAuthBlocked: false, autoWatchRateLimitRetryAt: 0, autoWatchFailures: {}, autoEpisodeSyncLastKey: "",
+      });
+      await scope.checkAutoWatchProgress();
+      assert.ok(storage.reads > 0, reason);
+      assert.equal(patches.length, 1, reason);
+    }
+  });
+
   test(label + ": short and explicitly ordinary videos do not read timeline offsets", async () => {
     for (const modes of [{}, { "bvid:BVTEST": false }]) {
       const { scope, storage, crossThreshold, patches } = directWatch(file);
