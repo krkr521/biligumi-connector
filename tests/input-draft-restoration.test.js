@@ -1,4 +1,5 @@
 "use strict";
+const test = require("node:test");
 const assert = require("node:assert/strict");
 const { USERSCRIPT_PATH, EXTENSION_PATH, readSource, extractFunction, runInSandbox } = require("./_source");
 const names = ["capturePanelInputDrafts", "restorePanelInputDrafts", "bindPanelInputDrafts", "isPanelInputDraftContextCurrent"];
@@ -10,7 +11,7 @@ function input(value, defaultValue = "", options = {}) {
 }
 function load(file) {
   const sandbox = { state: { pageKey: "A", subjectId: 101, token: "token-a" }, routeRefreshSeq: 1,
-    location: { href: "https://www.bilibili.com/video/BV1A" }, document: { activeElement: null }, panelInputDraftContexts: new WeakMap() };
+    location: { href: "https://www.bilibili.com/video/BV1A" }, document: { activeElement: null }, panelInputDraftContexts: new WeakMap(), collapsedPanelDrafts: new WeakMap() };
   runInSandbox(names.map((name) => extractFunction(readSource(file), name)).join("\n"), sandbox);
   sandbox.panel = (inputs) => {
     const panel = { querySelector: (selector) => inputs[/data-role='([^']+)'/.exec(selector)?.[1]] || null };
@@ -88,4 +89,39 @@ for (const file of [USERSCRIPT_PATH, EXTENSION_PATH]) {
   assert.equal((render.match(/capturePanelInputDrafts\(/g) || []).length, 1);
   assert.equal((render.match(/restorePanelInputDrafts\(/g) || []).length, 3);
 }
-console.log("input draft restoration tests passed");
+
+for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
+  for (const [role, original, edited, standalone] of [
+    ["progress", "2", "1", false], ["search-keyword", "", "待搜索的番名", true], ["search-keyword", "自动推荐", "", false],
+  ]) {
+    test(label + ": collapsing and expanding retains a " + (standalone ? "standalone " : "") + role + " edit only on the same panel", () => {
+      for (const change of ["none", "route", "subject", "account", "replacement"]) {
+        const api = load(file);
+        const fields = { [role]: input(edited, original) };
+        let panel = api.panel(fields);
+        api.document.activeElement = fields[role];
+        function render(collapsed, value) {
+          api.state.panelCollapsed = !standalone && collapsed;
+          api.state.standaloneSearchExpanded = standalone && !collapsed;
+          const drafts = api.capturePanelInputDrafts(panel);
+          fields[role] = collapsed ? null : input(value, value);
+          api.bindPanelInputDrafts(panel);
+          api.restorePanelInputDrafts(panel, drafts, standalone);
+        }
+        render(true);
+        render(true); // asynchronous update while the field is unmounted
+        if (change === "route") api.routeRefreshSeq++;
+        if (change === "subject") api.state.subjectId = 202;
+        if (change === "account") api.state.accountVersion = 2;
+        if (change === "replacement") panel = api.panel(fields);
+        render(false, original);
+        assert.equal(fields[role].value, change === "none" ? edited : original, change);
+        assert.equal(fields[role].focusCalls, 0, "expanding must not steal focus");
+        fields[role].value = original;
+        render(true);
+        render(false, "updated");
+        assert.equal(fields[role].value, "updated", "a consumed edit cannot override a later server value");
+      }
+    });
+  }
+}

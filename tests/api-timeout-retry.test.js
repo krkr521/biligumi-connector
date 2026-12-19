@@ -80,7 +80,7 @@ function setupRelayPanel(source) {
   Object.assign(api, {
     PANEL_ID: "panel", SETTINGS_ID: "settings", API_RELAY_ID: "relay", STORAGE: {}, inputValue: "",
     location: { href: "https://www.bilibili.com/video/BVA" },
-    subjectBundleRequests: new Map(), nonMainPreviewRequests: new Map(),
+    subjectBundleRequests: new Map(), nonMainPreviewRequests: new Map(), collapsedPanelDrafts: new WeakMap(),
     document: {
       getElementById(id) { return id === "panel" ? panel : null; },
       querySelector(selector) {

@@ -47,6 +47,7 @@
   const subjectBundleRequests = new Map();
   const nonMainPreviewRequests = new Map();
   const panelInputDraftContexts = new WeakMap();
+  const collapsedPanelDrafts = new WeakMap();
   const settingsDialogSnapshots = new WeakMap();
   const panelEventNodes = new WeakSet();
   const panelMarkupCache = new WeakMap();

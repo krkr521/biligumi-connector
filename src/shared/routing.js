@@ -582,7 +582,7 @@
       panel.className = `biligumi-panel biligumi-free-search-panel${collapseStandalonePanel ? " biligumi-panel-collapsed" : ""}${state.nonMainBusy ? " biligumi-panel-loading" : ""}`;
       updatePanelHtml(panel, renderStandaloneSearchPanel(nonMainKeyword), preserveContent);
       bindPanelEvents();
-      restorePanelInputDrafts(panel, inputDrafts);
+      restorePanelInputDrafts(panel, inputDrafts, true);
       layoutPanelWithoutOwningBiliDom();
       if (nonMainKeyword) ensureNonMainPreviewSearch(nonMainKeyword);
       refreshOpedSkipButton();
@@ -805,8 +805,20 @@
     return drafts;
   }
 
-  function restorePanelInputDrafts(panel, drafts) {
-    if (!panel || !Array.isArray(drafts) || !drafts.length) return;
+  function restorePanelInputDrafts(panel, drafts, standalone = false) {
+    if (!panel || !Array.isArray(drafts)) return;
+    // Folding removes the fields. Keep edits local to this panel, without
+    // returning focus to an input when the user opens it again.
+    const saved = collapsedPanelDrafts.get(panel);
+    collapsedPanelDrafts.delete(panel);
+    if (!drafts.length && saved?.standalone === standalone) drafts = saved.drafts;
+    if (!drafts.length) return;
+    if (standalone ? !state.standaloneSearchExpanded : state.panelCollapsed) {
+      const edits = drafts.filter(draft => draft.edited && isPanelInputDraftContextCurrent(draft.context))
+        .map(draft => ({ ...draft, focused: false }));
+      if (edits.length) collapsedPanelDrafts.set(panel, { standalone, drafts: edits });
+      return;
+    }
     drafts.forEach((draft) => {
       if (!isPanelInputDraftContextCurrent(draft.context)) return;
       const input = panel.querySelector(`[data-role='${draft.role}']`);
@@ -836,6 +848,7 @@
         href: location.href,
         subjectId: state.subjectId,
         token: state.token,
+        accountVersion: state.accountVersion,
       });
     });
   }
@@ -846,7 +859,8 @@
       && context.routeSeq === routeRefreshSeq
       && context.href === location.href
       && context.subjectId === state.subjectId
-      && context.token === state.token);
+      && context.token === state.token
+      && context.accountVersion === state.accountVersion);
   }
 
   function syncSubjectInfoPanel() {
