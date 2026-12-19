@@ -492,7 +492,8 @@
 
   function getOfficialBangumiPlayingSectionTitle() {
     const href = location.href;
-    const mediaIdentity = `${getOfficialBangumiMediaIdFromDom()}|${getSeriesTitle()}`;
+    const liveMedia = getOfficialBangumiMediaIdFromDom();
+    const mediaIdentity = `${liveMedia}|${getSeriesTitle()}`;
     const cached = state.officialBangumiPlayingSection;
     if (cached && cached.mediaIdentity !== mediaIdentity) state.officialBangumiPlayingSection = null;
     else if (cached && cached.href !== href) {
@@ -520,12 +521,35 @@
       const title = stripOfficialBangumiProgressSuffix(panel?.querySelector("h3")?.textContent);
       if (title) sectionTitles.add(title);
     }
+    const previous = state.officialBangumiPlayingSection;
     if (sectionTitles.size === 1 || episodeIds.size) {
-      const title = sectionTitles.size === 1 ? [...sectionTitles][0] : state.officialBangumiPlayingSection?.title || "";
+      const title = sectionTitles.size === 1 ? [...sectionTitles][0] : previous?.title || "";
       const episodeId = episodeIds.size === 1 ? [...episodeIds][0] : "";
+      const sameRow = previous?.episodeId === episodeId;
       if (!episodeId) episodeText = "";
-      else if (state.officialBangumiPlayingSection?.episodeId === episodeId) episodeText ||= state.officialBangumiPlayingSection.episodeText;
-      state.officialBangumiPlayingSection = { href, mediaIdentity, title, episodeId, episodeText, episodeConflict: episodeIds.size > 1 };
+      else if (sameRow) episodeText ||= previous.episodeText;
+      const initialEpisodeId = !routeEpisodeId && episodeId
+        ? (sameRow && previous.initialEpisodeId) || getOfficialBangumiInitialEpisode(liveMedia)?.id || "" : "";
+      state.officialBangumiPlayingSection = {
+        href, mediaIdentity, title, episodeId, episodeText, episodeConflict: episodeIds.size > 1, offscreen: false,
+        initialEpisodeId, pageTitle: routeEpisodeId ? "" : sameRow ? previous.pageTitle : getPageTitle(),
+      };
+    } else if (!routeEpisodeId && previous?.episodeId) {
+      // A resumed row can disagree with the original preload indefinitely.
+      // Only a new EP from this season and its matching heading can supersede
+      // that row while it is offscreen. Don't mark either side during a switch.
+      previous.offscreen = true;
+      const heading = getPageTitle();
+      const nextNo = heading !== previous.pageTitle ? detectEpisodeNo(heading, { allowZero: true }) : null;
+      const options = { allowBare: true, allowZero: true };
+      const headingChanged = nextNo != null && nextNo !== detectEpisodeNo(previous.episodeText, options)
+        && nextNo !== detectEpisodeNo(previous.pageTitle, { allowZero: true });
+      const initial = previous.initialEpisodeId && getOfficialBangumiInitialEpisode(liveMedia);
+      const snapshotChanged = initial && initial.id !== previous.initialEpisodeId && initial.id !== previous.episodeId;
+      previous.episodeConflict = Boolean(headingChanged || snapshotChanged);
+      if (headingChanged && snapshotChanged && detectEpisodeNo(initial.title, options) === nextNo) {
+        state.officialBangumiPlayingSection = null;
+      }
     }
     // Virtual lists unmount the playing item when scrolled or while another tab
     // is browsed. Keep its confirmed section until playback or route changes.
@@ -538,16 +562,23 @@
     // A history-resumed episode may differ from the initial one, even on
     // the same season URL. Ambiguous active items cannot identify an EP.
     getOfficialBangumiPlayingSectionTitle();
-    if (state.officialBangumiPlayingSection) return state.officialBangumiPlayingSection.episodeId;
+    const playing = state.officialBangumiPlayingSection;
+    if (playing) return playing.episodeConflict ? "" : playing.episodeId;
+    return getOfficialBangumiInitialEpisode()?.id || "";
+  }
+
+  function getOfficialBangumiInitialEpisode(liveMedia = getOfficialBangumiMediaIdFromDom()) {
+    const route = /^\/bangumi\/play\/(ss|md)([1-9]\d*)\/?$/i.exec(location.pathname);
+    if (!route) return null;
     const { seasonId, mediaId } = getInitialBangumiIds();
     const media = stripBiliPrefix(mediaId || "", "md");
-    const liveMedia = getOfficialBangumiMediaIdFromDom();
     const identity = route[1].toLowerCase() === "ss" ? stripBiliPrefix(seasonId || "", "ss") : media;
-    if (identity !== route[2] || (liveMedia && media && liveMedia !== media)) return "";
+    if (identity !== route[2] || (liveMedia && media && liveMedia !== media)) return null;
     const initial = getPageInitialState();
     const episode = initial.epInfo || initial.ep_info || initial.epInfoV2 || {};
-    const id = episode.id || episode.ep_id || episode.epId || initial.ep_id || initial.epId;
-    return /^(?:ep)?([1-9]\d*)$/i.exec(String(id || ""))?.[1] || "";
+    const rawId = episode.id || episode.ep_id || episode.epId || initial.ep_id || initial.epId;
+    const id = /^(?:ep)?([1-9]\d*)$/i.exec(String(rawId || ""))?.[1];
+    return id ? { id, title: String(episode.title || "") } : null;
   }
 
   function extractOfficialBangumiSectionTitleFromPageTitle(rawTitle = getPageTitle(), seriesTitle = getSeriesTitle()) {

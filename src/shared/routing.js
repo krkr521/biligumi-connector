@@ -9,7 +9,12 @@
     // An identical H1 can be rendered after the last scheduled page read.
     // Use the normal route pass so binding migration keeps its write context.
     document.addEventListener("loadedmetadata", event => {
-      if (state.unconfirmedVideoTitle && !state.routeRefreshPending && event.target === getActiveVideoElement()) {
+      if (state.routeRefreshPending) return;
+      // Advancing an SS/MD player need not change the URL. An offscreen
+      // episode can require a fresh extension snapshot to resolve its ID.
+      const seasonChanged = /^\/bangumi\/play\/(?:ss|md)\d+\/?$/i.test(location.pathname)
+        && (state.officialBangumiPlayingSection?.offscreen || getPageTitle() !== state.rawTitle);
+      if ((state.unconfirmedVideoTitle || seasonChanged) && event.target === getActiveVideoElement()) {
         scheduleRouteRefresh(state.rawTitle, state.pageKey);
       }
     }, true);

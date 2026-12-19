@@ -3,9 +3,11 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 const { USERSCRIPT_PATH, EXTENSION_PATH, readSource, extractFunction, runInSandbox } = require("./_source");
+const { loadParsingFixture } = require("./_parsing-fixture");
 
 const functions = [
   "getOfficialBangumiSectionTitle", "getOfficialBangumiPlayingSectionTitle", "getRouteHrefWithoutTracking",
+  "getOfficialBangumiInitialEpisode", "getInitialBangumiIds", "stripBiliPrefix",
   "stripOfficialBangumiProgressSuffix", "extractOfficialBangumiSectionTitleFromPageTitle",
   "normalizeOfficialBangumiSectionTitle", "isOfficialBangumiSectionContainedInSeries",
   "getOfficialBangumiDistinctSectionTitle", "getOfficialBangumiContextTitle",
@@ -63,6 +65,7 @@ function setup(source) {
     getSeriesTitle: () => seriesTitle,
     getOfficialBangumiMediaIdFromDom: () => api.mediaId,
     getPageTitle: () => api.rawTitle,
+    getPageInitialState: () => api.initial || {},
     shouldUseRawTitleForPreview: () => false,
     getOfficialBangumiBaseBindingKeys: () => ["bili:md28224078", "bili:ss29308"],
     cleanTitle: (value) => String(value || "").trim(),
@@ -85,15 +88,19 @@ function setup(source) {
 function setupProgress(source) {
   const api = setup(source);
   api.initial = { season_id: 29308, media_id: 28224078, epInfo: { id: 307454 } };
-  api.getPageInitialState = () => api.initial;
   api.state.disabledAutoProgressVideos = { "bangumi:ep307454": true };
   api.visit = path => {
     api.location.pathname = "/bangumi/play/" + path;
     api.location.href = "https://www.bilibili.com" + api.location.pathname;
   };
   const names = ["getCurrentVideoProgressKey", "getLongVideoLegacyDecisionKey",
-    "isCurrentVideoAutoProgressDisabled", "getInitialBangumiIds", "stripBiliPrefix", "getOfficialBangumiPlayingEpisodeId"];
-  return runInSandbox(names.map(name => extractFunction(source, name)).join("\n"), api);
+    "isCurrentVideoAutoProgressDisabled", "getOfficialBangumiPlayingEpisodeId",
+    "detectEpisodeNo", "isNonMainEpisodeTitle", "isTotalEpisodeCountMatch", "isEpisodeRangeMatch", "hasEpisodeRangeMarker",
+    "normalizeEpisodeSeparators", "isSeasonMarker", "hasMultipleEpisodeLabels", "parseChineseNumber", "isCommonResolutionNumber"];
+  return loadParsingFixture(source, names, api, [
+    "EPISODE_PATTERNS", "EPISODE_NUMBER_SOURCE", "EPISODE_MARKER_SOURCE", "EPISODE_RANGE_MARKER_SOURCE",
+    "LABELED_EPISODE_RANGE_SOURCE", "COMMON_RESOLUTIONS", "NON_MAIN_EPISODE_PATTERN", "NON_MAIN_KEYWORD_PATTERN",
+  ]);
 }
 
 const sources = [["userscript", readSource(USERSCRIPT_PATH)], ["extension", readSource(EXTENSION_PATH)]];
@@ -168,6 +175,79 @@ for (const [label, source] of sources) {
         assert.equal(api.getCurrentVideoProgressKey(), "bangumi:ep307454", suffix);
       }
     }
+  });
+
+  test(label + ": an offscreen playing row cannot override the next verified SS or MD episode", () => {
+    for (const path of ["ss29308", "md28224078"]) {
+      const api = setupProgress(source);
+      api.visit(path);
+      api.state.disabledAutoProgressVideos = { "bangumi:ep307456": true };
+      api.initial.epInfo = { id: 307455, title: "2" };
+      api.rawTitle = seriesTitle + " 第2集";
+      api.panels = [makePanel("正片", [{ id: 307455, active: true, text: "第2集" }])];
+      assert.equal(api.getCurrentVideoProgressKey(), "bangumi:ep307455");
+      api.panels = [];
+      api.location.href += "?spm_id_from=333.337.0.0";
+      api.initial.epInfo = { id: 307456, title: "3" };
+      assert.equal(api.isCurrentVideoAutoProgressDisabled(), true, "a fresh EP cannot use the stale heading");
+      api.rawTitle = seriesTitle + " 第3集";
+      assert.equal(api.getCurrentVideoProgressKey(), "bangumi:ep307456");
+      assert.equal(api.isCurrentVideoAutoProgressDisabled(), true);
+      assert.equal(api.state.officialBangumiPlayingSection, null);
+      api.panels = [makePanel("正片", [{ id: 307457, active: true, text: "第4集" }])];
+      assert.equal(api.getCurrentVideoProgressKey(), "bangumi:ep307457", "a live row still wins");
+      assert.equal(api.isCurrentVideoAutoProgressDisabled(), false);
+    }
+  });
+
+  test(label + ": a changed heading waits for matching metadata or a live row without crediting the wrong EP", () => {
+    const api = setupProgress(source);
+    api.initial.epInfo = { id: 307454, title: "1" };
+    api.rawTitle = seriesTitle + " 第1集";
+    api.panels = [makePanel("正片", [{ id: 307455, active: true, text: "第2集" }])];
+    assert.equal(api.getCurrentVideoProgressKey(), "bangumi:ep307455");
+    api.panels = [];
+    api.rawTitle += " 更新";
+    assert.equal(api.getCurrentVideoProgressKey(), "bangumi:ep307455", "cosmetic changes to a stale heading do not override a resumed episode");
+    api.rawTitle = seriesTitle + " 第3集";
+    assert.equal(api.getCurrentVideoProgressKey(), "", "the old preload is not a confirmation");
+    assert.equal(api.isCurrentVideoAutoProgressDisabled(), true);
+    api.initial.epInfo = { id: 307456, title: "3" };
+    api.initial.media_id = 99999;
+    assert.equal(api.getCurrentVideoProgressKey(), "", "a different media snapshot cannot supply an EP");
+    api.initial.media_id = 28224078;
+    api.initial.epInfo.title = "4";
+    assert.equal(api.getCurrentVideoProgressKey(), "", "the new label must agree with the heading");
+    api.panels = [makePanel("正片", [{ id: 307455, active: true, text: "第2集" }])];
+    assert.equal(api.getCurrentVideoProgressKey(), "bangumi:ep307455");
+    assert.equal(api.isCurrentVideoAutoProgressDisabled(), false);
+    api.visit("ep307454");
+    assert.equal(api.isCurrentVideoAutoProgressDisabled(), true, "an explicit EP route wins");
+  });
+
+  test(label + ": only new media in the active season player refreshes an offscreen episode", () => {
+    const api = setupProgress(source);
+    const video = {}, refreshed = [];
+    api.rawTitle = api.state.rawTitle = seriesTitle + " 第2集";
+    api.panels = [makePanel("正片", [{ id: 307455, active: true, text: "第2集" }])];
+    api.document.addEventListener = (name, fn) => { if (name === "loadedmetadata") api.loaded = fn; };
+    Object.assign(api, {
+      MutationObserver: class { observe() {} }, hookHistoryNavigation() {},
+      getPageKey: () => "bili:ss29308", getActiveVideoElement: () => video,
+      scheduleRouteRefresh: () => refreshed.push(api.rawTitle),
+    });
+    runInSandbox(extractFunction(source, "observeRouteChanges"), api);
+    api.observeRouteChanges();
+    api.loaded({ target: video });
+    api.panels = [];
+    assert.equal(api.getCurrentVideoProgressKey(), "bangumi:ep307455");
+    api.loaded({ target: {} });
+    api.state.routeRefreshPending = true;
+    api.loaded({ target: video });
+    assert.deepEqual(refreshed, []);
+    api.state.routeRefreshPending = false;
+    api.loaded({ target: video });
+    assert.deepEqual(refreshed, [api.rawTitle], "the heading may still name the previous episode");
   });
 
   test(label + ": playing a different EP without changing the SS URL refreshes tracking once per switch", () => {

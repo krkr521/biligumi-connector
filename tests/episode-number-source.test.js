@@ -409,9 +409,11 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         getCurrentRouteSelectionKey: () => route, location: { pathname: route, href: "https://www.bilibili.com" + route },
         getBvIdFromUrl: () => "", isVisible: () => true, isOfficialBangumiPage: () => true,
         URL, getSeriesTitle: () => "测试动画", getOfficialBangumiMediaIdFromDom: () => "28224078",
+        getPageInitialState: () => ({ season_id: 29308, media_id: 28224078, epInfo: { id: 307454, title: "1" } }),
         getActiveEpisodeText: () => links[0]?.textContent || "第1集", document: { querySelectorAll: () => links },
       });
       runInSandbox(["getOfficialBangumiPlayingSectionTitle", "getOfficialBangumiPlayingEpisodeId", "getRouteHrefWithoutTracking",
+        "getOfficialBangumiInitialEpisode", "getInitialBangumiIds", "stripBiliPrefix",
         "getCurrentVideoProgressKey", "getLongVideoLegacyDecisionKey", "isCurrentVideoAutoProgressDisabled",
         "stripOfficialBangumiProgressSuffix"].map(name => extractFunction(source, name)).join("\n"), api);
       api.refreshEpisodeContextIfChanged(1);

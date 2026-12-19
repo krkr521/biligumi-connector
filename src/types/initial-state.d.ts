@@ -61,6 +61,9 @@ export type ConnectorState = CollectionState & EpisodeListState & BindingStore &
       episodeId: string;
       episodeText: string;
       episodeConflict: boolean;
+      offscreen: boolean;
+      initialEpisodeId: string;
+      pageTitle: string;
     } | null;
     officialBangumiSeasonMedia: { season: string; mediaId: string; aliases: Map<string, string> } | null;
     standaloneEpisodeInference: StandaloneCache | null;
