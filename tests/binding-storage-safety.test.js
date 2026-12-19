@@ -371,6 +371,78 @@ for (const [platform, file] of [["userscript", USERSCRIPT_PATH], ["extension", E
     assert.deepEqual(api.writes, []);
   });
 
+  test(platform + ": editing a pending P cannot replace or remove the archive and title bindings", async () => {
+    const api = fixture(file, [
+      "getCurrentBinding", "bindSubject", "unbindSubject", "ensureRouteContext",
+      "getBindingKeysForCurrentPage", "getDirectBindingKeysForCurrentPage",
+      "getArchivePartCount", "getCurrentVideoPartContext", "getCurrentPartNoFromUrl", "getCurrentLongVideoPartBindingKey", "getCurrentLongVideoBindingSource",
+    ]);
+    const key = api.STORAGE.bindings, title = "title:123|series", partKey = "bili:BVTEST:p2";
+    const original = { BVtest: 101, [title]: 101, [partKey]: 202 };
+    const parts = [];
+    const noop = () => {};
+    Object.assign(api, {
+      URL, location: new URL("https://www.bilibili.com/video/BVtest?p=2"),
+      getBvIdFromUrl: () => "BVtest", getStableBiliSubjectKey: () => "BVtest", getTitleBindingKey: () => title,
+      getVideoPartListNodes: () => parts, getVideoPartNodeTitle: row => row || "", isActiveVideoPartNode: () => false,
+      getPageInitialState: () => ({ videoData: { bvid: "BVtest", videos: 5 } }),
+      parseLongVideoPartTitle: () => null, parseCollectionPartTitle: row => row === "S2E1" ? { seasonNo: 2 } : null,
+      getCurrentLongVideoRangeGroupKey: () => "", getCurrentLongVideoRangeGroupContext: () => null,
+      getOfficialBangumiSectionBindingKeys: () => [], getOfficialBangumiBaseBindingKeys: () => [],
+      getCurrentCollectionPartContext: () => null, getCollectionPartBindingKey: () => "",
+      canReuseOfficialDirectBinding: () => true, getStoredSubjectDeclaredTotalEpisodeCount: () => null,
+      buildCollectionRangeBindingProposal: async () => null, buildLongVideoRangeGroupBindingProposal: async () => null,
+      requestInlineConfirm: async () => true, resolveLongVideoBindingSubject: id => ({ id }),
+      resetSubjectSessionState(id) { api.state.subjectId = id; }, refreshCurrentEpisodeRecognitionState: noop,
+      subjectSearchSeq: 0, subjectBindRequestSeq: 0, loadSubjectBundle: async () => {},
+      clearLongVideoEpisodeModeDecision: noop, removeSubjectInfoPanel: noop, removeCharacterStrip: noop, render: noop,
+    });
+    api.state.pageKey = "BVtest";
+    api.state.routeSelectionKey = "/VIDEO/BVTEST:p2";
+    api.store[key] = api.storageCache[key] = JSON.stringify(original);
+    api.state.subjectId = api.getCurrentBinding();
+    assert.equal(api.state.subjectId, 101, "the archive may be displayed provisionally");
+    await assert.rejects(api.unbindSubject(), /分P/);
+    await assert.rejects(api.bindSubject(303), /分P/);
+    // Other rows can identify a collection before the current row reveals
+    // whether an existing mapping takes precedence over the stored P key.
+    parts.push("S1E1", "", "S1E3", "S1E4", "S1E5");
+    api.getCurrentCollectionLayoutContext = () => ({ currentKind: "unmapped", part: api.getCurrentVideoPartContext() });
+    api.state.subjectId = api.getCurrentBinding();
+    assert.equal(api.state.subjectId, 202);
+    await assert.rejects(api.unbindSubject(), /分P/);
+    parts.length = 0;
+    api.getCurrentCollectionLayoutContext = () => null;
+    api.state.subjectId = api.getCurrentBinding();
+    // A sidebar can also disappear while ordinary archive keys wait for the lock.
+    parts.push("第1集", "第2集");
+    const gate = Promise.withResolvers();
+    api.bindingsUpdateQueue = gate.promise;
+    const migration = api.mergeBindingKeys(api.getBindingKeysForCurrentPage(), 101, "BVtest", api.captureRouteContext());
+    const edit = api.bindSubject(303);
+    await new Promise(setImmediate);
+    parts.length = 0;
+    gate.resolve();
+    await migration;
+    await assert.rejects(edit, /分P/);
+    assert.deepEqual(api.writes, []);
+    assert.deepEqual(JSON.parse(api.store[key]), original);
+    // Once the selected row loads, retrying edits just the intended season.
+    parts.push("S1E1", "S2E1");
+    api.state.subjectId = api.getCurrentBinding();
+    assert.equal(api.state.subjectId, 202);
+    await api.bindSubject(303);
+    assert.deepEqual(JSON.parse(api.store[key]), { ...original, [partKey]: 303 });
+    await api.unbindSubject();
+    assert.deepEqual(JSON.parse(api.store[key]), { BVtest: 101, [title]: 101 });
+    parts.length = 0;
+    api.location = new URL("https://www.bilibili.com/video/BVtest");
+    api.state.routeSelectionKey = "/VIDEO/BVTEST:p1";
+    api.state.subjectId = api.getCurrentBinding();
+    await assert.rejects(api.unbindSubject(), /分P/);
+    assert.deepEqual(JSON.parse(api.store[key]), { BVtest: 101, [title]: 101 });
+  });
+
   test(platform + ": a manual unbind survives title reuse, pending migrations and a reload of just this video", async () => {
     for (const preview of [false, true]) {
       const api = fixture(file, [

@@ -7949,6 +7949,14 @@
     const longVideoPartKey = getCurrentLongVideoPartBindingKey();
     if (longVideoPartKey) return [longVideoPartKey];
     const collectionLayout = getCurrentCollectionLayoutContext();
+    // A missing row can hide a season or range override. The provisional
+    // binding can be displayed, but cannot establish the scope of a write.
+    const part = collectionLayout ? collectionLayout.part
+      : /^\/video\/BV/i.test(state.routeSelectionKey) && getCurrentVideoPartContext();
+    if (part && part.partCount > 1 && !part.title) {
+      if (manualBindings) throw new Error("当前分P标题尚未加载，请等待分P列表显示后重试。");
+      return [];
+    }
     if (collectionLayout && (collectionLayout.currentKind !== "episode" || collectionLayout.singleEpisodeSeason)) {
       return getDirectBindingKeysForCurrentPage();
     }
