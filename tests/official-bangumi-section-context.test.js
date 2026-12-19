@@ -274,6 +274,12 @@ assert.equal(sandbox.api.getOfficialBangumiDistinctSectionTitle(), "", "a sectio
 assert.equal(sandbox.api.isOfficialBangumiSectionContainedInSeries("第三季"), true);
 
 // Page-title extract: strip CJK-trailing episode numbers but keep ASCII tails like OVA2.
+for (const [suffix, section] of [
+  ["第1000话", ""], ["第１２３４集", ""], ["#1234", ""], ["＃１２３４．５", ""],
+  ["元祖迷你1000", "元祖迷你"], ["元祖迷你第１２３４集", "元祖迷你"], ["OVA1234", "OVA1234"],
+]) {
+  assert.equal(sandbox.api.extractOfficialBangumiSectionTitleFromPageTitle("测试番剧 " + suffix, "测试番剧"), section, suffix);
+}
 assert.equal(
   sandbox.api.extractOfficialBangumiSectionTitleFromPageTitle(
     "BanG Dream! 梦想协奏曲 第三季元祖迷你42-番剧",

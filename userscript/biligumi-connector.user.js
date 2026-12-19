@@ -13749,13 +13749,13 @@
     if (!raw || !series || !raw.toLowerCase().startsWith(series.toLowerCase())) return "";
     let remainder = raw.slice(series.length)
       .replace(/^[\s\-~～〜－–—―|｜·・•、，,;；:：／/]+/, "")
-      .replace(/^[#＃]\s*0*\d{1,3}(?:\.\d+)?\s*/i, "")
+      .replace(/^[#＃]\s*[\d０-９]+(?:[.．][\d０-９]+)?\s*/, "")
       .trim();
     // Always strip explicit episode markers (第N话 / N集).
-    remainder = remainder.replace(/(?:第\s*)?0*\d{1,3}(?:\.\d+)?\s*(?:话|話|集)\s*$/i, "").trim();
+    remainder = remainder.replace(/(?:第\s*)?[\d０-９]+(?:[.．][\d０-９]+)?\s*(?:话|話|集)\s*$/, "").trim();
     // Strip bare trailing episode numbers only after CJK so OVA2 / 电影1-style
     // ASCII+digit labels are preserved, while "元祖迷你42" still cleans to 元祖迷你.
-    remainder = remainder.replace(/(.*[\u3400-\u9fff\u3040-\u30ff\u31f0-\u31ff])(?:第\s*)?0*\d{1,3}(?:\.\d+)?\s*$/u, "$1").trim();
+    remainder = remainder.replace(/([\u3400-\u9fff\u3040-\u30ff\u31f0-\u31ff])(?:第\s*)?[\d０-９]+(?:[.．][\d０-９]+)?\s*$/u, "$1").trim();
     return remainder;
   }
 
