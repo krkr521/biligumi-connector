@@ -10,7 +10,7 @@ export type {
 };
 
 type AutoWatchFailure = { count: number; retryAt: number; circuitOpen: boolean };
-type AutoEpisodeOperation = CollectionOperationContext & { writing?: boolean; applied?: Promise<void> };
+type AutoEpisodeOperation = CollectionOperationContext & { writing?: boolean; applied?: Promise<void>; segmentProgressKey?: string };
 
 export type AutoWatchSync = {
   autoEpisodeSyncing: false | AutoEpisodeOperation;
@@ -200,7 +200,7 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
       && partKey === getLongVideoPartCacheKey()
       && (longVideoGuess?.active || getCurrentNormalEpisode()?.id === currentEpisode.id)
       && isCurrentCollectionPartAutoMarkEligible(longVideoGuess);
-    if (!(await recordCurrentCollectionSegmentProgressIfNeeded(canAutoMark))) return;
+    if (!(await recordCurrentCollectionSegmentProgressIfNeeded(canAutoMark, context))) return;
     if (!canAutoMark()
       || state.autoEpisodeSyncing || verifyingProgress() || getEpisodeCollectionType(currentEpisode.id) === 2) return;
     if (finishedEpisode && (state.autoWatchBoundary !== previous || video.seeking || getActiveVideoElement() !== video)) return;
@@ -251,7 +251,7 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
       clearAutoWatchFailureRecord(syncKey);
       let cleanupFailed = false;
       try {
-        await clearCurrentCollectionSegmentProgress();
+        await clearCurrentCollectionSegmentProgress(context.segmentProgressKey);
       } catch (_) {
         // The episode has already been committed. A local cleanup error must
         // never schedule a second PATCH or trip the network circuit breaker.

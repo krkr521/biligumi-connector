@@ -350,7 +350,10 @@ declare const updateStoredCollectionSegmentProgress: Platform["updateStoredColle
     return Math.max(1, Number(context.fragmentCount) || 1, Number(rule.segmentCount) || 1);
   }
 
-  async function recordCurrentCollectionSegmentProgressIfNeeded(canRecord?: () => boolean): Promise<boolean> {
+  async function recordCurrentCollectionSegmentProgressIfNeeded(
+    canRecord?: () => boolean,
+    operation?: { segmentProgressKey?: string },
+  ): Promise<boolean> {
     const context = getCurrentCollectionPartContext();
     if (!context) {
       const layout = getCurrentCollectionLayoutContext();
@@ -369,9 +372,18 @@ declare const updateStoredCollectionSegmentProgress: Platform["updateStoredColle
     const fragmentIndex = Math.max(1, Number(context.fragmentIndex) || 1);
     const key = getCollectionSegmentProgressKey(context, rule);
     if (!key) return false;
+    const stillCurrent = () => {
+      if (canRecord && !canRecord()) return false;
+      const live = getCurrentCollectionPartContext();
+      if (!live || live.fragmentSequenceValid === false || live.seasonKey !== context.seasonKey
+        || live.episodeNo !== context.episodeNo || live.partNo !== context.partNo || live.fragmentIndex !== context.fragmentIndex) return false;
+      const currentRule = getCollectionMappingRule(live);
+      return !!currentRule?.autoProgress && getCollectionSegmentProgressKey(live, currentRule) === key
+        && getCollectionSegmentCount(live, currentRule) === segmentCount;
+    };
     let complete = false;
     await updateStoredCollectionSegmentProgress((progress) => {
-      if (canRecord && !canRecord()) return false;
+      if (!stillCurrent()) return false;
       const previous = progress[key] && Array.isArray(progress[key].completed) ? progress[key].completed : [];
       const completed = Array.from(new Set(previous.concat(fragmentIndex))).sort((left, right) => left - right);
       progress[key] = { completed, updatedAt: Date.now() };
@@ -384,14 +396,15 @@ declare const updateStoredCollectionSegmentProgress: Platform["updateStoredColle
       }
       return completed.length !== previous.length;
     });
-    return complete && context.fragmentSequenceValid !== false;
+    if (!complete || !stillCurrent()) return false;
+    if (operation) operation.segmentProgressKey = key;
+    return true;
   }
 
-  async function clearCurrentCollectionSegmentProgress(): Promise<void> {
-    const context = getCurrentCollectionPartContext();
-    const rule = context && getCollectionMappingRule(context);
-    const key = getCollectionSegmentProgressKey(context, rule);
-    if (!key || !context || !rule || getCollectionSegmentCount(context, rule) <= 1) return;
+  async function clearCurrentCollectionSegmentProgress(key: string | undefined): Promise<void> {
+    // The player may have moved on by the time the PATCH is acknowledged.
+    // A whole-episode operation never owns any fragment record.
+    if (!key) return;
     await updateStoredCollectionSegmentProgress((progress) => {
       if (!Object.prototype.hasOwnProperty.call(progress, key)) return false;
       delete progress[key];

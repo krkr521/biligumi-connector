@@ -185,10 +185,50 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     api.state.token = "rotated-token";
     assert.equal(key(), first);
     assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), true);
-    await api.clearCurrentCollectionSegmentProgress();
+    await api.clearCurrentCollectionSegmentProgress(first);
     assert.equal(progress[first], undefined);
     assert.deepEqual(Array.from(progress[second].completed), [2]);
     assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), false);
+  });
+
+  test(label + ": segment writes recheck the part and account after waiting for storage", async () => {
+    for (const change of ["part", "account", "rule", "layout"]) {
+      const { api, progress, move } = setup(source);
+      const { rule } = await api.buildCollectionRangeBindingProposal(200);
+      api.putCollectionMappingRule(api.state.collectionMappings, rule);
+      move(31);
+      const gate = Promise.withResolvers();
+      api.updateStoredCollectionSegmentProgress = async update => { await gate.promise; update(progress); };
+      const save = api.recordCurrentCollectionSegmentProgressIfNeeded();
+      if (change === "part") move(32);
+      if (change === "account") api.state.accountId = 777;
+      if (change === "rule") api.state.collectionMappings = {};
+      if (change === "layout") api.getVideoPartListNodes()[31].title = "4.14.3";
+      gate.resolve();
+      assert.equal(await save, false, change);
+      assert.deepEqual(progress, {}, change);
+    }
+  });
+
+  test(label + ": late completion clears only the original episode's fragments", async () => {
+    const { api, progress, move } = setup(source);
+    const { rule } = await api.buildCollectionRangeBindingProposal(200);
+    api.putCollectionMappingRule(api.state.collectionMappings, rule);
+    const key = () => api.getCollectionSegmentProgressKey(api.getCurrentCollectionPartContext(), rule);
+    const operation = {};
+    move(31);
+    const first = key();
+    assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), false);
+    move(32);
+    assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(undefined, operation), true);
+    assert.equal(operation.segmentProgressKey, first);
+    move(33);
+    const second = key();
+    assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), false);
+    await api.clearCurrentCollectionSegmentProgress(operation.segmentProgressKey);
+    await api.clearCurrentCollectionSegmentProgress(undefined);
+    assert.equal(progress[first], undefined);
+    assert.deepEqual(Array.from(progress[second].completed), [1]);
   });
 
   test(label + ": a multi-episode part cannot fall back to a single collection or archive episode", async () => {
@@ -406,7 +446,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     nodes.push({ title: last }, { title: format === "bracketed" ? "S1E4 A New World" : "S1E4 New World" });
     partNo = 6;
     assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), true);
-    await api.clearCurrentCollectionSegmentProgress();
+    await api.clearCurrentCollectionSegmentProgress(key);
     assert.equal(progress[key], undefined);
     partNo = 7;
     assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), true, "a whole episode remains whole");

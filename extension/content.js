@@ -8978,7 +8978,7 @@
       && partKey === getLongVideoPartCacheKey()
       && (longVideoGuess?.active || getCurrentNormalEpisode()?.id === currentEpisode.id)
       && isCurrentCollectionPartAutoMarkEligible(longVideoGuess);
-    if (!(await recordCurrentCollectionSegmentProgressIfNeeded(canAutoMark))) return;
+    if (!(await recordCurrentCollectionSegmentProgressIfNeeded(canAutoMark, context))) return;
     if (!canAutoMark()
       || state.autoEpisodeSyncing || verifyingProgress() || getEpisodeCollectionType(currentEpisode.id) === 2) return;
     if (finishedEpisode && (state.autoWatchBoundary !== previous || video.seeking || getActiveVideoElement() !== video)) return;
@@ -9029,7 +9029,7 @@
       clearAutoWatchFailureRecord(syncKey);
       let cleanupFailed = false;
       try {
-        await clearCurrentCollectionSegmentProgress();
+        await clearCurrentCollectionSegmentProgress(context.segmentProgressKey);
       } catch (_) {
         // The episode has already been committed. A local cleanup error must
         // never schedule a second PATCH or trip the network circuit breaker.
@@ -15589,7 +15589,10 @@
     return Math.max(1, Number(context.fragmentCount) || 1, Number(rule.segmentCount) || 1);
   }
 
-  async function recordCurrentCollectionSegmentProgressIfNeeded(canRecord) {
+  async function recordCurrentCollectionSegmentProgressIfNeeded(
+    canRecord,
+    operation,
+  ) {
     const context = getCurrentCollectionPartContext();
     if (!context) {
       const layout = getCurrentCollectionLayoutContext();
@@ -15608,9 +15611,18 @@
     const fragmentIndex = Math.max(1, Number(context.fragmentIndex) || 1);
     const key = getCollectionSegmentProgressKey(context, rule);
     if (!key) return false;
+    const stillCurrent = () => {
+      if (canRecord && !canRecord()) return false;
+      const live = getCurrentCollectionPartContext();
+      if (!live || live.fragmentSequenceValid === false || live.seasonKey !== context.seasonKey
+        || live.episodeNo !== context.episodeNo || live.partNo !== context.partNo || live.fragmentIndex !== context.fragmentIndex) return false;
+      const currentRule = getCollectionMappingRule(live);
+      return !!currentRule?.autoProgress && getCollectionSegmentProgressKey(live, currentRule) === key
+        && getCollectionSegmentCount(live, currentRule) === segmentCount;
+    };
     let complete = false;
     await updateStoredCollectionSegmentProgress((progress) => {
-      if (canRecord && !canRecord()) return false;
+      if (!stillCurrent()) return false;
       const previous = progress[key] && Array.isArray(progress[key].completed) ? progress[key].completed : [];
       const completed = Array.from(new Set(previous.concat(fragmentIndex))).sort((left, right) => left - right);
       progress[key] = { completed, updatedAt: Date.now() };
@@ -15623,14 +15635,15 @@
       }
       return completed.length !== previous.length;
     });
-    return complete && context.fragmentSequenceValid !== false;
+    if (!complete || !stillCurrent()) return false;
+    if (operation) operation.segmentProgressKey = key;
+    return true;
   }
 
-  async function clearCurrentCollectionSegmentProgress() {
-    const context = getCurrentCollectionPartContext();
-    const rule = context && getCollectionMappingRule(context);
-    const key = getCollectionSegmentProgressKey(context, rule);
-    if (!key || !context || !rule || getCollectionSegmentCount(context, rule) <= 1) return;
+  async function clearCurrentCollectionSegmentProgress(key) {
+    // The player may have moved on by the time the PATCH is acknowledged.
+    // A whole-episode operation never owns any fragment record.
+    if (!key) return;
     await updateStoredCollectionSegmentProgress((progress) => {
       if (!Object.prototype.hasOwnProperty.call(progress, key)) return false;
       delete progress[key];
