@@ -791,6 +791,12 @@ for (const [label, source] of sources) {
     api.respond = async () => null;
     const empty = await api.bgmRequestPagedData("/v0/users/-/collections/100/episodes?episode_type=0", { allow404: true });
     assert.equal(empty.data.length, 0, "a missing collection has no progress");
+    assert.equal(empty.notFound, true);
+    api.expireRequests();
+    api.respond = async () => ({ total: 0, data: [] });
+    const confirmed = await api.bgmRequestPagedData("/v0/users/-/collections/100/episodes?episode_type=0", { allow404: true });
+    assert.equal(confirmed.data.length, 0);
+    assert.equal(confirmed.notFound, undefined);
   });
 
   test(`${label}: a finished bundle cannot send another authenticated page through its old relay choice`, async () => {

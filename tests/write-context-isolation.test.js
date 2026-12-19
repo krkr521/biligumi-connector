@@ -562,9 +562,34 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a progress-only 404 cannot confirm a lost undo or discard the last known episodes", async () => {
+    let missing = true;
+    const scope = bundleSandbox(source, extension, {
+      bgmRequest: async path => {
+        if (path.startsWith("/v0/subjects/")) return { id: 101 };
+        if (path.startsWith("/v0/episodes?")) return { data: scope.state.episodes, total: 2 };
+        if (path.includes("episodes?")) return missing ? null : { data: [], total: 0 };
+        return { type: 3, subject_id: 101 };
+      },
+    }, ["appendQuery", "bgmRequestPagedData", "readEpisodePages", "isEpisodePage"]);
+    const writes = scope.api.getCollectionWriteState(101);
+    writes.unverifiedEpisodes = new Map([[1001, 0]]);
+    const previous = scope.state.episodeCollections = [{ episode: { id: 1001 }, type: 2 }];
+    await scope.api.loadSubjectBundle();
+    assert.equal(scope.state.episodeCollections, previous);
+    assert.equal(writes.unverifiedEpisodes.get(1001), 0);
+    assert.equal(scope.state.subjectBundleContext, null);
+    assert.match(scope.state.message, /进度/);
+    missing = false;
+    await scope.api.loadSubjectBundle();
+    assert.equal(scope.state.episodeCollections.length, 0);
+    assert.equal(writes.unverifiedEpisodes.size, 0);
+  });
+
   test(label + ": an explicit collection 404 still removes stale collection and progress", async () => {
     const scope = bundleSandbox(source, extension, {
       bgmRequest: async path => path.startsWith("/v0/subjects/") ? { id: 101 } : null,
+      bgmRequestPagedData: async path => path.startsWith("/v0/episodes?") ? { data: [] } : { data: [], notFound: true },
     });
     scope.state.episodeCollections = [{ episode: { id: 1001 }, type: 2 }];
     await scope.api.loadSubjectBundle();

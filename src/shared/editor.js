@@ -36,6 +36,7 @@
     }
     let lastError = null;
     let synchronized = false;
+    let progressUnavailable = false;
     try {
       for (let attempt = 0; attempt < 3; attempt += 1) {
         if (attempt) await sleep(800 * Math.pow(2, attempt - 1));
@@ -61,7 +62,9 @@
           if (writes.count || writes.version !== readVersion) continue;
           if (readSeq > writes.publishedRead) {
             state.collection = mergePendingCollection(parseCollectionResponse(collection, context.subjectId));
-            if (episodeCollections && (!writes.progressReadBarrier || readSeq > writes.progressReadBarrier)
+            const currentProgress = !writes.progressReadBarrier || readSeq > writes.progressReadBarrier;
+            progressUnavailable = Boolean(currentProgress && collection && episodeCollections?.notFound);
+            if (episodeCollections && currentProgress && !progressUnavailable
               && (collection || !state.collection || episodeCollections.data?.length)) {
               state.episodeCollections = episodeCollections.data || [];
             }
@@ -93,6 +96,7 @@
       if (showNotice) {
         state.message = lastError
           ? `记录已保存，暂时无法刷新最新数据：${lastError.message || String(lastError)}`
+          : progressUnavailable ? "记录已保存，暂时无法读取观看进度，请稍后刷新。"
           : synchronized ? "记录已保存。" : "记录已保存，Bangumi 数据仍在同步，当前显示本次修改。";
       }
     } else if (lastError && subjectSearchSeq === searchSeq) {

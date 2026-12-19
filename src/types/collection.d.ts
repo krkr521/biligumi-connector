@@ -82,6 +82,8 @@ export interface CollectionState {
 
 export interface BgmPage<Item> {
   data: Item[];
+  /** A permitted first-page 404 carries no evidence about individual episodes. */
+  notFound?: true;
   total: number;
   limit: number;
   offset: number;

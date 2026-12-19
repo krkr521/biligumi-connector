@@ -7423,27 +7423,30 @@
       // A foreground refresh can acknowledge a saved edit before an older
       // background read returns. Only a published response supersedes a read.
       const superseded = readSeq < writes.publishedRead;
+      let progressUnavailable = false;
       if (!superseded && stableRead) {
         state.collection = mergePendingCollection(collection);
-        // The paged adapter represents a first-page 404 as an empty list.
-        // Keep existing progress while the saved collection itself is missing.
+        // A progress-only 404 cannot confirm an undo. Only an actual empty
+        // page or a missing collection can clear the last known episodes.
         // A dedicated verification can finish while this bundle is still
         // loading. Its progress wins, but the collection read is still useful.
-        if ((!writes.progressReadBarrier || readSeq > writes.progressReadBarrier)
-          && (collection || !state.collection || episodeCollections?.data.length)) {
+        const currentProgress = !writes.progressReadBarrier || readSeq > writes.progressReadBarrier;
+        progressUnavailable = Boolean(currentProgress && collection && episodeCollections?.notFound);
+        if (currentProgress && !progressUnavailable && (collection || !state.collection || episodeCollections?.data.length)) {
           state.episodeCollections = episodeCollections?.data ?? [];
           if (collection && episodeCollections && writes.unverifiedEpisodes?.size) acknowledgeEpisodeWrites(writes);
         }
         writes.publishedRead = readSeq;
       }
       if (!superseded && publishSubject) {
-        state.subjectBundleContext = stableRead && reusableWriteVersion === readVersion
+        state.subjectBundleContext = stableRead && !progressUnavailable && reusableWriteVersion === readVersion
           ? { subjectId, token: String(tokenSnapshot || ""), collectionRefreshContext } : null;
       }
       // A newer search owns the panel status, even while this subject's shared
       // data request is still valid and should finish populating its details.
       if (!preserveLocal && uiContext.searchSeq === subjectSearchSeq && (!state.busy || state.busyOwner === relayScope)) {
         if (state.message === loading) state.message = !state.token ? "未设置 Access Token，只能查看公开条目信息。"
+          : progressUnavailable ? "已读取收藏，暂时无法读取观看进度，请稍后刷新。"
           : stableRead ? "已同步 Bangumi 数据。" : "收藏或进度仍在更新，请稍后刷新。";
         if (cacheUnavailable && state.busyOwner === relayScope) state.message += " 本地条目缓存未能更新。";
         state.busy = false;
@@ -11019,6 +11022,7 @@
     }
     let lastError = null;
     let synchronized = false;
+    let progressUnavailable = false;
     try {
       for (let attempt = 0; attempt < 3; attempt += 1) {
         if (attempt) await sleep(800 * Math.pow(2, attempt - 1));
@@ -11044,7 +11048,9 @@
           if (writes.count || writes.version !== readVersion) continue;
           if (readSeq > writes.publishedRead) {
             state.collection = mergePendingCollection(parseCollectionResponse(collection, context.subjectId));
-            if (episodeCollections && (!writes.progressReadBarrier || readSeq > writes.progressReadBarrier)
+            const currentProgress = !writes.progressReadBarrier || readSeq > writes.progressReadBarrier;
+            progressUnavailable = Boolean(currentProgress && collection && episodeCollections?.notFound);
+            if (episodeCollections && currentProgress && !progressUnavailable
               && (collection || !state.collection || episodeCollections.data?.length)) {
               state.episodeCollections = episodeCollections.data || [];
             }
@@ -11076,6 +11082,7 @@
       if (showNotice) {
         state.message = lastError
           ? `记录已保存，暂时无法刷新最新数据：${lastError.message || String(lastError)}`
+          : progressUnavailable ? "记录已保存，暂时无法读取观看进度，请稍后刷新。"
           : synchronized ? "记录已保存。" : "记录已保存，Bangumi 数据仍在同步，当前显示本次修改。";
       }
     } else if (lastError && subjectSearchSeq === searchSeq) {
@@ -11946,7 +11953,9 @@
 
     for (;;) {
       const response = await read(offset);
-      if (response === null && allow404 && offset === 0) break;
+      if (response === null && allow404 && offset === 0) {
+        return { data: [], total: 0, limit, offset, notFound: true };
+      }
       if (!isEpisodePage(response, progress, options.subjectId) || (response.offset != null && response.offset !== offset)
         || (total != null && response.total != null && response.total !== total)) {
         throw new Error(`Bangumi ${label}数据格式异常，请刷新后重试。`);

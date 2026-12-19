@@ -152,7 +152,9 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
 
     for (;;) {
       const response = await read(offset);
-      if (response === null && allow404 && offset === 0) break;
+      if (response === null && allow404 && offset === 0) {
+        return { data: [], total: 0, limit, offset, notFound: true };
+      }
       if (!isEpisodePage(response, progress, options.subjectId) || (response.offset != null && response.offset !== offset)
         || (total != null && response.total != null && response.total !== total)) {
         throw new Error(`Bangumi ${label}数据格式异常，请刷新后重试。`);

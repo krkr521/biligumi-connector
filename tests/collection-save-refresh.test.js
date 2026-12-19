@@ -153,6 +153,16 @@ for (const [label, sourcePath] of [["userscript", USERSCRIPT_PATH], ["extension"
     }
   });
 
+  test(label + ": progress 404 after an edit preserves existing progress while confirming the collection", async () => {
+    const { scope, state, counts } = createHarness(sourcePath, { episodes: async () => ({ data: [], notFound: true }) });
+    const previous = state.episodeCollections = [{ episode: { id: 1001 }, type: 2 }];
+    await scope.api.saveCollectionEditor();
+    assert.equal(counts.write, 1);
+    assert.equal(state.pendingCollection, null);
+    assert.equal(state.episodeCollections, previous);
+    assert.match(state.message, /已保存.*进度/);
+  });
+
   test(label + ": malformed readback cannot acknowledge a save or replace progress", async () => {
     for (const collection of [{}, { ...savedFields, subject_id: 202 }, { ...savedFields, type: 8 }]) {
       const { scope, state, counts } = createHarness(sourcePath, { collection: async () => collection });

@@ -179,27 +179,30 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
       // A foreground refresh can acknowledge a saved edit before an older
       // background read returns. Only a published response supersedes a read.
       const superseded = readSeq < writes.publishedRead;
+      let progressUnavailable = false;
       if (!superseded && stableRead) {
         state.collection = mergePendingCollection(collection);
-        // The paged adapter represents a first-page 404 as an empty list.
-        // Keep existing progress while the saved collection itself is missing.
+        // A progress-only 404 cannot confirm an undo. Only an actual empty
+        // page or a missing collection can clear the last known episodes.
         // A dedicated verification can finish while this bundle is still
         // loading. Its progress wins, but the collection read is still useful.
-        if ((!writes.progressReadBarrier || readSeq > writes.progressReadBarrier)
-          && (collection || !state.collection || episodeCollections?.data.length)) {
+        const currentProgress = !writes.progressReadBarrier || readSeq > writes.progressReadBarrier;
+        progressUnavailable = Boolean(currentProgress && collection && episodeCollections?.notFound);
+        if (currentProgress && !progressUnavailable && (collection || !state.collection || episodeCollections?.data.length)) {
           state.episodeCollections = episodeCollections?.data ?? [];
           if (collection && episodeCollections && writes.unverifiedEpisodes?.size) acknowledgeEpisodeWrites(writes);
         }
         writes.publishedRead = readSeq;
       }
       if (!superseded && publishSubject) {
-        state.subjectBundleContext = stableRead && reusableWriteVersion === readVersion
+        state.subjectBundleContext = stableRead && !progressUnavailable && reusableWriteVersion === readVersion
           ? { subjectId, token: String(tokenSnapshot || ""), collectionRefreshContext } : null;
       }
       // A newer search owns the panel status, even while this subject's shared
       // data request is still valid and should finish populating its details.
       if (!preserveLocal && uiContext.searchSeq === subjectSearchSeq && (!state.busy || state.busyOwner === relayScope)) {
         if (state.message === loading) state.message = !state.token ? "未设置 Access Token，只能查看公开条目信息。"
+          : progressUnavailable ? "已读取收藏，暂时无法读取观看进度，请稍后刷新。"
           : stableRead ? "已同步 Bangumi 数据。" : "收藏或进度仍在更新，请稍后刷新。";
         if (cacheUnavailable && state.busyOwner === relayScope) state.message += " 本地条目缓存未能更新。";
         state.busy = false;
