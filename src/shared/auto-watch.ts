@@ -113,24 +113,26 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     }, 5000);
   }
 
-  // A manual count covers the entire list, including episodes beyond the
-  // cutoff. A single toggle supersedes only the matching automatic mark.
-  function cancelPendingAutoWatch(episodeId?: number): void {
+  // Cancel a reset immediately, even if it needs no PATCH. A manual mark
+  // only supersedes an earned retry once the write has succeeded.
+  function cancelPendingAutoWatch(episodeIds: readonly number[]): void {
+    if (!episodeIds.length) return;
     const boundary = state.autoWatchBoundary;
     if (!boundary) {
       // A normal episode retries from the live player without a timeline
       // queue. Cancel only an already sampled threshold, including any
       // check still waiting for fragment storage or a retry probe.
       const key = state.autoWatchLastVideoKey;
-      if (key && (episodeId == null || key.startsWith(`${state.subjectId}:${episodeId}:`))
+      if (key && episodeIds.some(id => key.startsWith(`${state.subjectId}:${id}:`))
         && state.autoWatchLastVideoPercent >= getAutoWatchThreshold()) {
         state.autoWatchBlockedKey = key;
         state.autoWatchGeneration = (state.autoWatchGeneration || 0) + 1;
       }
       return;
     }
+    const ids = new Set(episodeIds);
     for (const [key, entry] of boundary.pending) {
-      if (episodeId != null && episodeId !== entry.episode.id) continue;
+      if (!ids.has(entry.episode.id)) continue;
       boundary.pending.delete(key);
       // Repeated samples above the threshold must not enqueue it again.
       if (boundary.syncKey === key) state.autoWatchBlockedKey = key;
@@ -278,7 +280,12 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
       const queue = state.manualProgressWrites?.get(`${state.accountVersion}:${state.subjectId}`);
       // A queued count can still fail its list check. Keep earlier retries
       // pending until the target is validated or rejected.
-      return queue?.verifying || (boundary && queue?.tail);
+      if (queue?.verifying || (boundary && queue?.tail)) return true;
+      // Independent episodes can still be marked during a foreground write.
+      if (queue?.marking) {
+        for (const ids of queue.marking.values()) if (ids.includes(currentEpisode.id)) return true;
+      }
+      return false;
     };
     if (state.autoEpisodeSyncing || manualProgressPending()) return;
     const generation = state.autoWatchGeneration;

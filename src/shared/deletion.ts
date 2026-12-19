@@ -495,7 +495,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     if (episodes.length !== episodeIds.length || episodes.some((ep, index) => ep.id !== episodeIds[index])) {
       throw new Error("章节列表已变化，请重新输入观看进度。");
     }
-    cancelPendingAutoWatch();
+    cancelPendingAutoWatch(episodeIds.slice(count));
     const wantedDone = new Set(episodes.slice(0, count).map((ep) => Number(ep.id)));
     const toDone: number[] = [];
     const toUndone: number[] = [];
@@ -587,7 +587,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       // A refresh ahead of the batch can remove a queued toggle's target.
       // Reordering alone is safe because the click specified an episode ID.
       if (!getNormalEpisodes().some(ep => ep.id === episodeId)) throw new Error("章节列表已变化，请重新选择章节。");
-      cancelPendingAutoWatch(episodeId);
+      if (isDone) cancelPendingAutoWatch([episodeId]);
       return patchEpisodes([episodeId], isDone ? 0 : 2, isDone ? "正在取消章节标记..." : "正在标记章节看过...", true, context);
     };
     const current = queue.tail ? queue.tail.then(run, run) : run();
@@ -653,6 +653,8 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     state.collectionRefreshContext = context;
     if (message) setBusy(message, context);
     if (state.autoEpisodeSyncing === context) state.autoEpisodeSyncing.writing = true;
+    const manualMark = type === 2 && state.autoEpisodeSyncing !== context ? manual : undefined;
+    if (manualMark) (manualMark.marking ??= new Map()).set(context, episodeIds);
     try {
       await bgmRequest(`/v0/users/-/collections/${context.subjectId}/episodes`, {
         method: "PATCH",
@@ -676,10 +678,13 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       if (!isCollectionOperationContextCurrent(context)) return false;
       if (message) return handleCollectionOperationFailure(context, message, error);
       throw error;
+    } finally {
+      manualMark?.marking?.delete(context);
     }
     if (!isCollectionOperationContextCurrent(context) || !hasCollection() || deletionVersion !== writes.deletionVersion) return false;
     const pending = writes.unverifiedEpisodes;
     if (pending) for (const id of episodeIds) pending.delete(id);
+    if (manualMark) cancelPendingAutoWatch(episodeIds);
     if (type === 2) recordEpisodeSync(episodeIds);
     if (reload) {
       const queue = state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`);

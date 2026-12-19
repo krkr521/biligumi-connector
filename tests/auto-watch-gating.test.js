@@ -252,17 +252,18 @@ async function crossTwoRateLimitedEpisodes(source) {
 }
 
 function addManualControls(source, { sandbox, detection }) {
-  // Keep the progress read stale to prove that each manual action supersedes a retry.
+  // Keep the progress read stale so retry decisions depend on the manual action.
   Object.assign(sandbox.state, {
     episodes: detection ? detection.timeline.items.map(item => item.episode) : [sandbox.currentEpisode, { id: 12, sort: 2 }],
     manualProgressWrites: new Map(), collectionWrites: new Map(),
   });
   sandbox.document.querySelector = () => ({ value: "0" });
   Object.assign(sandbox, {
-    PANEL_ID: "panel", ensureToken() {}, ensureCollectionForEpisodeSync() {},
+    PANEL_ID: "panel", ensureToken() {}, ensureCollectionForEpisodeSync() {}, setBusy() {},
     getNormalEpisodes: () => sandbox.state.episodes,
   });
-  runInSandbox(["saveProgressFromInput", "applyProgressTarget", "toggleEpisode", "finishManualProgressQueue"]
+  runInSandbox(["saveProgressFromInput", "applyProgressTarget", "toggleEpisode", "finishManualProgressQueue",
+    "isEpisodeWriteUncertain", "handleCollectionOperationFailure"]
     .map(name => extractFunction(source, name, { async: source.includes("  async function " + name + "(") })).join("\n"), sandbox);
 }
 
@@ -380,6 +381,51 @@ for (const [label, source] of [["userscript", userscriptSource], ["extension", e
       assert.deepEqual(writes, action === "batch" ? [] : [12], action);
     }
   });
+
+  for (const longVideo of [false, true]) {
+    for (const action of ["batch", "click"]) {
+      test(label + ": a " + action + " only supersedes the earned " + (longVideo ? "long-video" : "ordinary") + " mark on success", async () => {
+        for (const success of [false, true]) {
+          const playback = longVideo ? await crossTwoRateLimitedEpisodes(source) : { sandbox: ordinaryPlaybackWithControls(source) };
+          const { sandbox } = playback;
+          if (longVideo) addManualControls(source, playback);
+          else {
+            sandbox.patchImpl = rejectWith(429, { retryAfterSeconds: 3 });
+            await playTo(sandbox, [75, 81]);
+          }
+          assert.equal(sandbox.patchCalls, 1);
+          sandbox.document.querySelector = () => ({ value: "1" });
+          const gate = Promise.withResolvers();
+          const marks = [];
+          // Exercise the real success and failure paths, keeping the GET stale.
+          runInSandbox(extractFunction(source, "patchEpisodes", { async: true }), sandbox);
+          sandbox.recordEpisodeSync = sandbox.applyLocalEpisodeProgress = () => {};
+          sandbox.bgmRequest = async (_path, { body }) => {
+            assert.equal(body.type, 2);
+            if (++sandbox.patchCalls === 2) return gate.promise;
+            marks.push(...body.episode_id);
+          };
+          const manual = action === "batch" ? sandbox.saveProgressFromInput() : sandbox.toggleEpisode(11, false);
+          assert.equal(sandbox.patchCalls, 2);
+          await playTo(sandbox, [longVideo ? 129 : 87]);
+          assert.deepEqual(marks, [], "do not duplicate an outstanding manual mark after cooldown");
+          if (success) {
+            gate.resolve();
+            await manual;
+          } else {
+            gate.reject(Object.assign(new Error("rate limited"), { status: 429 }));
+            await assert.rejects(manual, /rate limited/);
+          }
+          await playTo(sandbox, longVideo ? [130, 131, 132] : [90, 97, 100]);
+          const expected = success ? [] : [11];
+          if (longVideo && action === "click") expected.push(12);
+          assert.deepEqual(marks, expected, success
+            ? "a confirmed mark must not be submitted twice"
+            : "preserve the rejected mark but respect any resets beyond the cutoff");
+        }
+      });
+    }
+  }
 
   test(label + ": a manual reset supersedes a retry for the ordinary episode already at threshold", async () => {
     for (const status of [429, 503]) {

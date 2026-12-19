@@ -39,6 +39,7 @@ export interface ManualProgressQueue {
   refreshOwner?: CollectionOperationContext;
   tail: Promise<void> | null;
   singles?: Set<Promise<boolean>>;
+  marking?: Map<CollectionOperationContext, readonly number[]>;
   confirmedEpisodes?: Map<number, 0 | 2>;
   verifying?: boolean;
 }
