@@ -1149,6 +1149,23 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(api.detectCurrentEpisodeNo(heading), null, "multi-P metadata without a menu");
   });
 
+  test(label + ": separate row wrappers in one AV menu cannot hide a second part", () => {
+    const heading = "测试动画 第1集";
+    const { api } = legacyPartFixture(["正片"], 0, CURRENT_BVID, 1);
+    const list = (...rows) => element("page-list", {}, rows.map(row => element("list-item", {}, [row])));
+    const menu = (...lists) => element("document", {}, [element("multi-p", { "data-bvid": CURRENT_BVID }, lists)]);
+    const row = (title, owner = CURRENT_BVID) => element("page-item", { "data-bvid": owner }, [], title);
+    for (const query of ["", "?p=1"]) {
+      api.location.search = query;
+      api.document = menu(list(row("预告"), row("第2集")));
+      assert.equal(api.detectCurrentEpisodeNo(heading), null);
+      api.document = menu(list(row("正片"), row("第2集", FIRST_BVID)));
+      assert.equal(api.detectCurrentEpisodeNo(heading), 1, "different uploads are independent");
+      api.document = menu(list(row("正片")), list(row("正片")));
+      assert.equal(api.detectCurrentEpisodeNo(heading), 1, "independent lists are not combined");
+    }
+  });
+
   test(label + ": a verified single AV still uses its own UGC heading despite foreign P menus", () => {
     const { api } = legacyPartFixture(["正片"], 0, CURRENT_BVID, 1);
     api.location.search = "";

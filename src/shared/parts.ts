@@ -469,10 +469,12 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
         if (Number(href?.match(/^[^#]*?[?&]p=(\d+)(?:[&#]|$)/)?.[1]) > 1) return null;
         // Different BV entries in one video pod are separate uploads.
         const group = row.classList.contains("video-pod__item") ? key : "";
-        const seen = lists.get(row.parentElement) || new Set<string>();
+        // Group rows by menu even if each P has its own layout wrapper.
+        const list = (row.classList.contains("page-item") && row.closest(".page-list")) || row.parentElement;
+        const seen = lists.get(list) || new Set<string>();
         if (seen.has(group)) return null;
         seen.add(group);
-        lists.set(row.parentElement, seen);
+        lists.set(list, seen);
       }
       return part;
     }
