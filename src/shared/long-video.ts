@@ -102,7 +102,7 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
       const id = location.pathname.match(/\/bangumi\/play\/ep(\d+)/i)?.[1] || getOfficialBangumiPlayingEpisodeId();
       return id ? `bangumi:ep${id}` : "";
     }
-    return getLongVideoDecisionKey() || "";
+    return getLongVideoDecisionKey(true);
   }
 
   function isCurrentVideoAutoProgressDisabled(): boolean {
@@ -184,7 +184,7 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
   }
 
   async function setLongVideoVideoOffsetSeconds(seconds: number): Promise<boolean> {
-    const key = getCurrentVideoProgressKey() || getLongVideoDecisionKey();
+    const key = getCurrentVideoProgressKey();
     if (!key) return false;
     const normalized = normalizeLongVideoOffsetSeconds(seconds);
     await updateLongVideoMap("longVideoEpisodeVideoOffsets", (next) => {
@@ -196,7 +196,7 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
   }
 
   async function clearLongVideoVideoOffset(): Promise<boolean> {
-    const key = getCurrentVideoProgressKey() || getLongVideoDecisionKey();
+    const key = getCurrentVideoProgressKey();
     if (!key) return false;
     const legacyKey = getLongVideoLegacyDecisionKey();
     const hadOffset = getLongVideoVideoOffsetSeconds() !== null;
@@ -291,7 +291,7 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
       ownerKey,
       ownerLabel: getLongVideoOwnerLabel(),
       offsetSeconds: getLongVideoOffsetSeconds(ownerKey),
-      videoKey: getCurrentVideoProgressKey() || getLongVideoDecisionKey() || "",
+      videoKey: getCurrentVideoProgressKey(),
       videoOffsetSeconds: videoOffset ? videoOffset.seconds : null,
       statusText: ` 当前检测：${detection.reason}`,
     };
@@ -304,11 +304,14 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
     return av ? `aid:${av[1]}` : "";
   }
 
-  function getLongVideoDecisionKey(): string {
+  function getLongVideoDecisionKey(requirePartTitle = false): string {
     const legacyKey = getLongVideoLegacyDecisionKey();
     // AV links lack a reliable BV identity for matching sidebar parts.
     if (legacyKey.startsWith("aid:")) return `${legacyKey}:p${getCurrentPartNoFromUrl() || 1}`;
     const part = getCurrentVideoPartContext();
+    // Until the selected row loads, an archive preference is readable but
+    // the missing title could still identify a separate season for edits.
+    if (requirePartTitle && part && part.partCount > 1 && !part.title) return "";
     // Keep equivalent season labels (e.g. S2 and Season II) scoped just
     // like their bindings, including pauses and per-video start times.
     return legacyKey && part && getCurrentLongVideoPartBindingKey(part)

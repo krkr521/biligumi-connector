@@ -248,6 +248,31 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a late menu re-enables progress controls even when the episode and binding stay unchanged", async () => {
+    for (const paused of [false, true]) {
+      const { api, sample } = setupAutoIdentification(source);
+      const { state } = api;
+      loadParsingFixture(source, ["getCurrentVideoProgressKey", "isCurrentVideoAutoProgressDisabled", "renderAutoProgressModeToggle"], api, []);
+      state.routeSelectionKey = "/VIDEO/BVTEST:p3";
+      state.currentEpisodeNo = null;
+      state.disabledAutoProgressVideos = paused ? { "bvid:BVTEST": true } : {};
+      state.longVideoEpisodeModes = { "bvid:BVTEST": true };
+      api.getCurrentRouteSelectionKey = () => state.routeSelectionKey;
+      api.part = { bvid: "BVTEST", partNo: 3, partCount: 3, title: "" };
+      api.isVideoCollectionSelectionAheadOfRoute = () => paused && !api.part.title;
+      let toggle;
+      api.render = () => { toggle = api.renderAutoProgressModeToggle(); };
+      api.render();
+      assert.match(toggle, /data-disabled="1"/);
+      await sample(5);
+      api.part = { ...api.part, title: "S3", seasonNo: 3 };
+      await sample(6);
+      assert.doesNotMatch(toggle, /data-disabled="1"/);
+      assert.equal(api.getCurrentVideoProgressKey(), "bvid:BVTEST:p3");
+      assert.equal(state.currentEpisodeNo, null);
+    }
+  });
+
   test(label + ": a corrected ordinary P cannot transfer the previous episode's watch interval", async () => {
     for (const title of ["花絮", "第2集", "第1集"]) {
       const { api, marked, sample } = setupAutoIdentification(source);

@@ -47,6 +47,7 @@ declare const getCurrentRouteSelectionKey: typeof import("./api").getCurrentRout
 declare const isNonMainEpisodeTitle: typeof import("./titles").isNonMainEpisodeTitle;
 declare const resetAutoWatchObservationState: typeof import("./skip-controls").resetAutoWatchObservationState;
 declare const isCurrentVideoAutoProgressDisabled: typeof import("./long-video").isCurrentVideoAutoProgressDisabled;
+declare const getCurrentVideoProgressKey: typeof import("./long-video").getCurrentVideoProgressKey;
 declare const refreshLongVideoEpisodeGuess: typeof import("./timeline").refreshLongVideoEpisodeGuess;
 declare const getLongVideoEpisodeModeDecision: typeof import("./long-video").getLongVideoEpisodeModeDecision;
 declare const getLongVideoPartCacheKey: typeof import("./parts").getLongVideoPartCacheKey;
@@ -245,9 +246,16 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     const partKey = getLongVideoPartCacheKey();
     const previousPartKey = state.currentEpisodePartKey;
     if (previousPartKey || /^\/video\/BV/i.test(state.routeSelectionKey)) state.currentEpisodePartKey = partKey;
-    if (previousPartKey && previousPartKey !== partKey) {
+    const progressPartReady = state.waitingForProgressPart && getCurrentVideoProgressKey();
+    if ((previousPartKey && previousPartKey !== partKey) || progressPartReady) {
       resetAutoWatchObservationState();
       refreshEpisodeContextIfChanged(episodeContextRefreshSeq);
+      // Paused and compilation videos may keep the same subject and
+      // episode, so the context refresh need not have redrawn the controls.
+      if (progressPartReady && state.waitingForProgressPart) {
+        state.waitingForProgressPart = false;
+        render(true);
+      }
       return;
     }
     if (isCurrentVideoAutoProgressDisabled()) {

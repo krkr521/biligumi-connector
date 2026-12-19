@@ -116,6 +116,7 @@ export interface AutoWatchObservation {
   autoWatchGeneration: number;
   subjectId: number | null;
   routeRefreshPending: boolean;
+  waitingForProgressPart?: boolean;
   message: string;
   error: string;
   autoWatchBoundary: {

@@ -38,6 +38,12 @@
     if (action === "toggle-panel") togglePanelCollapsed();
     if (action === "toggle-standalone-search") toggleStandaloneSearchExpanded();
     if (action === "set-score-mode") setScoreDetailMode(target.dataset.mode).catch(showError);
+    // The page can remount its part menu between rendering and clicking.
+    if ((action === "set-auto-progress-mode" || action === "capture-long-video-video-offset"
+      || action === "clear-long-video-video-offset") && !getCurrentVideoProgressKey()) {
+      render(true);
+      return;
+    }
     if (action === "set-auto-progress-mode") {
       setCurrentVideoAutoProgressDisabled(target.dataset.mode === "paused").catch(showError);
     }

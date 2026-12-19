@@ -35,7 +35,6 @@ declare const resetAutoWatchObservationState: typeof import("./skip-controls").r
 declare const detectCurrentEpisodeNo: typeof import("./titles").detectCurrentEpisodeNo;
 declare const getLongVideoVideoOffsetSeconds: typeof import("./long-video").getLongVideoVideoOffsetSeconds;
 declare const getCurrentVideoProgressKey: typeof import("./long-video").getCurrentVideoProgressKey;
-declare const getLongVideoDecisionKey: typeof import("./long-video").getLongVideoDecisionKey;
 declare const getActiveVideoElement: typeof import("./auto-watch").getActiveVideoElement;
 declare const getEpisodeDisplayNo: typeof import("./episodes").getEpisodeDisplayNo;
 declare const getEpisodeSortValue: typeof import("./episodes").getEpisodeSortValue;
@@ -215,11 +214,11 @@ declare const getOfficialBangumiProgressEpisodeNo: typeof import("./episodes").g
 
   function renderLongVideoOffsetActions(): string {
     const videoOffset = getLongVideoVideoOffsetSeconds();
-    const canCapture = Boolean(getCurrentVideoProgressKey() || getLongVideoDecisionKey());
-    const captureButton = `<button type="button" class="biligumi-button" data-action="capture-long-video-video-offset" ${canCapture ? "" : "disabled"} title="把当前播放进度设为本视频首集起点">取当前进度为首集起点</button>`;
+    const disabled = getCurrentVideoProgressKey() ? "" : "disabled";
+    const captureButton = `<button type="button" class="biligumi-button" data-action="capture-long-video-video-offset" ${disabled} title="把当前播放进度设为本视频首集起点">取当前进度为首集起点</button>`;
     const meta = videoOffset
       ? `<span class="biligumi-long-video-hint-meta">本视频起点 ${escapeHtml(formatTimecode(videoOffset.seconds))}</span>
-         <button type="button" class="biligumi-button" data-action="clear-long-video-video-offset" title="清除本视频专属首集起点">清除</button>`
+         <button type="button" class="biligumi-button" data-action="clear-long-video-video-offset" ${disabled} title="清除本视频专属首集起点">清除</button>`
       : "";
     return `<div class="biligumi-long-video-hint-actions">${captureButton}${meta}</div>`;
   }

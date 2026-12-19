@@ -6276,11 +6276,12 @@
 
   function renderAutoProgressModeToggle() {
     const key = getCurrentVideoProgressKey();
+    state.waitingForProgressPart = !key && /^\/video\/BV/i.test(state.routeSelectionKey);
     const paused = isCurrentVideoAutoProgressDisabled();
     const modeClass = paused ? "paused" : "auto";
     const disabledAttr = key ? "" : ' data-disabled="1"';
     return `
-      <div class="biligumi-auto-progress-mode ${modeClass}" role="group" aria-label="本视频自动进度追踪"${disabledAttr} title="${key ? "按视频保存：暂停后不自动推测/高亮当前集，也不按进度自动标记看过；手动点集数不受影响" : "当前页面无法识别视频键"}">
+      <div class="biligumi-auto-progress-mode ${modeClass}" role="group" aria-label="本视频自动进度追踪"${disabledAttr} title="${key ? "按视频保存：暂停后不自动推测/高亮当前集，也不按进度自动标记看过；手动点集数不受影响" : state.waitingForProgressPart ? "正在等待当前分 P 标题" : "当前页面无法识别视频键"}">
         <button type="button" class="biligumi-auto-progress-mode-btn ${paused ? "" : "active"}" data-action="set-auto-progress-mode" data-mode="auto" title="开启本视频自动进度追踪" ${key ? "" : "disabled"}>自动</button>
         <button type="button" class="biligumi-auto-progress-mode-btn ${paused ? "active" : ""}" data-action="set-auto-progress-mode" data-mode="paused" title="暂停本视频自动进度追踪" ${key ? "" : "disabled"}>暂停</button>
       </div>
@@ -6552,6 +6553,12 @@
     if (action === "toggle-panel") togglePanelCollapsed();
     if (action === "toggle-standalone-search") toggleStandaloneSearchExpanded();
     if (action === "set-score-mode") setScoreDetailMode(target.dataset.mode).catch(showError);
+    // The page can remount its part menu between rendering and clicking.
+    if ((action === "set-auto-progress-mode" || action === "capture-long-video-video-offset"
+      || action === "clear-long-video-video-offset") && !getCurrentVideoProgressKey()) {
+      render(true);
+      return;
+    }
     if (action === "set-auto-progress-mode") {
       setCurrentVideoAutoProgressDisabled(target.dataset.mode === "paused").catch(showError);
     }
@@ -10041,9 +10048,16 @@
     const partKey = getLongVideoPartCacheKey();
     const previousPartKey = state.currentEpisodePartKey;
     if (previousPartKey || /^\/video\/BV/i.test(state.routeSelectionKey)) state.currentEpisodePartKey = partKey;
-    if (previousPartKey && previousPartKey !== partKey) {
+    const progressPartReady = state.waitingForProgressPart && getCurrentVideoProgressKey();
+    if ((previousPartKey && previousPartKey !== partKey) || progressPartReady) {
       resetAutoWatchObservationState();
       refreshEpisodeContextIfChanged(episodeContextRefreshSeq);
+      // Paused and compilation videos may keep the same subject and
+      // episode, so the context refresh need not have redrawn the controls.
+      if (progressPartReady && state.waitingForProgressPart) {
+        state.waitingForProgressPart = false;
+        render(true);
+      }
       return;
     }
     if (isCurrentVideoAutoProgressDisabled()) {
@@ -18154,7 +18168,7 @@
       const id = location.pathname.match(/\/bangumi\/play\/ep(\d+)/i)?.[1] || getOfficialBangumiPlayingEpisodeId();
       return id ? `bangumi:ep${id}` : "";
     }
-    return getLongVideoDecisionKey() || "";
+    return getLongVideoDecisionKey(true);
   }
 
   function isCurrentVideoAutoProgressDisabled() {
@@ -18236,7 +18250,7 @@
   }
 
   async function setLongVideoVideoOffsetSeconds(seconds) {
-    const key = getCurrentVideoProgressKey() || getLongVideoDecisionKey();
+    const key = getCurrentVideoProgressKey();
     if (!key) return false;
     const normalized = normalizeLongVideoOffsetSeconds(seconds);
     await updateLongVideoMap("longVideoEpisodeVideoOffsets", (next) => {
@@ -18248,7 +18262,7 @@
   }
 
   async function clearLongVideoVideoOffset() {
-    const key = getCurrentVideoProgressKey() || getLongVideoDecisionKey();
+    const key = getCurrentVideoProgressKey();
     if (!key) return false;
     const legacyKey = getLongVideoLegacyDecisionKey();
     const hadOffset = getLongVideoVideoOffsetSeconds() !== null;
@@ -18343,7 +18357,7 @@
       ownerKey,
       ownerLabel: getLongVideoOwnerLabel(),
       offsetSeconds: getLongVideoOffsetSeconds(ownerKey),
-      videoKey: getCurrentVideoProgressKey() || getLongVideoDecisionKey() || "",
+      videoKey: getCurrentVideoProgressKey(),
       videoOffsetSeconds: videoOffset ? videoOffset.seconds : null,
       statusText: ` 当前检测：${detection.reason}`,
     };
@@ -18356,11 +18370,14 @@
     return av ? `aid:${av[1]}` : "";
   }
 
-  function getLongVideoDecisionKey() {
+  function getLongVideoDecisionKey(requirePartTitle = false) {
     const legacyKey = getLongVideoLegacyDecisionKey();
     // AV links lack a reliable BV identity for matching sidebar parts.
     if (legacyKey.startsWith("aid:")) return `${legacyKey}:p${getCurrentPartNoFromUrl() || 1}`;
     const part = getCurrentVideoPartContext();
+    // Until the selected row loads, an archive preference is readable but
+    // the missing title could still identify a separate season for edits.
+    if (requirePartTitle && part && part.partCount > 1 && !part.title) return "";
     // Keep equivalent season labels (e.g. S2 and Season II) scoped just
     // like their bindings, including pauses and per-video start times.
     return legacyKey && part && getCurrentLongVideoPartBindingKey(part)
@@ -18893,11 +18910,11 @@
 
   function renderLongVideoOffsetActions() {
     const videoOffset = getLongVideoVideoOffsetSeconds();
-    const canCapture = Boolean(getCurrentVideoProgressKey() || getLongVideoDecisionKey());
-    const captureButton = `<button type="button" class="biligumi-button" data-action="capture-long-video-video-offset" ${canCapture ? "" : "disabled"} title="把当前播放进度设为本视频首集起点">取当前进度为首集起点</button>`;
+    const disabled = getCurrentVideoProgressKey() ? "" : "disabled";
+    const captureButton = `<button type="button" class="biligumi-button" data-action="capture-long-video-video-offset" ${disabled} title="把当前播放进度设为本视频首集起点">取当前进度为首集起点</button>`;
     const meta = videoOffset
       ? `<span class="biligumi-long-video-hint-meta">本视频起点 ${escapeHtml(formatTimecode(videoOffset.seconds))}</span>
-         <button type="button" class="biligumi-button" data-action="clear-long-video-video-offset" title="清除本视频专属首集起点">清除</button>`
+         <button type="button" class="biligumi-button" data-action="clear-long-video-video-offset" ${disabled} title="清除本视频专属首集起点">清除</button>`
       : "";
     return `<div class="biligumi-long-video-hint-actions">${captureButton}${meta}</div>`;
   }

@@ -614,6 +614,51 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a missing selected P cannot overwrite the archive pause or start time", async () => {
+    const base = "bvid:" + CURRENT_BVID.toUpperCase();
+    const titles = ["S1", "S2", "S3"];
+    for (const urlPart of [null, 3]) {
+      const partKey = base + ":p" + (urlPart || 1);
+      const api = setup(source, element("document"), { titles, urlPart });
+      if (urlPart) api.document = element("document", {}, [partList(titles.slice(0, 2), 0).root]);
+      const writes = [];
+      Object.assign(api, {
+        isOfficialBangumiPage: () => false, refreshVideoAutoProgressMode: () => {},
+        resetAutoWatchObservationState: () => {}, formatTimecode: String,
+        updateLongVideoMap: async (name, update) => {
+          writes.push(name);
+          api.state[name] = update({ ...api.state[name] });
+          return true;
+        },
+      });
+      api.state.disabledAutoProgressVideos = urlPart ? { [base]: true } : {};
+      api.state.longVideoEpisodeVideoOffsets = { [base]: 35, [partKey]: 10 };
+      loadParsingFixture(source, ["getCurrentLongVideoPartBindingKey", "getLongVideoLegacyDecisionKey",
+        "getLongVideoDecisionKey", "getCurrentVideoProgressKey", "isCurrentVideoAutoProgressDisabled",
+        "getLongVideoVideoOffsetSeconds", "normalizeLongVideoOffsetSeconds", "renderLongVideoOffsetActions"], api, []);
+      for (const name of ["setCurrentVideoAutoProgressDisabled", "setLongVideoVideoOffsetSeconds", "clearLongVideoVideoOffset"]) {
+        require("node:vm").runInContext(extractFunction(source, name, { async: true }), api);
+      }
+      assert.equal(api.getLongVideoDecisionKey(), base);
+      assert.equal(api.isCurrentVideoAutoProgressDisabled(), Boolean(urlPart));
+      await api.setCurrentVideoAutoProgressDisabled(!urlPart);
+      await api.setLongVideoVideoOffsetSeconds(45);
+      await api.clearLongVideoVideoOffset();
+      assert.deepEqual(writes, []);
+      assert.equal((api.renderLongVideoOffsetActions().match(/\bdisabled\b/g) || []).length, 2);
+
+      api.document = element("document", {}, [partList(titles, (urlPart || 1) - 1).root]);
+      assert.equal(api.getCurrentVideoProgressKey(), partKey);
+      assert.doesNotMatch(api.renderLongVideoOffsetActions(), /\bdisabled\b/);
+      await api.setCurrentVideoAutoProgressDisabled(!urlPart);
+      assert.deepEqual(api.state.disabledAutoProgressVideos, urlPart ? {} : { [partKey]: true });
+      await api.setLongVideoVideoOffsetSeconds(45);
+      assert.deepEqual(api.state.longVideoEpisodeVideoOffsets, { [base]: 35, [partKey]: 45 });
+      await api.clearLongVideoVideoOffset();
+      assert.deepEqual(api.state.longVideoEpisodeVideoOffsets, {});
+    }
+  });
+
   test(label + ": equivalent season labels keep tracking pauses on the selected P", async () => {
     const base = "bvid:" + CURRENT_BVID.toUpperCase();
     for (const labels of [["S1E1", "S1E2", "S2E1", "S2E2"],
