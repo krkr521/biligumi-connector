@@ -414,7 +414,9 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         getPageInitialState: () => initial,
         getActiveEpisodeText: () => links[0]?.textContent || "第1集", document: { querySelectorAll: () => links },
       });
+      api.getOfficialBangumiProgress = () => null;
       runInSandbox(["getOfficialBangumiPlayingSectionTitle", "getOfficialBangumiPlayingEpisodeId", "getRouteHrefWithoutTracking",
+        "isOfficialBangumiEpisodeExtra", "isOfficialBangumiExtraTitle",
         "getOfficialBangumiInitialEpisode", "getInitialBangumiIds", "stripBiliPrefix",
         "getCurrentVideoProgressKey", "getLongVideoLegacyDecisionKey", "isCurrentVideoAutoProgressDisabled",
         "stripOfficialBangumiProgressSuffix"].map(name => extractFunction(source, name)).join("\n"), api);
@@ -475,6 +477,29 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         await sample(79);
         await sample(81);
         assert.deepEqual(marked, [1000], "a normal episode can still contain 特典 in its name");
+      }
+    });
+
+    test(label + ": " + path + " only the playing episode's own extra metadata can veto a feature ordinal", async () => {
+      for (const mode of ["panel", "progress", "preload", "subtitle", "late", "other", "normal"]) {
+        const { api, links, initial, row, marked, sample, progress } = singleFeaturePlayback();
+        links[0] = row(307455, "第1集");
+        initial.epInfo = { id: mode === "other" ? 307454 : 307455, title: ["preload", "other"].includes(mode) ? "预告片" : "1" };
+        if (mode === "subtitle") initial.epInfo.long_title = "第1集 预告片";
+        if (mode === "panel") links[0].closest = () => ({ querySelector: () => ({ textContent: "预告" }) });
+        if (mode === "progress") {
+          links.length = 0;
+          progress.textContent = "预告片 (1/1)";
+        }
+        api.refreshEpisodeContextIfChanged(1);
+        assert.equal(api.state.currentEpisodeNo, 1);
+        if (mode === "late") api.recordCurrentCollectionSegmentProgressIfNeeded = async () => {
+          initial.epInfo.title = "第1集 预告片";
+          return true;
+        };
+        await sample(79);
+        await sample(81);
+        assert.deepEqual(marked, ["other", "normal"].includes(mode) ? [1000] : [], mode);
       }
     });
 

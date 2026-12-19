@@ -10229,13 +10229,8 @@
     const isOfficialExtra = () => {
       if (!/^\/bangumi\/play\//i.test(state.routeSelectionKey)) return false;
       if (isNonMainEpisodeTitle(getPageTitle() || state.rawTitle)) return true;
-      const episodeId = /^\/bangumi\/play\/ep(\d+)$/i.exec(state.routeSelectionKey)?.[1];
-      if (episodeId) return isOfficialBangumiEpisodeExtra(episodeId);
-      // The pause check just resolved the playing row, including a cached
-      // offscreen EP on a season page where the heading may never change.
-      const playing = state.officialBangumiPlayingSection;
-      return /^\/bangumi\/play\/(?:ss|md)\d+$/i.test(state.routeSelectionKey)
-        && !!playing?.episodeId && playing.href === location.href && isNonMainEpisodeTitle(playing.episodeText);
+      const directId = /^\/bangumi\/play\/ep(\d+)$/i.exec(state.routeSelectionKey)?.[1];
+      return isOfficialBangumiEpisodeExtra(directId || "");
     };
     if (isOfficialExtra()) {
       resetAutoWatchObservationState();
@@ -15382,15 +15377,19 @@
       || /(?:^|[^A-Za-z])插入[曲歌](?:$|[\s\d【】\[\]()「」『』《》._&+-])/.test(title);
   }
 
-  function isOfficialBangumiEpisodeExtra(episodeId) {
-    // An EP URL supplies the pause key directly. Refresh the matching row
-    // here as it can acquire a preview label while a write is waiting.
-    getOfficialBangumiPlayingSectionTitle();
-    const playing = state.officialBangumiPlayingSection;
-    if (playing?.episodeId === episodeId && playing.href === location.href
+  function isOfficialBangumiEpisodeExtra(directId) {
+    // The preceding pause check already refreshed the playing row on
+    // SS/MD. An EP route has its own pause key and needs a fresh lookup.
+    if (directId) getOfficialBangumiPlayingSectionTitle();
+    const current = state.officialBangumiPlayingSection;
+    const playing = current?.href === location.href ? current : null;
+    const episodeId = directId || playing?.episodeId;
+    if (episodeId && playing?.episodeId === episodeId
       && (isOfficialBangumiExtraTitle(playing.episodeText) || isOfficialBangumiExtraTitle(playing.title))) return true;
+    // A resumed season can be showing a different EP from the preload.
     const initial = getOfficialBangumiInitialEpisode();
-    if (initial?.id === episodeId && (isOfficialBangumiExtraTitle(initial.title) || isOfficialBangumiExtraTitle(initial.longTitle))) return true;
+    if (initial && (!episodeId || initial.id === episodeId)
+      && (isOfficialBangumiExtraTitle(initial.title) || isOfficialBangumiExtraTitle(initial.longTitle))) return true;
     const progress = getOfficialBangumiProgress();
     return !!progress && isOfficialBangumiExtraTitle(progress.text);
   }

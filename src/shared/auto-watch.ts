@@ -29,7 +29,6 @@ declare const state: AutoWatchObservation & AutoWatchSync & Pick<CollectionState
   "token" | "busy" | "collectionRefreshContext" | "collectionEditContext" | "accountVersion" | "manualProgressWrites"> & {
   routeSelectionKey: string;
   routePlayback?: object | null;
-  officialBangumiPlayingSection: import("../types/initial-state").ConnectorState["officialBangumiPlayingSection"];
   unconfirmedVideoTitle: string;
   rawTitle: string;
   currentEpisodePartKey?: string;
@@ -267,13 +266,8 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     const isOfficialExtra = () => {
       if (!/^\/bangumi\/play\//i.test(state.routeSelectionKey)) return false;
       if (isNonMainEpisodeTitle(getPageTitle() || state.rawTitle)) return true;
-      const episodeId = /^\/bangumi\/play\/ep(\d+)$/i.exec(state.routeSelectionKey)?.[1];
-      if (episodeId) return isOfficialBangumiEpisodeExtra(episodeId);
-      // The pause check just resolved the playing row, including a cached
-      // offscreen EP on a season page where the heading may never change.
-      const playing = state.officialBangumiPlayingSection;
-      return /^\/bangumi\/play\/(?:ss|md)\d+$/i.test(state.routeSelectionKey)
-        && !!playing?.episodeId && playing.href === location.href && isNonMainEpisodeTitle(playing.episodeText);
+      const directId = /^\/bangumi\/play\/ep(\d+)$/i.exec(state.routeSelectionKey)?.[1];
+      return isOfficialBangumiEpisodeExtra(directId || "");
     };
     if (isOfficialExtra()) {
       resetAutoWatchObservationState();
