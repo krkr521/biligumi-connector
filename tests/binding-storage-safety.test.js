@@ -118,7 +118,7 @@ for (const [platform, file] of [["userscript", USERSCRIPT_PATH], ["extension", E
     Object.assign(api, extractConstants(readSource(file), ["LONG_VIDEO_MIN_DURATION_SECONDS", "ANIME_MOVIE_MIN_EPISODE_DURATION_SECONDS",
       "ANIME_MOVIE_CLASSIFICATION_CACHE_MAX_AGE_MS", "ANIME_MOVIE_CLASSIFICATION_CACHE_MAX_ENTRIES"]), {
       animeMovieClassificationRequests: new Map(), isOfficialBangumiPage: () => false,
-      getLongVideoEpisodeModeDecision: () => null, getActiveVideoElement: () => ({ duration: 9600 }),
+      getStoredLongVideoEpisodeModeDecision: () => null, getActiveVideoElement: () => ({ duration: 9600 }),
     });
     api.location.pathname = "/video/BVtest";
     Object.assign(api.state, { searchResults: [], animeMovieClassifications: {} });
@@ -201,7 +201,7 @@ for (const [platform, file] of [["userscript", USERSCRIPT_PATH], ["extension", E
     ]), {
       subjectSearchSeq: 0, subjectBindRequestSeq: 0, window: { setTimeout, clearTimeout },
       captureVideoPartBindingGuard: () => () => true,
-      animeMovieClassificationRequests: new Map(), getLongVideoEpisodeModeDecision: () => null,
+      animeMovieClassificationRequests: new Map(), getStoredLongVideoEpisodeModeDecision: () => null,
       getNormalEpisodes: () => [movie], isOfficialBangumiPage: () => false, getActiveVideoElement: () => ({ duration: 8200 }),
       getLongVideoDecisionKey: () => "bvid:BVTEST", resetAutoWatchObservationState() {},
       bgmRequest: async () => ({ total: 1, data: [movie] }),

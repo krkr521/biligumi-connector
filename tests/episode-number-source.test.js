@@ -9,7 +9,7 @@ const constants = [
   "EPISODE_PATTERNS", "EPISODE_NUMBER_SOURCE", "EPISODE_MARKER_SOURCE",
   "EPISODE_RANGE_MARKER_SOURCE", "LABELED_EPISODE_RANGE_SOURCE", "COMMON_RESOLUTIONS",
   "NON_MAIN_EPISODE_PATTERN", "NON_MAIN_KEYWORD_PATTERN", "LONG_VIDEO_MIN_DURATION_SECONDS", "DEFAULT_EPISODE_DURATION_SECONDS",
-  "DEFAULT_LONG_VIDEO_EPISODE_OFFSET_SECONDS", "LONG_VIDEO_DISPLAY_OVERFLOW_TOLERANCE_SECONDS",
+  "DEFAULT_LONG_VIDEO_EPISODE_OFFSET_SECONDS", "LONG_VIDEO_DISPLAY_OVERFLOW_TOLERANCE_SECONDS", "ANIME_MOVIE_MIN_EPISODE_DURATION_SECONDS",
   "LONG_VIDEO_AUTO_MARK_OVERFLOW_TOLERANCE_SECONDS",
 ];
 const functions = [
@@ -91,7 +91,7 @@ function setupAutoIdentification(source) {
   });
   const names = [
     "maybeOfferLongVideoAutoIdentify", "applyLongVideoAutoAccept", "getLongVideoBindReadiness",
-    "getLongVideoDecisionKey", "getLongVideoLegacyDecisionKey", "getLongVideoEpisodeModeDecision",
+    "getLongVideoDecisionKey", "getLongVideoLegacyDecisionKey", "getStoredLongVideoEpisodeModeDecision", "getLongVideoEpisodeModeDecision",
     "getLongVideoIdentifyDismissKey", "captureRouteContext", "isRouteContextCurrent",
     "setLongVideoEpisodeModeDecision", "updateLongVideoMap", "buildLongVideoBindingPromptState",
     "captureVideoPartBindingGuard", "clearLongVideoBindingPrompt",
@@ -523,6 +523,35 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       assert.equal(api.state.longVideoBindingPrompt, ordinary ? null : pending, change);
       assert.deepEqual(marked, ordinary ? [1000] : [], change);
       assert.equal(saves.length, 0, "metadata must not save a mode");
+    }
+  });
+
+  test(label + ": only a confirmed single-episode movie can resume ordinary auto-watch over an old long-video mode", async () => {
+    for (const change of ["Movie", "剧场版", "WEB", "TV", "multiple", "incomplete", "cached", "stale", "changed mode", "resumed"]) {
+      const { api, sample, marked, saves } = setupAutoIdentification(source);
+      runInSandbox(["getLoadedAnimeMovieClassification", "isSingleEpisodeAnimeMovie", "getEpisodeDisplayDurationSeconds",
+        "isAutoWatchLongVideoContextCurrent"].map(name => extractFunction(source, name, {
+        async: name === "isAutoWatchLongVideoContextCurrent",
+      })).join("\n"), api);
+      const { state } = api;
+      const platform = ["剧场版", "WEB", "TV"].includes(change) ? change : change === "cached" ? "WEB" : "Movie";
+      state.subject = { id: change === "stale" ? 222 : 111, type: 2, platform, total_episodes: change === "incomplete" ? 6 : 1 };
+      api.resolveLongVideoBindingSubject = id => state.subject.id === id ? state.subject : null;
+      state.episodes = episodes(change === "multiple" ? [1, 2] : [1]);
+      state.episodes[0].duration_seconds = change === "cached" ? null : 8640;
+      api.getCachedAnimeMovieClassification = () => true;
+      state.longVideoEpisodeModes = { "bvid:BVTEST": true };
+      state.longVideoEpisodeVideoOffsets = { "bvid:BVTEST": 37 };
+      api.readJsonValueFresh = async key => key === "modes" ? { "bvid:BVTEST": change !== "changed mode" } : {};
+      api.recordCurrentCollectionSegmentProgressIfNeeded = () => api.isAutoWatchLongVideoContextCurrent();
+      if (change !== "resumed") await sample(6900);
+      await sample(6930);
+      assert.deepEqual(marked, ["Movie", "剧场版", "WEB"].includes(change) ? [1000] : [], change);
+      assert.equal(saves.length, 0);
+      assert.equal(state.longVideoEpisodeVideoOffsets["bvid:BVTEST"], 37);
+      state.subject = { id: 111, type: 2, platform: "TV" };
+      state.episodes = episodes([1, 2, 3, 4, 5, 6]);
+      assert.equal(api.getLongVideoEpisodeModeDecision(), true, "restoring the series keeps its mode");
     }
   });
 

@@ -101,7 +101,7 @@ function directWatch(file, { av = false, group = false } = {}) {
     "normalizeBindings", "withBindingsLock", "isAutoWatchDirectBindingCurrent", "recordCurrentCollectionSegmentProgressIfNeeded",
     "normalizeStoredMap", "initialBoolean", "initialNumber", "isInitialRecord", "normalizeLongVideoOffsetSeconds",
     "getLongVideoLegacyDecisionKey", "getCurrentPartNoFromUrl", "getLongVideoDecisionKey", "isExplicitLongVideoPartRange",
-    "getLongVideoEpisodeModeDecision", "getLongVideoVideoOffsetSeconds", "getLongVideoOffsetSeconds", "isAutoWatchLongVideoContextCurrent",
+    "getStoredLongVideoEpisodeModeDecision", "getLongVideoEpisodeModeDecision", "getLongVideoVideoOffsetSeconds", "getLongVideoOffsetSeconds", "isAutoWatchLongVideoContextCurrent",
     "mergeBindingKeys", "updateBindings"];
   runInSandbox(names.map(name => extractFunction(source, name, {
     async: source.includes("  async function " + name + "("),

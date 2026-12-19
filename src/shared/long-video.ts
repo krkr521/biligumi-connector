@@ -48,6 +48,7 @@ type BindReadiness =
 
 export type LongVideoState = Pick<CollectionState, "subjectId" | "message" | "error"> & Pick<EpisodeListState, "currentEpisodeNo"> & LongVideoMaps & {
   rawTitle: string;
+  subject: InferenceSubject | null;
   autoEpisodeSyncLastKey: string;
   longVideoEpisodeGuessEnabled: boolean;
   longVideoEpisodeOffsets: Record<string, number>;
@@ -136,10 +137,10 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
   // which episode a threshold belongs to, even with the same URL and ID.
   async function isAutoWatchLongVideoContextCurrent(): Promise<boolean> {
     if (!getLongVideoLegacyDecisionKey()) return true;
-    const mode = getLongVideoEpisodeModeDecision();
+    const mode = getStoredLongVideoEpisodeModeDecision();
     const modes = normalizeStoredMap(await readJsonValueFresh(STORAGE.longVideoEpisodeModes, {}), initialBoolean);
-    if (getLongVideoEpisodeModeDecision(modes) !== mode) return false;
-    if (!mode) return true;
+    if (getStoredLongVideoEpisodeModeDecision(modes) !== mode) return false;
+    if (!mode || getLongVideoEpisodeModeDecision() !== true) return true;
 
     const start = state.longVideoEpisodeGuess?.timeline.startTime;
     const videos = normalizeStoredMap(await readJsonValueFresh(STORAGE.longVideoEpisodeVideoOffsets, {}), initialNumber);
@@ -308,7 +309,7 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
       : legacyKey;
   }
 
-  function getLongVideoEpisodeModeDecision(modes = state.longVideoEpisodeModes): boolean | null {
+  function getStoredLongVideoEpisodeModeDecision(modes = state.longVideoEpisodeModes): boolean | null {
     const key = getLongVideoDecisionKey();
     if (!key || !modes) return null;
     if (Object.prototype.hasOwnProperty.call(modes, key)) return modes[key] === true;
@@ -318,6 +319,22 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
       return modes[legacyKey] === true;
     }
     return null;
+  }
+
+  function getLongVideoEpisodeModeDecision(): boolean | null {
+    const mode = getStoredLongVideoEpisodeModeDecision();
+    // A previous binding can leave a compilation preference on this video.
+    // Only live evidence of a single film can override it for playback.
+    // Cached classifications and incomplete series must never enable a
+    // whole-video mark in place of a missing episode timeline.
+    const subject = state.subject;
+    if (!mode || !subject || subject.id !== state.subjectId
+      || Number(subject.total_episodes) > 1 || Number(subject.eps) > 1) return mode;
+    const platform = getAnimeMoviePlatformDecision(subject);
+    if (platform === false) return mode;
+    const episodes = getNormalEpisodes();
+    if (episodes.length === 1 && (platform === true || isSingleEpisodeAnimeMovie(episodes) === true)) return false;
+    return mode;
   }
 
   function getLongVideoDurationSeconds(video: HTMLVideoElement | null): number {
@@ -501,7 +518,7 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
         || (loadedMovieClassification === null && getCachedAnimeMovieClassification(safeSubjectId) === true)))) {
       return { action: "bind", reason: "anime_movie" };
     }
-    if (getLongVideoEpisodeModeDecision(modes) !== null) {
+    if (getStoredLongVideoEpisodeModeDecision(modes) !== null) {
       return { action: "bind", reason: "decision_known" };
     }
     const duration = getLongVideoDurationSeconds(video);

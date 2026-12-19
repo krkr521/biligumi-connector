@@ -17947,10 +17947,10 @@
   // which episode a threshold belongs to, even with the same URL and ID.
   async function isAutoWatchLongVideoContextCurrent() {
     if (!getLongVideoLegacyDecisionKey()) return true;
-    const mode = getLongVideoEpisodeModeDecision();
+    const mode = getStoredLongVideoEpisodeModeDecision();
     const modes = normalizeStoredMap(await readJsonValueFresh(STORAGE.longVideoEpisodeModes, {}), initialBoolean);
-    if (getLongVideoEpisodeModeDecision(modes) !== mode) return false;
-    if (!mode) return true;
+    if (getStoredLongVideoEpisodeModeDecision(modes) !== mode) return false;
+    if (!mode || getLongVideoEpisodeModeDecision() !== true) return true;
 
     const start = state.longVideoEpisodeGuess?.timeline.startTime;
     const videos = normalizeStoredMap(await readJsonValueFresh(STORAGE.longVideoEpisodeVideoOffsets, {}), initialNumber);
@@ -18119,7 +18119,7 @@
       : legacyKey;
   }
 
-  function getLongVideoEpisodeModeDecision(modes = state.longVideoEpisodeModes) {
+  function getStoredLongVideoEpisodeModeDecision(modes = state.longVideoEpisodeModes) {
     const key = getLongVideoDecisionKey();
     if (!key || !modes) return null;
     if (Object.prototype.hasOwnProperty.call(modes, key)) return modes[key] === true;
@@ -18129,6 +18129,22 @@
       return modes[legacyKey] === true;
     }
     return null;
+  }
+
+  function getLongVideoEpisodeModeDecision() {
+    const mode = getStoredLongVideoEpisodeModeDecision();
+    // A previous binding can leave a compilation preference on this video.
+    // Only live evidence of a single film can override it for playback.
+    // Cached classifications and incomplete series must never enable a
+    // whole-video mark in place of a missing episode timeline.
+    const subject = state.subject;
+    if (!mode || !subject || subject.id !== state.subjectId
+      || Number(subject.total_episodes) > 1 || Number(subject.eps) > 1) return mode;
+    const platform = getAnimeMoviePlatformDecision(subject);
+    if (platform === false) return mode;
+    const episodes = getNormalEpisodes();
+    if (episodes.length === 1 && (platform === true || isSingleEpisodeAnimeMovie(episodes) === true)) return false;
+    return mode;
   }
 
   function getLongVideoDurationSeconds(video) {
@@ -18312,7 +18328,7 @@
         || (loadedMovieClassification === null && getCachedAnimeMovieClassification(safeSubjectId) === true)))) {
       return { action: "bind", reason: "anime_movie" };
     }
-    if (getLongVideoEpisodeModeDecision(modes) !== null) {
+    if (getStoredLongVideoEpisodeModeDecision(modes) !== null) {
       return { action: "bind", reason: "decision_known" };
     }
     const duration = getLongVideoDurationSeconds(video);
