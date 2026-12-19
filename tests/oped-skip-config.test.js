@@ -378,6 +378,9 @@ for (const [label, source] of [["userscript", userscriptSource], ["extension", e
     state.opedSkips.default.enabled = false;
     state.opedSkips["456"] = { enabled: false, seconds: 60 };
     state.subjectId = 123;
+    // Opening settings on the bound page captures the new subject.
+    sandbox.settingsDialogSnapshots.delete(settings);
+    sandbox.getSettingsDialogSnapshot(settings);
     await sandbox.resetSettingsToDefaults();
     assert.deepEqual(store[sandbox.STORAGE.opedSkips], {
       "123": { enabled: true }, "456": { enabled: false, seconds: 60 }, default: { enabled: true },

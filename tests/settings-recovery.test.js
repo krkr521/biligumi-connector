@@ -255,6 +255,32 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(api.state.settingsOpen, false);
   });
 
+  test(label + ": reset uses the subject and UP displayed when the settings dialog opened", async () => {
+    for (const original of [101, null]) {
+      const { api, inputs, store } = settingsFixture(source);
+      const keys = api.STORAGE;
+      const skips = { 101: { enabled: false, seconds: 123 }, 202: { enabled: false, seconds: 234 } };
+      api.state.subjectId = original;
+      api.state.opedSkips = structuredClone(skips);
+      api.state.autoWatchThresholds = { scope: 90, other: 70 };
+      store.set(keys.autoWatchThresholds, JSON.stringify(api.state.autoWatchThresholds));
+      store.set(keys.opedSkips, JSON.stringify(skips));
+      const settings = api.document.getElementById("settings");
+      if (original) inputs["oped-skip-mode"] = { textContent: "沿用已保存的专属时长 123 秒" };
+      api.settingsDialogSnapshots.delete(settings);
+      api.getSettingsDialogSnapshot(settings);
+      // A P list or owner can arrive after the dialog was rendered.
+      api.state.subjectId = 202;
+      api.getAutoWatchScopeKey = () => "other";
+      await api.resetSettingsToDefaults();
+      assert.deepEqual(JSON.parse(store.get(keys.autoWatchThresholds)), { scope: 80, other: 70 });
+      assert.deepEqual(JSON.parse(store.get(keys.opedSkips)), {
+        default: { enabled: true }, 101: original ? { enabled: true } : skips[101], 202: skips[202],
+      });
+      if (original) assert.equal(inputs["oped-skip-mode"].textContent, "跟随全局默认时长");
+    }
+  });
+
   test(label + ": retry and close replays a failed reset, preserving later edits and unrelated scopes", async () => {
     const { api, inputs, store, writes } = settingsFixture(source);
     const keys = api.STORAGE;

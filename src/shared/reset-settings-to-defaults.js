@@ -30,7 +30,9 @@
     const hotkey = stageDefaultSettingsHotkey(settings);
     if (hotkey !== null) defaults.opedSkipHotkey = hotkey;
     Object.assign(snapshot, defaults);
-    const intent = { defaults, scopeKey: getAutoWatchScopeKey(), subjectId: state.subjectId, checkRelay: true };
+    // A delayed playlist or owner lookup may change the page's binding
+    // without replacing this dialog. Reset only the entries it displayed.
+    const intent = { defaults, scopeKey: snapshot.scopeKey, subjectId: snapshot.subjectId, checkRelay: true };
     if (state.apiRelayAutoFallbackEnabled || state.apiRelayRevocationPending
       || state.apiRelayAutoFallbackConfirmationPending || state.apiRelayEnablePending) {
       beginApiRelayRevocation();
@@ -86,7 +88,7 @@
     const { subjectId } = snapshot.pendingReset;
     delete snapshot.pendingReset;
     const skipMode = settings.querySelector("[data-role='settings-oped-skip-mode']");
-    if (skipMode && subjectId === state.subjectId) skipMode.textContent = "跟随全局默认时长";
+    if (skipMode && subjectId === snapshot.subjectId) skipMode.textContent = "跟随全局默认时长";
     const notice = settings.querySelector("[data-role='settings-save-error']");
     if (notice && !state.apiRelayRevocationPending && !snapshot.pendingTokenClear && !snapshot.whitelistLabelsPending) {
       notice.hidden = true;
