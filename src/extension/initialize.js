@@ -7,7 +7,6 @@
     injectWhenReady();
     if (isExtensionUpdateCheckActive()) checkExtensionUpdate().catch(() => {});
     observeRouteChanges();
-    hookHistoryNavigation();
     bindAutoWatchProgressEvents();
     bindOpedSkipButtonEvents();
     bindDanmakuEnhancementEvents();

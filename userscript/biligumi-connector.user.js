@@ -3329,7 +3329,6 @@
     injectWhenReady();
     if (isScriptUpdateCheckActive()) checkScriptUpdate().catch(() => {});
     observeRouteChanges();
-    hookHistoryNavigation();
     bindAutoWatchProgressEvents();
     bindScriptUpdateReturnReload();
     bindOpedSkipButtonEvents();
@@ -3339,7 +3338,7 @@
   function observeRouteChanges() {
     let lastHref = location.href;
     let lastPageKey = getPageKey();
-    const observer = new MutationObserver((mutations) => {
+    const checkRoute = (mutations) => {
       const hrefChanged = lastHref !== location.href;
       // Class mutations fire constantly across the whole player UI, so bail out
       // cheaply unless the batch actually touches the official episode list.
@@ -3351,13 +3350,18 @@
       lastHref = location.href;
       lastPageKey = currentPageKey;
       scheduleRouteRefresh(previousRawTitle, previousPageKey);
-    });
+    };
+    const observer = new MutationObserver(checkRoute);
     observer.observe(document.documentElement, {
       childList: true,
       subtree: true,
+      characterData: !window.navigation?.addEventListener,
       attributes: true,
       attributeFilter: ["class"],
     });
+    // A page-world pushState bypasses an isolated content script's history
+    // wrapper. Share the same href check with DOM and back/forward events.
+    hookHistoryNavigation(() => checkRoute([]));
   }
 
   function mutationTouchesOfficialBangumiEpisodeList(mutation) {
@@ -3374,20 +3378,18 @@
     ));
   }
 
-  function hookHistoryNavigation() {
+  function hookHistoryNavigation(notify) {
+    window.navigation?.addEventListener?.("currententrychange", notify);
     ["pushState", "replaceState"].forEach((method) => {
       const original = history[method];
       if (typeof original !== "function") return;
       history[method] = function (...args) {
-        const previousHref = location.href;
-        const previousRawTitle = state.rawTitle;
-        const previousPageKey = state.pageKey;
         const result = original.apply(this, args);
-        if (previousHref !== location.href) scheduleRouteRefresh(previousRawTitle, previousPageKey);
+        notify();
         return result;
       };
     });
-    window.addEventListener("popstate", () => scheduleRouteRefresh(state.rawTitle, state.pageKey));
+    window.addEventListener("popstate", notify);
   }
 
   function scheduleRouteRefresh(previousRawTitle, previousPageKey = state.pageKey) {

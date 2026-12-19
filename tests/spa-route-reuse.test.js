@@ -296,6 +296,43 @@ for (const [label, file, extension] of [["userscript", USERSCRIPT_PATH, false], 
     assert.equal(scope.state.collection, null);
   });
 
+  test(`${label}: page history changes are observed once across execution worlds`, () => {
+    for (const native of [true, false]) {
+      const events = {}, scheduled = [];
+      let observer;
+      const location = new URL("https://www.bilibili.com/video/BV1OLD");
+      const add = (type, listener) => { events[type] = listener; };
+      const scope = {
+        location, window: { addEventListener: add, navigation: native ? { addEventListener: add } : undefined },
+        state: { pageKey: "old", rawTitle: "title" }, document: { documentElement: {} },
+        MutationObserver: class {
+          constructor(callback) { this.notify = callback; }
+          observe(_root, options) { this.options = options; observer = this; }
+        },
+        history: {
+          replaceState(_state, _title, href) {
+            location.href = new URL(href, location.href).href;
+            events.currententrychange?.();
+          },
+        },
+        getPageKey: () => location.pathname, isOfficialBangumiPage: () => false,
+        scheduleRouteRefresh: (...args) => scheduled.push(args),
+      };
+      runInSandbox(functions(source, ["observeRouteChanges", "hookHistoryNavigation"]), scope);
+      scope.observeRouteChanges();
+      // A page-world pushState bypasses the content script's history wrapper.
+      location.pathname = "/video/BV1NEW";
+      if (native) events.currententrychange?.();
+      else if (observer.options.characterData) observer.notify([{ type: "characterData" }]);
+      assert.deepEqual(scheduled, [["title", "old"]]);
+      observer.notify([{ type: "childList" }]);
+      scope.history.replaceState({}, "", "?p=2");
+      events.popstate();
+      observer.notify([{ type: "attributes" }]);
+      assert.equal(scheduled.length, 2);
+    }
+  });
+
   test(`${label}: route selection distinguishes P and ignores tracking parameters`, () => {
     const scope = { URL, location: { href: "https://www.bilibili.com/video/BV1SXTd6fEnC?p=1&spm_id_from=old" } };
     runInSandbox(functions(source, ["getCurrentRouteSelectionKey", "getCurrentRouteKey", "getCurrentPartNoFromUrl"]), scope);

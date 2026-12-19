@@ -7,7 +7,6 @@
     injectWhenReady();
     if (isScriptUpdateCheckActive()) checkScriptUpdate().catch(() => {});
     observeRouteChanges();
-    hookHistoryNavigation();
     bindAutoWatchProgressEvents();
     bindScriptUpdateReturnReload();
     bindOpedSkipButtonEvents();

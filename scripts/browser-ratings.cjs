@@ -39,10 +39,12 @@ module.exports = async function ratings({ page, io, isExt, panel, url, video, ht
     if (scenario === "navigation") {
       // The second edit finishes after P2 has discarded P1's form.
       await rate(7);
-      await page.evaluate(() => {
+      const blocked = await page.evaluate(() => {
         history.pushState({}, "", "?p=2");
-        document.querySelector("h1").textContent = "测试动画 第2集";
+        document.querySelector("h1").firstChild.nodeValue = "测试动画 第2集";
+        return document.querySelector("#biligumi-connector-panel").inert;
       });
+      log("切 P 时立即禁用上一集的面板", true, blocked);
       await progress.waitFor({ state: "detached" });
       await io.evaluate(() => fixture.release());
       await synced();
