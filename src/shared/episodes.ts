@@ -39,7 +39,7 @@ declare const state: EpisodeListState & {
   collection: (CollectionPatch & { updated_at?: string | number }) | null;
 };
 declare const SUBJECT_TYPES: Readonly<Record<number, string>>;
-declare const episodeTooltipPointer: { x: number; y: number };
+declare const episodeTooltipPointer: { x: number; y: number; hovering?: boolean };
 declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBangumiPage;
 declare const getCurrentCollectionPartContext: typeof import("./collection-layout").getCurrentCollectionPartContext;
 declare const isCurrentOrdinaryEpisodeCollection: typeof import("./collection-layout").isCurrentOrdinaryEpisodeCollection;
@@ -345,7 +345,7 @@ declare const writeValueAsync: Platform["writeValueAsync"];
       showEpisodeTooltip(active);
       return;
     }
-    const under = typeof document.elementFromPoint === "function"
+    const under = episodeTooltipPointer.hovering && typeof document.elementFromPoint === "function"
       ? document.elementFromPoint(episodeTooltipPointer.x, episodeTooltipPointer.y)
       : null;
     const fromPoint = under && under.closest ? under.closest(".biligumi-episode") : null;

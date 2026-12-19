@@ -6154,15 +6154,18 @@
     if (episodeGrid && !panelEventNodes.has(episodeGrid)) {
       panelEventNodes.add(episodeGrid);
       episodeGrid.addEventListener("mouseover", (event) => {
+        const button = event.target.closest(".biligumi-episode");
+        if (!button || !episodeGrid.contains(button)) return;
+        episodeTooltipPointer.hovering = true;
         episodeTooltipPointer.x = event.clientX;
         episodeTooltipPointer.y = event.clientY;
-        const button = event.target.closest(".biligumi-episode");
-        if (button && episodeGrid.contains(button)) showEpisodeTooltip(button);
+        showEpisodeTooltip(button);
       });
       episodeGrid.addEventListener("mouseout", (event) => {
         const button = event.target.closest(".biligumi-episode");
         if (!button || !episodeGrid.contains(button)) return;
         if (event.relatedTarget && button.contains(event.relatedTarget)) return;
+        episodeTooltipPointer.hovering = false;
         hideEpisodeTooltip();
       });
       episodeGrid.addEventListener("focusin", (event) => {
@@ -18402,7 +18405,7 @@
       showEpisodeTooltip(active);
       return;
     }
-    const under = typeof document.elementFromPoint === "function"
+    const under = episodeTooltipPointer.hovering && typeof document.elementFromPoint === "function"
       ? document.elementFromPoint(episodeTooltipPointer.x, episodeTooltipPointer.y)
       : null;
     const fromPoint = under && under.closest ? under.closest(".biligumi-episode") : null;

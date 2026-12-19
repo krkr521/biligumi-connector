@@ -162,6 +162,44 @@ function loadTooltipContent(source = userscriptSource) {
 }
 
 for (const [label, source] of [["userscript", userscriptSource], ["extension", extensionSource]]) {
+  test(label + ": a refresh restores the active tooltip but never a departed pointer", () => {
+    const handlers = {};
+    const button = {
+      closest: () => button, contains: node => node === button,
+      classList: { contains: name => name === "biligumi-episode" },
+    };
+    const grid = {
+      contains: node => node === button, querySelector: () => null,
+      addEventListener: (name, listener) => { handlers[name] = listener; },
+    };
+    const panel = { querySelector: selector => selector === ".biligumi-episode-grid" ? grid : null };
+    let visible = false;
+    const api = runInSandbox(["bindPanelEvents", "restoreEpisodeTooltipIfNeeded"]
+      .map(name => extractFunction(source, name)).join("\n"), {
+      PANEL_ID: "panel", panelEventNodes: new WeakSet(), bindPanelInputDrafts() {},
+      episodeTooltipPointer: { x: 0, y: 0 },
+      document: {
+        activeElement: null, getElementById: () => panel,
+        // The cell stays at the same coordinates after refresh.
+        elementFromPoint: (x, y) => x === 40 && y === 20 ? button : null,
+      },
+      showEpisodeTooltip() { visible = true; }, hideEpisodeTooltip() { visible = false; },
+    });
+    const refresh = () => { api.hideEpisodeTooltip(); api.bindPanelEvents(); };
+    refresh();
+    handlers.mouseover({ target: button, clientX: 40, clientY: 20 });
+    assert.equal(visible, true);
+    refresh();
+    assert.equal(visible, true, "restore while the pointer remains on the cell");
+    handlers.mouseout({ target: button, relatedTarget: panel });
+    assert.equal(visible, false);
+    refresh();
+    assert.equal(visible, false, "leaving invalidates the saved hit point");
+    api.document.activeElement = button;
+    refresh();
+    assert.equal(visible, true, "keyboard focus still restores the tooltip");
+  });
+
   test(label + ": the on-air window stops at tomorrow across a 23:00 DST jump", () => {
     const previous = process.env.TZ;
     try {
