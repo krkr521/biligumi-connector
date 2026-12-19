@@ -232,7 +232,7 @@ declare const trackCollectionWrite: typeof import("./api").trackCollectionWrite;
   }
 
   function handleBgmApiRelayKeydown(event: KeyboardEvent): void {
-    if (!event.isTrusted) return;
+    if (!event.isTrusted || event.isComposing || event.keyCode === 229) return;
     const wrapper = document.getElementById(API_RELAY_ID);
     if (!wrapper || event.key !== "Escape") return;
     event.preventDefault();

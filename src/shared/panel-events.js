@@ -143,7 +143,7 @@
 
   function handlePanelKeydown(event) {
     if (state.routeRefreshPending) return;
-    if (!event.isTrusted) return;
+    if (!event.isTrusted || event.isComposing || event.keyCode === 229) return;
     if (event.key === "Escape") {
       const settings = document.getElementById(SETTINGS_ID);
       if (state.inlineConfirm && state.inlineConfirm.context === "panel" && !(settings && settings.contains(event.target))) {
@@ -153,7 +153,7 @@
       }
       return;
     }
-    if (event.key !== "Enter" || event.isComposing || event.keyCode === 229) return;
+    if (event.key !== "Enter") return;
 
     const panel = document.getElementById(PANEL_ID);
     if (!panel || !panel.contains(event.target)) return;
