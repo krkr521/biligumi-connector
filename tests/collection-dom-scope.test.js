@@ -1201,6 +1201,31 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(api.detectCurrentEpisodeNo("作品 第1集"), 3, "unrelated child links leave DOM ordering alone");
   });
 
+  test(label + ": query-only child links identify reversed parts within their owning BV", () => {
+    const links = [{ href: "?p=2" }, { href: "?from=sidebar&p=01#?p=2" }];
+    const attrs = [{ "data-key": CURRENT_BVID }, { "data-key": CURRENT_BVID }];
+    const rows = ["第3集", "第2集"].map((title, index) => {
+      const link = element("simple-base-item", links[index], [], title);
+      link.tagName = "A";
+      return element("video-pod__item", attrs[index], [link]);
+    });
+    const doc = element("document", {}, [element("video-pod__list", {}, rows)]);
+    const api = setup(source, doc, { urlPart: 1 });
+    const heading = "作品 第1集";
+    assert.equal(api.detectCurrentEpisodeNo(heading), null, "the nested P2 rules out a single upload");
+    api.getPageInitialState().videoData.videos = 2;
+    assert.equal(api.detectCurrentEpisodeNo(heading), 2);
+    rows[1].children[0].className += " active";
+    assert.equal(api.isVideoCollectionSelectionAheadOfRoute(), false);
+    assert.equal(api.detectCurrentEpisodeNo(heading), 2);
+    attrs[0]["data-key"] = FIRST_BVID;
+    assert.equal(api.detectCurrentEpisodeNo(heading), null, "a relative link cannot claim another BV's row");
+    attrs[0]["data-key"] = CURRENT_BVID;
+    links[0].href = "?tab=parts#?p=2";
+    links[1].href = "#?p=1";
+    assert.equal(api.getCurrentVideoPartContext().title, "第3集", "fragments do not change the P number");
+  });
+
   test(`${label}: ordinary multi-P lists retain DOM selection and URL p precedence`, () => {
     const titles = ["开头", "中间", "结尾"];
     const ordinary = partList(titles, 2);

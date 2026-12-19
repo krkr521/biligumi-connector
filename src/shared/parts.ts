@@ -128,6 +128,8 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
     // deeper descendants, including the nested P lists of a UGC archive.
     const link = node?.children?.length === 1 ? node.children[0] : null;
     const href = link?.tagName === "A" && link.getAttribute("href");
+    // A query-only link supplies the P number. Its row still owns the BV.
+    if (href && /^\?(?:[^#]*&)?p=/.test(href)) return href;
     return href && /^(?:(?:https?:)?\/\/[^/?#]+)?\/video\/BV\w+\/?(?:[?#]|$)/i.test(href) ? href : null;
   }
 
