@@ -7486,6 +7486,12 @@
         if (currentProgress && !progressUnavailable && (collection || !state.collection || episodeCollections?.data.length)) {
           state.episodeCollections = episodeCollections?.data ?? [];
           if (collection && episodeCollections && writes.unverifiedEpisodes?.size) acknowledgeEpisodeWrites(writes);
+          // The immediate GET may lag a successful toggle. A batch can be
+          // queued while the GET is in flight and needs the acknowledged
+          // value for its diff. Keep fresh data for every other episode.
+          if (collection) state.manualProgressWrites?.get(`${accountVersion}:${subjectId}`)?.confirmedSingles?.forEach((type, id) => {
+            applySingleEpisodeProgress(id, type);
+          });
         }
         writes.publishedRead = readSeq;
       }
@@ -8548,6 +8554,9 @@
 
   async function applyProgressTarget(count, context, queue) {
     if (queue.latest !== context || !isCollectionOperationContextCurrent(context) || state.collectionEditContext?.deleting) return;
+    // All earlier toggles and their immediate refreshes have now settled.
+    // They must not override this batch or any subsequent verification.
+    delete queue.confirmedSingles;
     ensureCollectionForEpisodeSync();
     const writes = getCollectionWriteState(context.subjectId, context.accountVersion);
     const deletionVersion = writes.deletionVersion;
@@ -8749,11 +8758,14 @@
     if (pending) for (const id of episodeIds) pending.delete(id);
     if (type === 2) recordEpisodeSync(episodeIds);
     if (reload) {
-      for (const id of episodeIds) applySingleEpisodeProgress(id, type);
+      const queue = state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`);
+      for (const id of episodeIds) {
+        applySingleEpisodeProgress(id, type);
+        if (queue) (queue.confirmedSingles ??= new Map()).set(id, type);
+      }
       // A waiting batch needs the acknowledged change, not an immediate GET
       // that can still reflect the pre-toggle progress.
-      const batch = state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`)?.tail;
-      if (state.collectionRefreshContext === context && !batch) {
+      if (state.collectionRefreshContext === context && !queue?.tail) {
         await loadSubjectBundle();
       } else {
         if (message && state.busyOwner === context) {
@@ -11199,6 +11211,9 @@
             if (episodeCollections && currentProgress && !progressUnavailable
               && (collection || !state.collection || episodeCollections.data?.length)) {
               state.episodeCollections = episodeCollections.data || [];
+              if (collection) state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`)?.confirmedSingles?.forEach((type, id) => {
+                applySingleEpisodeProgress(id, type);
+              });
             }
             writes.publishedRead = readSeq;
           }

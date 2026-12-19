@@ -1339,6 +1339,43 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a batch queued during the toggle refresh uses confirmed progress even when the GET lags", async () => {
+    for (const watched of [false, true]) {
+      for (const queued of [false, true]) {
+        const entered = deferred(), gate = deferred(), patches = [];
+        const initial = watched ? 2 : 0;
+        let remote = initial;
+        const scope = bundleSandbox(source, extension, {
+          document: { querySelector: () => ({ value: watched ? "1" : "0" }) },
+          bgmRequest: async (path, { method, body }) => {
+            if (method !== "PATCH") return path.startsWith("/v0/subjects/") ? { id: 101 } : { type: 3 };
+            patches.push(body.type);
+            assert.deepEqual(Array.from(body.episode_id), [1001]);
+            remote = body.type;
+          },
+          bgmRequestPagedData: async path => {
+            if (path.startsWith("/v0/episodes?")) return { data: scope.state.episodes };
+            entered.resolve();
+            await gate.promise;
+            return { data: [{ episode: { id: 1001 }, type: initial }, { episode: { id: 1002 }, type: 1 }] };
+          },
+        }, ["toggleEpisode", "patchEpisodes", "recordEpisodeSync", "pruneSyncHistory", "saveProgressFromInput", "applyLocalEpisodeProgress"]);
+        scope.state.episodeCollections = [{ episode: { id: 1001 }, type: initial }];
+        const toggle = scope.api.toggleEpisode(1001, watched);
+        await entered.promise;
+        const batch = queued && scope.api.saveProgressFromInput();
+        gate.resolve();
+        await Promise.all([toggle, batch]);
+        assert.deepEqual(patches, queued ? [2 - initial, initial] : [2 - initial]);
+        assert.equal(scope.api.getEpisodeCollectionType(1001), remote);
+        assert.equal(scope.api.getEpisodeCollectionType(1002), 1, "unrelated progress from the read is retained");
+        assert.equal(scope.state.manualProgressWrites.size, 0);
+        await scope.api.loadSubjectBundle();
+        assert.equal(scope.api.getEpisodeCollectionType(1001), initial, "subsequent refreshes are independent");
+      }
+    }
+  });
+
   test(label + ": single toggles around a batch remain independent and respect the final target", async () => {
     const gates = [deferred(), deferred(), deferred()];
     const patches = [];

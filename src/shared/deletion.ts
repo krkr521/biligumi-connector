@@ -385,6 +385,9 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
 
   async function applyProgressTarget(count: number, context: CollectionOperationContext, queue: ManualProgressQueue): Promise<void> {
     if (queue.latest !== context || !isCollectionOperationContextCurrent(context) || state.collectionEditContext?.deleting) return;
+    // All earlier toggles and their immediate refreshes have now settled.
+    // They must not override this batch or any subsequent verification.
+    delete queue.confirmedSingles;
     ensureCollectionForEpisodeSync();
     const writes = getCollectionWriteState(context.subjectId, context.accountVersion);
     const deletionVersion = writes.deletionVersion;
@@ -586,11 +589,14 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     if (pending) for (const id of episodeIds) pending.delete(id);
     if (type === 2) recordEpisodeSync(episodeIds);
     if (reload) {
-      for (const id of episodeIds) applySingleEpisodeProgress(id, type);
+      const queue = state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`);
+      for (const id of episodeIds) {
+        applySingleEpisodeProgress(id, type);
+        if (queue) (queue.confirmedSingles ??= new Map()).set(id, type);
+      }
       // A waiting batch needs the acknowledged change, not an immediate GET
       // that can still reflect the pre-toggle progress.
-      const batch = state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`)?.tail;
-      if (state.collectionRefreshContext === context && !batch) {
+      if (state.collectionRefreshContext === context && !queue?.tail) {
         await loadSubjectBundle();
       } else {
         if (message && state.busyOwner === context) {
