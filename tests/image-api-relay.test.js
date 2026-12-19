@@ -105,11 +105,45 @@ function setupOfficialPreview(source) {
   Object.assign(api.state, { subjectId: null, previewCharacterFailedKey: "" });
   const names = ["syncCharacterStrip", "removeCharacterStrip", "cancelCharacterStripSyncRetry", "renderCharacterStrip",
     "getCharacterStripSubject", "getCharacterStripSubjectId", "getCharacterStripError", "getDisplayCharacters",
-    "handlePanelClick", "blockPanelEvent"];
+    "handlePanelClick", "blockPanelEvent", "captureFailedSubjectImageRetry"];
   return runInSandbox(names.map(name => extractFunction(source, name)).join("\n"), api);
 }
 
 for (const [label, source] of sources) {
+  test(label + ": explicit refresh retries only failed images that still belong to the same subject", async () => {
+    for (const change of ["none", "subject", "route", "relay", "removed", "recovered"]) {
+      const api = setupOfficialPreview(source);
+      api.state.subjectId = api.subject.id;
+      api.state.subjectInfoPanelEnabled = true;
+      const gate = deferred();
+      api.loadSubjectBundle = () => gate.promise;
+      const retried = [];
+      function picture(src, complete = true, naturalWidth = 0) {
+        return { isConnected: true, complete, naturalWidth, url: src,
+          get src() { return this.url; }, set src(value) { retried.push(value); } };
+      }
+      const cover = picture(COVER_IMAGE), character = picture(CHARACTER_IMAGE);
+      const pending = picture("pending", false), loaded = picture("loaded", true, 120);
+      const images = [cover, character, pending, loaded];
+      api.document.querySelectorAll = () => images;
+      api.refresh();
+      assert.deepEqual(retried, [], "wait for the new image source before retrying");
+      pending.complete = true;
+      loaded.naturalWidth = 0;
+      if (change === "subject") api.state.subjectId = 999;
+      if (change === "route") api.routeRefreshSeq++;
+      if (change === "relay") character.url = RELAY + "/pic/crt/m/other.jpg";
+      if (change === "removed") cover.isConnected = false;
+      if (change === "recovered") character.naturalWidth = 120;
+      gate.resolve();
+      await new Promise(setImmediate);
+      const expected = ["subject", "route"].includes(change) ? []
+        : change === "removed" ? [CHARACTER_IMAGE]
+          : change === "none" ? [COVER_IMAGE, CHARACTER_IMAGE] : [COVER_IMAGE];
+      assert.deepEqual(retried, expected, change);
+    }
+  });
+
   for (const initial of ["search failure", "character failure", "relay"]) {
     test(`${label}: refresh restores an unbound official character preview after ${initial}`, async () => {
       const api = setupOfficialPreview(source);

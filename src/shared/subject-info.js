@@ -153,6 +153,25 @@
     characterStripSyncTimer = 0;
   }
 
+  function captureFailedSubjectImageRetry() {
+    if (!state.subjectId || (!state.subjectInfoPanelEnabled && !state.characterStripEnabled)) return;
+    // Preserved DOM nodes keep failed requests even when the same URLs are
+    // rendered again. Only retry images already broken at the user's click.
+    const selector = `#${SUBJECT_INFO_ID} img.biligumi-subject-cover, #${CHARACTER_STRIP_ID} img.biligumi-character-cover`;
+    const failed = Array.from(document.querySelectorAll(selector))
+      .filter(image => image.complete && !image.naturalWidth && image.src)
+      .map(image => ({ image, src: image.src }));
+    if (!failed.length) return;
+    const subjectId = state.subjectId;
+    const route = captureRouteContext();
+    return () => {
+      if (!isRouteContextCurrent(route) || state.subjectId !== subjectId) return;
+      for (const { image, src } of failed) {
+        if (image.isConnected && image.complete && !image.naturalWidth && image.src === src) image.src = src;
+      }
+    };
+  }
+
   function renderSubjectInfoPanel() {
     const rows = getSubjectInfoRows();
     const isOfficialCompact = isOfficialBangumiPage();

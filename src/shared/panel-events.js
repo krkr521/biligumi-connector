@@ -76,7 +76,9 @@
       refreshBangumiStatus();
       const pending = pruneBgmApiRelayPrompt();
       if (pending) settleBgmApiRelayPrompt("official", { readsOnly: true });
-      if (getCurrentBgmApiRelayRetryNotice()) retryBgmApiRelayNotice().catch(showError);
+      const notice = getCurrentBgmApiRelayRetryNotice();
+      const retryImages = !notice || notice.mode === "subject" ? captureFailedSubjectImageRetry() : undefined;
+      if (notice) retryBgmApiRelayNotice().then(retryImages).catch(showError);
       // A pending retry can already be resuming a replacement search.
       // Reloading the old subject would close the search and hide its results.
       else if (!pending || (state.subjectId && !state.subjectSearchOpen)) {
@@ -89,7 +91,7 @@
           state.previewCharacterError = "";
           state.previewCharacterFailedKey = "";
         }
-        loadSubjectBundle().catch(showError);
+        loadSubjectBundle().then(retryImages).catch(showError);
       }
     }
     if (action === "refresh-non-main") retryNonMainPreviewSearch();

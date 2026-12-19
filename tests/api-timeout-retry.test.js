@@ -125,7 +125,7 @@ function setupRelayPanel(source) {
     "getSearchKeywordFromInput", "renderSearchForm", "renderNonMainPreviewStatus",
     "parseBangumiSubjectId", "bindSubjectFromDirectInput",
     "retryNonMainPreviewSearch", "ensureNonMainPreviewSearch", "loadNonMainPreviewCandidates",
-    "captureRouteContext", "isRouteContextCurrent", "ensureRouteContext", "blockPanelEvent",
+    "captureRouteContext", "isRouteContextCurrent", "ensureRouteContext", "blockPanelEvent", "captureFailedSubjectImageRetry",
   ];
   runInSandbox(names.map((name) => extractFunction(source, name, {
     async: source.includes(`  async function ${name}(`),
