@@ -146,6 +146,7 @@
         return true;
       });
       if (!saved || settings !== document.getElementById(SETTINGS_ID)) return false;
+      if ("whitelistLabels" in changes) refreshSavedWhitelist(settings);
       const reset = snapshot.pendingReset;
       if (reset && !reset.checkRelay && !Object.keys(reset.defaults).length) finishSettingsReset(settings, snapshot, true);
     }

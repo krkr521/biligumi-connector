@@ -11404,6 +11404,7 @@
         return true;
       });
       if (!saved || settings !== document.getElementById(SETTINGS_ID)) return false;
+      if ("whitelistLabels" in changes) refreshSavedWhitelist(settings);
       const reset = snapshot.pendingReset;
       if (reset && !reset.checkRelay && !Object.keys(reset.defaults).length) finishSettingsReset(settings, snapshot, true);
     }
@@ -11742,12 +11743,19 @@
 
   async function deleteWhitelistSettingItem(target) {
     const settings = document.getElementById(SETTINGS_ID);
-    const row = target && target.closest ? target.closest("[data-role='settings-whitelist-row']") : null;
+    let row = target && target.closest ? target.closest("[data-role='settings-whitelist-row']") : null;
     if (!settings || !row) return;
     const value = String(row.dataset.value || "").trim();
     const label = value || "这条白名单";
     if (!(await requestInlineConfirm({ context: "settings", danger: true, message: `确定删除白名单「${label}」吗？` }))) return;
     if (settings !== document.getElementById(SETTINGS_ID)) return;
+    const token = stripWhitelistComment(value);
+    // An earlier save may have refreshed the list during confirmation.
+    if (row.isConnected === false) {
+      row = Array.from(settings.querySelectorAll("[data-role='settings-whitelist-row']"))
+        .find(candidate => stripWhitelistComment(candidate.dataset.value) === token);
+      if (!row) return;
+    }
     const sibling = row.nextSibling;
     const parent = row.parentNode;
     row.remove();
@@ -11756,13 +11764,15 @@
     if (settings !== document.getElementById(SETTINGS_ID)) return;
     // GM may already have committed the removal before a later key failed.
     // Restoring that row would turn a label retry into an unintended addition.
-    if (!saved && state.whitelist.includes(stripWhitelistComment(value))) {
+    if (!saved && state.whitelist.includes(token)) {
       if (parent && parent.isConnected) parent.insertBefore(row, sibling && sibling.parentNode === parent ? sibling : null);
       syncSettingsWhitelistInput(settings);
+      refreshSavedWhitelist(settings);
       return;
     }
     const list = settings.querySelector("[data-role='settings-whitelist-list']");
-    if (list && !list.querySelector("[data-role='settings-whitelist-row']")) {
+    // A later queued deletion may still need this list for rollback.
+    if (list && !state.whitelist.length && !list.querySelector("[data-role='settings-whitelist-row']")) {
       list.replaceWith(createWhitelistEmptyNode());
     }
     if (!saved) return;
@@ -11779,6 +11789,21 @@
       .map((row) => String(row.dataset.value || "").trim())
       .filter(Boolean)
       .join("\n");
+  }
+
+  function refreshSavedWhitelist(settings) {
+    const input = settings.querySelector("[data-role='settings-whitelist']");
+    const snapshot = getSettingsDialogSnapshot(settings);
+    // Reflect rows merged from other tabs only once the current draft has
+    // been saved or rolled back. A later queued edit still needs its baseline.
+    if (!input || input.value !== snapshot.whitelist || snapshot.whitelistLabelsPending) return;
+    const merged = formatWhitelistForSettings();
+    if (merged === input.value) return;
+    const list = settings.querySelector("[data-role='settings-whitelist-list']")
+      || settings.querySelector("[data-role='settings-whitelist-empty']");
+    if (list) list.outerHTML = renderWhitelistSettingsList();
+    input.value = merged;
+    snapshot.whitelist = merged;
   }
 
   function createWhitelistEmptyNode() {

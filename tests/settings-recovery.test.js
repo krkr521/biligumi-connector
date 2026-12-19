@@ -44,6 +44,7 @@ function settingsFixture(source, store = new Map()) {
     "readSettingsHotkey", "getAutoWatchThreshold", "normalizeAutoWatchThreshold", "formatWhitelistForSettings",
     "parseWhitelistInput", "sanitizeWhitelistToken", "stripWhitelistComment", "getWhitelistComment",
     "prepareWhitelistUpdate", "parseList", "getWhitelistLabel", "deleteWhitelistSettingItem", "syncSettingsWhitelistInput",
+    "refreshSavedWhitelist", "renderWhitelistSettingsList", "getBilibiliSpaceUrlForWhitelistItem", "escapeHtml",
     "persistSettingsReset", "stageDefaultSettingsHotkey", "applyOpedSkipDefaults", "finishSettingsReset",
     "storedWhitelistText", "readWhitelistForUpdate", "getPreferredWhitelistCandidate", "updateCurrentWhitelistLabel",
     "writeJsonValueAsync",
@@ -1015,6 +1016,70 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a whitelist save displays the merged rows and advances the dialog baseline", async () => {
+    for (const added of [false, true]) {
+      const { api, inputs, store, writes } = settingsFixture(source);
+      const settings = api.document.getElementById("settings");
+      const snapshot = api.getSettingsDialogSnapshot(settings);
+      snapshot.whitelist = "12345\n67890";
+      inputs.whitelist.value = "67890"; // remove 12345 while another tab removes 67890
+      inputs.token.value = "unfinished";
+      const list = inputs["whitelist-list"] = {};
+      const { whitelist, whitelistLabels } = api.STORAGE;
+      store.set(whitelist, added ? '["12345","99999"]' : '["12345"]');
+      store.set(whitelistLabels, added ? '{"99999":"新频道"}' : "{}");
+      assert.equal(await api.queueApplySettingsFromDialog(), true);
+      assert.deepEqual(JSON.parse(store.get(whitelist)), added ? ["99999"] : []);
+      assert.equal(inputs.whitelist.value, added ? "99999 # 新频道" : "");
+      assert.equal(snapshot.whitelist, inputs.whitelist.value);
+      assert.equal(list.outerHTML, api.renderWhitelistSettingsList());
+      assert.equal(inputs.token.value, "unfinished");
+      await api.closeSettings();
+      assert.deepEqual(writes, [whitelist, whitelistLabels]);
+    }
+  });
+
+  test(label + ": a later whitelist draft survives an in-flight merge", async () => {
+    const { api, inputs, store } = settingsFixture(source);
+    const settings = api.document.getElementById("settings");
+    api.getSettingsDialogSnapshot(settings).whitelist = "12345\n67890";
+    inputs.whitelist.value = "67890";
+    inputs["whitelist-list"] = {};
+    store.set(api.STORAGE.whitelist, '["12345","67890","99999"]');
+    const first = Promise.withResolvers();
+    const write = api.writeSettingsValues;
+    api.writeSettingsValues = async (...args) => { await first.promise; return write(...args); };
+    const removing = api.queueApplySettingsFromDialog();
+    await new Promise(setImmediate);
+    inputs.whitelist.value = "55555 # 追加"; // also remove 67890
+    const next = api.queueApplySettingsFromDialog();
+    first.resolve();
+    assert.equal(await removing, true);
+    assert.equal(await next, true);
+    assert.deepEqual(JSON.parse(store.get(api.STORAGE.whitelist)), ["99999", "55555"]);
+    assert.equal(inputs.whitelist.value, "99999\n55555 # 追加");
+  });
+
+  test(label + ": a confirmed removal follows the same UID after the whitelist was redrawn", async () => {
+    const { api, inputs, store } = settingsFixture(source);
+    const settings = api.document.getElementById("settings");
+    const confirmation = Promise.withResolvers();
+    api.requestInlineConfirm = () => confirmation.promise;
+    const old = { dataset: { value: "12345 # 旧名" }, closest() { return this; }, remove: noop };
+    const pending = api.deleteWhitelistSettingItem(old);
+    old.isConnected = false;
+    const rows = ["12345 # 新名", "67890"].map(value => ({
+      dataset: { value }, remove() { rows.splice(rows.indexOf(this), 1); },
+    }));
+    settings.querySelectorAll = () => rows;
+    api.getSettingsDialogSnapshot(settings).whitelist = inputs.whitelist.value = "12345 # 新名\n67890";
+    store.set(api.STORAGE.whitelist, '["12345","67890"]');
+    confirmation.resolve(true);
+    await pending;
+    assert.deepEqual(JSON.parse(store.get(api.STORAGE.whitelist)), ["67890"]);
+    assert.equal(inputs.whitelist.value, "67890");
+  });
+
   test(label + ": a pending whitelist removal never changes messages in another dialog", async () => {
     const { api, reopen } = settingsFixture(source);
     const queued = Promise.withResolvers();
@@ -1066,22 +1131,28 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.deepEqual([...api.state.whitelist], ["67890", "11111", "99999"]);
   });
 
-  test(label + ": failed consecutive whitelist deletions can roll back after the sibling disappears", async () => {
-    const rows = [], pending = [], input = {};
+  for (const firstSaved of [false, true]) test(label + ": a failed second deletion rolls back when the first "
+    + (firstSaved ? "succeeded" : "failed"), async () => {
+    const { api, inputs } = settingsFixture(source);
+    const settings = api.document.getElementById("settings");
+    const snapshot = api.getSettingsDialogSnapshot(settings);
+    const rows = [], pending = [];
+    api.state.whitelist = ["first", "second"];
+    snapshot.whitelist = inputs.whitelist.value = "first\nsecond";
     const parent = {
       isConnected: true,
+      querySelector: () => rows[0],
+      replaceWith() { this.isConnected = false; },
       insertBefore(row, sibling) {
         assert.ok(sibling === null || rows.includes(sibling), "insertBefore received a detached sibling");
         rows.splice(sibling ? rows.indexOf(sibling) : rows.length, 0, row);
         row.parentNode = parent;
       },
     };
-    const settings = { querySelector: () => input, querySelectorAll: () => rows };
-    const api = runInSandbox(functions(source, ["deleteWhitelistSettingItem", "syncSettingsWhitelistInput", "stripWhitelistComment"]), {
-      state: { whitelist: ["first", "second"] },
-      SETTINGS_ID: "settings", document: { getElementById: () => settings }, requestInlineConfirm: async () => true,
-      queueApplySettingsFromDialog: () => new Promise(resolve => pending.push(resolve)),
-    });
+    inputs["whitelist-list"] = parent;
+    settings.querySelectorAll = () => parent.isConnected ? rows : [];
+    api.createWhitelistEmptyNode = noop;
+    api.queueApplySettingsFromDialog = () => new Promise(resolve => pending.push(resolve));
     for (const value of ["first", "second"]) rows.push({
       dataset: { value }, parentNode: parent, closest() { return this; },
       get nextSibling() { return rows[rows.indexOf(this) + 1] || null; },
@@ -1090,11 +1161,17 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     const [first, second] = rows.map(row => api.deleteWhitelistSettingItem(row));
     await new Promise(setImmediate);
     assert.equal(rows.length, 0);
-    pending[0](false);
+    if (firstSaved) {
+      snapshot.whitelist = "second";
+      api.state.whitelist = ["second", "third"]; // a concurrent addition was merged
+    }
+    pending[0](firstSaved);
     await first;
     pending[1](false);
     await second;
-    assert.equal(input.value, "first\nsecond");
+    assert.equal(inputs.whitelist.value, firstSaved ? "second\nthird" : "first\nsecond");
+    assert.equal(snapshot.whitelist, inputs.whitelist.value);
+    if (firstSaved) assert.equal(parent.outerHTML, api.renderWhitelistSettingsList());
   });
 }
 
