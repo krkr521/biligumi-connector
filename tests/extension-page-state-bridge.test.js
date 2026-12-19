@@ -535,21 +535,24 @@ test("only same-route partial video data can survive failed reads and the deadli
   }
 });
 
-test("only this archive's dedicated part rows or relative P link contradict a declared count", async () => {
-  const node = (attrs, parentElement = null) => ({
-    parentElement, children: [], classList: { contains: name => name === "page-item" },
+function partNode(attrs, parentElement = null, className = "page-item") {
+  return {
+    parentElement, children: [], classList: { contains: name => name === className },
     getAttribute: name => attrs[name] || null,
-  });
+  };
+}
+
+test("only this archive's dedicated part rows or relative P link contradict a declared count", async () => {
   for (const route of ["BV1FIRST", "av123"]) {
     for (const kind of ["rows", "relative", "child"]) {
       for (const owner of ["BV1First", "BV1OTHER", ""]) {
         const { api, callbacks, timers, reply } = createBridge();
         api.location.href = "https://www.bilibili.com/video/" + route;
-        const list = node({}, node({ "data-key": owner }));
-        list.children = [node({}, list), node({}, list)];
+        const list = partNode({}, partNode({ "data-key": owner }));
+        list.children = [partNode({}, list), partNode({}, list)];
         const relative = kind === "child"
-          ? node({ href: "?p=2" }, node({ "data-key": owner }))
-          : node({ "data-bvid": owner, href: "?from=sidebar&p=02" });
+          ? partNode({ href: "?p=2" }, partNode({ "data-key": owner }))
+          : partNode({ "data-bvid": owner, href: "?from=sidebar&p=02" });
         api.document.querySelectorAll = selector => selector === ".multi-p .page-list"
           ? (kind === "rows" ? [list] : [])
           : (kind !== "rows" && (kind !== "child" || selector.includes("a:only-child")) ? [relative] : []);
@@ -567,6 +570,51 @@ test("only this archive's dedicated part rows or relative P link contradict a de
       }
     }
   }
+});
+
+test("a loading element or a recycled row cannot hide extra parts for the current archive", async () => {
+  for (const route of ["BV1FIRST", "av123"]) {
+    for (const count of [1, 2]) {
+      for (const kind of ["loading", "recycled", "exact", "foreign"]) {
+        const { api, callbacks, timers, reply } = createBridge();
+        api.location.href = "https://www.bilibili.com/video/" + route;
+        const list = partNode({}, partNode({ "data-key": kind === "foreign" ? "BV1OTHER" : "BV1FIRST" }));
+        const total = kind === "loading" || kind === "recycled" ? count + 1 : count;
+        list.children = Array.from({ length: total }, () => partNode({}, list));
+        if (kind === "loading") list.children.unshift(partNode({}, list, "loading"));
+        else list.children.push(partNode({ "data-bvid": "BV1OTHER" }, list));
+        api.document.querySelectorAll = selector => selector === ".multi-p .page-list" ? [list] : [];
+        const request = api.refreshBridgedInitialStateWithRetry();
+        const current = reply("BV1FIRST");
+        current.state.pageCount = count;
+        if (route.startsWith("av")) current.state.identity.avMatched = true;
+        callbacks[0](current);
+        if (total > count) {
+          assert.ok(timers.has(350), route + " " + kind);
+          if (kind === "recycled") list.children.pop();
+          timers.get(350)();
+          callbacks[1]({ ok: true, state: { ...current.state, pageCount: total } });
+        }
+        assert.equal(timers.size, 0, "only this archive's own P rows count toward the total");
+        assert.equal((await request).videoData.videos, total);
+      }
+    }
+  }
+});
+
+test("a large unowned part list checks shared ancestors once", async () => {
+  const { api, callbacks, timers, reply } = createBridge();
+  const parent = partNode({});
+  const list = partNode({}, parent);
+  list.children = Array.from({ length: 500 }, () => partNode({}, list));
+  let reads = 0;
+  parent.getAttribute = list.getAttribute = () => { reads++; return null; };
+  api.document.querySelectorAll = selector => selector === ".multi-p .page-list" ? [list] : [];
+  const request = api.refreshBridgedInitialStateWithRetry();
+  callbacks[0](reply("BV1FIRST"));
+  assert.equal(timers.size, 0);
+  assert.equal((await request).videoData.videos, 1);
+  assert.ok(reads <= 6, "only three attributes on each of two ancestors, got " + reads);
 });
 
 test("complete video snapshots do not wait for in-range or foreign part links", async () => {

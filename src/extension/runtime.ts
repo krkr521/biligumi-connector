@@ -162,19 +162,34 @@ declare let cancelBridgedInitialState: (() => void) | null;
       // A UGC sidebar can keep other archives' part lists mounted. Trust
       // a relative link or an unlinked row only under this archive's ID.
       const archive = video.bvid.toUpperCase();
+      // Siblings can override their parent. Cache inherited matches and
+      // misses only for this scan because the player reuses its lists.
+      const parentOwners = new Map<Element, boolean>();
       const belongsToArchive = (node: Element) => {
+        let matches = false;
         for (let owner: Element | null = node; owner; owner = owner.parentElement) {
+          if (owner !== node) {
+            const cached = parentOwners.get(owner);
+            if (cached !== undefined) return cached;
+          }
           const child = owner === node && node.children.length === 1 ? node.children[0] : null;
           const href = owner.getAttribute("href") || (child?.tagName === "A" ? child.getAttribute("href") : "");
           const ids = [owner.getAttribute("data-key"), owner.getAttribute("data-bvid"),
             href?.match(/\/video\/(BV\w+)(?:[/?#]|$)/i)?.[1]].filter(id => id && /^BV\w+$/i.test(id));
-          if (ids.length) return ids.every(id => id?.toUpperCase() === archive);
+          if (!ids.length) continue;
+          matches = ids.every(id => id?.toUpperCase() === archive);
+          if (owner === node) return matches;
+          break;
         }
-        return false;
+        if (node.parentElement) parentOwners.set(node.parentElement, matches);
+        return matches;
       };
       for (const list of document.querySelectorAll(".multi-p .page-list")) {
-        if (list.children.length > video.videos && Array.from(list.children).every(item =>
-          item.classList.contains("page-item") && belongsToArchive(item))) return true;
+        if (list.children.length <= video.videos) continue;
+        let owned = 0;
+        for (const item of list.children) {
+          if (item.classList.contains("page-item") && belongsToArchive(item) && ++owned > video.videos) return true;
+        }
       }
       const row = ":is(.multi-p .page-item, .video-pod__item, .bpx-player-ctrl-eplist-multi-menu-item)";
       const links = document.querySelectorAll(`${row}[href*='p='], ${row} > a:only-child[href*='p=']`);
