@@ -173,8 +173,9 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
       return nodes;
     };
     let pendingCount = 0;
+    const pendingRows = () => Object.assign([], { pendingCount });
     const validList = (nodes: Element[], containerSelector: string): boolean => {
-      if (nodes.length <= 1 || nodes.length > 500 || (pageCount && nodes.length > pageCount)) return false;
+      if (!nodes.length || nodes.length > 500 || (pageCount && nodes.length > pageCount)) return false;
       if (containerSelector === ".video-pod__list" && nodes.some((node) => (
         typeof node.querySelector === "function" && node.querySelector(".single-p, .multi-p")
       ))) return false;
@@ -206,10 +207,10 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
       });
       // Shared archive links carry no ordering information. A lone bare
       // archive link, however, may identify P1 before the other hrefs arrive.
-      if (!valid || !positions || bareLinks === nodes.length) return valid;
+      if (!valid || !positions || bareLinks === nodes.length) return valid && nodes.length > 1;
       // An incomplete menu for this BV still rules out a single upload.
-      // Keep that evidence local to this scan, even without page metadata.
-      pendingCount = Math.max(pendingCount, nodes.length, pageCount);
+      // Even a lone P2 link proves this before page metadata arrives.
+      pendingCount = Math.max(2, pendingCount, nodes.length, pageCount);
       // Once the links contradict DOM order, two unknown positions could
       // be swapped. Let a complete alternative menu win until they settle.
       if (unlinked > 1) return false;
@@ -225,17 +226,23 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
       return true;
     };
     const activeSelectors = [
-      [".multi-p .page-list .page-item.active, .multi-p .page-list .page-item.on", ".page-list"],
-      [".video-pod__list .video-pod__item.active, .video-pod__list [class*='base-item'].active", ".video-pod__list"],
+      [".multi-p .page-list .page-item.active, .multi-p .page-list .page-item.on, .multi-p .page-list .page-item [class*='base-item']:is(.active, .on)", ".page-list"],
+      [".video-pod__list .video-pod__item:is(.active, .on), .video-pod__list [class*='base-item']:is(.active, .on)", ".video-pod__list"],
       [".bpx-player-ctrl-eplist-episodes-content > .bpx-state-multi-active-item", ".bpx-player-ctrl-eplist-episodes-content"],
     ];
-    if (typeof document.querySelector === "function") {
-      for (const [selector, containerSelector] of activeSelectors) {
-        const active = document.querySelector(selector);
-        if (!active) continue;
+    // Other archives in the same collection can keep a hidden active P.
+    // Check each distinct sidebar before consulting the player's old menu.
+    for (const [selector, containerSelector] of activeSelectors) {
+      const checked = new Set<Element>();
+      for (const active of document.querySelectorAll(selector)) {
         const container = typeof active.closest === "function" ? active.closest(containerSelector) : active.parentElement;
-        const nodes = container && container.children ? Array.from(container.children) : [];
+        if (!container?.children || checked.has(container)) continue;
+        checked.add(container);
+        const nodes = Array.from(container.children);
         if (validList(nodes, containerSelector)) return rememberList(nodes);
+        // A linked window such as P2-P3 still owns the current selection.
+        // Wait for its rows even if another menu appears to be complete.
+        if (pendingCount) return pendingRows();
       }
     }
     const fallbackSelectors = [
@@ -255,7 +262,7 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
       if (activeList) return rememberList(activeList);
       if (lists.length === 1) return rememberList(lists[0]);
     }
-    return pendingCount ? Object.assign([], { pendingCount }) : [];
+    return pendingCount ? pendingRows() : [];
   }
 
   function isActiveVideoPartNode(node: Element): boolean {

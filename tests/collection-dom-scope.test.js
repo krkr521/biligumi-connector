@@ -32,8 +32,8 @@ function matchesCompound(node, selector, scope) {
 }
 
 function matchesSelector(node, selector, scope) {
-  const group = selector.match(/^(.*):is\(([^()]+)\)$/);
-  if (group) return group[2].split(",").some(option => matchesSelector(node, group[1] + option.trim(), scope));
+  const group = selector.match(/:is\(([^()]+)\)/);
+  if (group) return group[1].split(",").some(option => matchesSelector(node, selector.replace(group[0], option.trim()), scope));
   return selector.split(",").some((branch) => {
     const tokens = branch.trim().match(/(?:\[[^\]]*\]|[^\s>])+|>/g) || [];
     let candidate = node;
@@ -764,6 +764,37 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     api.state.routeSelectionKey = api.getCurrentRouteSelectionKey();
     api.getPageInitialState().videoData.aid = 123;
     return { api, menu };
+  }
+
+  for (const legacy of [false, true]) {
+    test(label + ": a selected but partial " + (legacy ? "AV" : "BV") + " sidebar cannot revive stale hidden player rows", () => {
+      const titles = ["第1集", "第2集", "第3集"];
+      const links = [2, 3].map(p => "/video/" + CURRENT_BVID + "/?p=" + p);
+      for (const active of [0, 1]) {
+        for (const owner of ["", CURRENT_BVID]) {
+          const pod = linkedVideoPod(titles.slice(1), links, active);
+          const nested = partList(titles.slice(1), active, true, links);
+          const { api: av, menu } = legacyPartFixture(["第4集", "第5集", "第6集"], 1, owner);
+          for (const sidebar of [pod.document, nested.root]) {
+            const doc = element("document", {}, [sidebar, menu.root]);
+            const api = legacy ? av : setup(source, doc, { titles, urlPart: 2 });
+            api.document = doc;
+            assert.equal(api.detectCurrentEpisodeNo("测试动画 第1集"), null, "active P" + (active + 2));
+          }
+          const grouped = ugcFixture(nested, menu);
+          const current = legacy ? av : setup(source, grouped.document, { titles, urlPart: 2 });
+          current.document = grouped.document;
+          assert.equal(current.detectCurrentEpisodeNo("测试动画 第1集"), null, "another archive also has an active P");
+          const single = linkedVideoPod([titles[active + 1]], [links[active]], 0);
+          current.document = element("document", {}, [single.document, menu.root]);
+          assert.equal(current.detectCurrentEpisodeNo("测试动画 第1集"), null, "only the selected P has mounted");
+          const complete = linkedVideoPod(titles, ["/video/" + CURRENT_BVID, ...links], 1);
+          av.document = element("document", {}, [complete.document, menu.root]);
+          const recovered = legacy ? av : setup(source, av.document, { titles, urlPart: 2 });
+          assert.equal(recovered.detectCurrentEpisodeNo("测试动画 第1集"), 2);
+        }
+      }
+    });
   }
 
   test(label + ": AV links use a verified active P label instead of the archive's first episode", () => {

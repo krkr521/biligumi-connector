@@ -464,6 +464,10 @@ chinesePartNodes.forEach((node) => {
   node.closest = (selector) => selector === ".video-pod__list" ? chinesePartContainer : null;
 });
 sandbox.document.querySelector = (selector) => selector.includes(".video-pod__list") ? chinesePartNodes[1] : null;
+sandbox.document.querySelectorAll = (selector) => {
+  const active = sandbox.document.querySelector(selector);
+  return active ? [active] : [];
+};
 const chineseCurrentPart = logic.getCurrentVideoPartContext();
 assert.equal(chineseCurrentPart.partNo, 2);
 assert.equal(chineseCurrentPart.partCount, 5);
