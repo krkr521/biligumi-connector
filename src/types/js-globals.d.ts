@@ -91,6 +91,7 @@ declare global {
   function getDirectBindingKeysForCurrentPage(): string[];
   function getInitialOwnerInfo(initial: BilibiliPageState, videoData: BilibiliVideo): VideoOwner;
   function getOfficialBangumiSectionTitle(): string;
+  function getOfficialBangumiPlayingEpisodeId(): string;
   function getOpedSkipConfig(): { enabled: boolean; seconds: number };
   function getPageInitialState(): BilibiliPageState;
   function getPageOwnerInfo(): VideoOwner;

@@ -98,8 +98,8 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
 
   function getCurrentVideoProgressKey(): string {
     if (isOfficialBangumiPage()) {
-      const match = location.pathname.match(/\/bangumi\/play\/ep(\d+)/i);
-      return match ? `bangumi:ep${match[1]}` : "";
+      const id = location.pathname.match(/\/bangumi\/play\/ep(\d+)/i)?.[1] || getOfficialBangumiPlayingEpisodeId();
+      return id ? `bangumi:ep${id}` : "";
     }
     return getLongVideoDecisionKey() || "";
   }

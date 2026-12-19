@@ -3338,6 +3338,8 @@
     let lastHref = location.href;
     let lastPageKey = getPageKey();
     let lastSelectionKey = state.routeSelectionKey;
+    const playingEpisode = () => /^\/bangumi\/play\/(?:ss|md)\d+\/?$/i.test(location.pathname) ? getCurrentVideoProgressKey() : "";
+    let lastPlayingEpisode = playingEpisode();
     // An identical H1 can be rendered after the last scheduled page read.
     // Use the normal route pass so binding migration keeps its write context.
     document.addEventListener("loadedmetadata", event => {
@@ -3362,7 +3364,18 @@
       // cheaply unless the batch actually touches the official episode list.
       if (!hrefChanged && (!isOfficialBangumiPage() || !mutations.some(mutationTouchesOfficialBangumiEpisodeList))) return;
       const currentPageKey = getPageKey();
-      if (!hrefChanged && lastPageKey === currentPageKey) return;
+      const previousEpisode = lastPlayingEpisode;
+      lastPlayingEpisode = playingEpisode();
+      if (!hrefChanged && lastPageKey === currentPageKey) {
+        // SS/MD playback can advance without a URL or section change long
+        // after the initial episode observer stopped. Drop the old sample.
+        if (previousEpisode !== lastPlayingEpisode && !state.routeRefreshPending) {
+          state.rawTitle = getPageTitle();
+          refreshVideoAutoProgressMode();
+          scheduleEpisodeContextRefresh();
+        }
+        return;
+      }
       const previousRawTitle = state.rawTitle;
       const previousPageKey = state.pageKey || lastPageKey;
       const selectionKey = getCurrentRouteSelectionKey();
@@ -14905,20 +14918,44 @@
     const routeEpisodeId = location.pathname.match(/\/bangumi\/play\/ep(\d+)/i)?.[1] || "";
     const nodes = Array.from(document.querySelectorAll("[class*='SectionPanel_panel'] a[href*='/bangumi/play/ep']"));
     const sectionTitles = new Set();
+    const episodeIds = new Set();
     for (const node of nodes) {
       if (!isVisible(node)) continue;
       const episodeId = String(node.getAttribute("href") || "").match(/\/bangumi\/play\/ep(\d+)(?:[/?#]|$)/i)?.[1] || "";
       // A selected tab only says which list is being browsed. On ss routes,
       // the playing item is the only DOM evidence of the history-resumed EP.
       if (routeEpisodeId ? episodeId !== routeEpisodeId : !node.matches("[class*='EpisodeVirtualList_activeItem'], [class*='EpisodeVirtualList_activeNumber']")) continue;
+      if (episodeId) episodeIds.add(episodeId);
       const panel = node.closest("[class*='SectionPanel_panel']");
       const title = stripOfficialBangumiProgressSuffix(panel?.querySelector("h3")?.textContent);
       if (title) sectionTitles.add(title);
     }
-    if (sectionTitles.size === 1) state.officialBangumiPlayingSection = { href, mediaIdentity, title: [...sectionTitles][0] };
+    if (sectionTitles.size === 1 || episodeIds.size) {
+      const title = sectionTitles.size === 1 ? [...sectionTitles][0] : state.officialBangumiPlayingSection?.title || "";
+      const episodeId = episodeIds.size === 1 ? [...episodeIds][0] : "";
+      state.officialBangumiPlayingSection = { href, mediaIdentity, title, episodeId };
+    }
     // Virtual lists unmount the playing item when scrolled or while another tab
     // is browsed. Keep its confirmed section until playback or route changes.
     return state.officialBangumiPlayingSection?.title || "";
+  }
+
+  function getOfficialBangumiPlayingEpisodeId() {
+    const route = /^\/bangumi\/play\/(ss|md)([1-9]\d*)\/?$/i.exec(location.pathname);
+    if (!route) return "";
+    // A history-resumed episode may differ from the initial one, even on
+    // the same season URL. Ambiguous active items cannot identify an EP.
+    getOfficialBangumiPlayingSectionTitle();
+    if (state.officialBangumiPlayingSection) return state.officialBangumiPlayingSection.episodeId;
+    const { seasonId, mediaId } = getInitialBangumiIds();
+    const media = stripBiliPrefix(mediaId || "", "md");
+    const liveMedia = getOfficialBangumiMediaIdFromDom();
+    const identity = route[1].toLowerCase() === "ss" ? stripBiliPrefix(seasonId || "", "ss") : media;
+    if (identity !== route[2] || (liveMedia && media && liveMedia !== media)) return "";
+    const initial = getPageInitialState();
+    const episode = initial.epInfo || initial.ep_info || initial.epInfoV2 || {};
+    const id = episode.id || episode.ep_id || episode.epId || initial.ep_id || initial.epId;
+    return /^(?:ep)?([1-9]\d*)$/i.exec(String(id || ""))?.[1] || "";
   }
 
   function extractOfficialBangumiSectionTitleFromPageTitle(rawTitle = getPageTitle(), seriesTitle = getSeriesTitle()) {
@@ -17677,8 +17714,8 @@
 
   function getCurrentVideoProgressKey() {
     if (isOfficialBangumiPage()) {
-      const match = location.pathname.match(/\/bangumi\/play\/ep(\d+)/i);
-      return match ? `bangumi:ep${match[1]}` : "";
+      const id = location.pathname.match(/\/bangumi\/play\/ep(\d+)/i)?.[1] || getOfficialBangumiPlayingEpisodeId();
+      return id ? `bangumi:ep${id}` : "";
     }
     return getLongVideoDecisionKey() || "";
   }

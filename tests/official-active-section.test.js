@@ -81,10 +81,86 @@ function setup(source) {
   return runInSandbox(functions.map((name) => extractFunction(source, name)).join("\n"), api);
 }
 
+function setupProgress(source) {
+  const api = setup(source);
+  api.initial = { season_id: 29308, media_id: 28224078, epInfo: { id: 307454 } };
+  api.getPageInitialState = () => api.initial;
+  api.state.disabledAutoProgressVideos = { "bangumi:ep307454": true };
+  api.visit = path => {
+    api.location.pathname = "/bangumi/play/" + path;
+    api.location.href = "https://www.bilibili.com" + api.location.pathname;
+  };
+  const names = ["getCurrentVideoProgressKey", "getLongVideoLegacyDecisionKey",
+    "isCurrentVideoAutoProgressDisabled", "getInitialBangumiIds", "stripBiliPrefix", "getOfficialBangumiPlayingEpisodeId"];
+  return runInSandbox(names.map(name => extractFunction(source, name)).join("\n"), api);
+}
+
 const sources = [["userscript", readSource(USERSCRIPT_PATH)], ["extension", readSource(EXTENSION_PATH)]];
 for (const name of functions) assert.equal(extractFunction(sources[0][1], name), extractFunction(sources[1][1], name), `${name} must stay mirrored`);
 
 for (const [label, source] of sources) {
+  test(label + ": official SS and MD links honor the pause saved for this EP, never for the entire season", () => {
+    const api = setupProgress(source);
+    for (const path of ["ss29308", "md28224078"]) {
+      api.visit(path);
+      assert.equal(api.getCurrentVideoProgressKey(), "bangumi:ep307454");
+      assert.equal(api.isCurrentVideoAutoProgressDisabled(), true);
+      api.initial.epInfo.id = 307455;
+      assert.equal(api.isCurrentVideoAutoProgressDisabled(), false);
+      api.initial.epInfo.id = 307454;
+    }
+    for (const path of ["ss29309", "md28224079"]) {
+      api.visit(path);
+      assert.equal(api.getCurrentVideoProgressKey(), "", "an old snapshot cannot identify another season");
+    }
+    api.visit("ss29308");
+    api.mediaId = "99999";
+    assert.equal(api.getCurrentVideoProgressKey(), "", "live media contradicts the preload");
+    api.mediaId = "28224078";
+    api.initial = { season_id: 29308 };
+    assert.equal(api.getCurrentVideoProgressKey(), "", "do not build a key from a season or a list position");
+  });
+
+  test(label + ": a resumed EP on a season page wins over stale metadata and survives virtual list unmount", () => {
+    const api = setupProgress(source);
+    api.panels = [
+      makePanel("正片", [{ id: 307454, active: true, visible: false }, { id: 307455, active: true }]),
+    ];
+    assert.equal(api.getCurrentVideoProgressKey(), "bangumi:ep307455");
+    assert.equal(api.isCurrentVideoAutoProgressDisabled(), false);
+    api.panels = [];
+    assert.equal(api.getCurrentVideoProgressKey(), "bangumi:ep307455");
+    api.panels = [makePanel("正片", [{ id: 307454, active: true, grid: true }])];
+    assert.equal(api.isCurrentVideoAutoProgressDisabled(), true);
+    api.panels.push(makePanel("正片", [{ id: 307455, active: true }]));
+    assert.equal(api.getCurrentVideoProgressKey(), "", "ambiguous active items cannot be used to edit a pause");
+    api.visit("ep307455");
+    assert.equal(api.getCurrentVideoProgressKey(), "bangumi:ep307455");
+  });
+
+  test(label + ": playing a different EP without changing the SS URL refreshes tracking once per switch", () => {
+    const api = setupProgress(source);
+    const changes = [];
+    api.document.addEventListener = () => {};
+    Object.assign(api, {
+      MutationObserver: class { constructor(callback) { api.mutate = callback; } observe() {} },
+      getPageKey: () => "bili:ss29308",
+      mutationTouchesOfficialBangumiEpisodeList: () => true,
+      hookHistoryNavigation: () => {},
+      refreshVideoAutoProgressMode: () => changes.push(api.isCurrentVideoAutoProgressDisabled()),
+      scheduleEpisodeContextRefresh: () => {},
+    });
+    runInSandbox(extractFunction(source, "observeRouteChanges"), api);
+    api.observeRouteChanges();
+    for (const id of [307454, 307455, 307455, 307454]) {
+      api.panels = [makePanel("正片", [{ id, active: true }])];
+      api.mutate([{ type: "attributes" }]);
+      api.panels = [];
+      api.mutate([{ type: "childList" }]);
+    }
+    assert.deepEqual(changes, [false, true]);
+  });
+
   test(label + ": crossing 999 episodes never creates a new section or merges an attached work", () => {
     const api = setup(source);
     Object.assign(api, { getCurrentLongVideoPartBindingKey: () => "", getCurrentCollectionLayoutContext: () => null });

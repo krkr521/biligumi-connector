@@ -4,6 +4,8 @@
     let lastHref = location.href;
     let lastPageKey = getPageKey();
     let lastSelectionKey = state.routeSelectionKey;
+    const playingEpisode = () => /^\/bangumi\/play\/(?:ss|md)\d+\/?$/i.test(location.pathname) ? getCurrentVideoProgressKey() : "";
+    let lastPlayingEpisode = playingEpisode();
     // An identical H1 can be rendered after the last scheduled page read.
     // Use the normal route pass so binding migration keeps its write context.
     document.addEventListener("loadedmetadata", event => {
@@ -28,7 +30,18 @@
       // cheaply unless the batch actually touches the official episode list.
       if (!hrefChanged && (!isOfficialBangumiPage() || !mutations.some(mutationTouchesOfficialBangumiEpisodeList))) return;
       const currentPageKey = getPageKey();
-      if (!hrefChanged && lastPageKey === currentPageKey) return;
+      const previousEpisode = lastPlayingEpisode;
+      lastPlayingEpisode = playingEpisode();
+      if (!hrefChanged && lastPageKey === currentPageKey) {
+        // SS/MD playback can advance without a URL or section change long
+        // after the initial episode observer stopped. Drop the old sample.
+        if (previousEpisode !== lastPlayingEpisode && !state.routeRefreshPending) {
+          state.rawTitle = getPageTitle();
+          refreshVideoAutoProgressMode();
+          scheduleEpisodeContextRefresh();
+        }
+        return;
+      }
       const previousRawTitle = state.rawTitle;
       const previousPageKey = state.pageKey || lastPageKey;
       const selectionKey = getCurrentRouteSelectionKey();
