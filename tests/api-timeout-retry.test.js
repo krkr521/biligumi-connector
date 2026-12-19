@@ -199,6 +199,52 @@ test("retry implementation and notice remain identical across both builds", () =
 });
 
 for (const [label, source] of sources) {
+  test(label + ": only a 204 or confirmed readback acknowledges a collection write", async () => {
+    for (const [status, method, target, result] of [
+      [204, "PATCH", "collection", "success"],
+      [200, "PATCH", "collection", "old"],
+      [200, "PATCH", "collection", "success"],
+      [202, "POST", "collection", "old"],
+      [201, "POST", "collection", "success"],
+      [200, "PATCH", "episodes", "failure"],
+      [202, "PATCH", "episodes", "old"],
+      [200, "PATCH", "episodes", "success"],
+    ]) {
+      const api = setup(source);
+      const requests = [];
+      const episodes = target === "episodes";
+      const path = "/v0/users/-/collections/100" + (episodes ? "/episodes" : "");
+      api.state.username = "tester";
+      api.state.apiRelayAutoFallbackEnabled = true;
+      api.SCRIPT_VERSION = "test";
+      api.BGM_API_REQUEST_TIMEOUT_MS = 4000;
+      api.GM_xmlhttpRequest = request => {
+        requests.push([request.method, new URL(request.url).hostname]);
+        if (request.method !== "GET") {
+          request.onload({ status, finalUrl: request.url, responseText: status === 200 ? "<!DOCTYPE html>error" : "" });
+        } else if (result === "failure") {
+          request.ontimeout();
+        } else {
+          const response = episodes
+            ? { data: [{ episode: { id: 21 }, type: result === "success" ? 2 : 0 }] }
+            : { type: result === "success" ? 3 : 1 };
+          request.onload({ status: 200, finalUrl: request.url, response });
+        }
+      };
+      runInSandbox(["bgmRequestOnce", "sendBgmApiRequest", "tryParseJson", "isExpectedBgmApiFinalUrl", "makeNetworkError"]
+        .map(name => extractFunction(source, name)).join("\n"), api);
+      const task = api.bgmRequest(path, {
+        method, auth: true, body: episodes ? { episode_id: [21], type: 2 } : { type: 3 }, expectNoContent: true,
+      });
+      if (result === "success") await task;
+      else await assert.rejects(task, error => error.writeUncertain && /无法确认/.test(error.message));
+      const expected = [[method, "api.bgm.tv"]];
+      if (status !== 204) expected.push(["GET", "api.bgm.tv"]);
+      assert.deepEqual(requests, expected, [status, method, target, result].join(" "));
+      assert.deepEqual(api.delays, []);
+    }
+  });
+
   test(`${label}: a timed-out write without a body cannot be verified or replayed`, async () => {
     const api = setup(source);
     for (const data of [undefined, ""]) {

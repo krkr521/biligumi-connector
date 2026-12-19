@@ -12242,6 +12242,17 @@
           return await transport;
         } catch (error) {
           const failure = error;
+          // An unexpected 2xx may be an HTML error page or a write that
+          // was only accepted for processing. Confirm once without replay.
+          if (write && failure?.writeUncertain && !write.uncertain) {
+            write.uncertain = true;
+            try {
+              if (await verifyTimedOutCollectionWrite(url, data, options)) return null;
+            } catch (_) {
+              // A failed read is not evidence that a second write is safe.
+            }
+            throw error;
+          }
           const kind = failure?.transportKind;
           const retryable = isRetryableApiError(error);
           // A connection can drop while reading the response, after the server
@@ -12298,6 +12309,12 @@
           }
           if (response.status < 200 || response.status >= 300) {
             reject(makeApiError(response));
+            return;
+          }
+          if (options.expectNoContent) {
+            const error = new Error(`Bangumi API 返回了非预期的写入响应（${response.status}），无法确认结果，请刷新后检查。`);
+            error.writeUncertain = true;
+            reject(error);
             return;
           }
           resolve(response.response || tryParseJson(response.responseText) || {});
