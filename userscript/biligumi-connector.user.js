@@ -16843,8 +16843,15 @@
     const rule = getCollectionMappingRule(context);
     if (!rule) return false;
     if (!rule.autoProgress) return false;
+    // A different tab can change the mapping without navigating this player.
+    // Check it under the binding lock before using either a whole or split P.
+    const stillMapped = async () => {
+      const latest = normalizeCollectionMappings(await readJsonValueFresh(STORAGE.collectionMappings, {}));
+      const stored = getCollectionMappingResolution(context, latest).rule;
+      return !!stored && sameCollectionMappingRule(rule, stored);
+    };
     const segmentCount = getCollectionSegmentCount(context, rule);
-    if (segmentCount <= 1) return context.fragmentSequenceValid !== false;
+    if (segmentCount <= 1) return withBindingsLock(stillMapped);
     const fragmentIndex = Math.max(1, Number(context.fragmentIndex) || 1);
     const key = getCollectionSegmentProgressKey(context, rule);
     if (!key) return false;
@@ -16871,7 +16878,7 @@
         }
       }
       return completed.length !== previous.length;
-    });
+    }, stillMapped);
     if (!complete || !stillCurrent()) return false;
     if (operation) operation.segmentProgressKey = key;
     return true;
@@ -18151,9 +18158,13 @@
     });
   }
 
-  async function updateStoredCollectionSegmentProgress(update) {
+  async function updateStoredCollectionSegmentProgress(
+    update,
+    isCurrent,
+  ) {
     return withBindingsLock(async () => {
       const stored = await readJsonValueFresh(STORAGE.collectionSegmentProgress, {});
+      if (isCurrent && !(await isCurrent())) return state.collectionSegmentProgress;
       const next = normalizeCollectionSegmentProgress(stored);
       const normalizedChanged = JSON.stringify(next) !== JSON.stringify(stored);
       const changed = update(next) !== false;

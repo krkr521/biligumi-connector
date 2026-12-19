@@ -10,7 +10,8 @@ const names = [
   "getCollectionPartRows", "getQualifiedCollectionPartRows", "getCurrentCollectionLayoutContext",
   "getCurrentCollectionPartContext", "getCollectionLogicalEpisodeCount", "isCollectionRangeMappingEligible",
   "getCollectionMappingRules", "getCollectionMappingResolution", "getCollectionMappingRule",
-  "getCollectionMappedEpisodeNo", "normalizeCollectionMappingRule", "putCollectionMappingRule",
+  "getCollectionMappedEpisodeNo", "normalizeCollectionMappingRule", "normalizeCollectionMappings",
+  "sameCollectionMappingRule", "putCollectionMappingRule",
   "getCollectionInferenceSeasonInfo", "getCollectionInferenceSubjectTitles", "getCollectionInferenceSubjectIdentity",
   "collectionInferenceTitlesMatch", "collectionInferenceSourceMatches", "getCollectionInferenceSourceCount",
   "getCollectionInferenceAirDay", "getCollectionInferenceEpisodeEvidence",
@@ -57,6 +58,9 @@ function setup(source, format = (episode, fragment) => `4.${episode}.${fragment}
     getSubjectDeclaredTotalEpisodeCountForMapping: async () => 8,
     getSubjectMainEpisodeInfoForMapping: async () => ({ episodeCount: 8, hasEpisodeZero: false }),
     isCurrentOrdinaryEpisodeCollection: () => false,
+    STORAGE: { collectionMappings: "mappings", collectionSegmentProgress: "progress" },
+    withBindingsLock: async (work) => work(),
+    readJsonValueFresh: async () => structuredClone(api.state.collectionMappings),
     updateStoredCollectionSegmentProgress: async (update) => update(progress),
     bgmRequest: async (path) => {
       assert.ok(Object.hasOwn(responses, path), path);
@@ -70,8 +74,66 @@ function setup(source, format = (episode, fragment) => `4.${episode}.${fragment}
   } };
 }
 
+function shareProgress(source, storage, ...tabs) {
+  const functions = ["withBindingsLock", "normalizeCollectionSegmentProgress", "updateStoredCollectionSegmentProgress"]
+    .map(name => extractFunction(source, name, { async: name === "updateStoredCollectionSegmentProgress" })).join("\n");
+  for (const api of tabs) {
+    Object.assign(api, extractConstants(source, ["COLLECTION_SEGMENT_PROGRESS_MAX_AGE_MS", "COLLECTION_SEGMENT_PROGRESS_MAX_ENTRIES"]), {
+      navigator: {}, bindingsUpdateQueue: Promise.resolve(),
+      readJsonValueFresh: async key => structuredClone(storage[key]),
+      writeJsonValueAsync: async (key, value) => { storage[key] = structuredClone(value); },
+    });
+    api.state.collectionMappings = structuredClone(storage.mappings);
+    runInSandbox(functions, api);
+  }
+}
+
 for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
   const source = readSource(path);
+
+  for (const fragments of [1, 2]) {
+    test(label + ": another tab remapping an episode blocks a stale watch (" + (fragments === 1 ? "whole" : "split") + ")", async () => {
+      const format = fragments === 1 ? episode => "S4E" + episode : undefined;
+      const first = setup(source, format, fragments);
+      const last = setup(source, format, fragments);
+      const storage = { mappings: {}, progress: {} };
+      const proposal = await first.api.buildCollectionRangeBindingProposal(200);
+      first.api.putCollectionMappingRule(storage.mappings, proposal.rule);
+      shareProgress(source, storage, first.api, last.api);
+      if (fragments === 2) {
+        first.move(31);
+        assert.equal(await first.api.recordCurrentCollectionSegmentProgressIfNeeded(), false);
+      }
+      const before = structuredClone(storage.progress);
+      const lock = Promise.withResolvers();
+      last.api.bindingsUpdateQueue = lock.promise;
+      const pending = last.api.recordCurrentCollectionSegmentProgressIfNeeded();
+      const edited = first.api.reviseCollectionRangeBindingProposal(proposal, 13);
+      first.api.putCollectionMappingRule(storage.mappings, edited.rule);
+      lock.resolve();
+      assert.equal(await pending, false, "the old target 3 must not be marked after changing the target to 2");
+      const editedMappings = storage.mappings;
+      storage.mappings = {};
+      assert.equal(await last.api.recordCurrentCollectionSegmentProgressIfNeeded(), false, "unbound");
+      first.api.putCollectionMappingRule(storage.mappings, { ...proposal.rule, subjectId: 201 });
+      assert.equal(await last.api.recordCurrentCollectionSegmentProgressIfNeeded(), false, "same range rebound");
+      assert.deepEqual(storage.progress, before, "the stale tab must not change fragment history");
+
+      storage.mappings = editedMappings;
+      last.api.state.collectionMappings = structuredClone(storage.mappings);
+      assert.equal(await last.api.recordCurrentCollectionSegmentProgressIfNeeded(), fragments === 1);
+      if (fragments === 2) {
+        first.api.state.collectionMappings = structuredClone(storage.mappings);
+        const operation = {};
+        assert.equal(await first.api.recordCurrentCollectionSegmentProgressIfNeeded(undefined, operation), true,
+          "the two tabs can still complete the new mapping together");
+        await first.api.clearCurrentCollectionSegmentProgress(operation.segmentProgressKey);
+        assert.deepEqual(storage.progress, before, "completion only clears the newly confirmed range");
+      } else {
+        assert.deepEqual(storage.progress, {}, "a whole episode has no fragment record");
+      }
+    });
+  }
 
   test(label + ": only actual spaced pairs and an unfinished final A disambiguate English subtitles", async () => {
     for (const [prefix, following] of [

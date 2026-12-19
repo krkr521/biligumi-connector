@@ -37,6 +37,8 @@ declare const state: Pick<CollectionState, "accountId" | "subjectId"> & Pick<Epi
 declare const getCurrentCollectionPartContext: typeof import("./collection-layout").getCurrentCollectionPartContext;
 declare const getCurrentCollectionLayoutContext: typeof import("./collection-layout").getCurrentCollectionLayoutContext;
 declare const getCollectionMappingResolution: typeof import("./collection-layout").getCollectionMappingResolution;
+declare const normalizeCollectionMappings: typeof import("./episode-recognition").normalizeCollectionMappings;
+declare const sameCollectionMappingRule: typeof import("./episode-recognition").sameCollectionMappingRule;
 declare const getCollectionMappingRule: typeof import("./collection-layout").getCollectionMappingRule;
 declare const getCollectionMappingRules: typeof import("./collection-layout").getCollectionMappingRules;
 declare const getCollectionMappedEpisodeNo: typeof import("./collection-layout").getCollectionMappedEpisodeNo;
@@ -55,6 +57,8 @@ declare const isEpisodePage: typeof import("./api").isEpisodePage;
 
 declare const bgmRequestPagedData: typeof import("./api").bgmRequestPagedData;
 declare const updateStoredCollectionSegmentProgress: Platform["updateStoredCollectionSegmentProgress"];
+declare const readJsonValueFresh: Platform["readJsonValueFresh"];
+declare const withBindingsLock: Platform["withBindingsLock"];
 
   async function buildCollectionRangeBindingProposal(subjectId: number, options: { isCurrent?: () => boolean } = {}): Promise<RangeProposal | null> {
     const isCurrent = typeof options.isCurrent === 'function' ? options.isCurrent : () => true;
@@ -373,8 +377,15 @@ declare const updateStoredCollectionSegmentProgress: Platform["updateStoredColle
     const rule = getCollectionMappingRule(context);
     if (!rule) return false;
     if (!rule.autoProgress) return false;
+    // A different tab can change the mapping without navigating this player.
+    // Check it under the binding lock before using either a whole or split P.
+    const stillMapped = async () => {
+      const latest = normalizeCollectionMappings(await readJsonValueFresh(STORAGE.collectionMappings, {}));
+      const stored = getCollectionMappingResolution(context, latest).rule;
+      return !!stored && sameCollectionMappingRule(rule, stored);
+    };
     const segmentCount = getCollectionSegmentCount(context, rule);
-    if (segmentCount <= 1) return context.fragmentSequenceValid !== false;
+    if (segmentCount <= 1) return withBindingsLock(stillMapped);
     const fragmentIndex = Math.max(1, Number(context.fragmentIndex) || 1);
     const key = getCollectionSegmentProgressKey(context, rule);
     if (!key) return false;
@@ -401,7 +412,7 @@ declare const updateStoredCollectionSegmentProgress: Platform["updateStoredColle
         }
       }
       return completed.length !== previous.length;
-    });
+    }, stillMapped);
     if (!complete || !stillCurrent()) return false;
     if (operation) operation.segmentProgressKey = key;
     return true;

@@ -135,9 +135,13 @@ declare const normalizeBindings: typeof import("./initial-state").normalizeBindi
     });
   }
 
-  async function updateStoredCollectionSegmentProgress(update: Update<SegmentRecords>): Promise<SegmentRecords> {
+  async function updateStoredCollectionSegmentProgress(
+    update: Update<SegmentRecords>,
+    isCurrent?: () => Promise<boolean>,
+  ): Promise<SegmentRecords> {
     return withBindingsLock(async () => {
       const stored = await readJsonValueFresh(STORAGE.collectionSegmentProgress, {});
+      if (isCurrent && !(await isCurrent())) return state.collectionSegmentProgress;
       const next = normalizeCollectionSegmentProgress(stored);
       const normalizedChanged = JSON.stringify(next) !== JSON.stringify(stored);
       const changed = update(next) !== false;
