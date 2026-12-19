@@ -161,7 +161,7 @@ const constants = [
   "MIN_COLLECTION_PARSED_PARTS", "MAX_COLLECTION_SEGMENTS", "COLLECTION_PART_ROWS_CACHE_MS",
 ];
 const functions = [
-  "getBvIdFromUrl", "getCurrentPartNoFromUrl", "getVideoPartListNodes", "getVideoPartNodeBvid", "isActiveVideoPartNode",
+  "getBvIdFromUrl", "getCurrentPartNoFromUrl", "getArchivePartCount", "getVideoPartListNodes", "getVideoPartNodeBvid", "isActiveVideoPartNode",
   "isVideoCollectionSelectionAheadOfRoute", "getActiveEpisodeText", "getActiveEpisodeNodeText", "isVisible",
   "getVideoPartNodeTitle", "getCurrentVideoPartContext", "getLongVideoPartCacheKey", "getCollectionPartRows", "getQualifiedCollectionPartRows",
   "getCurrentCollectionLayoutContext", "getCurrentCollectionPartContext", "parseCollectionPartTitle",
@@ -532,6 +532,31 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       data.bvid = CURRENT_BVID;
       api.document = element("document", {}, [partList(titles, (urlPart || 1) - 1).root]);
       assert.equal(api.detectCurrentEpisodeNo(heading), urlPart === 2 ? 2 : 3);
+    }
+  });
+
+  test(label + ": alternate BV snapshots still distinguish an absent menu from a single upload", () => {
+    const titles = ["第3集", "第2集"];
+    const heading = "测试动画 第1集";
+    for (const shape of ["videoInfo", "rootId", "pages"]) {
+      const api = setup(source, element("document"), { titles });
+      const initial = api.getPageInitialState();
+      const data = initial.videoData;
+      if (shape === "rootId") delete data.bvid;
+      else {
+        initial.videoInfo = data;
+        delete initial.videoData;
+      }
+      if (shape === "pages") delete data.videos;
+      assert.equal(api.detectCurrentEpisodeNo(heading), null, shape);
+      api.document = element("document", {}, [partList(titles, 0).root]);
+      assert.equal(api.detectCurrentEpisodeNo(heading), 3, shape);
+      data.videos = 1;
+      data.pages = data.pages.slice(0, 1);
+      assert.equal(api.getVideoPartListNodes().length, 0, "a known single video ignores a stale menu");
+      assert.equal(api.detectCurrentEpisodeNo(heading), 1);
+      data.bvid = FIRST_BVID;
+      assert.equal(api.getVideoPartListNodes().length, 2, "a foreign single video cannot suppress a real menu");
     }
   });
 

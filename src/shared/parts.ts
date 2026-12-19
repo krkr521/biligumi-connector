@@ -127,15 +127,20 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
     return "";
   }
 
+  function getArchivePartCount(bvid: string): number {
+    // Mirror the page-state bridge. A UGC collection can leave a previous
+    // archive's list mounted, so only use counts for the selected BV.
+    const initial = getPageInitialState();
+    const videoData = initial.videoData || initial.videoInfo || {};
+    return bvid && String(videoData.bvid || initial.bvid || "").toUpperCase() === bvid
+      ? Math.max(Array.isArray(videoData.pages) ? videoData.pages.length : 0, Number(videoData.videos) || 0)
+      : 0;
+  }
+
   function getVideoPartListNodes(archiveBvid = getBvIdFromUrl()): Element[] {
     if (!document || typeof document.querySelectorAll !== "function") return [];
     const bvid = String(archiveBvid || "").toUpperCase();
-    const videoData = getPageInitialState().videoData || {};
-    // An UGC collection contains separate BV archives, each with its own P list.
-    // Trust page counts only when the snapshot still belongs to the current route.
-    const pageCount = String(videoData.bvid || "").toUpperCase() === bvid
-      ? Math.max(Array.isArray(videoData.pages) ? videoData.pages.length : 0, Number(videoData.videos) || 0)
-      : 0;
+    const pageCount = getArchivePartCount(bvid);
     if (pageCount === 1) return [];
     const ownerBvid = (node: Element): string => {
       for (let current: Element | null = node; current; current = current.parentElement) {
@@ -244,10 +249,7 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
     if (!nodes.length && partCount === 1) {
       // Even P1 can have a different episode number from the archive's
       // heading. Only the selected BV can establish that a menu is pending.
-      const data = getPageInitialState().videoData;
-      if (String(data?.bvid || "").toUpperCase() === bvid) {
-        partCount = Math.max(partCount, Number(data?.videos) || 0, Array.isArray(data?.pages) ? data.pages.length : 0);
-      }
+      partCount = Math.max(partCount, getArchivePartCount(bvid));
     }
     const parsed: Partial<ParsedPart> = parseLongVideoPartTitle(title) || {};
     return {
