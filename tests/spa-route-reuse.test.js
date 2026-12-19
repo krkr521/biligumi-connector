@@ -447,7 +447,7 @@ for (const [label, file, extension] of [["userscript", USERSCRIPT_PATH, false], 
       location.pathname = "/video/BV1NEW";
       if (native) events.currententrychange?.();
       else if (observer.options.characterData) observer.notify([{ type: "characterData" }]);
-      assert.deepEqual(scheduled, [["title", "old"]]);
+      assert.deepEqual(scheduled, [["title", "old", "https://www.bilibili.com/video/BV1OLD"]]);
       observer.notify([{ type: "childList" }]);
       scope.history.replaceState({}, "", "?p=2");
       events.popstate();

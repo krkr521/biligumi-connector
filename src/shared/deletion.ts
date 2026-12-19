@@ -659,11 +659,12 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     }
     state.collectionRefreshContext = context;
     if (message) setBusy(message, context);
-    if (state.autoEpisodeSyncing === context) state.autoEpisodeSyncing.writing = true;
+    const automatic = state.autoEpisodeSyncing === context ? state.autoEpisodeSyncing : null;
+    if (automatic) automatic.writing = true;
     const manualMark = type === 2 && state.autoEpisodeSyncing !== context ? manual : undefined;
     if (manualMark) (manualMark.marking ??= new Map()).set(context, episodeIds);
     try {
-      await bgmRequest(`/v0/users/-/collections/${context.subjectId}/episodes`, {
+      const request = bgmRequest(`/v0/users/-/collections/${context.subjectId}/episodes`, {
         method: "PATCH",
         auth: true,
         authToken: context.token,
@@ -671,6 +672,10 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         canContinue,
         expectNoContent: true,
       });
+      // A tracking rewrite can finish on either side of the network reply.
+      // Validate the refreshed identity before accepting success or failure.
+      if (automatic) await Promise.resolve(request).finally(() => automatic.trackingReady);
+      else await request;
     } catch (error) {
       if (deletionVersion !== writes.deletionVersion) return false;
       if (isEpisodeWriteUncertain(error)) {

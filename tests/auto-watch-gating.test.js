@@ -278,6 +278,40 @@ function ordinaryPlaybackWithControls(source) {
   return sandbox;
 }
 
+function addTrackingNavigation(source, sandbox) {
+  const { state } = sandbox;
+  const noop = () => {};
+  Object.assign(sandbox, {
+    MutationObserver: class { observe() {} },
+    history: { replaceState(_data, _title, href) { sandbox.location.href = new URL(href, sandbox.location.href).href; } },
+    PANEL_ID: "panel", panelLoadProgress: { loadId: 1 }, subjectBundleRequests: new Map(),
+    capturePanelRouteDraft: () => null,
+    getPageKey: () => "BV1TEST", getPageTitle: () => "Series episode 1", getCurrentBinding: () => 7,
+    normalizeBindingToken: String, shouldRenderFullPanel: () => true, refreshPageInitialState: async () => {},
+    invalidatePageInitialState: noop, removeModal: noop, settleInlineConfirm: noop, hideEpisodeTooltip: noop,
+    clearLongVideoBindingPrompt: noop, finishPanelLoad: noop, refreshOpedSkipButton: noop, refreshDanmakuFavoriteButtons: noop,
+    scheduleEpisodeContextRefresh: noop, refreshStandaloneEpisodeInference: async () => {}, detectCurrentEpisodeNo: () => 1,
+    refreshPageContext: noop, injectWhenReady: noop, repositionPanel: noop, schedulePanelReposition: noop,
+    Date: { now: () => 100000 + sandbox.video.currentTime * 1000 },
+  });
+  sandbox.window.addEventListener = noop;
+  sandbox.document.addEventListener ??= noop;
+  sandbox.document.getElementById = () => ({});
+  runInSandbox(["getCurrentRouteSelectionKey", "getCurrentRouteKey", "getCurrentPartNoFromUrl", "observeRouteChanges",
+    "hookHistoryNavigation", "scheduleRouteRefresh", "refreshAfterRouteChange", "refreshCurrentEpisodeRecognitionState"]
+    .map(name => extractFunction(source, name)).join("\n"), sandbox);
+  Object.assign(state, {
+    pageKey: sandbox.getPageKey(), routeSelectionKey: sandbox.getCurrentRouteSelectionKey(), rawTitle: sandbox.getPageTitle(),
+    subject: { id: 7 }, collection: { type: 3 }, episodeCollections: [], searchResults: [], accountVersion: 1, currentEpisodeNo: 1,
+    subjectBundleContext: { subjectId: 7, token: "token", collectionRefreshContext: null }, collectionRefreshContext: null,
+  });
+  sandbox.observeRouteChanges();
+  return async (href = "?spm_id_from=333.788&vd_source=tracking") => {
+    sandbox.history.replaceState({}, "", href);
+    await new Promise(setImmediate);
+  };
+}
+
 for (const [label, source] of [["userscript", userscriptSource], ["extension", extensionSource]]) {
   test(label + ": a throttled sample can cross the watch threshold and episode end together", async () => {
     for (const threshold of [50, 80, 90, 100]) {
@@ -300,6 +334,90 @@ for (const [label, source] of [["userscript", userscriptSource], ["extension", e
           assert.deepEqual(writes, reason === "play" ? [id] : [], [threshold, end, reason].join(" "));
         }
       }
+    }
+  });
+
+  for (const mode of ["ordinary", "long video", "boundary", "cooldown"]) {
+    test(label + ": tracking URL cleanup preserves the " + mode + " threshold", async () => {
+      const { sandbox } = mode === "ordinary" ? { sandbox: createSandbox(source) }
+        : createLongPlayback(mode === "boundary" ? 100 : 50, source, [120, 1440, 1440, 1440, 1440, 1440]);
+      if (mode === "ordinary") sandbox.video.duration = 120;
+      const rewrite = addTrackingNavigation(source, sandbox);
+      const writes = [];
+      sandbox.patchImpl = async ([id]) => {
+        writes.push([id, sandbox.video.currentTime]);
+        if (mode === "cooldown" && writes.length === 1) throw Object.assign(new Error("limited"), { status: 429, retryAfterSeconds: 70 });
+      };
+      await playTo(sandbox, mode === "cooldown" ? [59, 60, 90, 119, 121] : mode === "boundary" ? [118, 119] : [58, 59]);
+      const old = sandbox.captureCollectionOperationContext();
+      await rewrite();
+      assert.equal(sandbox.isCollectionOperationContextCurrent(old), false, "unrelated requests still expire");
+      await playTo(sandbox, mode === "cooldown" ? [122, 129, 130, 131] : mode === "boundary" ? [120, 121] : [60, 61, 119]);
+      assert.deepEqual(writes, mode === "cooldown" ? [[11, 60], [11, 130]] : [[11, mode === "boundary" ? 120 : 60]]);
+    });
+  }
+
+  test(label + ": an automatic PATCH may finish on either side of the tracking metadata refresh", async () => {
+    for (const mode of ["late", "early", "repeated", "account", "binding"]) {
+      const sandbox = ordinaryPlaybackWithControls(source);
+      const rewrite = addTrackingNavigation(source, sandbox);
+      const write = Promise.withResolvers(), bridge = Promise.withResolvers();
+      const history = [];
+      sandbox.refreshPageInitialState = () => bridge.promise;
+      runInSandbox(extractFunction(source, "patchEpisodes", { async: true }), sandbox);
+      sandbox.recordEpisodeSync = ids => history.push(...ids);
+      sandbox.bgmRequest = async () => {
+        sandbox.patchCalls++;
+        await write.promise;
+      };
+      sandbox.applySingleEpisodeProgress = (id, type) => { sandbox.getEpisodeCollectionType = other => other === id ? type : 0; };
+      const attempt = playTo(sandbox, [79, 81]);
+      await new Promise(setImmediate);
+      assert.equal(sandbox.patchCalls, 1);
+      await rewrite();
+      if (mode === "late") bridge.resolve();
+      else write.resolve();
+      await new Promise(setImmediate);
+      await playTo(sandbox, [82]);
+      if (mode === "repeated") {
+        const next = Promise.withResolvers();
+        sandbox.refreshPageInitialState = () => next.promise;
+        await rewrite("?vd_source=next");
+        bridge.resolve();
+        await new Promise(setImmediate);
+        assert.deepEqual(history, [], "the latest page snapshot must still be checked");
+        next.resolve();
+      }
+      if (mode === "account") sandbox.state.accountVersion++;
+      if (mode === "binding") sandbox.getCurrentBinding = () => 8;
+      bridge.resolve();
+      write.resolve();
+      await attempt;
+      await playTo(sandbox, [85, 89]);
+      const changed = mode === "account" || mode === "binding";
+      assert.deepEqual(history, changed ? [] : [11], mode);
+      assert.equal(sandbox.getEpisodeCollectionType(11), changed ? 0 : 2, mode);
+      assert.equal(sandbox.patchCalls, 1);
+    }
+  });
+
+  test(label + ": tracking updates cannot transfer a threshold to a changed playback context", async () => {
+    for (const change of ["account", "subject", "episode", "video", "part title", "cid"]) {
+      const sandbox = ordinaryPlaybackWithControls(source);
+      const rewrite = addTrackingNavigation(source, sandbox);
+      const bridge = Promise.withResolvers();
+      sandbox.refreshPageInitialState = () => bridge.promise;
+      await playTo(sandbox, [79]);
+      await rewrite(change === "cid" ? "?cid=999" : undefined);
+      if (change === "account") sandbox.state.accountVersion++;
+      if (change === "subject") sandbox.getCurrentBinding = () => 8;
+      if (change === "episode") sandbox.refreshPageContext = () => { sandbox.state.currentEpisodeNo = 2; };
+      if (change === "video") sandbox.video = { ...sandbox.video };
+      if (change === "part title") sandbox.getLongVideoPartCacheKey = () => "corrected";
+      bridge.resolve();
+      await new Promise(setImmediate);
+      await playTo(sandbox, [81, 82]);
+      assert.equal(sandbox.patchCalls, 0, change);
     }
   });
 

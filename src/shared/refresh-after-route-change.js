@@ -62,13 +62,26 @@
     // Early bridge attempts may all have seen the preceding archive.
     // The existing episode refreshes will check this late snapshot too.
     if (videoChanged && state.unconfirmedVideoTitle) refreshPageInitialState();
+    // The bridge may now reveal a different part, episode or binding.
+    // Renew only the sampled timeline and its own pending automatic PATCH.
+    const playback = state.routePlayback;
+    const keepPlayback = playback && !titleChanged && !pageKeyChanged && !routeSelectionChanged
+      && previousSubjectId === Number(state.subjectId) && state.subject === playback.subject
+      && Number(state.subject.id) === previousSubjectId && state.token === playback.token && state.accountVersion === playback.accountVersion
+      && state.autoWatchGeneration === playback.generation && state.autoEpisodeSyncing === playback.automatic
+      && state.autoWatchBoundary === playback.boundary && !isCurrentVideoAutoProgressDisabled()
+      && playback.video === getActiveVideoElement() && playback.video.currentSrc === playback.src && !playback.video.seeking
+      && playback.part === getLongVideoPartCacheKey() && shouldRenderFullPanel()
+      && (playback.boundary ? getLongVideoEpisodeModeDecision() === true
+        : playback.episode === state.currentEpisodeNo && playback.source === state.currentEpisodeNumberSource);
     const bundle = state.routeSubjectReuse;
-    const reuseSubject = Boolean(bundle && bundle === state.subjectBundleContext
+    const reuseSubject = keepPlayback || Boolean(bundle && bundle === state.subjectBundleContext
       && bundle.subjectId === Number(state.subjectId)
       && bundle.token === String(state.token || "")
       && bundle.collectionRefreshContext === state.collectionRefreshContext
       && !getCollectionWriteState(bundle.subjectId).count && shouldRenderFullPanel());
     state.routeRefreshPending = false;
+    state.routePlayback = null;
     state.routeSubjectReuse = null;
     if (!reuseSubject) {
       state.subject = null;
@@ -115,18 +128,28 @@
       else state.routePanelDraft.context = context;
     }
     state.standaloneSearchExpanded = Boolean(state.routePanelDraft?.expanded);
-    state.autoEpisodeSyncing = false;
-    state.autoEpisodeSyncLastKey = "";
-    state.autoWatchFailures = {};
-    resetAutoWatchObservationState();
-    state.longVideoEpisodeGuess = null;
-    state.longVideoEpisodeRenderKey = "";
-    state.longVideoDetectionCache = null;
-    state.longVideoDetectionKeyMemo = null;
-    clearLongVideoBindingPrompt();
-    settleInlineConfirm(false);
-    state.longVideoIdentifyDismissedKey = "";
-    refreshCurrentEpisodeRecognitionState();
+    if (keepPlayback) {
+      if (playback.automatic) Object.assign(playback.automatic.pageContext, captureRouteContext());
+      if (playback.boundary) {
+        playback.boundary.context = captureCollectionOperationContext();
+        state.currentEpisodeNo = playback.episode;
+        state.currentEpisodeNumberSource = playback.source;
+      }
+      checkAutoWatchProgress().catch(showError);
+    } else {
+      state.autoEpisodeSyncing = false;
+      state.autoEpisodeSyncLastKey = "";
+      state.autoWatchFailures = {};
+      resetAutoWatchObservationState();
+      state.longVideoEpisodeGuess = null;
+      state.longVideoEpisodeRenderKey = "";
+      state.longVideoDetectionCache = null;
+      state.longVideoDetectionKeyMemo = null;
+      clearLongVideoBindingPrompt();
+      settleInlineConfirm(false);
+      state.longVideoIdentifyDismissedKey = "";
+      refreshCurrentEpisodeRecognitionState();
+    }
     panelLoadProgress.loadId += 1;
     finishPanelLoad();
     refreshOpedSkipButton();

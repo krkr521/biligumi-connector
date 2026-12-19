@@ -42,9 +42,10 @@
         }
       }
       lastSelectionKey = selectionKey;
+      const previousHref = lastHref;
       lastHref = location.href;
       lastPageKey = currentPageKey;
-      scheduleRouteRefresh(previousRawTitle, previousPageKey);
+      scheduleRouteRefresh(previousRawTitle, previousPageKey, previousHref);
     };
     const observer = new MutationObserver(checkRoute);
     observer.observe(document.documentElement, {
@@ -87,7 +88,7 @@
     window.addEventListener("popstate", notify);
   }
 
-  function scheduleRouteRefresh(previousRawTitle, previousPageKey = state.pageKey) {
+  function scheduleRouteRefresh(previousRawTitle, previousPageKey = state.pageKey, previousHref = "") {
     // Search links may be rewritten only to add/remove tracking parameters.
     // Refresh the page-state snapshot without waiting for an unchanged H1.
     const sameSelection = Boolean(state.routeSelectionKey)
@@ -100,6 +101,30 @@
     // network requests still expire when routeRefreshSeq advances below.
     if (!unchangedTitle) state.routePanelDraft = null;
     else if (!state.routeRefreshPending) state.routePanelDraft = capturePanelRouteDraft();
+    // Only metadata rewrites can carry a live watch across the bridge.
+    // Keep all other query parameters (including cid and t) significant.
+    const withoutTracking = href => {
+      const url = new URL(href);
+      for (const key of ["spm_id_from", "from_spmid", "spmid", "vd_source", "share_source", "share_medium"]) url.searchParams.delete(key);
+      return url.href;
+    };
+    const trackingOnly = unchangedTitle && previousHref && !state.unconfirmedVideoTitle && state.autoWatchLastVideo
+      && withoutTracking(previousHref) === withoutTracking(location.href);
+    const automatic = state.autoEpisodeSyncing;
+    let playback = trackingOnly ? state.routePlayback : null;
+    if (trackingOnly && !state.routeRefreshPending && state.autoWatchLastVideoKey && state.subject && state.collection
+      && !state.busy && !state.collectionEditContext?.deleting && !subjectBundleRequests.size
+      && !state.manualProgressWrites?.has(`${state.accountVersion}:${state.subjectId}`)
+      && (!automatic || (automatic.writing && automatic === state.collectionRefreshContext
+        && automatic.pageContext.href === previousHref && automatic.pageContext.routeSeq === routeRefreshSeq))) {
+      playback = {
+        automatic, subject: state.subject, token: state.token, accountVersion: state.accountVersion,
+        generation: state.autoWatchGeneration, video: state.autoWatchLastVideo, src: state.autoWatchLastVideo.currentSrc,
+        part: getLongVideoPartCacheKey(), episode: state.currentEpisodeNo, source: state.currentEpisodeNumberSource,
+        boundary: state.autoWatchBoundary,
+      };
+    }
+    state.routePlayback = playback;
     if (!state.routeRefreshPending) {
       const bundle = state.subjectBundleContext;
       // Capture before setting busy, and retain the decision across duplicate
@@ -149,7 +174,12 @@
     }
     if (unchangedTitle) {
       const refresh = () => {
-        if (seq !== routeRefreshSeq) return;
+        if (seq !== routeRefreshSeq) {
+          // A second metadata rewrite can overtake this bridge. A reply
+          // already waiting for it must follow the newer check as well.
+          const latest = playback?.automatic?.trackingReady;
+          return latest === ready ? undefined : latest;
+        }
         // A new sidebar selection can begin while the page-state read is pending.
         // Re-enter the normal settle checks if playback is no longer unchanged.
         if (getCurrentRouteSelectionKey() !== state.routeSelectionKey
@@ -161,7 +191,8 @@
         }
         refreshAfterRouteChange(seq, previousRawTitle, previousPageKey, true);
       };
-      Promise.resolve(pageInitialStateReady).then(refresh, refresh);
+      const ready = Promise.resolve(pageInitialStateReady).then(refresh, refresh);
+      if (playback?.automatic) playback.automatic.trackingReady = ready;
       return;
     }
     [350, 900, 1800, 3000].forEach((delay, index, list) => {

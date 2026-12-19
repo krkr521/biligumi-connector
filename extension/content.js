@@ -3350,9 +3350,10 @@
         }
       }
       lastSelectionKey = selectionKey;
+      const previousHref = lastHref;
       lastHref = location.href;
       lastPageKey = currentPageKey;
-      scheduleRouteRefresh(previousRawTitle, previousPageKey);
+      scheduleRouteRefresh(previousRawTitle, previousPageKey, previousHref);
     };
     const observer = new MutationObserver(checkRoute);
     observer.observe(document.documentElement, {
@@ -3395,7 +3396,7 @@
     window.addEventListener("popstate", notify);
   }
 
-  function scheduleRouteRefresh(previousRawTitle, previousPageKey = state.pageKey) {
+  function scheduleRouteRefresh(previousRawTitle, previousPageKey = state.pageKey, previousHref = "") {
     // Search links may be rewritten only to add/remove tracking parameters.
     // Refresh the page-state snapshot without waiting for an unchanged H1.
     const sameSelection = Boolean(state.routeSelectionKey)
@@ -3408,6 +3409,30 @@
     // network requests still expire when routeRefreshSeq advances below.
     if (!unchangedTitle) state.routePanelDraft = null;
     else if (!state.routeRefreshPending) state.routePanelDraft = capturePanelRouteDraft();
+    // Only metadata rewrites can carry a live watch across the bridge.
+    // Keep all other query parameters (including cid and t) significant.
+    const withoutTracking = href => {
+      const url = new URL(href);
+      for (const key of ["spm_id_from", "from_spmid", "spmid", "vd_source", "share_source", "share_medium"]) url.searchParams.delete(key);
+      return url.href;
+    };
+    const trackingOnly = unchangedTitle && previousHref && !state.unconfirmedVideoTitle && state.autoWatchLastVideo
+      && withoutTracking(previousHref) === withoutTracking(location.href);
+    const automatic = state.autoEpisodeSyncing;
+    let playback = trackingOnly ? state.routePlayback : null;
+    if (trackingOnly && !state.routeRefreshPending && state.autoWatchLastVideoKey && state.subject && state.collection
+      && !state.busy && !state.collectionEditContext?.deleting && !subjectBundleRequests.size
+      && !state.manualProgressWrites?.has(`${state.accountVersion}:${state.subjectId}`)
+      && (!automatic || (automatic.writing && automatic === state.collectionRefreshContext
+        && automatic.pageContext.href === previousHref && automatic.pageContext.routeSeq === routeRefreshSeq))) {
+      playback = {
+        automatic, subject: state.subject, token: state.token, accountVersion: state.accountVersion,
+        generation: state.autoWatchGeneration, video: state.autoWatchLastVideo, src: state.autoWatchLastVideo.currentSrc,
+        part: getLongVideoPartCacheKey(), episode: state.currentEpisodeNo, source: state.currentEpisodeNumberSource,
+        boundary: state.autoWatchBoundary,
+      };
+    }
+    state.routePlayback = playback;
     if (!state.routeRefreshPending) {
       const bundle = state.subjectBundleContext;
       // Capture before setting busy, and retain the decision across duplicate
@@ -3457,7 +3482,12 @@
     }
     if (unchangedTitle) {
       const refresh = () => {
-        if (seq !== routeRefreshSeq) return;
+        if (seq !== routeRefreshSeq) {
+          // A second metadata rewrite can overtake this bridge. A reply
+          // already waiting for it must follow the newer check as well.
+          const latest = playback?.automatic?.trackingReady;
+          return latest === ready ? undefined : latest;
+        }
         // A new sidebar selection can begin while the page-state read is pending.
         // Re-enter the normal settle checks if playback is no longer unchanged.
         if (getCurrentRouteSelectionKey() !== state.routeSelectionKey
@@ -3469,7 +3499,8 @@
         }
         refreshAfterRouteChange(seq, previousRawTitle, previousPageKey, true);
       };
-      Promise.resolve(pageInitialStateReady).then(refresh, refresh);
+      const ready = Promise.resolve(pageInitialStateReady).then(refresh, refresh);
+      if (playback?.automatic) playback.automatic.trackingReady = ready;
       return;
     }
     [350, 900, 1800, 3000].forEach((delay, index, list) => {
@@ -3544,13 +3575,26 @@
     // Early bridge attempts may all have seen the preceding archive.
     // The existing episode refreshes will check this late snapshot too.
     if (videoChanged && state.unconfirmedVideoTitle) refreshPageInitialState();
+    // The bridge may now reveal a different part, episode or binding.
+    // Renew only the sampled timeline and its own pending automatic PATCH.
+    const playback = state.routePlayback;
+    const keepPlayback = playback && !titleChanged && !pageKeyChanged && !routeSelectionChanged
+      && previousSubjectId === Number(state.subjectId) && state.subject === playback.subject
+      && Number(state.subject.id) === previousSubjectId && state.token === playback.token && state.accountVersion === playback.accountVersion
+      && state.autoWatchGeneration === playback.generation && state.autoEpisodeSyncing === playback.automatic
+      && state.autoWatchBoundary === playback.boundary && !isCurrentVideoAutoProgressDisabled()
+      && playback.video === getActiveVideoElement() && playback.video.currentSrc === playback.src && !playback.video.seeking
+      && playback.part === getLongVideoPartCacheKey() && shouldRenderFullPanel()
+      && (playback.boundary ? getLongVideoEpisodeModeDecision() === true
+        : playback.episode === state.currentEpisodeNo && playback.source === state.currentEpisodeNumberSource);
     const bundle = state.routeSubjectReuse;
-    const reuseSubject = Boolean(bundle && bundle === state.subjectBundleContext
+    const reuseSubject = keepPlayback || Boolean(bundle && bundle === state.subjectBundleContext
       && bundle.subjectId === Number(state.subjectId)
       && bundle.token === String(state.token || "")
       && bundle.collectionRefreshContext === state.collectionRefreshContext
       && !getCollectionWriteState(bundle.subjectId).count && shouldRenderFullPanel());
     state.routeRefreshPending = false;
+    state.routePlayback = null;
     state.routeSubjectReuse = null;
     if (!reuseSubject) {
       state.subject = null;
@@ -3597,18 +3641,28 @@
       else state.routePanelDraft.context = context;
     }
     state.standaloneSearchExpanded = Boolean(state.routePanelDraft?.expanded);
-    state.autoEpisodeSyncing = false;
-    state.autoEpisodeSyncLastKey = "";
-    state.autoWatchFailures = {};
-    resetAutoWatchObservationState();
-    state.longVideoEpisodeGuess = null;
-    state.longVideoEpisodeRenderKey = "";
-    state.longVideoDetectionCache = null;
-    state.longVideoDetectionKeyMemo = null;
-    clearLongVideoBindingPrompt();
-    settleInlineConfirm(false);
-    state.longVideoIdentifyDismissedKey = "";
-    refreshCurrentEpisodeRecognitionState();
+    if (keepPlayback) {
+      if (playback.automatic) Object.assign(playback.automatic.pageContext, captureRouteContext());
+      if (playback.boundary) {
+        playback.boundary.context = captureCollectionOperationContext();
+        state.currentEpisodeNo = playback.episode;
+        state.currentEpisodeNumberSource = playback.source;
+      }
+      checkAutoWatchProgress().catch(showError);
+    } else {
+      state.autoEpisodeSyncing = false;
+      state.autoEpisodeSyncLastKey = "";
+      state.autoWatchFailures = {};
+      resetAutoWatchObservationState();
+      state.longVideoEpisodeGuess = null;
+      state.longVideoEpisodeRenderKey = "";
+      state.longVideoDetectionCache = null;
+      state.longVideoDetectionKeyMemo = null;
+      clearLongVideoBindingPrompt();
+      settleInlineConfirm(false);
+      state.longVideoIdentifyDismissedKey = "";
+      refreshCurrentEpisodeRecognitionState();
+    }
     panelLoadProgress.loadId += 1;
     finishPanelLoad();
     refreshOpedSkipButton();
@@ -9315,11 +9369,12 @@
     }
     state.collectionRefreshContext = context;
     if (message) setBusy(message, context);
-    if (state.autoEpisodeSyncing === context) state.autoEpisodeSyncing.writing = true;
+    const automatic = state.autoEpisodeSyncing === context ? state.autoEpisodeSyncing : null;
+    if (automatic) automatic.writing = true;
     const manualMark = type === 2 && state.autoEpisodeSyncing !== context ? manual : undefined;
     if (manualMark) (manualMark.marking ??= new Map()).set(context, episodeIds);
     try {
-      await bgmRequest(`/v0/users/-/collections/${context.subjectId}/episodes`, {
+      const request = bgmRequest(`/v0/users/-/collections/${context.subjectId}/episodes`, {
         method: "PATCH",
         auth: true,
         authToken: context.token,
@@ -9327,6 +9382,10 @@
         canContinue,
         expectNoContent: true,
       });
+      // A tracking rewrite can finish on either side of the network reply.
+      // Validate the refreshed identity before accepting success or failure.
+      if (automatic) await Promise.resolve(request).finally(() => automatic.trackingReady);
+      else await request;
     } catch (error) {
       if (deletionVersion !== writes.deletionVersion) return false;
       if (isEpisodeWriteUncertain(error)) {
@@ -9596,6 +9655,7 @@
   }
 
   async function checkAutoWatchProgress() {
+    if (state.routeRefreshPending && state.routePlayback) return;
     // A direct BV binding may load before Bilibili replaces the old heading
     // and player. Never transfer that player's threshold to the new subject.
     if (state.routeRefreshPending || state.unconfirmedVideoTitle || isVideoCollectionSelectionAheadOfRoute()

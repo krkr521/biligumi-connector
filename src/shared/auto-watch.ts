@@ -13,6 +13,7 @@ export type {
 type AutoWatchFailure = { count: number; retryAt: number; circuitOpen: boolean };
 type AutoEpisodeOperation = CollectionOperationContext & {
   writing?: boolean;
+  trackingReady?: Promise<void>;
   applied?: Promise<void>;
   confirmedEpisodes?: Map<number, 0 | 2>;
   segmentProgressKey?: string;
@@ -27,6 +28,7 @@ declare const window: Window & { __biligumiAutoWatchEventsBound?: boolean };
 declare const state: AutoWatchObservation & AutoWatchSync & Pick<CollectionState,
   "token" | "busy" | "collectionRefreshContext" | "collectionEditContext" | "accountVersion" | "manualProgressWrites"> & {
   routeSelectionKey: string;
+  routePlayback?: object | null;
   unconfirmedVideoTitle: string;
   rawTitle: string;
   currentEpisodePartKey?: string;
@@ -212,6 +214,7 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
   }
 
   async function checkAutoWatchProgress(): Promise<void> {
+    if (state.routeRefreshPending && state.routePlayback) return;
     // A direct BV binding may load before Bilibili replaces the old heading
     // and player. Never transfer that player's threshold to the new subject.
     if (state.routeRefreshPending || state.unconfirmedVideoTitle || isVideoCollectionSelectionAheadOfRoute()
