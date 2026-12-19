@@ -17566,7 +17566,16 @@
         || live.episodeNo !== context.episodeNo || live.partNo !== context.partNo || live.fragmentIndex !== context.fragmentIndex) return 0;
       const currentRule = getCollectionMappingRule(live);
       if (!currentRule?.autoProgress || getCollectionSegmentProgressKey(live, currentRule) !== key) return 0;
-      return getCollectionSegmentCount(live, currentRule);
+      const count = getCollectionSegmentCount(live, currentRule);
+      // A provisional minimum can fall when the next episode loads.
+      // Never shrink it just because an existing fragment disappeared.
+      if (count < segmentCount) {
+        const next = live.partNo - fragmentIndex + count + 1;
+        if (!context.pendingSplit || live.pendingSplit || count < fragmentIndex
+          || context.sourceEpisodes.some(row => row.episodeNo === context.episodeNo && row.partNo >= next)
+          || !live.sourceEpisodes.some(row => row.partNo === next && row.episodeNo > live.episodeNo)) return 0;
+      }
+      return count;
     };
     const currentSegment = () => {
       if (canRecord && !canRecord()) return null;
@@ -17574,12 +17583,12 @@
       const count = matchingSegmentCount(live);
       // More rows can arrive while waiting for storage without changing
       // which fragment the player just finished.
-      return live && count >= segmentCount ? { live, count } : null;
+      return live && count ? { live, count } : null;
     };
     // A saved count is a minimum while the next row is missing. Keep the
     // watched fragments, but require a confirmed end up to dispatch and retry.
-    const confirmEnd = (current, count) => {
-      if (current.live.pendingSplit || current.count !== count) return false;
+    const confirmEnd = ({ live, count }) => {
+      if (live.pendingSplit) return false;
       if (operation) {
         const confirmed = (part) => !part?.pendingSplit && matchingSegmentCount(part) === count;
         operation.isSegmentCurrent = confirmed;
@@ -17592,35 +17601,37 @@
       if (options.fragmentsOnly || !await withBindingsLock(stillMapped)) return false;
       const current = currentSegment();
       if (!current) return false;
-      if (current.count === 1) return confirmEnd(current, 1);
+      if (current.count === 1) return confirmEnd(current);
     }
     if (!key) return false;
     const fragment = key + "|" + fragmentIndex;
-    let completedCount;
+    let completedPrefix;
     await updateStoredCollectionSegmentProgress((progress) => {
       const current = currentSegment();
-      if (!current || current.count <= 1) return false;
+      if (!current) return false;
+      if (current.count === 1) {
+        completedPrefix = "whole";
+        return false;
+      }
       const previous = progress[key] && Array.isArray(progress[key].completed) ? progress[key].completed : [];
       // An ended player is sampled every five seconds. If another tab
       // cleared this crossing, only fresh playback may contribute it again.
       if (state.autoWatchRecordedFragment === fragment && !previous.includes(fragmentIndex)) return false;
       const completed = Array.from(new Set(previous.concat(fragmentIndex))).sort((left, right) => left - right);
       progress[key] = { completed, updatedAt: Date.now() };
-      completedCount = current.count;
-      for (let part = 1; part <= current.count; part += 1) {
-        if (!completed.includes(part)) {
-          completedCount = 0;
-          break;
-        }
-      }
+      // The next row can also arrive during the asynchronous save.
+      completedPrefix = 0;
+      while (completedPrefix < current.count && completed.includes(completedPrefix + 1)) completedPrefix++;
       return completed.length !== previous.length;
     }, stillMapped);
-    if (completedCount === undefined) return false;
+    if (completedPrefix === undefined) return false;
     const current = currentSegment();
     if (!current) return false;
-    state.autoWatchRecordedFragment = fragment;
-    if (!completedCount || !confirmEnd(current, completedCount)) return false;
-    if (operation) operation.segmentProgressKey = key;
+    // No fragment was persisted while the lone .1 looked complete.
+    if (completedPrefix === "whole") return !options.fragmentsOnly && current.count === 1 && confirmEnd(current);
+    if (current.count > 1) state.autoWatchRecordedFragment = fragment;
+    if (completedPrefix < current.count || !confirmEnd(current)) return false;
+    if (operation && current.count > 1) operation.segmentProgressKey = key;
     return true;
   }
 

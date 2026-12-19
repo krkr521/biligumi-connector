@@ -858,6 +858,52 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), true);
   });
 
+  test(label + ": a newly confirmed shorter split retains the last watch across a storage wait", async () => {
+    for (const phase of ["before", "after", "missing-first", "whole", "replaced", "removed", "corrected"]) {
+      const { api, progress } = setup(source);
+      const lone = phase === "whole" || phase === "corrected";
+      const titles = lone ? ["1.1", "1.2", "1.3", "2.1"] : ["1.1", "1.2", "2.1", "2.2"];
+      const nodes = titles.map(title => ({ title }));
+      if (phase === "removed") nodes.push({ title: "2.3" });
+      let partNo = 3;
+      api.getVideoPartListNodes = () => nodes;
+      api.getCurrentVideoPartContext = () => ({ bvid: "BVTEST", partCount: 6, partNo, title: nodes[partNo - 1].title });
+      api.putCollectionMappingRule(api.state.collectionMappings, {
+        seasonKey: "default", sourceStart: 1, sourceEnd: 3, targetStart: 1, subjectId: 200, segmentCount: 3,
+      });
+      if (!lone && phase !== "missing-first") {
+        assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), false);
+      }
+      partNo = 4;
+      assert.equal(api.getCurrentCollectionPartContext().pendingSplit, true);
+      const operation = {};
+      const gate = Promise.withResolvers();
+      api.updateStoredCollectionSegmentProgress = async mutate => {
+        if (phase === "after") mutate(progress);
+        await gate.promise;
+        if (phase !== "after") mutate(progress);
+        if (phase === "corrected") nodes[4].title = "2.2";
+      };
+      const pending = api.recordCurrentCollectionSegmentProgressIfNeeded(undefined, operation);
+      if (phase === "replaced") nodes[3].title = "3.1";
+      else nodes.splice(4, 1, { title: "3.1" }, { title: "3.2" });
+      gate.resolve();
+      assert.equal(await pending, ["before", "after", "whole"].includes(phase), phase);
+      if (phase === "corrected") {
+        assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), false);
+        assert.deepEqual(Array.from(Object.values(progress)[0]?.completed || []), [1], "no phantom first fragment");
+      } else if (phase === "replaced" || phase === "removed" || phase === "missing-first") {
+        assert.deepEqual(Array.from(Object.values(progress)[0].completed), phase === "missing-first" ? [2] : [1]);
+      } else {
+        assert.equal(await operation.revalidateBinding(), true);
+        if (phase === "whole") assert.deepEqual(progress, {});
+        else assert.deepEqual(Array.from(progress[operation.segmentProgressKey].completed), [1, 2]);
+        nodes[4].title = phase === "whole" ? "2.2" : "2.3";
+        assert.equal(await operation.revalidateBinding(), false, "a later correction invalidates dispatch");
+      }
+    }
+  });
+
   test(label + ": an unfinished seasonless tail respects earlier splits until the next episode arrives", async () => {
     for (const format of [(ep, part) => "第" + ep + "集第" + part + "段", (ep, part) => ep + "." + part]) {
       const { api } = setup(source);
