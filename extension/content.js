@@ -9575,6 +9575,7 @@
     for (const eventName of ["emptied", "abort"]) {
       document.addEventListener(eventName, (event) => {
         // The player can reuse the same element after unloading its media.
+        if (eventName === "emptied" && state.autoWatchLastVideo === event.target) resetAutoWatchObservationState();
         if (state.autoWatchBoundary?.video === event.target) state.autoWatchBoundary = null;
         const video = state.autoWatchSeekVideo;
         if (video && event.target === video) handleAutoWatchSeekEnd(video, true);
@@ -9710,6 +9711,12 @@
       return;
     }
     const video = getActiveVideoElement();
+    // The episode key alone cannot prove continuity when a preloaded
+    // player takes over. Its first sample must pass the usual jump guard.
+    const previousVideo = state.autoWatchLastVideo;
+    if (previousVideo && (previousVideo.isConnected === false || (video && video !== previousVideo))) {
+      resetAutoWatchObservationState();
+    }
     // A connected player can temporarily lose its layout in a hidden tab.
     // Only replacement or detachment invalidates the original seek position.
     const seekingVideo = state.autoWatchSeekVideo;
@@ -10877,6 +10884,8 @@
       // A PiP command may target a different player from the one being
       // tracked. Never use its time as the baseline for that other player.
       if (skipped > 0 && video === getActiveVideoElement()) {
+        // A skip can be the first interaction with a replacement player.
+        if (state.autoWatchLastVideo && state.autoWatchLastVideo !== video) resetAutoWatchObservationState();
         state.autoWatchLastVideo = video;
         // The browser dispatches seeking after currentTime has changed.
         state.autoWatchLastPlaybackTime = currentTime;

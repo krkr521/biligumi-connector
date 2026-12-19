@@ -313,6 +313,69 @@ function addTrackingNavigation(source, sandbox) {
 }
 
 for (const [label, source] of [["userscript", userscriptSource], ["extension", extensionSource]]) {
+  for (const long of [false, true]) {
+    test(label + ": a replacement player must earn its own " + (long ? "long-video" : "ordinary") + " threshold", async () => {
+      for (const action of ["cross", "resume", "hidden", "unload", "skip"]) {
+        const { sandbox, listeners } = createLongPlayback(80, source, [100, 1440, 1440, 1440, 1440, 1440]);
+        if (!long) {
+          sandbox.longVideoMode = false;
+          sandbox.refreshLongVideoEpisodeGuess = () => null;
+          sandbox.video.duration = 100;
+        }
+        await playTo(sandbox, [10]);
+        const first = sandbox.video;
+        if (action === "hidden") {
+          sandbox.video = null;
+          await sandbox.api.checkAutoWatchProgress();
+          sandbox.video = first;
+        } else if (action === "unload") {
+          listeners.emptied({ target: first });
+        } else {
+          sandbox.video = { ...first };
+        }
+        if (action === "cross") await playTo(sandbox, [79]);
+        if (action === "skip") {
+          sandbox.video.currentTime = 76;
+          sandbox.getOpedSkipConfig = () => ({ enabled: true, seconds: 5 });
+          sandbox.skipOpedForActiveVideo();
+          assert.equal(sandbox.video.currentTime, 81);
+        }
+        await playTo(sandbox, [81, 82]);
+        const earned = action === "cross" || action === "hidden";
+        assert.equal(sandbox.patchCalls, earned ? 1 : 0, action);
+        if (!earned) {
+          await playTo(sandbox, [79, 81]);
+          assert.equal(sandbox.patchCalls, 1, "a later crossing on the replacement remains eligible");
+        }
+      }
+    });
+  }
+
+  test(label + ": replacing the player preserves an earned PATCH awaiting its response", async () => {
+    const { sandbox } = createLongPlayback(80, source, [100, 100, 1440, 1440, 1440, 1440, 1440]);
+    const gate = Promise.withResolvers(), requests = [], confirmed = [];
+    runInSandbox(extractFunction(source, "patchEpisodes", { async: true }), sandbox);
+    sandbox.ensureCollectionForEpisodeSync = () => {};
+    sandbox.recordEpisodeSync = ids => confirmed.push(...ids);
+    sandbox.getEpisodeCollectionType = id => confirmed.includes(id) ? 2 : 0;
+    sandbox.bgmRequest = async (_path, { body }) => {
+      requests.push(...body.episode_id);
+      await gate.promise;
+    };
+    const saving = playTo(sandbox, [79, 81]);
+    await new Promise(setImmediate);
+    assert.deepEqual(requests, [11]);
+    sandbox.video = { ...sandbox.video };
+    await playTo(sandbox, [181, 182]);
+    gate.resolve();
+    await saving;
+    await playTo(sandbox, [183]);
+    assert.deepEqual(confirmed, [11], "the previous episode was already sent");
+    await playTo(sandbox, [179, 181]);
+    assert.deepEqual(requests, [11, 12]);
+    assert.deepEqual(confirmed, [11, 12]);
+  });
+
   test(label + ": a throttled sample can cross the watch threshold and episode end together", async () => {
     for (const threshold of [50, 80, 90, 100]) {
       const durations = [60, 1440, 1440, 1440, 1440, 1440, 60];

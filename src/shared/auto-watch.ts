@@ -102,6 +102,7 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     for (const eventName of ["emptied", "abort"]) {
       document.addEventListener(eventName, (event) => {
         // The player can reuse the same element after unloading its media.
+        if (eventName === "emptied" && state.autoWatchLastVideo === event.target) resetAutoWatchObservationState();
         if (state.autoWatchBoundary?.video === event.target) state.autoWatchBoundary = null;
         const video = state.autoWatchSeekVideo;
         if (video && event.target === video) handleAutoWatchSeekEnd(video, true);
@@ -237,6 +238,12 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
       return;
     }
     const video = getActiveVideoElement();
+    // The episode key alone cannot prove continuity when a preloaded
+    // player takes over. Its first sample must pass the usual jump guard.
+    const previousVideo = state.autoWatchLastVideo;
+    if (previousVideo && (previousVideo.isConnected === false || (video && video !== previousVideo))) {
+      resetAutoWatchObservationState();
+    }
     // A connected player can temporarily lose its layout in a hidden tab.
     // Only replacement or detachment invalidates the original seek position.
     const seekingVideo = state.autoWatchSeekVideo;

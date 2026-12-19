@@ -66,6 +66,8 @@ declare const isCurrentEpisodeNumber: typeof import("./episodes").isCurrentEpiso
       // A PiP command may target a different player from the one being
       // tracked. Never use its time as the baseline for that other player.
       if (skipped > 0 && video === getActiveVideoElement()) {
+        // A skip can be the first interaction with a replacement player.
+        if (state.autoWatchLastVideo && state.autoWatchLastVideo !== video) resetAutoWatchObservationState();
         state.autoWatchLastVideo = video;
         // The browser dispatches seeking after currentTime has changed.
         state.autoWatchLastPlaybackTime = currentTime;
