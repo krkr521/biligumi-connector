@@ -11,7 +11,7 @@ function setup(file) {
   const names = [
     "requestBangumiFirstPartyDelete", "isActiveDeleteBridgeTask", "bringDeleteBridgeToForeground",
     "clearDeleteBridgeTask", "runBangumiDeleteBridgePage", "isValidDeleteBridgeTask", "updateDeleteBridgeTask",
-    "withBindingsLock", "withDeleteBridgeIntent", "failBangumiDeleteBridgeFromPage",
+    "withBindingsLock", "withDeleteBridgeIntent", "failBangumiDeleteBridgeFromPage", "getDeleteBridgeErrorMessage",
   ];
   const nonce = "a".repeat(32);
   const db = { clock: 1000, opens: 0, checks: 0, removes: 0, task: null, intents: new Map() };
@@ -162,6 +162,34 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(ticks, 2);
   });
 
+  test(label + ": failed local cleanup cannot replace a verified result or prevent closing the bridge", async () => {
+    for (const status of ["success", "error"]) {
+      const { api, db, bridge, start } = setup(file);
+      bridge.close = () => { bridge.closed = true; };
+      db.onTick = () => { db.task.status = status; db.task.errorCode = "remove-token-missing"; };
+      const write = api.writeJsonValueAsync;
+      const remove = api.deleteValueAsync;
+      api.console = { warn() {} };
+      api.deleteValueAsync = async () => { throw new Error("storage unavailable"); };
+      api.writeJsonValueAsync = async (key, value) => {
+        if (value === null) throw new Error("storage unavailable");
+        return write(key, value);
+      };
+      if (status === "success") await start();
+      else await assert.rejects(start(), /删除令牌/);
+      assert.equal(db.checks, status === "success" ? 1 : 0);
+      assert.equal(bridge.closed, true);
+      assert.equal(db.task.status, status);
+      // A leftover terminal record does not block another deletion.
+      api.deleteValueAsync = remove;
+      api.writeJsonValueAsync = write;
+      api.createDeleteBridgeNonce = () => "b".repeat(32);
+      db.onTick = () => { db.task.status = "success"; };
+      await api.requestBangumiFirstPartyDelete(202, "account", "token");
+      assert.equal(db.task, null);
+    }
+  });
+
   test(label + ": a stale awaiting-login mirror cannot cancel a processing task", async () => {
     const { db, api, start, close } = setup(file);
     let stale;
@@ -180,12 +208,86 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(db.checks, 1);
   });
 
+  test(label + ": a failed cancellation write still reports the storage error", async () => {
+    const { api, db, start, close } = setup(file);
+    api.console = { warn() {} };
+    db.onTick = () => {
+      close();
+      api.writeJsonValueAsync = async () => { throw new Error("storage unavailable"); };
+    };
+    await assert.rejects(start(), /storage unavailable/);
+    assert.equal(db.task.status, "awaiting-login");
+    assert.equal(db.checks, 0);
+  });
+
   test(label + ": delayed cleanup checks the persisted nonce before touching a replacement", async () => {
     const { db, api, nonce } = setup(file);
     db.task = { nonce: "new", status: "pending" };
     api.readJsonValue = () => ({ nonce, status: "awaiting-login" });
     await api.clearDeleteBridgeTask(nonce);
     assert.equal(db.task?.nonce, "new");
+  });
+
+  test(label + ": a second subject can start between the first remove and its opener's next poll", async () => {
+    for (const confirmed of [true, false]) {
+      const { api, db, start } = setup(file);
+      const checks = [], tabs = [];
+      const polls = [Promise.withResolvers(), Promise.withResolvers()];
+      const resume = [Promise.withResolvers(), Promise.withResolvers()];
+      api.GM_openInTab = () => {
+        const tab = { closed: false, close() { this.closed = true; } };
+        tabs.push(tab);
+        return tab;
+      };
+      let index = 0;
+      api.sleep = async () => {
+        const i = index++;
+        polls[i].resolve();
+        await resume[i].promise;
+      };
+      api.tryConfirmCollectionDeletedViaApi = async (...args) => { checks.push(args); return confirmed; };
+      const first = start().catch(error => error);
+      await polls[0].promise;
+      await api.runBangumiDeleteBridgePage();
+      assert.equal(db.task.status, "success");
+      const nonce = "b".repeat(32);
+      api.createDeleteBridgeNonce = () => nonce;
+      const second = api.requestBangumiFirstPartyDelete(202, "account", "token");
+      await polls[1].promise;
+      resume[0].resolve();
+      const result = await first;
+      assert.equal(db.task.nonce, nonce);
+      assert.equal(db.task.status, "pending");
+      assert.deepEqual(tabs.map(tab => tab.closed), [true, false]);
+      api.location = { pathname: "/subject/202", search: "?biligumi_delete_bridge=" + nonce };
+      await api.runBangumiDeleteBridgePage();
+      resume[1].resolve();
+      await second;
+      assert.equal(db.task, null);
+      assert.equal(db.removes, 2);
+      assert.equal(db.checks, 1);
+      assert.deepEqual(checks, [[101, "token", "account"]]);
+      if (confirmed) assert.equal(result, undefined);
+      else assert.match(result.message, /替换|取消/);
+    }
+  });
+
+  test(label + ": a replacement during the grace period stops polling the old status immediately", async () => {
+    const { api, db, start } = setup(file);
+    let polls = 0;
+    db.onTick = () => {
+      if (++polls === 1) {
+        db.task.status = "processing";
+        db.clock += api.DELETE_BRIDGE_TTL_MS;
+      } else if (polls === 2) {
+        db.task = { ...db.task, nonce: "b".repeat(32), subjectId: 202, status: "pending", createdAt: db.clock };
+      }
+    };
+    api.tryConfirmCollectionDeletedViaApi = async () => { db.checks++; return true; };
+    await start();
+    assert.equal(db.task.subjectId, 202);
+    assert.equal(db.checks, 1);
+    assert.equal(polls, 2);
   });
 
   test(label + ": separate origin locks cannot cancel an active claim or delete after cancellation", async () => {

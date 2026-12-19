@@ -73,6 +73,9 @@
       while (Date.now() - createdAt <= DELETE_BRIDGE_TTL_MS) {
         const current = readJsonValue(STORAGE.deleteBridge, null);
         if (!current || current.nonce !== nonce) {
+          // Another opener may have reused the slot after success but before
+          // this poll. Verify the original collection just as on timeout.
+          if (await tryConfirmCollectionDeletedViaApi(subjectId, tokenSnapshot, expectedUsername)) return;
           throw new Error("Bangumi 删除任务已被替换或取消，请重试。");
         }
         if (current.status === "success") {
@@ -117,14 +120,13 @@
           const graceDeadline = Date.now() + DELETE_BRIDGE_GRACE_MS;
           while (Date.now() <= graceDeadline) {
             const current = readJsonValue(STORAGE.deleteBridge, null);
-            if (current && current.nonce === nonce) {
-              if (current.status === "success") {
-                await confirmCollectionDeletedViaApi(subjectId, tokenSnapshot, expectedUsername);
-                return;
-              }
-              if (current.status === "error") {
-                throw new Error(getDeleteBridgeErrorMessage(current, expectedUsername));
-              }
+            if (!current || current.nonce !== nonce) break;
+            if (current.status === "success") {
+              await confirmCollectionDeletedViaApi(subjectId, tokenSnapshot, expectedUsername);
+              return;
+            }
+            if (current.status === "error") {
+              throw new Error(getDeleteBridgeErrorMessage(current, expectedUsername));
             }
             await sleep(DELETE_BRIDGE_POLL_MS);
           }
@@ -134,7 +136,13 @@
       if (await tryConfirmCollectionDeletedViaApi(subjectId, tokenSnapshot, expectedUsername)) return;
       throw new Error("等待 Bangumi 登录或删除结果超时，请重新点击删除后再试。");
     } finally {
-      if (!cancelled) await clearDeleteBridgeTask(nonce);
+      try {
+        if (!cancelled) await clearDeleteBridgeTask(nonce);
+      } catch (_) {
+        // Preserve the API result or original failure and still close the tab.
+        // A later request can replace a leftover terminal record.
+        console.warn("[Biligumi Connector] Failed to clear delete bridge task");
+      }
       if (bridgeTab && typeof bridgeTab.close === "function") {
         try {
           bridgeTab.close();
