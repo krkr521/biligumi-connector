@@ -3817,6 +3817,10 @@
     const collectionLayout = getCurrentCollectionLayoutContext();
     const directKeys = getDirectBindingKeysForCurrentPage();
     if (directKeys.some(key => state.bindings["unbound:" + key])) return null;
+    // A late menu can split this BV into several seasons. Until the selected
+    // row is known, read existing direct keys without creating new aliases.
+    const part = /^\/video\/BV/i.test(state.routeSelectionKey) ? getCurrentVideoPartContext() : null;
+    const waitingForPart = part && part.partCount > 1 && !part.title;
     const migrate = (...args) => scheduleMigration(() => migrateCurrentBindingKeys(...args));
     for (const key of directKeys) {
       const raw = state.bindings[key];
@@ -3825,10 +3829,10 @@
       // A later exact key (for example ss after md) can still be valid.
       if (state.message === state.bindingGuardMessage) state.message = "";
       state.bindingGuardMessage = "";
-      if (hasUsableCache(directSubjectId) && !/^bili:BV[\w]+:range:s\d+:\d+-\d+$/i.test(key)) migrate(directSubjectId, key);
+      if (!waitingForPart && hasUsableCache(directSubjectId) && !/^bili:BV[\w]+:range:s\d+:\d+-\d+$/i.test(key)) migrate(directSubjectId, key);
       return directSubjectId;
     }
-    if (collectionLayout || state.unconfirmedVideoTitle) return null;
+    if (collectionLayout || waitingForPart || state.unconfirmedVideoTitle) return null;
     if (getCurrentLongVideoPartBindingKey()) return null;
     // Even an EP with missing or ambiguous media links must not inherit
     // another season's title and persist it as an exact episode binding.

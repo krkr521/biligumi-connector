@@ -76,6 +76,26 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     return api;
   }
 
+  test(label + ": a missing multi-P menu cannot authorize an archive or title migration", () => {
+    for (const owner of ["42", "84"]) {
+      const api = titleReuseFixture(owner);
+      const part = { partNo: 1, partCount: 2, title: "" };
+      api.state.routeSelectionKey = "/VIDEO/BVNEW:p1";
+      api.getCurrentVideoPartContext = () => part;
+      assert.equal(api.getCurrentBinding(), null);
+      assert.deepEqual(api.migrations, []);
+
+      part.title = "第2集";
+      assert.equal(api.getCurrentBinding(), 111, "a confirmed ordinary part can still reuse its title");
+      assert.deepEqual(api.migrations, [111]);
+
+      part.title = "";
+      api.state.bindings = { "/video/BVNEW": 222 };
+      assert.equal(api.getCurrentBinding(), 222, "existing direct bindings remain readable");
+      assert.deepEqual(api.migrations, [111], "do not publish an unconfirmed title alias either");
+    }
+  });
+
   test(label + ": movie and special labels dropped from search cannot migrate or replace the TV binding", () => {
     for (const owner of ["42", "77"]) {
       const api = titleReuseFixture(owner);
