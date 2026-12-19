@@ -13,6 +13,7 @@ export type {
 type AutoWatchFailure = { count: number; retryAt: number; circuitOpen: boolean };
 type AutoEpisodeOperation = CollectionOperationContext & {
   writing?: boolean;
+  failureCancelled?: boolean;
   trackingReady?: Promise<void>;
   applied?: Promise<void>;
   confirmedEpisodes?: Map<number, 0 | 2>;
@@ -123,6 +124,11 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
   // only supersedes an earned retry once the write has succeeded.
   function cancelPendingAutoWatch(episodeIds: readonly number[]): void {
     if (!episodeIds.length) return;
+    // Remember a manual cancellation even if the player is replaced before
+    // the outstanding PATCH settles and its observation is discarded.
+    if (state.autoEpisodeSyncing && episodeIds.some(id => state.autoEpisodeSyncLastKey.startsWith(`${state.subjectId}:${id}:`))) {
+      state.autoEpisodeSyncing.failureCancelled = true;
+    }
     const boundary = state.autoWatchBoundary;
     if (!boundary) {
       // A normal episode retries from the live player without a timeline
@@ -371,6 +377,7 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
         }
       } catch (error) {
         if (!ownsSync()) return;
+        const active = state.autoEpisodeSyncLastKey === syncKey && !context.failureCancelled;
         state.autoEpisodeSyncLastKey = "";
         // A rejected automatic mark changes the refresh owner too. Preserve
         // unrelated acknowledgements without extending their expiry.
@@ -379,8 +386,10 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
           const { version, readSeq, publishedRead } = writes;
           if (confirmed.size) context.progressRefresh = { version, readSeq, publishedRead, confirmed, createdAt: previousRefresh?.createdAt ?? Date.now() };
         }
-        if (!canAutoMark()) return;
-        handleAutoWatchSyncFailure(error, syncKey);
+        if (!active || isCurrentVideoAutoProgressDisabled() || !hasCollection() || state.collectionEditContext?.deleting) return;
+        // A new threshold or player invalidates this episode's retry, but
+        // the account still has to respect a rejection or Retry-After.
+        handleAutoWatchSyncFailure(error, canAutoMark() ? syncKey : null);
         return;
       }
       if (!ownsSync()) return;
@@ -463,7 +472,7 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     state.autoWatchAuthBlocked = false;
   }
 
-  function handleAutoWatchSyncFailure(error: unknown, syncKey: string): void {
+  function handleAutoWatchSyncFailure(error: unknown, syncKey: string | null): void {
     const status = Number(error && typeof error === "object" && "status" in error ? error.status : undefined);
     if (status === 401 || status === 403) {
       state.autoWatchAuthBlocked = true;
@@ -479,6 +488,7 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
       showAutoWatchSyncNotice(`自动标记已暂停：Bangumi 请求过于频繁（429），约 ${cooldownSeconds} 秒后自动恢复。`);
       return;
     }
+    if (!syncKey) return;
     const message = error && typeof error === "object" && "message" in error && error.message || error;
     const previous: Partial<AutoWatchFailure> = getAutoWatchFailureRecord(syncKey) || {};
     const count = (Number(previous.count) || 0) + 1;

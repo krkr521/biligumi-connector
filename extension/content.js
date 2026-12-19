@@ -9662,6 +9662,11 @@
   // only supersedes an earned retry once the write has succeeded.
   function cancelPendingAutoWatch(episodeIds) {
     if (!episodeIds.length) return;
+    // Remember a manual cancellation even if the player is replaced before
+    // the outstanding PATCH settles and its observation is discarded.
+    if (state.autoEpisodeSyncing && episodeIds.some(id => state.autoEpisodeSyncLastKey.startsWith(`${state.subjectId}:${id}:`))) {
+      state.autoEpisodeSyncing.failureCancelled = true;
+    }
     const boundary = state.autoWatchBoundary;
     if (!boundary) {
       // A normal episode retries from the live player without a timeline
@@ -9910,6 +9915,7 @@
         }
       } catch (error) {
         if (!ownsSync()) return;
+        const active = state.autoEpisodeSyncLastKey === syncKey && !context.failureCancelled;
         state.autoEpisodeSyncLastKey = "";
         // A rejected automatic mark changes the refresh owner too. Preserve
         // unrelated acknowledgements without extending their expiry.
@@ -9918,8 +9924,10 @@
           const { version, readSeq, publishedRead } = writes;
           if (confirmed.size) context.progressRefresh = { version, readSeq, publishedRead, confirmed, createdAt: previousRefresh?.createdAt ?? Date.now() };
         }
-        if (!canAutoMark()) return;
-        handleAutoWatchSyncFailure(error, syncKey);
+        if (!active || isCurrentVideoAutoProgressDisabled() || !hasCollection() || state.collectionEditContext?.deleting) return;
+        // A new threshold or player invalidates this episode's retry, but
+        // the account still has to respect a rejection or Retry-After.
+        handleAutoWatchSyncFailure(error, canAutoMark() ? syncKey : null);
         return;
       }
       if (!ownsSync()) return;
@@ -10018,6 +10026,7 @@
       showAutoWatchSyncNotice(`自动标记已暂停：Bangumi 请求过于频繁（429），约 ${cooldownSeconds} 秒后自动恢复。`);
       return;
     }
+    if (!syncKey) return;
     const message = error && typeof error === "object" && "message" in error && error.message || error;
     const previous = getAutoWatchFailureRecord(syncKey) || {};
     const count = (Number(previous.count) || 0) + 1;

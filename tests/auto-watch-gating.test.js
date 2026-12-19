@@ -657,6 +657,53 @@ for (const [label, source] of [["userscript", userscriptSource], ["extension", e
     }
   });
 
+  for (const long of [false, true]) {
+    test(label + ": a sent " + (long ? "long-video" : "ordinary") + " PATCH keeps account limits across playback changes", async () => {
+      for (const change of ["threshold", "player", "account", "owner", "pause", "cancel"]) {
+        for (const status of [429, 401, 403, 503]) {
+          const sandbox = long ? createLongPlayback(80, source, [100, 100, 1440, 1440, 1440, 1440, 1440]).sandbox
+            : ordinaryPlaybackWithControls(source);
+          const { state } = sandbox;
+          const gate = Promise.withResolvers();
+          let now = 100000;
+          sandbox.Date = { now: () => now };
+          sandbox.patchImpl = () => gate.promise;
+          const saving = playTo(sandbox, [79, 81]);
+          await new Promise(setImmediate);
+          assert.equal(sandbox.patchCalls, 1);
+          if (change === "threshold") sandbox.autoWatchThreshold = 90;
+          if (change === "account") state.accountVersion = 2;
+          if (change === "owner") state.autoEpisodeSyncing = {};
+          if (change === "pause") sandbox.autoProgressDisabled = true;
+          if (change === "cancel") sandbox.cancelPendingAutoWatch([11]);
+          const next = long && change === "player" ? 100 : 0;
+          if (change === "player" || change === "cancel") {
+            sandbox.video = { ...sandbox.video };
+            await playTo(sandbox, [next + 79]);
+          }
+          gate.reject(Object.assign(new Error("rejected"), { status, retryAfterSeconds: 75 }));
+          await saving;
+          const active = change === "threshold" || change === "player";
+          assert.equal(state.autoWatchRateLimitRetryAt, active && status === 429 ? now + 75000 : 0, change);
+          assert.equal(state.autoWatchAuthBlocked, active && (status === 401 || status === 403), change);
+          assert.deepEqual(Object.keys(state.autoWatchFailures), [], "do not retry a stale episode");
+          if (!active || status === 503) {
+            assert.equal(state.error, "", change);
+            continue;
+          }
+          const writes = [];
+          sandbox.patchImpl = async ([id]) => { writes.push(id); };
+          now += 9000;
+          await playTo(sandbox, [next + 82, next + 89, next + 90, next + 91]);
+          assert.deepEqual(writes, [], "a new crossing cannot bypass account limits");
+          now += 66000;
+          await playTo(sandbox, [next + 92, next + 93]);
+          assert.deepEqual(writes, status === 429 ? [next ? 12 : 11] : [], "only the new crossing can recover");
+        }
+      }
+    });
+  }
+
   test(label + ": a pending ordinary mark respects a changed threshold or source", async () => {
     for (const change of ["threshold", "source", "same"]) {
       const sandbox = ordinaryPlaybackWithControls(source);
