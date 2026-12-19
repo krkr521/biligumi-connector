@@ -175,6 +175,45 @@ test("extension: automatic relay checks both keys in one storage read and joins 
   }
 });
 
+for (const change of ["token", "relay", "failed refresh", "unchanged"]) {
+  test("extension: overlapping automatic retries join a late conflict on the other key (" + change + ")", async () => {
+    const { api, requests, notify, reply, complete } = storageFixture();
+    const { token, apiRelayAutoFallback: relay } = api.STORAGE;
+    const initial = { [token]: "A", [relay]: "1" };
+    Object.assign(api.storageCache, initial);
+    api.state = { token: "A", accountVersion: 1, apiRelayAutoFallbackEnabled: true };
+    api.bgmApiRetryRequests = new Map();
+    const sent = [];
+    api.bgmRequestOnce = async (_method, url) => { sent.push(url); };
+    runInSandbox(["readAutomaticRelayAccess", "assertBgmReplayAllowed", "bgmRequestWithRetry", "isRetryableApiError"]
+      .map(name => extractFunction(content, name, { async: name !== "isRetryableApiError" })).join("\n"), api);
+    const retry = id => api.bgmRequestWithRetry("GET", "https://api.bgmapi.com/v0/users/a/collections/" + id, undefined, {
+      auth: true, authToken: "A", automaticRelay: true, replay: true, retryContext: { accountVersion: 1 }, maxRetries: 0,
+    });
+    const firstKey = change === "token" ? relay : token;
+    const secondKey = change === "token" ? token : relay;
+    const next = secondKey === relay ? "0" : "";
+    // An earlier notification still needs confirmation when the first batch returns.
+    const first = retry(101);
+    notify(firstKey, firstKey === relay ? "0" : "", initial[firstKey]);
+    await reply(0, initial);
+    const results = Promise.allSettled([first, retry(202)]);
+    notify(secondKey, initial[secondKey], next);
+    await reply(1, { [firstKey]: initial[firstKey] });
+    await new Promise(setImmediate);
+    assert.deepEqual(sent, [], "the first batch must wait for the second key too");
+    await reply(2, initial);
+    if (change === "failed refresh") await complete(3, "read failed");
+    else await reply(3, { [secondKey]: change === "unchanged" ? initial[secondKey] : next });
+    for (const result of await results) {
+      if (change === "unchanged") assert.equal(result.status, "fulfilled");
+      else assert.match(result.reason.message, change === "token" ? /Token 已更改/ : change === "relay" ? /自动回退已关闭/ : /read failed/);
+    }
+    assert.equal(sent.length, change === "unchanged" ? 2 : 0);
+    assert.equal(requests.length, 4, "join existing reads without another storage call");
+  });
+}
+
 test("extension: a settings batch uses one storage write and commits each still-current key only on success", async () => {
   const { api, read, complete, change, requests } = storageFixture();
   const values = { key: "draft", second: "enabled" };

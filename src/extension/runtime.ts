@@ -346,11 +346,17 @@ declare let cancelBridgedInitialState: (() => void) | null;
             reject(new Error(chrome.runtime.lastError.message || "读取扩展存储失败"));
             return;
           }
-          const refreshes = storageKeys.map((key, index) =>
-            publishers[index](items && Object.prototype.hasOwnProperty.call(items, key) ? items[key] : undefined)
-          ).filter(Boolean);
-          if (refreshes.length) Promise.all(refreshes).then(() => resolve(), reject);
-          else resolve();
+          const settle = () => {
+            // A conflict on another key can arrive while we wait. Each
+            // publisher commits its snapshot at most once, then only checks
+            // for newer mirror reads. Rejoin those before exposing the batch.
+            const refreshes = storageKeys.map((key, index) =>
+              publishers[index](items && Object.prototype.hasOwnProperty.call(items, key) ? items[key] : undefined)
+            ).filter(Boolean);
+            if (refreshes.length) Promise.all(refreshes).then(settle, reject);
+            else resolve();
+          };
+          settle();
         });
       } catch (error) {
         showExtensionReloadRequired();
