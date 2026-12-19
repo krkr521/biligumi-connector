@@ -4,15 +4,10 @@
     const candidates = [owner.mid, owner.uid, owner.name, owner.username]
       .map(normalizeWhitelistToken)
       .filter(Boolean);
-    if (!candidates.length) return false;
-    return state.whitelist.some((entry) => {
-      const normalized = normalizeWhitelistToken(entry);
-      return normalized && candidates.some((candidate) => candidate === normalized || candidate.includes(normalized));
-    });
+    return state.whitelist.some((entry) => matchesWhitelistEntry(entry, owner, candidates));
   }
 
-  function getWhitelistCandidates() {
-    const owner = getPageOwnerInfo();
+  function getWhitelistCandidates(owner = getPageOwnerInfo()) {
     return [
       state.pageKey,
       location.pathname,
@@ -30,8 +25,9 @@
 
   function getPreferredWhitelistCandidate() {
     const owner = getPageOwnerInfo();
+    const name = sanitizeWhitelistToken(owner.name);
     return sanitizeWhitelistToken(owner.mid || owner.uid)
-      || sanitizeWhitelistToken(owner.name)
+      || (!/^\d+$/.test(normalizeWhitelistToken(name)) && name)
       || sanitizeWhitelistToken(getStableBiliSubjectKey())
       || sanitizeWhitelistToken(getCurrentRouteKey());
   }

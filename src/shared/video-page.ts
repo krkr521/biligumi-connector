@@ -1,6 +1,6 @@
 import type { Platform } from "../types/platform";
 import type { BindingEvidence, BindingSubjects } from "../types/storage";
-import type { InfoboxValue, InferenceSubject } from "../types/inference";
+import type { InfoboxValue, InferenceSubject, VideoOwner } from "../types/inference";
 
 export type {
   getOfficialBangumiSectionBindingKey,
@@ -468,11 +468,22 @@ declare const getNonMainPreviewTitleToken: typeof import("./titles").getNonMainP
     return match ? Number(match[1]) : null;
   }
 
+  function matchesWhitelistEntry(entry: string, owner: VideoOwner, candidates: string[], matchPage = false): boolean {
+    const normalized = normalizeWhitelistToken(entry);
+    if (!normalized) return false;
+    // A numeric UID must be the current uploader's ID. Names, query strings
+    // and other uploaders' IDs may all contain the same digits.
+    if (/^\d+$/.test(normalized)) {
+      return [owner.mid, owner.uid].some(id => String(id ?? "").trim() === normalized);
+    }
+    const video = normalized.match(/^(?:bili:|\/video\/)?(bv[a-z0-9]{10})\/?$/);
+    if (video) return matchPage && video[1] === normalizeWhitelistToken(getBvIdFromUrl());
+    return candidates.some(candidate => candidate.includes(normalized));
+  }
+
   function isWhitelistedPage(): boolean {
     if (!state.whitelist.length) return false;
-    const candidates = getWhitelistCandidates().map(normalizeWhitelistToken).filter(Boolean);
-    return state.whitelist.some((entry) => {
-      const normalized = normalizeWhitelistToken(entry);
-      return normalized && candidates.some((candidate) => candidate === normalized || candidate.includes(normalized));
-    });
+    const owner = getPageOwnerInfo();
+    const candidates = getWhitelistCandidates(owner).map(normalizeWhitelistToken).filter(Boolean);
+    return state.whitelist.some(entry => matchesWhitelistEntry(entry, owner, candidates, true));
   }

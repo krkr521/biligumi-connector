@@ -97,7 +97,7 @@ declare global {
   function getPrimaryDomOwnerInfo(): VideoOwner;
   function getSeriesTitle(): string;
   function getSubjectInfoHref(value: string): string;
-  function getWhitelistCandidates(): string[];
+  function getWhitelistCandidates(owner?: VideoOwner): string[];
   function handleOpedSkipButtonClick(event: KeyboardEvent | MouseEvent): void;
   function isBgmApiRetryContextCurrent(context: RetryContext, mode?: RelayMode | "all"): boolean;
   function isVisible(element: Element): boolean;

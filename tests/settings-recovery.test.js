@@ -814,7 +814,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.deepEqual([...migrated.items], ["12345", "67890", "other"]);
     assert.equal(migrated.labels["67890"], "second");
     api.getStableBiliSubjectKey = () => "bili:BVTEST";
-    for (const name of ["甲,乙", "甲，乙", "甲;乙", "甲；乙", "甲#乙"]) {
+    for (const name of ["甲,乙", "甲，乙", "甲;乙", "甲；乙", "甲#乙", "12345"]) {
       api.getPageOwnerInfo = () => ({ name });
       assert.equal(api.getPreferredWhitelistCandidate(), "bili:BVTEST");
     }

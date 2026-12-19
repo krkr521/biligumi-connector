@@ -98,6 +98,38 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.deepEqual(api.migrations, []);
   });
 
+  test(label + ": numeric whitelist entries identify the uploader, never a substring of the page or name", () => {
+    const api = loadParsingFixture(source, [
+      "getCrossOwnerTitleBinding", "getUniqueTitleBindingByToken", "getTitleBindingSubjectIdsByToken",
+      "getTitleBindingKey", "normalizeBindingToken", "normalizeWhitelistToken", "getWhitelistCandidates",
+      "getBvIdFromUrl", "isWhitelistedOwner", "isWhitelistedPage", "matchesWhitelistEntry",
+      "sanitizeWhitelistToken", "isSuspiciousWhitelistToken",
+    ], {
+      location: new URL("https://www.bilibili.com/video/BV1ABcd12345/?source=88888&ref=BV1AAAA12345"),
+      state: { whitelist: [], pageKey: "/video/BV1ABcd12345", bindings: { "title:42|series": 111 } },
+      getTitleBindingTitleToken: () => "series",
+    }, []);
+    for (const [owner, entry, ownerMatch, pageMatch] of [
+      [{ mid: "9123456" }, "12345", false, false],
+      [{ mid: "9123456", name: "12345" }, "12345", false, false],
+      [{ username: "UP12345" }, "12345", false, false],
+      [{ mid: "9123456" }, "88888", false, false],
+      [{ mid: 12345 }, "12345", true, true],
+      [{ uid: "12345" }, "12345", true, true],
+      [{ uid: "12345678901234567890" }, "12345678901234567890", true, true],
+      [{ name: "Example Studio" }, "Example", true, true],
+      [{ name: "Example Studio" }, "BV1AAAA12345", false, false],
+      [{ name: "Example Studio" }, "BV1ABcd12345", false, true],
+      [{ name: "Example Studio" }, "/video/BV1ABcd12345", false, true],
+    ]) {
+      api.getPageOwnerInfo = () => owner;
+      api.state.whitelist = [entry];
+      assert.equal(api.isWhitelistedOwner(), ownerMatch, entry);
+      assert.equal(api.isWhitelistedPage(), pageMatch, entry);
+      assert.equal(api.getCrossOwnerTitleBinding(), ownerMatch ? 111 : null, entry);
+    }
+  });
+
   test(label + ": cross-owner and preview title bindings resolve only positive numeric IDs", () => {
     const api = loadParsingFixture(source, [
       "getTitleBindingSubjectIdsByToken", "getUniqueTitleBindingByToken",
