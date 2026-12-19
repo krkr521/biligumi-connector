@@ -474,13 +474,15 @@ declare const refreshEpisodeContextIfChanged: typeof import("./episode-recogniti
   function hasMultipleEpisodeLabels(text: string, afterEpisode = false): boolean {
     // Only join adjacent episode labels. A season translation, an English
     // subtitle or a quality tag such as "S1E1 / 1080P" is not a second label.
-    const title = String(text || "").normalize("NFKC");
-    const labels = /(?<![a-z])(?:(?:s(?:eason)?\s*\d+\s*)?(?:episode|ep?\.?)|#|\d{1,2}[x×])\s*\d+(?:\.\d+)?|(?:第\s*)?[\d零〇一二两兩三四五六七八九十百]{1,6}\s*[话話集]/gi;
-    const joinedNumber = /^\s*(?:[-~〜/、,+&至到和与及]|to|and)\s*\d+(?:\.\d+)?(?=$|\s|[话話集])/i;
+    const title = String(text || "").normalize("NFKC").replace(/[【】\[\]()「」『』《》〈〉]/g, " ").replace(/[‐‑‒–—−]/g, "-");
+    const labels = /(?<![a-z])(?:(?:s(?:eason)?\s*\d+\s*)?(?:episode|ep?\.?)|#|\d{1,2}[x×])\s*[\d零〇一二两兩三四五六七八九十百]+(?:\.\d+)?|(?:第\s*)?[\d零〇一二两兩三四五六七八九十百]{1,6}\s*[话話集]/gi;
+    // A second number can itself be followed by more numbers or by a
+    // compilation suffix, including after a complete range ("E1-E3+4+5").
+    const joinedNumber = /^\s*(?:[-~〜/、,+&至到和与及]|to|and)\s*[\d零〇一二两兩三四五六七八九十百]+(?:\.\d+)?(?=$|\s|[-~〜/、,+&至到和与及话話集]|合[集辑輯并併]|[连連]播)/i;
     if (afterEpisode && joinedNumber.test(title)) return true;
     let previousEnd = afterEpisode ? 0 : -1;
     for (const label of title.matchAll(labels)) {
-      if (previousEnd >= 0 && /^\s*(?:[-‐‑‒–—−~〜/、,+&至到和与及]|to|and)?\s*(?:第?[\d一二两兩三四五六七八九十]+季\s*)?$/i.test(title.slice(previousEnd, label.index))) return true;
+      if (previousEnd >= 0 && /^\s*(?:[-~〜/、,+&至到和与及]|to|and)?\s*(?:第?[\d一二两兩三四五六七八九十]+季\s*)?$/i.test(title.slice(previousEnd, label.index))) return true;
       previousEnd = label.index + label[0].length;
       if (joinedNumber.test(title.slice(previousEnd))) return true;
     }

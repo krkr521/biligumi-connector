@@ -180,7 +180,8 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     api.putCollectionMappingRule(api.state.collectionMappings, {
       seasonKey: "season:1", sourceStart: 1, sourceEnd: 6, targetStart: 1, subjectId: 200, segmentCount: 1,
     });
-    for (const title of ["S1E1 + E2", "S1E1 S1E2", "S1E1 to E2", "S1E1-S1E2", "第一季第1集 和 第2集"]) {
+    for (const title of ["S1E1 + E2", "S1E1 S1E2", "S1E1 to E2", "S1E1-S1E2", "第一季第1集 和 第2集",
+      "S1E1 + 2+3", "S1E1、2、3合集", "EP01+02合集", "【第1集】+【第2集】", "【EP01】—【EP02】", "S1E1-E3+4+5"]) {
       for (const count of [2, 4, 5]) {
         const nodes = Array.from({ length: count }, (_, index) => ({ title: index ? "S1E" + (index + 2) : title }));
         api.getVideoPartListNodes = () => nodes;

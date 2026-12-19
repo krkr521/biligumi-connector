@@ -263,11 +263,14 @@ for (const implementation of implementations) {
       "Ｓ１Ｅ１＋Ｅ３", "第一季第1集 和 第3集", "第一季第一集、第二集", "S1E1.1+S1E1.2",
       "第1集&第3集", "EP1 + EP3", "EP1, EP2", "#1 + #3", "S1E4-E2", "S1E1-E2 + E4",
       "第一季第一集、第一季第二集", "第一季第一集至第二集、第四集", "S1E1-3 + 5",
+      "S1E1+2+3", "S1E1、2、3合集", "S1E一+二", "EP01+02合集", "EP01+02连播",
+      "【S1E1】【S1E2】", "【第1集】+【第2集】", "【EP01】—【EP02】", "【第01集】【第02集】",
+      "S1E1-E3、4、5", "S1E1-E3+4+5", "S1E1-E3 + 5合集", "S1E1-E3 +【4】",
     ]) {
       assert.equal(api.detectEpisodeNo(title), null, title);
       assert.ok(api.parseLongVideoPartTitle(title)?.episodeStart == null, title);
     }
-    for (const title of ["S1E1-S1E3", "S1E1 to E3", "S1E1-E3"]) {
+    for (const title of ["S1E1-S1E3", "S1E1 to E3", "S1E1-E3", "S1E1-E3【合集】", "S1E1-E3 + 4K"]) {
       const range = api.parseLongVideoPartTitle(title);
       assert.deepEqual([range?.episodeStart, range?.episodeEnd], [1, 3], title);
       assert.equal(api.detectEpisodeNo(title), null, title);
