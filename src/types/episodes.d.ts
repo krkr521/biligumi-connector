@@ -132,6 +132,7 @@ export interface AutoWatchObservation {
   autoWatchLastPlaybackTime: number;
   autoWatchLastVideoKey: string;
   autoWatchLastVideoTime: number;
+  autoWatchLastVideoPercent: number;
   autoWatchLastObservedAt: number;
   autoWatchSawHiddenSinceLastObservation: boolean;
   autoWatchSeekVideo: HTMLVideoElement | null;

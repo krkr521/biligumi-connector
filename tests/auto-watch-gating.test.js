@@ -252,10 +252,9 @@ async function crossTwoRateLimitedEpisodes(source) {
 }
 
 function addManualControls(source, { sandbox, detection }) {
-  // The first two episodes earned a mark before the limit cleared. Keep the
-  // progress read stale to prove that each manual action supersedes a retry.
+  // Keep the progress read stale to prove that each manual action supersedes a retry.
   Object.assign(sandbox.state, {
-    episodes: detection.timeline.items.map(item => item.episode),
+    episodes: detection ? detection.timeline.items.map(item => item.episode) : [sandbox.currentEpisode, { id: 12, sort: 2 }],
     manualProgressWrites: new Map(), collectionWrites: new Map(),
   });
   sandbox.document.querySelector = () => ({ value: "0" });
@@ -265,6 +264,17 @@ function addManualControls(source, { sandbox, detection }) {
   });
   runInSandbox(["saveProgressFromInput", "applyProgressTarget", "toggleEpisode"]
     .map(name => extractFunction(source, name, { async: source.includes("  async function " + name + "(") })).join("\n"), sandbox);
+}
+
+function ordinaryPlaybackWithControls(source) {
+  const sandbox = createSandbox(source);
+  sandbox.video.duration = 100;
+  sandbox.autoWatchThreshold = 80;
+  // Seeking back through the threshold cannot restart an expired cooldown.
+  let now = 100000;
+  sandbox.Date = { now: () => (now = Math.max(now, 100000 + sandbox.video.currentTime * 1000)) };
+  addManualControls(source, { sandbox });
+  return sandbox;
 }
 
 for (const [label, source] of [["userscript", userscriptSource], ["extension", extensionSource]]) {
@@ -368,6 +378,46 @@ for (const [label, source] of [["userscript", userscriptSource], ["extension", e
       }
       await playTo(sandbox, [129, 130, 131]);
       assert.deepEqual(writes, action === "batch" ? [] : [12], action);
+    }
+  });
+
+  test(label + ": a manual reset supersedes a retry for the ordinary episode already at threshold", async () => {
+    for (const status of [429, 503]) {
+      for (const action of ["batch", "undo", "other"]) {
+        const sandbox = ordinaryPlaybackWithControls(source);
+        sandbox.patchImpl = rejectWith(status, { retryAfterSeconds: 3 });
+        await playTo(sandbox, [75, 81]);
+        assert.equal(sandbox.patchCalls, 1);
+        const marks = [];
+        sandbox.patchImpl = async ([id], type) => { if (type === 2) marks.push(id); };
+        if (action === "batch") {
+          await sandbox.saveProgressFromInput();
+          assert.match(sandbox.state.message, /已经是 0/);
+        } else {
+          await sandbox.toggleEpisode(action === "undo" ? 11 : 12, true);
+        }
+        await playTo(sandbox, [82, 87, 92]);
+        assert.deepEqual(marks, action === "other" ? [11] : [], status + " " + action);
+        if (action === "other") continue;
+        if (action === "undo") sandbox.currentEpisode = sandbox.state.episodes[1];
+        await playTo(sandbox, [75, 81]);
+        assert.deepEqual(marks, [sandbox.currentEpisode.id], "a new crossing or another episode remains eligible");
+      }
+    }
+  });
+
+  test(label + ": an ordinary manual target cancels a pending sample without blocking a future crossing", async () => {
+    for (const pending of [false, true]) {
+      const sandbox = ordinaryPlaybackWithControls(source);
+      await playTo(sandbox, [75]);
+      const gate = Promise.withResolvers();
+      sandbox.recordCurrentCollectionSegmentProgressIfNeeded = () => gate.promise;
+      const attempt = pending && playTo(sandbox, [81]);
+      await sandbox.saveProgressFromInput();
+      gate.resolve(true);
+      await attempt;
+      await playTo(sandbox, [83]);
+      assert.equal(sandbox.patchCalls, pending ? 0 : 1, "only a previously earned mark is cancelled");
     }
   });
 

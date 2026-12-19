@@ -188,6 +188,7 @@ declare const isCurrentEpisodeNumber: typeof import("./episodes").isCurrentEpiso
     }
     state.autoWatchLastVideoKey = syncKey;
     state.autoWatchLastVideoTime = currentTime;
+    state.autoWatchLastVideoPercent = watchedPercent;
     state.autoWatchLastObservedAt = now;
     state.autoWatchSawHiddenSinceLastObservation = false;
   }
@@ -200,6 +201,7 @@ declare const isCurrentEpisodeNumber: typeof import("./episodes").isCurrentEpiso
     state.autoWatchLastPlaybackTime = 0;
     state.autoWatchLastVideoKey = "";
     state.autoWatchLastVideoTime = 0;
+    state.autoWatchLastVideoPercent = 0;
     state.autoWatchLastObservedAt = 0;
     state.autoWatchSawHiddenSinceLastObservation = false;
     state.autoWatchSeekVideo = null;

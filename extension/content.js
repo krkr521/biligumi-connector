@@ -416,6 +416,7 @@
     autoWatchLastPlaybackTime: 0,
     autoWatchLastVideoKey: "",
     autoWatchLastVideoTime: 0,
+    autoWatchLastVideoPercent: 0,
     autoWatchLastObservedAt: 0,
     autoWatchSawHiddenSinceLastObservation: false,
     autoWatchSeekVideo: null,
@@ -9233,7 +9234,18 @@
   // cutoff. A single toggle supersedes only the matching automatic mark.
   function cancelPendingAutoWatch(episodeId) {
     const boundary = state.autoWatchBoundary;
-    if (!boundary) return;
+    if (!boundary) {
+      // A normal episode retries from the live player without a timeline
+      // queue. Cancel only an already sampled threshold, including any
+      // check still waiting for fragment storage or a retry probe.
+      const key = state.autoWatchLastVideoKey;
+      if (key && (episodeId == null || key.startsWith(`${state.subjectId}:${episodeId}:`))
+        && state.autoWatchLastVideoPercent >= getAutoWatchThreshold()) {
+        state.autoWatchBlockedKey = key;
+        state.autoWatchGeneration = (state.autoWatchGeneration || 0) + 1;
+      }
+      return;
+    }
     for (const [key, entry] of boundary.pending) {
       if (episodeId != null && episodeId !== entry.episode.id) continue;
       boundary.pending.delete(key);
@@ -10593,6 +10605,7 @@
     }
     state.autoWatchLastVideoKey = syncKey;
     state.autoWatchLastVideoTime = currentTime;
+    state.autoWatchLastVideoPercent = watchedPercent;
     state.autoWatchLastObservedAt = now;
     state.autoWatchSawHiddenSinceLastObservation = false;
   }
@@ -10605,6 +10618,7 @@
     state.autoWatchLastPlaybackTime = 0;
     state.autoWatchLastVideoKey = "";
     state.autoWatchLastVideoTime = 0;
+    state.autoWatchLastVideoPercent = 0;
     state.autoWatchLastObservedAt = 0;
     state.autoWatchSawHiddenSinceLastObservation = false;
     state.autoWatchSeekVideo = null;
