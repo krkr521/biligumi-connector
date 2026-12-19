@@ -23,6 +23,7 @@ type EpisodeDetectionOptions = { allowBare?: boolean; allowZero?: boolean };
 type EpisodeNumberSource = Exclude<EpisodeListState["currentEpisodeNumberSource"], "">;
 
 declare const state: Pick<EpisodeListState, "currentEpisodeNumberSource" | "currentEpisodePartKey" | "officialEpisodeOrdinal"> & {
+  officialBangumiPlayingSection: import("../types/initial-state").ConnectorState["officialBangumiPlayingSection"];
   routeSelectionKey: string;
   unconfirmedVideoTitle: string;
   rawTitle: string;
@@ -597,6 +598,15 @@ declare const refreshEpisodeContextIfChanged: typeof import("./episode-recogniti
       return recognized(officialProgressNo, "ordinal");
     }
     if (isNonMainEpisodeTitle(rawTitle)) return null;
+    // SS/MD can advance without replacing the heading or initial EP. Use
+    // the same playing row as the pause key, even while it is off screen.
+    const playing = /^\/bangumi\/play\/(?:ss|md)\d+$/i.test(routeKey) ? state.officialBangumiPlayingSection : null;
+    if (playing?.episodeId && playing.href === location.href && playing.episodeText) {
+      if (isNonMainEpisodeTitle(playing.episodeText) || hasEpisodeRangeMarker(playing.episodeText)) return null;
+      const allowBare = /^[\d０-９]+(?:[.．][\d０-９]+)?$/.test(playing.episodeText);
+      const activeNo = detectEpisodeNo(playing.episodeText, { allowBare, allowZero: true });
+      if (activeNo != null) return recognized(activeNo);
+    }
     // The archive title can keep naming episode 1 while the selected P
     // advances. A part's own marker or explicit exclusion is more specific.
     const avPage = /^\/video\/av\d+:p\d+$/i.test(routeKey);

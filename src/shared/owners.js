@@ -499,13 +499,17 @@
     const nodes = Array.from(document.querySelectorAll("[class*='SectionPanel_panel'] a[href*='/bangumi/play/ep']"));
     const sectionTitles = new Set();
     const episodeIds = new Set();
+    let episodeText = "";
     for (const node of nodes) {
       if (!isVisible(node)) continue;
       const episodeId = String(node.getAttribute("href") || "").match(/\/bangumi\/play\/ep(\d+)(?:[/?#]|$)/i)?.[1] || "";
       // A selected tab only says which list is being browsed. On ss routes,
       // the playing item is the only DOM evidence of the history-resumed EP.
       if (routeEpisodeId ? episodeId !== routeEpisodeId : !node.matches("[class*='EpisodeVirtualList_activeItem'], [class*='EpisodeVirtualList_activeNumber']")) continue;
-      if (episodeId) episodeIds.add(episodeId);
+      if (episodeId) {
+        episodeIds.add(episodeId);
+        if (!routeEpisodeId) episodeText ||= String(node.textContent || "").trim();
+      }
       const panel = node.closest("[class*='SectionPanel_panel']");
       const title = stripOfficialBangumiProgressSuffix(panel?.querySelector("h3")?.textContent);
       if (title) sectionTitles.add(title);
@@ -513,7 +517,9 @@
     if (sectionTitles.size === 1 || episodeIds.size) {
       const title = sectionTitles.size === 1 ? [...sectionTitles][0] : state.officialBangumiPlayingSection?.title || "";
       const episodeId = episodeIds.size === 1 ? [...episodeIds][0] : "";
-      state.officialBangumiPlayingSection = { href, mediaIdentity, title, episodeId };
+      if (!episodeId) episodeText = "";
+      else if (state.officialBangumiPlayingSection?.episodeId === episodeId) episodeText ||= state.officialBangumiPlayingSection.episodeText;
+      state.officialBangumiPlayingSection = { href, mediaIdentity, title, episodeId, episodeText };
     }
     // Virtual lists unmount the playing item when scrolled or while another tab
     // is browsed. Keep its confirmed section until playback or route changes.

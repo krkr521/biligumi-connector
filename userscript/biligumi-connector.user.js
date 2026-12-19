@@ -15306,13 +15306,17 @@
     const nodes = Array.from(document.querySelectorAll("[class*='SectionPanel_panel'] a[href*='/bangumi/play/ep']"));
     const sectionTitles = new Set();
     const episodeIds = new Set();
+    let episodeText = "";
     for (const node of nodes) {
       if (!isVisible(node)) continue;
       const episodeId = String(node.getAttribute("href") || "").match(/\/bangumi\/play\/ep(\d+)(?:[/?#]|$)/i)?.[1] || "";
       // A selected tab only says which list is being browsed. On ss routes,
       // the playing item is the only DOM evidence of the history-resumed EP.
       if (routeEpisodeId ? episodeId !== routeEpisodeId : !node.matches("[class*='EpisodeVirtualList_activeItem'], [class*='EpisodeVirtualList_activeNumber']")) continue;
-      if (episodeId) episodeIds.add(episodeId);
+      if (episodeId) {
+        episodeIds.add(episodeId);
+        if (!routeEpisodeId) episodeText ||= String(node.textContent || "").trim();
+      }
       const panel = node.closest("[class*='SectionPanel_panel']");
       const title = stripOfficialBangumiProgressSuffix(panel?.querySelector("h3")?.textContent);
       if (title) sectionTitles.add(title);
@@ -15320,7 +15324,9 @@
     if (sectionTitles.size === 1 || episodeIds.size) {
       const title = sectionTitles.size === 1 ? [...sectionTitles][0] : state.officialBangumiPlayingSection?.title || "";
       const episodeId = episodeIds.size === 1 ? [...episodeIds][0] : "";
-      state.officialBangumiPlayingSection = { href, mediaIdentity, title, episodeId };
+      if (!episodeId) episodeText = "";
+      else if (state.officialBangumiPlayingSection?.episodeId === episodeId) episodeText ||= state.officialBangumiPlayingSection.episodeText;
+      state.officialBangumiPlayingSection = { href, mediaIdentity, title, episodeId, episodeText };
     }
     // Virtual lists unmount the playing item when scrolled or while another tab
     // is browsed. Keep its confirmed section until playback or route changes.
@@ -15903,6 +15909,15 @@
       return recognized(officialProgressNo, "ordinal");
     }
     if (isNonMainEpisodeTitle(rawTitle)) return null;
+    // SS/MD can advance without replacing the heading or initial EP. Use
+    // the same playing row as the pause key, even while it is off screen.
+    const playing = /^\/bangumi\/play\/(?:ss|md)\d+$/i.test(routeKey) ? state.officialBangumiPlayingSection : null;
+    if (playing?.episodeId && playing.href === location.href && playing.episodeText) {
+      if (isNonMainEpisodeTitle(playing.episodeText) || hasEpisodeRangeMarker(playing.episodeText)) return null;
+      const allowBare = /^[\d０-９]+(?:[.．][\d０-９]+)?$/.test(playing.episodeText);
+      const activeNo = detectEpisodeNo(playing.episodeText, { allowBare, allowZero: true });
+      if (activeNo != null) return recognized(activeNo);
+    }
     // The archive title can keep naming episode 1 while the selected P
     // advances. A part's own marker or explicit exclusion is more specific.
     const avPage = /^\/video\/av\d+:p\d+$/i.test(routeKey);

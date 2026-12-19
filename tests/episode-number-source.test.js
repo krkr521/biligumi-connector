@@ -315,6 +315,45 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  for (const [path, title] of [["ss29308", "测试动画 第1集"], ["md28224078", "测试动画"]]) {
+    test(label + ": " + path + " keeps a resumed EP's label when the heading lags or the playing row unmounts", async () => {
+      const { api, marked, sample } = setupAutoIdentification(source);
+      const route = "/bangumi/play/" + path;
+      const row = (id, textContent) => ({
+        textContent, matches: () => true, getAttribute: name => name === "href" ? "/bangumi/play/ep" + id : null,
+        closest: () => ({ querySelector: () => ({ textContent: "正片" }) }),
+      });
+      let links = [row(307454, "第1集")];
+      api.state.routeSelectionKey = route;
+      api.state.pageKey = "bili:md28224078";
+      api.state.disabledAutoProgressVideos = { "bangumi:ep307454": true };
+      api.rawTitle = title;
+      api.getActiveVideoElement().duration = 100;
+      Object.assign(api, {
+        getCurrentRouteSelectionKey: () => route, location: { pathname: route, href: "https://www.bilibili.com" + route },
+        getBvIdFromUrl: () => "", isVisible: () => true, isOfficialBangumiPage: () => true,
+        getSeriesTitle: () => "测试动画", getOfficialBangumiMediaIdFromDom: () => "28224078",
+        getActiveEpisodeText: () => links[0]?.textContent || "第1集", document: { querySelectorAll: () => links },
+      });
+      runInSandbox(["getOfficialBangumiPlayingSectionTitle", "getOfficialBangumiPlayingEpisodeId",
+        "getCurrentVideoProgressKey", "getLongVideoLegacyDecisionKey", "isCurrentVideoAutoProgressDisabled",
+        "stripOfficialBangumiProgressSuffix"].map(name => extractFunction(source, name)).join("\n"), api);
+      api.refreshEpisodeContextIfChanged(1);
+      assert.equal(api.state.currentEpisodeNo, null, "the first EP is paused");
+      links = [row(307455, "第2集")];
+      api.refreshEpisodeContextIfChanged(1);
+      assert.equal(api.getCurrentVideoProgressKey(), "bangumi:ep307455");
+      links = [];
+      api.refreshEpisodeContextIfChanged(1);
+      await sample(79);
+      await sample(81);
+      assert.deepEqual(marked, [1001], "do not write to the paused first episode");
+      links = [row(307454, "第1集")];
+      api.refreshEpisodeContextIfChanged(1);
+      assert.equal(api.state.currentEpisodeNo, null);
+    });
+  }
+
   test(label + ": a visible official ordinal cannot auto-mark a preview or opening as the main episode", async () => {
     for (const title of ["测试动画 第2集 预告", "测试动画 PV2", "测试动画 OP", "测试动画 第2集", "late-preview"]) {
       const { api, marked, sample } = setupAutoIdentification(source);
