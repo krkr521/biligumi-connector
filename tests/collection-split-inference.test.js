@@ -123,10 +123,10 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
 
       storage.mappings = editedMappings;
       last.api.state.collectionMappings = structuredClone(storage.mappings);
-      assert.equal(await last.api.recordCurrentCollectionSegmentProgressIfNeeded(), fragments === 1);
+      const operation = {};
+      assert.equal(await last.api.recordCurrentCollectionSegmentProgressIfNeeded(undefined, operation), fragments === 1);
       if (fragments === 2) {
         first.api.state.collectionMappings = structuredClone(storage.mappings);
-        const operation = {};
         assert.equal(await first.api.recordCurrentCollectionSegmentProgressIfNeeded(undefined, operation), true,
           "the two tabs can still complete the new mapping together");
         await first.api.clearCurrentCollectionSegmentProgress(operation.segmentProgressKey);
@@ -134,6 +134,11 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       } else {
         assert.deepEqual(storage.progress, {}, "a whole episode has no fragment record");
       }
+      const acknowledged = structuredClone(storage.progress);
+      assert.equal(await operation.revalidateBinding(), true);
+      storage.mappings = {};
+      assert.equal(await operation.revalidateBinding(), false, "no replay after an unbind during backoff");
+      assert.deepEqual(storage.progress, acknowledged, "rechecking the binding cannot recreate completed fragments");
     });
   }
 

@@ -1493,6 +1493,42 @@ for (const [label, source] of sources) {
     }
   });
 
+  test(label + ": an automatic mark must still belong to the saved binding when a retry is dispatched", async () => {
+    for (const relay of [false, true]) {
+      for (const change of ["initial", "backoff", "verification", "none"]) {
+        const api = setup(source);
+        api.state.apiRelayAutoFallbackEnabled = relay;
+        const target = path + "/episodes";
+        let current = change !== "initial";
+        api.respond = async ({ method }) => {
+          if (api.calls.length === 1) {
+            if (change === "backoff") current = false;
+            if (relay) throw timeout();
+            throw Object.assign(new Error("unavailable"), { status: 503 });
+          }
+          if (method === "GET") {
+            if (change === "verification") current = false;
+            return { total: 0, data: [] };
+          }
+          return null;
+        };
+        const request = api.bgmRequest(target, {
+          ...episodes([1001], 2), revalidateBinding: async () => current,
+        });
+        if (change === "none") await request;
+        else await assert.rejects(request, /绑定|映射/);
+        const expected = change === "initial" ? [] : change === "backoff" ? ["PATCH"]
+          : change === "verification" ? ["PATCH", "GET"] : ["PATCH", "GET", "PATCH"];
+        assert.deepEqual(api.calls.map(call => call.method), expected, change);
+        assert.equal(api.state.collectionWriteScopes.size, 0);
+        assert.equal(api.bgmApiRetryRequests.size, 0);
+        api.respond = async () => null;
+        await api.bgmRequest(target, episodes([1001], 0));
+        assert.equal(JSON.parse(api.calls.at(-1).data).type, 0);
+      }
+    }
+  });
+
   test(label + ": overlapping fields wait for an in-flight request and disjoint writes run immediately", async () => {
     const api = setup(source);
     const gate = deferred();

@@ -133,6 +133,19 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": an automatic PATCH carries a read-only check for later binding changes", async () => {
+    const { scope, storage, crossThreshold } = directWatch(file);
+    let revalidate;
+    scope.bgmRequest = async (url, options) => { revalidate = options.revalidateBinding; };
+    await crossThreshold();
+    assert.equal(await revalidate(), true);
+    storage.bindings = { BVtest: 202 };
+    assert.equal(await revalidate(), false);
+    storage.bindings = { "unbound:BVtest": 101, "/video/BVtest": 101 };
+    assert.equal(await revalidate(), false);
+    assert.equal(storage.writes, 0);
+  });
+
   test(label + ": an official watch respects the current section and live MD/SS aliases", async () => {
     for (const [section, bindings, expected] of [
       [false, { "bili:md11": 101, "bili:ss22": 202 }, 1],

@@ -157,6 +157,7 @@ export type BgmRequestBody = CollectionBody | {
 
 export interface BgmRequestOptions {
   canContinue?: () => boolean;
+  revalidateBinding?: () => Promise<boolean>;
   method?: BgmMethod;
   body?: BgmRequestBody;
   auth?: boolean;

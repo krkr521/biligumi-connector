@@ -9426,6 +9426,7 @@
         authToken: context.token,
         body: { episode_id: episodeIds, type },
         canContinue,
+        revalidateBinding: automatic?.revalidateBinding,
         expectNoContent: true,
       });
       // A tracking rewrite can finish on either side of the network reply.
@@ -13117,6 +13118,11 @@
 
   async function assertBgmReplayAllowed(options, send) {
     const { auth, authToken, automaticRelay, relayConsumers } = options;
+    // A different tab can rebind during backoff, the verification GET or a
+    // relay prompt. Release the binding lock before reading credentials.
+    if (options.revalidateBinding && !await options.revalidateBinding()) {
+      throw new Error("当前视频的绑定或合集映射已更改");
+    }
     // A separate consent read can outlive the token checked just before it.
     // Check both settings together for authenticated automatic fallbacks.
     const access = automaticRelay && auth && authToken ? await readAutomaticRelayAccess() : null;
@@ -16694,6 +16700,7 @@
     if (!context) {
       const layout = getCurrentCollectionLayoutContext();
       if (layout && layout.currentKind !== "long-range") return false;
+      if (operation) operation.revalidateBinding = () => withBindingsLock(stillBound);
       return withBindingsLock(stillBound);
     }
     // Invalid numbering cannot contribute watched fragments: after an uploader
@@ -16714,6 +16721,9 @@
       return !!stored && stored.sourceEnd >= rule.sourceEnd
         && sameCollectionMappingRule({ ...rule, sourceEnd: stored.sourceEnd }, stored);
     };
+    // Retry only the read. Replaying the fragment update could restore
+    // a record another tab has already completed and cleared.
+    if (operation) operation.revalidateBinding = () => withBindingsLock(stillMapped);
     const segmentCount = rule ? getCollectionSegmentCount(context, rule) : 1;
     if (!rule || segmentCount <= 1) return withBindingsLock(stillMapped);
     const fragmentIndex = Math.max(1, Number(context.fragmentIndex) || 1);

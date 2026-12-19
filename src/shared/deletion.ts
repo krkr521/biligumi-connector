@@ -697,6 +697,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         authToken: context.token,
         body: { episode_id: episodeIds, type },
         canContinue,
+        revalidateBinding: automatic?.revalidateBinding,
         expectNoContent: true,
       });
       // A tracking rewrite can finish on either side of the network reply.

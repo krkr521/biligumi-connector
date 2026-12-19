@@ -375,7 +375,7 @@ declare const withBindingsLock: Platform["withBindingsLock"];
 
   async function recordCurrentCollectionSegmentProgressIfNeeded(
     canRecord?: () => boolean,
-    operation?: { segmentProgressKey?: string },
+    operation?: { segmentProgressKey?: string; revalidateBinding?: () => Promise<boolean> },
   ): Promise<boolean> {
     const context = getCurrentCollectionPartContext();
     // Wait behind any initial title migration. Only read the current direct
@@ -387,6 +387,7 @@ declare const withBindingsLock: Platform["withBindingsLock"];
     if (!context) {
       const layout = getCurrentCollectionLayoutContext();
       if (layout && layout.currentKind !== "long-range") return false;
+      if (operation) operation.revalidateBinding = () => withBindingsLock(stillBound);
       return withBindingsLock(stillBound);
     }
     // Invalid numbering cannot contribute watched fragments: after an uploader
@@ -407,6 +408,9 @@ declare const withBindingsLock: Platform["withBindingsLock"];
       return !!stored && stored.sourceEnd >= rule.sourceEnd
         && sameCollectionMappingRule({ ...rule, sourceEnd: stored.sourceEnd }, stored);
     };
+    // Retry only the read. Replaying the fragment update could restore
+    // a record another tab has already completed and cleared.
+    if (operation) operation.revalidateBinding = () => withBindingsLock(stillMapped);
     const segmentCount = rule ? getCollectionSegmentCount(context, rule) : 1;
     if (!rule || segmentCount <= 1) return withBindingsLock(stillMapped);
     const fragmentIndex = Math.max(1, Number(context.fragmentIndex) || 1);

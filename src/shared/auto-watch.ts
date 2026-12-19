@@ -17,6 +17,7 @@ type AutoEpisodeOperation = CollectionOperationContext & {
   applied?: Promise<void>;
   confirmedEpisodes?: Map<number, 0 | 2>;
   segmentProgressKey?: string;
+  revalidateBinding?: () => Promise<boolean>;
 };
 
 export type AutoWatchSync = {

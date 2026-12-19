@@ -206,6 +206,11 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
 
   async function assertBgmReplayAllowed<T = void>(options: BgmTransportOptions, send?: () => Promise<T>): Promise<T | void> {
     const { auth, authToken, automaticRelay, relayConsumers } = options;
+    // A different tab can rebind during backoff, the verification GET or a
+    // relay prompt. Release the binding lock before reading credentials.
+    if (options.revalidateBinding && !await options.revalidateBinding()) {
+      throw new Error("当前视频的绑定或合集映射已更改");
+    }
     // A separate consent read can outlive the token checked just before it.
     // Check both settings together for authenticated automatic fallbacks.
     const access = automaticRelay && auth && authToken ? await readAutomaticRelayAccess() : null;
