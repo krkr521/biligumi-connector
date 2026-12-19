@@ -31,6 +31,8 @@ function setup(source) {
     },
     routeRefreshSeq: 1, subjectSearchSeq: 1, routeKey: "/video/BVA:p1",
     STORAGE: { apiRelayAutoFallback: "biligumi.apiRelayAutoFallback", token: "biligumi.token" },
+    refreshChromeStorage: async () => {},
+    GM_getValue(key, fallback) { return api.readValueFresh(key, fallback); },
     readValueFresh(key) {
       return key === api.STORAGE.token ? api.state.token : api.state.apiRelayAutoFallbackEnabled ? "1" : "0";
     },
@@ -60,6 +62,7 @@ function setup(source) {
   ].map((name) => extractFunction(source, name)).concat(
     extractFunction(source, "bgmRequestWithRetry", { async: true }),
     extractFunction(source, "assertBgmReplayAllowed", { async: true }),
+    extractFunction(source, "readAutomaticRelayAccess", { async: true }),
     extractFunction(source, "hasAutomaticRelayConsent", { async: true }),
     extractFunction(source, "readEpisodePages", { async: true }),
     extractFunction(source, "verifyTimedOutCollectionWrite", { async: true }),
@@ -1244,6 +1247,57 @@ for (const [label, source] of sources) {
         await api.bgmRequest(path, rating(6));
         assert.deepEqual(api.calls.map(call => call.method),
           applied ? ["PATCH", "GET", "GET"] : ["PATCH", "GET", "GET", "PATCH"]);
+      }
+    }
+  });
+
+  test(label + ": account changes during automatic relay authorization block verification and replay", async () => {
+    for (const stage of ["verification", "replay"]) {
+      const api = setup(source);
+      api.state.username = "account";
+      api.state.apiRelayAutoFallbackEnabled = true;
+      let storedToken = api.state.token;
+      let checks = 0;
+      api.readValueFresh = key => {
+        if (key === api.STORAGE.token) return storedToken;
+        // Another tab has cleared its token by the time consent is read.
+        // The local change listener has not yet updated state.token.
+        if (++checks === (stage === "verification" ? 2 : 3)) storedToken = "";
+        return "1";
+      };
+      api.respond = async ({ method }) => {
+        if (api.calls.length === 1) throw timeout();
+        return method === "GET" ? { type: 3, rate: 4 } : null;
+      };
+      await assert.rejects(api.bgmRequest(path, rating(7)), /Token 已更改/);
+      assert.deepEqual(api.calls.map(call => call.method), stage === "verification" ? ["PATCH"] : ["PATCH", "GET"]);
+      assert.equal(api.state.collectionWriteScopes.size, 0);
+    }
+  });
+
+  test(label + ": automatic verification and replay never dispatch after local consent was revoked", async () => {
+    for (const uncertain of [true, false]) {
+      for (const beforeCheck of [true, false]) {
+        const api = setup(source);
+        api.state.username = "account";
+        api.state.apiRelayAutoFallbackEnabled = true;
+        const sent = [];
+        const revoke = () => { api.state.apiRelayAutoFallbackEnabled = false; };
+        api.readAutomaticRelayAccess = () => {
+          // Queue revocation immediately before or after the final in-memory check.
+          queueMicrotask(beforeCheck ? revoke : () => queueMicrotask(revoke));
+          return { token: api.state.token, enabled: true };
+        };
+        api.respond = async ({ method }) => {
+          sent.push([method, api.state.apiRelayAutoFallbackEnabled]);
+          return { type: 3, rate: 7 };
+        };
+        const request = api.bgmRequestWithRetry("PATCH", "https://api.bgmapi.com" + path, JSON.stringify({ rate: 7 }), {
+          auth: true, authToken: api.state.token, automaticRelay: true, replay: true, writeScope: { uncertain },
+        });
+        if (beforeCheck) await assert.rejects(request, /自动回退已关闭/);
+        else await request;
+        assert.deepEqual(sent, beforeCheck ? [] : [[uncertain ? "GET" : "PATCH", true]]);
       }
     }
   });

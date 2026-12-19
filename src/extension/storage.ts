@@ -1,5 +1,5 @@
 export type {
-  readValue, writeValue, readValueFresh,
+  readValue, writeValue, readValueFresh, readAutomaticRelayAccess,
   writeValueAsync, deleteValueAsync, writeSettingsValues,
 };
 
@@ -7,6 +7,7 @@ declare const GM_setValuesAsync: typeof import("./runtime").GM_setValuesAsync;
 declare const GM_deleteValueAsync: typeof import("./runtime").GM_deleteValueAsync;
 declare const GM_getValue: typeof import("./runtime").GM_getValue;
 declare const GM_setValue: typeof import("./runtime").GM_setValue;
+declare const refreshChromeStorage: typeof import("./runtime").refreshChromeStorage;
 declare const GM_getValueFresh: typeof import("./runtime").GM_getValueFresh;
 declare const GM_setValueAsync: typeof import("./runtime").GM_setValueAsync;
 
@@ -28,6 +29,14 @@ declare const GM_setValueAsync: typeof import("./runtime").GM_setValueAsync;
     } catch (error) {
       throw new Error(`扩展存储不可用，请刷新页面后重试：${error && typeof error === "object" && "message" in error && error.message ? error.message : error}`);
     }
+  }
+
+  async function readAutomaticRelayAccess(): Promise<{ enabled: boolean; token: unknown }> {
+    await refreshChromeStorage([STORAGE.apiRelayAutoFallback, STORAGE.token]);
+    return {
+      enabled: GM_getValue(STORAGE.apiRelayAutoFallback, "0") === "1",
+      token: GM_getValue(STORAGE.token, ""),
+    };
   }
 
   async function readValueFresh(key: string, fallback: string): Promise<string> {

@@ -47,7 +47,7 @@ function fixture(file, additionalNames = []) {
     "updateStoredCollectionSegmentProgress", "migrateCurrentBindingKeys",
     "updateBindings", "mergeBindingKeys", "writeJsonValueAsync", "writeValueAsync", "captureRouteContext", "isRouteContextCurrent",
     ...(file === EXTENSION_PATH
-      ? ["beginStorageCacheUpdate", "changeChromeStorage",
+      ? ["beginStorageCacheUpdate", "refreshChromeStorage", "changeChromeStorage",
         "normalizeStorageKey", "GM_getValue", "GM_getValueFresh", "GM_setValueAsync", "GM_setValuesAsync"]
       : ["writeValue"]),
   ];

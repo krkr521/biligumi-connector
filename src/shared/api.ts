@@ -45,12 +45,13 @@ interface WebRequest {
 
 declare const state: Pick<CollectionState,
   "token" | "username" | "accountVersion" | "collectionWrites" | "subjectBundleContext" | "collectionEditContext"
->;
+> & { apiRelayAutoFallbackEnabled: boolean };
 declare const bgmRequest: typeof import("./relay").bgmRequest;
 declare const bgmRequestOnce: Platform["bgmRequestOnce"];
 declare function GM_xmlhttpRequest(options: WebRequest): void;
 declare const tryParseJson: typeof import("./episodes").tryParseJson;
 declare const readValueFresh: Platform["readValueFresh"];
+declare const readAutomaticRelayAccess: Platform["readAutomaticRelayAccess"];
 declare const hasAutomaticRelayConsent: typeof import("./relay").hasAutomaticRelayConsent;
 declare const isBgmApiRelayScopeActive: typeof import("./relay").isBgmApiRelayScopeActive;
 declare const collectionMatchesPatch: typeof import("./subject-data").collectionMatchesPatch;
@@ -201,19 +202,27 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
     return `${path}${path.includes("?") ? "&" : "?"}${query}`;
   }
 
-  async function assertBgmReplayAllowed(options: BgmTransportOptions): Promise<void> {
+  async function assertBgmReplayAllowed<T = void>(options: BgmTransportOptions, send?: () => Promise<T>): Promise<T | void> {
     const { auth, authToken, automaticRelay, relayConsumers } = options;
-    if (auth && authToken && (await readValueFresh(STORAGE.token, "")) !== authToken) {
-      throw new Error("Access Token 已更改，请求已取消。");
+    // A separate consent read can outlive the token checked just before it.
+    // Check both settings together for authenticated automatic fallbacks.
+    const access = automaticRelay && auth && authToken ? await readAutomaticRelayAccess() : null;
+    if (auth && authToken) {
+      const stored = access ? access.token : await readValueFresh(STORAGE.token, "");
+      if (stored !== authToken) throw new Error("Access Token 已更改，请求已取消。");
     }
-    if (automaticRelay && !(await hasAutomaticRelayConsent())) {
-      throw new Error("自动回退已关闭，重试已取消。");
+    if (automaticRelay) {
+      const enabled = access ? access.enabled && state.apiRelayAutoFallbackEnabled : await hasAutomaticRelayConsent();
+      if (!enabled) throw new Error("自动回退已关闭，重试已取消。");
     }
     if ((options.retryContext && options.retryContext.accountVersion !== state.accountVersion)
       || (auth && authToken !== String(state.token || ""))
       || (relayConsumers && !relayConsumers.some((item) => isBgmApiRelayScopeActive(item.relayScope)))) {
       throw new Error("这批 Bangumi API 请求已结束。");
     }
+    // Dispatch retries in the same turn as the last live account, route
+    // and consent checks. Another await would let a revocation intervene.
+    if (send) return send();
   }
 
   function parseCollectionResponse(value: unknown, subjectId: number): CollectionPatch | null {
@@ -237,12 +246,11 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
     const { origin, pathname } = new URL(url);
     const subjectId = Number(pathname.match(/\/collections\/(\d+)(?:\/|$)/)?.[1]);
     const body: CollectionBody = JSON.parse(data);
-    const read = async (path: string): Promise<unknown> => {
-      await assertBgmReplayAllowed(options);
-      return bgmRequestOnce("GET", buildBgmApiUrl(path, origin), undefined, {
+    const read = (path: string) => assertBgmReplayAllowed(options, () =>
+      bgmRequestOnce("GET", buildBgmApiUrl(path, origin), undefined, {
         auth: true, authToken: options.authToken, allow404: true,
-      });
-    };
+      })
+    );
     if (Array.isArray(body.episode_id)) {
       const wanted = new Set(body.episode_id.map(Number));
       const { data: entries } = await readEpisodePages(
@@ -285,7 +293,9 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
             if (!canRetry() || (write && state.collectionEditContext?.deleting)) {
               throw new Error("这批 Bangumi API 请求已结束。");
             }
-            return bgmRequestOnce(method, url, data, options);
+            const transport = bgmRequestOnce(method, url, data, options);
+            if (write) write.transport = transport;
+            return transport;
           };
           if (write && !waiting && !attempt && !options.replay) {
             // Storage change notifications can lag behind a token replacement
@@ -298,10 +308,8 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
             });
             return await write.transport;
           }
-          if (waiting || attempt || options.replay) await assertBgmReplayAllowed(options);
-          const transport = send();
-          if (write) write.transport = transport;
-          return await transport;
+          if (waiting || attempt || options.replay) return await assertBgmReplayAllowed(options, send);
+          return await send();
         } catch (error) {
           const failure = error as BgmApiError | null;
           // An unexpected 2xx may be an HTML error page or a write that

@@ -12474,19 +12474,27 @@
     return `${path}${path.includes("?") ? "&" : "?"}${query}`;
   }
 
-  async function assertBgmReplayAllowed(options) {
+  async function assertBgmReplayAllowed(options, send) {
     const { auth, authToken, automaticRelay, relayConsumers } = options;
-    if (auth && authToken && (await readValueFresh(STORAGE.token, "")) !== authToken) {
-      throw new Error("Access Token 已更改，请求已取消。");
+    // A separate consent read can outlive the token checked just before it.
+    // Check both settings together for authenticated automatic fallbacks.
+    const access = automaticRelay && auth && authToken ? await readAutomaticRelayAccess() : null;
+    if (auth && authToken) {
+      const stored = access ? access.token : await readValueFresh(STORAGE.token, "");
+      if (stored !== authToken) throw new Error("Access Token 已更改，请求已取消。");
     }
-    if (automaticRelay && !(await hasAutomaticRelayConsent())) {
-      throw new Error("自动回退已关闭，重试已取消。");
+    if (automaticRelay) {
+      const enabled = access ? access.enabled && state.apiRelayAutoFallbackEnabled : await hasAutomaticRelayConsent();
+      if (!enabled) throw new Error("自动回退已关闭，重试已取消。");
     }
     if ((options.retryContext && options.retryContext.accountVersion !== state.accountVersion)
       || (auth && authToken !== String(state.token || ""))
       || (relayConsumers && !relayConsumers.some((item) => isBgmApiRelayScopeActive(item.relayScope)))) {
       throw new Error("这批 Bangumi API 请求已结束。");
     }
+    // Dispatch retries in the same turn as the last live account, route
+    // and consent checks. Another await would let a revocation intervene.
+    if (send) return send();
   }
 
   function parseCollectionResponse(value, subjectId) {
@@ -12510,12 +12518,11 @@
     const { origin, pathname } = new URL(url);
     const subjectId = Number(pathname.match(/\/collections\/(\d+)(?:\/|$)/)?.[1]);
     const body = JSON.parse(data);
-    const read = async (path) => {
-      await assertBgmReplayAllowed(options);
-      return bgmRequestOnce("GET", buildBgmApiUrl(path, origin), undefined, {
+    const read = (path) => assertBgmReplayAllowed(options, () =>
+      bgmRequestOnce("GET", buildBgmApiUrl(path, origin), undefined, {
         auth: true, authToken: options.authToken, allow404: true,
-      });
-    };
+      })
+    );
     if (Array.isArray(body.episode_id)) {
       const wanted = new Set(body.episode_id.map(Number));
       const { data: entries } = await readEpisodePages(
@@ -12558,7 +12565,9 @@
             if (!canRetry() || (write && state.collectionEditContext?.deleting)) {
               throw new Error("这批 Bangumi API 请求已结束。");
             }
-            return bgmRequestOnce(method, url, data, options);
+            const transport = bgmRequestOnce(method, url, data, options);
+            if (write) write.transport = transport;
+            return transport;
           };
           if (write && !waiting && !attempt && !options.replay) {
             // Storage change notifications can lag behind a token replacement
@@ -12571,10 +12580,8 @@
             });
             return await write.transport;
           }
-          if (waiting || attempt || options.replay) await assertBgmReplayAllowed(options);
-          const transport = send();
-          if (write) write.transport = transport;
-          return await transport;
+          if (waiting || attempt || options.replay) return await assertBgmReplayAllowed(options, send);
+          return await send();
         } catch (error) {
           const failure = error;
           // An unexpected 2xx may be an HTML error page or a write that
@@ -17732,6 +17739,14 @@
     }
   }
 
+  async function readAutomaticRelayAccess() {
+    await refreshChromeStorage([STORAGE.apiRelayAutoFallback, STORAGE.token]);
+    return {
+      enabled: GM_getValue(STORAGE.apiRelayAutoFallback, "0") === "1",
+      token: GM_getValue(STORAGE.token, ""),
+    };
+  }
+
   async function readValueFresh(key, fallback) {
     const value = await GM_getValueFresh(key, fallback);
     if (typeof value !== "string") throw new Error("扩展存储数据格式异常，已取消操作以保留原有数据。");
@@ -18259,24 +18274,30 @@
   }
 
   function GM_getValueFresh(key, fallback) {
-    const storageKey = normalizeStorageKey(key);
+    return refreshChromeStorage([key]).then(() => GM_getValue(key, fallback));
+  }
+
+  function refreshChromeStorage(keys) {
+    const storageKeys = keys.map(normalizeStorageKey);
     return new Promise((resolve, reject) => {
       if (!isChromeStorageAvailable() || !isExtensionRuntimeAvailable()) {
         showExtensionReloadRequired();
         reject(new Error("扩展上下文已失效，请刷新页面后重试。"));
         return;
       }
-      const publish = beginStorageCacheUpdate(storageKey);
+      const publishers = storageKeys.map(beginStorageCacheUpdate);
       try {
-        chrome.storage.local.get(storageKey, (items) => {
+        chrome.storage.local.get(storageKeys.length === 1 ? storageKeys[0] : storageKeys, (items) => {
           if (chrome.runtime.lastError) {
             showExtensionReloadRequired();
             reject(new Error(chrome.runtime.lastError.message || "读取扩展存储失败"));
             return;
           }
-          const refresh = publish(items && Object.prototype.hasOwnProperty.call(items, storageKey) ? items[storageKey] : undefined);
-          if (refresh) refresh.then(() => resolve(GM_getValue(key, fallback)), reject);
-          else resolve(GM_getValue(key, fallback));
+          const refreshes = storageKeys.map((key, index) =>
+            publishers[index](items && Object.prototype.hasOwnProperty.call(items, key) ? items[key] : undefined)
+          ).filter(Boolean);
+          if (refreshes.length) Promise.all(refreshes).then(() => resolve(), reject);
+          else resolve();
         });
       } catch (error) {
         showExtensionReloadRequired();

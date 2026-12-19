@@ -129,7 +129,7 @@ function storageFixture() {
   const api = runInSandbox([
     "GM_getValue", "GM_getValueFresh", "GM_setValue", "GM_setValueAsync", "GM_setValuesAsync", "GM_deleteValue",
     "GM_deleteValueAsync", "isExtensionRuntimeAvailable", "isChromeStorageAvailable", "normalizeStorageKey",
-    "beginStorageCacheUpdate", "changeChromeStorage", "bindStorageMirrorUpdates",
+    "beginStorageCacheUpdate", "refreshChromeStorage", "changeChromeStorage", "bindStorageMirrorUpdates",
   ].map(name => extractFunction(content, name)).join("\n"), {
     chrome: { runtime, storage: { local, onChanged: { addListener(fn) { changed = fn; } } } },
     location: { hostname: "www.bilibili.com" }, STORAGE_PREFIX: "", console: { warn() {} },
@@ -145,6 +145,35 @@ function storageFixture() {
     reply: (index, items) => deliver(runtime, callbacks[index], items),
   };
 }
+
+test("extension: automatic relay checks both keys in one storage read and joins conflicting mirror updates", async () => {
+  for (const change of ["none", "token", "relay", "local revoke", "failed update", "storage error"]) {
+    const { api, requests, notify, reply, complete } = storageFixture();
+    const token = api.STORAGE.token, relay = api.STORAGE.apiRelayAutoFallback;
+    api.state = { token: "A", apiRelayAutoFallbackEnabled: true };
+    const initial = { [token]: "A", [relay]: "1" };
+    Object.assign(api.storageCache, initial);
+    runInSandbox(["readAutomaticRelayAccess", "assertBgmReplayAllowed"]
+      .map(name => extractFunction(content, name, { async: true })).join("\n"), api);
+    const check = api.assertBgmReplayAllowed({ auth: true, authToken: "A", automaticRelay: true });
+    assert.equal(requests.length, 1);
+    assert.deepEqual(Array.from(requests[0]).sort(), [token, relay].sort());
+    const reason = change === "token" ? /Token 已更改/ : change.includes("error") || change === "failed update"
+      ? /read failed/ : /自动回退已关闭/;
+    const result = change === "none" ? check : assert.rejects(check, reason);
+    if (change === "local revoke") api.state.apiRelayAutoFallbackEnabled = false;
+    if (change === "token" || change === "relay" || change === "failed update") {
+      const key = change === "relay" ? relay : token;
+      notify(key, initial[key], change === "relay" ? "0" : "");
+      assert.equal(requests[1], key);
+      await reply(0, initial);
+      if (change === "failed update") await complete(1, "read failed");
+      else await reply(1, { [key]: change === "relay" ? "0" : "" });
+    } else if (change === "storage error") await complete(0, "read failed");
+    else await reply(0, initial);
+    await result;
+  }
+});
 
 test("extension: a settings batch uses one storage write and commits each still-current key only on success", async () => {
   const { api, read, complete, change, requests } = storageFixture();

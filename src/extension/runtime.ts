@@ -2,7 +2,7 @@ import type { DeleteBridgeTab } from "../types/deletion";
 import type { BilibiliPageState } from "../types/inference";
 
 export type {
-  preloadChromeStorage, bindStorageMirrorUpdates, preloadBridgedInitialState,
+  preloadChromeStorage, refreshChromeStorage, bindStorageMirrorUpdates, preloadBridgedInitialState,
   refreshBridgedInitialStateWithRetry, invalidateBridgedInitialState, getBridgedInitialState,
   GM_getValue, GM_getValueFresh, GM_setValue, GM_setValueAsync, GM_setValuesAsync, GM_deleteValue, GM_deleteValueAsync,
   GM_openInTab, GM_closeTab, GM_addStyle, GM_xmlhttpRequest, isExtensionRuntimeAvailable,
@@ -327,24 +327,30 @@ declare let cancelBridgedInitialState: (() => void) | null;
   }
 
   function GM_getValueFresh(key: string, fallback: unknown): Promise<unknown> {
-    const storageKey = normalizeStorageKey(key);
+    return refreshChromeStorage([key]).then(() => GM_getValue(key, fallback));
+  }
+
+  function refreshChromeStorage(keys: readonly string[]): Promise<void> {
+    const storageKeys = keys.map(normalizeStorageKey);
     return new Promise((resolve, reject) => {
       if (!isChromeStorageAvailable() || !isExtensionRuntimeAvailable()) {
         showExtensionReloadRequired();
         reject(new Error("扩展上下文已失效，请刷新页面后重试。"));
         return;
       }
-      const publish = beginStorageCacheUpdate(storageKey);
+      const publishers = storageKeys.map(beginStorageCacheUpdate);
       try {
-        chrome.storage.local.get(storageKey, (items) => {
+        chrome.storage.local.get(storageKeys.length === 1 ? storageKeys[0] : storageKeys, (items) => {
           if (chrome.runtime.lastError) {
             showExtensionReloadRequired();
             reject(new Error(chrome.runtime.lastError.message || "读取扩展存储失败"));
             return;
           }
-          const refresh = publish(items && Object.prototype.hasOwnProperty.call(items, storageKey) ? items[storageKey] : undefined);
-          if (refresh) refresh.then(() => resolve(GM_getValue(key, fallback)), reject);
-          else resolve(GM_getValue(key, fallback));
+          const refreshes = storageKeys.map((key, index) =>
+            publishers[index](items && Object.prototype.hasOwnProperty.call(items, key) ? items[key] : undefined)
+          ).filter(Boolean);
+          if (refreshes.length) Promise.all(refreshes).then(() => resolve(), reject);
+          else resolve();
         });
       } catch (error) {
         showExtensionReloadRequired();

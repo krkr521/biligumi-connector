@@ -1,5 +1,5 @@
 export type {
-  readValue, writeValue, readValueFresh,
+  readValue, writeValue, readValueFresh, readAutomaticRelayAccess,
   writeValueAsync, deleteValueAsync, writeSettingsValues,
 };
 
@@ -7,6 +7,13 @@ declare function GM_getValue(key: string, fallback: string | number): unknown;
 declare function GM_setValue(key: string, value: string): void;
 
 declare function GM_deleteValue(key: string): void;
+
+  async function readAutomaticRelayAccess(): Promise<{ enabled: boolean; token: unknown }> {
+    return {
+      enabled: GM_getValue(STORAGE.apiRelayAutoFallback, "0") === "1",
+      token: GM_getValue(STORAGE.token, ""),
+    };
+  }
 
   async function readValueFresh(key: string, fallback: string): Promise<string> {
     const value = GM_getValue(key, fallback);

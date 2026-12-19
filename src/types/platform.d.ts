@@ -4,6 +4,7 @@ export interface Adapter {
   readValue: typeof import("../userscript/storage").readValue;
   writeValue: typeof import("../userscript/storage").writeValue;
   readValueFresh: typeof import("../userscript/storage").readValueFresh;
+  readAutomaticRelayAccess: typeof import("../userscript/storage").readAutomaticRelayAccess;
   writeValueAsync: typeof import("../userscript/storage").writeValueAsync;
   writeSettingsValues: typeof import("../userscript/storage").writeSettingsValues;
   deleteValueAsync: typeof import("../userscript/storage").deleteValueAsync;
