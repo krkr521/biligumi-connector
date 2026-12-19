@@ -8902,8 +8902,10 @@
       // the requested target. Never replay an ambiguous PATCH on its own.
       const verified = isEpisodeWriteUncertain(error) && queue.latest === context && await readBack();
       if (!active()) return;
+      // Other unwatched statuses also count as unfinished, but only type 0
+      // (or an absent row) acknowledges an explicit reset.
       if (queue.latest === context && (!verified || episodes.some(ep =>
-        wantedDone.has(ep.id) !== (getEpisodeCollectionType(ep.id) === 2)))) {
+        writes.unverifiedEpisodes?.has(ep.id) || wantedDone.has(ep.id) !== (getEpisodeCollectionType(ep.id) === 2)))) {
         handleCollectionOperationFailure(context, message, error);
         return;
       }

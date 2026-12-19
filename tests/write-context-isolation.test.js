@@ -1068,6 +1068,43 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(scope.api.getCollectionWriteState(101).unverifiedEpisodes.size, 0);
   });
 
+  test(label + ": a lost reset needs the exact status of the submitted IDs, including on later pages", async () => {
+    for (const status of [1, 3, 0, null]) {
+      const patches = [];
+      const scope = progressSandbox(source, extension, {
+        document: { querySelector: () => ({ value: "0" }) },
+        createBgmApiRelayScope: () => ({}), finishBgmApiRelayScope: noop,
+        bgmRequest: async (path, options) => {
+          if (options.method === "PATCH") {
+            patches.push([Array.from(options.body.episode_id), options.body.type]);
+            throw Object.assign(new Error("reply lost"), { transportKind: "ipc" });
+          }
+          const offset = Number(new URL(path, "https://api.bgm.tv").searchParams.get("offset"));
+          const data = [{ episode: { id: 1002, type: 0 }, type: 1 }];
+          if (status !== null) data.push({ episode: { id: 1001, type: 0 }, type: status });
+          return { total: data.length, offset, limit: 1, data: data.slice(offset, offset + 1) };
+        },
+      }, ["appendQuery", "bgmRequestPagedData", "readEpisodePages", "isEpisodePage"]);
+      scope.state.episodeCollections = scope.state.episodes.map((episode, index) => ({ episode, type: index ? 1 : 2 }));
+      const save = scope.api.saveProgressFromInput();
+      const writes = scope.api.getCollectionWriteState(101);
+      if (status === 0 || status === null) {
+        await save;
+        assert.match(scope.state.message, /已提交/);
+        assert.equal(writes.unverifiedEpisodes.size, 0);
+      } else {
+        await assert.rejects(save, /reply lost/);
+        assert.doesNotMatch(scope.state.message, /已提交|已经是/);
+        assert.equal(writes.unverifiedEpisodes.get(1001), 0);
+        assert.equal(scope.timers.length, 0);
+      }
+      assert.deepEqual(patches, [[[1001], 0]]);
+      assert.equal(scope.api.getEpisodeCollectionType(1001), status ?? 0);
+      assert.equal(scope.api.getEpisodeCollectionType(1002), 1);
+      assert.equal(scope.state.manualProgressWrites.size, 0);
+    }
+  });
+
   test(label + ": verification owns the manual queue and cannot be silently superseded by automatic progress", async () => {
     const gate = deferred();
     const patches = [];
