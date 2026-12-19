@@ -14,6 +14,7 @@ declare const parseCollectionResponse: typeof import("./api").parseCollectionRes
 declare const getCollectionWriteState: typeof import("./api").getCollectionWriteState;
 declare const acknowledgeEpisodeWrites: typeof import("./deletion").acknowledgeEpisodeWrites;
 declare const getPendingEpisodeProgress: typeof import("./deletion").getPendingEpisodeProgress;
+declare const readEpisodeWriteResult: typeof import("./deletion").readEpisodeWriteResult;
 declare const reconcileEpisodeProgress: typeof import("./deletion").reconcileEpisodeProgress;
 declare const isBgmApiRelayScopeActive: typeof import("./relay").isBgmApiRelayScopeActive;
 declare const getCollectionReadPath: typeof import("./collection").getCollectionReadPath;
@@ -168,6 +169,25 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
       let collection = initialCollection;
       let episodeCollections = initialProgress;
       const stable = () => !writes.count && readVersion === writes.version;
+      let conflictingProgress = false;
+      // A delayed GET missing both the newly verified batch and an older
+      // change seen in the same verification may predate both. Check once
+      // before publishing it, without masking a later edit from another tab.
+      if (collectionRefreshContext && snapshot?.verifiedEarlier?.size && initialCollection && initialProgress && !initialProgress.notFound
+        && uiContext.confirmedEpisodes === snapshot.confirmed && snapshot.confirmed.size) {
+        const eligible = () => currentSubjectRead() && stable() && getPendingEpisodeProgress(writes) === snapshot.confirmed;
+        const remote = new Map(initialProgress.data.map(row => [row.episode.id, row.type]));
+        const differs = ([id, type]: [number, 0 | 2]) => (remote.get(id) ?? 0) !== type;
+        if (eligible() && [...snapshot.confirmed].some(differs)
+          && [...snapshot.verifiedEarlier].some(entry => !snapshot.confirmed.has(entry[0]) && differs(entry))) {
+          const checked = await readEpisodeWriteResult(collectionRefreshContext, false, eligible).catch(() => null);
+          if (!isCurrent()) return;
+          if (eligible()) {
+            if (checked) episodeCollections = { ...initialProgress, data: checked, total: checked.length };
+            else conflictingProgress = true;
+          }
+        }
+      }
       if (tokenSnapshot && !stable()) {
         while (writes.idle) {
           await writes.idle;
@@ -207,7 +227,7 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
         // A dedicated verification can finish while this bundle is still
         // loading. Its progress wins, but the collection read is still useful.
         const currentProgress = !writes.progressReadBarrier || readSeq > writes.progressReadBarrier;
-        progressUnavailable = Boolean(currentProgress && collection && episodeCollections?.notFound);
+        progressUnavailable = Boolean(currentProgress && collection && (episodeCollections?.notFound || conflictingProgress));
         const editRead = snapshot && snapshot.confirmed === confirmed && collectionRefreshContext === state.collectionEditContext
           && snapshot.readSeq === subjectRead && snapshot.publishedRead === writes.publishedRead;
         const canCarry = reusableWriteVersion === readVersion || editRead;

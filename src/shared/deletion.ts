@@ -9,6 +9,7 @@ export type {
   SyncHistory,
   acknowledgeEpisodeWrites,
   applyLocalEpisodeProgress,
+  readEpisodeWriteResult,
   reconcileEpisodeProgress,
   getPendingEpisodeProgress,
   patchEpisodes,
@@ -473,6 +474,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     const deletionVersion = writes.deletionVersion;
     const active = () => isCollectionOperationContextCurrent(context) && hasCollection()
       && deletionVersion === writes.deletionVersion && !state.collectionEditContext?.deleting;
+    let verifiedEarlier: Map<number, WatchedStatus> | undefined;
     // A lost reply can leave either batch committed. Never use the old snapshot
     // for a queued target, even if the previous queue has already drained.
     const readBack = async (manual = false) => {
@@ -491,7 +493,9 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         // Retire reflected older writes before adding newly verified ones.
         // A later GET can then show another tab's edits to those episodes.
         queue.confirmedEpisodes?.forEach((type, id, confirmed) => {
-          if (getEpisodeCollectionType(id) === type) confirmed.delete(id);
+          if (getEpisodeCollectionType(id) !== type) return;
+          if (!manual) (verifiedEarlier ??= new Map()).set(id, type);
+          confirmed.delete(id);
         });
         // Keep an unacknowledged batch if the read could still predate it.
         // Only a new, explicit target may supersede those outstanding IDs.
@@ -599,7 +603,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     // confirmed changes and yield to any intervening read or write.
     const confirmed = new Map(queue.confirmedEpisodes);
     const { version, readSeq, publishedRead } = writes;
-    context.progressRefresh = { version, readSeq, publishedRead, confirmed, createdAt: Date.now() };
+    context.progressRefresh = { version, readSeq, publishedRead, confirmed, verifiedEarlier, createdAt: Date.now() };
     window.setTimeout(() => {
       if (!active() || state.collectionRefreshContext !== context || getPendingEpisodeProgress(writes) !== confirmed) return;
       loadSubjectBundle(null, confirmed).catch(showError);

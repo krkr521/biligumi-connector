@@ -26,6 +26,7 @@ export interface CollectionOperationContext {
   progressRefresh?: Pick<CollectionWriteState, "version" | "readSeq" | "publishedRead"> & {
     createdAt: number;
     confirmed: Map<number, 0 | 2>;
+    verifiedEarlier?: ReadonlyMap<number, 0 | 2>;
   };
   readonly deleting?: boolean;
   readonly subjectId: number;

@@ -1804,7 +1804,10 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
 
   for (const undo of [false, true]) {
     test(label + ": verification retires only reflected older " + (undo ? "resets" : "marks") + " before a delayed GET", async () => {
-      for (const matched of [false, true]) {
+      for (const scenario of ["partial", "another tab", "late replica", "newer edit", "offline", "manual refresh", "token", "route"]) {
+        const matched = scenario !== "partial";
+        const recheck = deferred();
+        let retryOptions;
         const input = { value: "1" }, patches = [], reads = [];
         const oldId = undo ? 1002 : 1001, newId = undo ? 1001 : 1002;
         const initial = undo ? [1001, 1002] : [];
@@ -1824,9 +1827,14 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
             if (path.startsWith("/v0/episodes?")) return { data: scope.state.episodes };
             const verify = options.maxRetries === 0;
             reads.push(verify ? "verify" : "delayed");
-            // Verification always sees the new change. The delayed replica
-            // still lacks it, but accurately reports any later cross-tab edit.
-            if (!verify) return { data: rows(initial) };
+            // A delayed replica can contradict both a prior verified change
+            // and the new one, even without an edit from another tab.
+            if (!verify) return { data: rows(scenario === "newer edit" || reads.length > 3 ? [...remote] : initial) };
+            if (reads.length > 1) {
+              retryOptions = options;
+              if (scenario === "offline") throw new Error("unavailable");
+              if (["manual refresh", "token", "route"].includes(scenario)) return recheck.promise;
+            }
             return { data: rows(matched ? [...remote] : [undo ? oldId : newId]) };
           },
         }, [], true);
@@ -1834,19 +1842,45 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         await scope.api.saveProgressFromInput();
         input.value = undo ? "0" : "2";
         await scope.api.saveProgressFromInput();
-        if (matched) {
+        if (scenario === "another tab" || scenario === "newer edit") {
           if (undo) remote.add(oldId);
           else remote.delete(oldId);
         }
         for (const timer of scope.timers.splice(0)) timer();
         await new Promise(setImmediate);
-        assert.deepEqual(reads, ["verify", "delayed"]);
+        const expectedReads = ["verify", "delayed"];
+        if (matched && scenario !== "newer edit") {
+          expectedReads.push("verify");
+          assert.equal(retryOptions?.dedup, false);
+          assert.equal(retryOptions.authToken, "TOKEN_A");
+          assert.equal(retryOptions.relayScope.choice, "official");
+        }
+        assert.deepEqual(reads, expectedReads, scenario);
+        if (["manual refresh", "token", "route"].includes(scenario)) {
+          assert.equal(retryOptions.relayScope.canContinue(), true);
+          if (scenario === "manual refresh") {
+            if (undo) remote.add(oldId);
+            else remote.delete(oldId);
+            await scope.api.loadSubjectBundle();
+            assert.deepEqual(reads, [...expectedReads, "delayed"]);
+          } else changeContext(scope, scenario);
+          assert.equal(retryOptions.relayScope.canContinue(), false);
+          recheck.resolve({ data: rows([1001, 1002]) });
+          await new Promise(setImmediate);
+          if (scenario !== "manual refresh") {
+            assert.equal(scope.state.episodeCollections.length, 0);
+            assert.equal(scope.state.collection.comment, "B");
+            assert.equal(patches.length, 2);
+            continue;
+          }
+        }
+        if (scenario === "offline") assert.match(scope.state.message, /暂时无法读取观看进度/);
         const type = undo ? 0 : 2;
         assert.equal(scope.api.getEpisodeCollectionType(newId), type);
         assert.equal(scope.api.getEpisodeCollectionType(oldId), remote.has(oldId) ? 2 : 0);
         await scope.api.saveProgressFromInput();
         const expected = [[[oldId], type], [[newId], type]];
-        if (matched) expected.push([[oldId], type]);
+        if (["another tab", "newer edit", "manual refresh"].includes(scenario)) expected.push([[oldId], type]);
         assert.deepEqual(patches, expected);
         assert.deepEqual([...remote].sort(), undo ? [] : [1001, 1002]);
       }
