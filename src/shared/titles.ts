@@ -42,7 +42,6 @@ declare const isWhitelistedPage: typeof import("./video-page").isWhitelistedPage
 declare const displaySubjectName: typeof import("./episodes").displaySubjectName;
 declare const getCurrentVideoPartContext: typeof import("./parts").getCurrentVideoPartContext;
 declare const getCurrentAvEpisodePart: typeof import("./parts").getCurrentAvEpisodePart;
-declare const getCurrentPartNoFromUrl: typeof import("./episodes").getCurrentPartNoFromUrl;
 declare const getLongVideoPartCacheKey: typeof import("./parts").getLongVideoPartCacheKey;
 declare const getCurrentCollectionPartContext: typeof import("./collection-layout").getCurrentCollectionPartContext;
 declare const getCurrentCollectionLayoutContext: typeof import("./collection-layout").getCurrentCollectionLayoutContext;
@@ -594,20 +593,20 @@ declare const refreshEpisodeContextIfChanged: typeof import("./episode-recogniti
     if (isNonMainEpisodeTitle(rawTitle)) return null;
     // The archive title can keep naming episode 1 while the selected P
     // advances. A part's own marker or explicit exclusion is more specific.
-    const avPart = /^\/video\/av\d+:p\d+$/i.test(routeKey) && getCurrentPartNoFromUrl();
-    const part = avPart ? getCurrentAvEpisodePart() : getCurrentVideoPartContext();
+    const avPage = /^\/video\/av\d+:p\d+$/i.test(routeKey);
+    const part = avPage ? getCurrentAvEpisodePart() : getCurrentVideoPartContext();
     if (part && part.partCount > 1 && part.title) {
       if (isNonMainEpisodeTitle(part.title) || hasEpisodeRangeMarker(part.title)
         || (part.episodeStart != null && part.episodeEnd !== part.episodeStart)) return null;
       const partEpisodeNo = detectEpisodeNo(part.title, { allowBare: true, allowZero: true });
       if (partEpisodeNo != null) return recognized(partEpisodeNo, "label", part);
     }
-    // Only a confirmed single-video AV archive can fall back to its title
-    // when an explicit P has no reliable episode number.
-    if (avPart && part?.partCount !== 1) return null;
+    // An ambiguous AV part cannot borrow the archive's episode number.
+    if (avPage && part?.partCount !== 1) return null;
     const titleEpisodeNo = detectEpisodeNo(rawTitle, { allowZero: true });
     if (titleEpisodeNo != null) return recognized(titleEpisodeNo, "label", part);
-    return recognized(detectEpisodeNo(getActiveEpisodeText(), { allowBare: true, allowZero: true }) ?? getCurrentVideoPartEpisodeNo(), "label", part);
+    const activeText = getActiveEpisodeText(avPage ? part?.bvid : undefined);
+    return recognized(detectEpisodeNo(activeText, { allowBare: true, allowZero: true }) ?? getCurrentVideoPartEpisodeNo(), "label", part);
   }
 
   function scheduleEpisodeContextRefresh(): void {

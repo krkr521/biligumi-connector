@@ -298,10 +298,10 @@ declare const getOfficialBangumiProgressEpisodeNo: typeof import("./episodes").g
 
   // @shared binding-store.ts
 
-  function getActiveEpisodeText(): string {
+  function getActiveEpisodeText(archiveBvid = getBvIdFromUrl()): string {
     const urlPart = getCurrentPartNoFromUrl();
-    const bvid = String(getBvIdFromUrl() || "").toUpperCase();
-    const parts = bvid ? getVideoPartListNodes() : [];
+    const bvid = String(archiveBvid || "").toUpperCase();
+    const parts = bvid ? getVideoPartListNodes(bvid) : [];
     if (urlPart && parts.length) return getActiveEpisodeNodeText(parts[urlPart - 1] || null, false);
     const readActive = (selector: string, visible = true) => {
       if (!bvid) return getActiveEpisodeNodeText(document.querySelector(selector), visible);

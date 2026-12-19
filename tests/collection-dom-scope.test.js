@@ -675,6 +675,53 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(first.api.detectCurrentEpisodeNo("测试动画 第1集"), 3);
   });
 
+  test(label + ": removing AV p=1 never changes which episode can be marked", () => {
+    for (const [title, active, expected] of [["下集预告", 0, null], ["第2集", 0, 2], ["第2集", -1, null], ["第2集", 1, null]]) {
+      const { api } = legacyPartFixture([title, "第3集"], active, CURRENT_BVID, 1);
+      const heading = "测试动画 第1集";
+      assert.equal(api.detectCurrentEpisodeNo(heading), expected);
+      const key = api.getLongVideoPartCacheKey();
+      for (const path of ["/video/av000123/", "/video/av123"]) {
+        api.location = new URL(path, api.location);
+        assert.equal(api.getCurrentRouteSelectionKey(), api.state.routeSelectionKey);
+        assert.equal(api.detectCurrentEpisodeNo(heading), expected, title);
+        assert.equal(api.getLongVideoPartCacheKey(), key);
+      }
+    }
+  });
+
+  test(label + ": an implicit AV P1 needs reliable ownership only when there is part evidence", () => {
+    const heading = "测试动画 第1集";
+    const { api } = legacyPartFixture(["第2集", "第3集"], 0, CURRENT_BVID, 1);
+    api.location.search = "";
+    const initial = api.getPageInitialState();
+    initial.aid = 456;
+    assert.equal(api.detectCurrentEpisodeNo(heading), null, "conflicting archive IDs");
+    api.getPageInitialState = () => ({});
+    assert.equal(api.detectCurrentEpisodeNo(heading), null, "menu without matching metadata");
+    api.document = element("document");
+    assert.equal(api.detectCurrentEpisodeNo(heading), 1, "an ordinary AV page still has a usable title");
+    const key = api.state.currentEpisodePartKey;
+    api.location.search = "?p=1";
+    assert.equal(api.detectCurrentEpisodeNo(heading), 1, "a redundant P1 cannot hide the single video's title");
+    assert.equal(api.getLongVideoPartCacheKey(), key);
+    api.location.search = "";
+    api.getPageInitialState = () => ({ videoData: { aid: 123, bvid: CURRENT_BVID, videos: 2 } });
+    assert.notEqual(api.getLongVideoPartCacheKey(), key, "late multi-P metadata invalidates the title");
+    assert.equal(api.detectCurrentEpisodeNo(heading), null, "multi-P metadata without a menu");
+  });
+
+  test(label + ": a verified single AV still uses its own UGC heading despite foreign P menus", () => {
+    const { api } = legacyPartFixture(["正片"], 0, CURRENT_BVID, 1);
+    api.location.search = "";
+    api.document = ugcFixture().document;
+    assert.equal(api.detectCurrentEpisodeNo("测试动画 第11集"), 11);
+    assert.equal(api.detectCurrentEpisodeNo("动画合集"), 11, "own UGC header");
+    const old = playerPartList(["第1集", "第2集"], 1, FIRST_BVID);
+    api.document = element("document", {}, [old.root]);
+    assert.equal(api.detectCurrentEpisodeNo("动画合集"), null, "foreign hidden player menu");
+  });
+
   test(`${label}: ordinary multi-P lists retain DOM selection and URL p precedence`, () => {
     const titles = ["开头", "中间", "结尾"];
     const ordinary = partList(titles, 2);
