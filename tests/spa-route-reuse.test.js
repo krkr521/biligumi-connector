@@ -141,7 +141,7 @@ function videoHistoryHarness(source, extension, bindings) {
     normalizeBindings: value => value, normalizeBindingSubjects: value => value,
     normalizeCollectionMappings: value => value, updateBindings: async update => update(bindings),
     getPageInitialState: () => scope.snapshot || {}, getStableBiliSubjectKey: () => "",
-    getTitleBindingKey: () => "title:123|" + scope.normalizeTitleText(scope.getPageTitle()),
+    getSeriesTitle: () => "", getTitleBindingKey: () => "title:123|" + scope.normalizeTitleText(scope.getPageTitle()),
     getCurrentCollectionPartContext: () => null, getCurrentCollectionLayoutContext: () => null,
     getCurrentLongVideoPartBindingKey: () => "", getOfficialBangumiSectionBindingKeys: () => [],
     getOfficialBangumiBaseBindingKeys: () => [], isOfficialBangumiPage: () => false,

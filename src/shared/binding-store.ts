@@ -16,6 +16,8 @@ declare const normalizeCollectionMappings: typeof import("./episode-recognition"
 declare const normalizeCollectionSegmentProgress: typeof import("./collection-layout").normalizeCollectionSegmentProgress;
 declare const normalizeBindingSubjects: typeof import("./initial-state").normalizeBindingSubjects;
 declare const normalizeBindings: typeof import("./initial-state").normalizeBindings;
+declare const getCurrentCollectionLayoutContext: typeof import("./collection-layout").getCurrentCollectionLayoutContext;
+declare function getBindingKeysForCurrentPage(): string[];
 
   function captureRouteContext(): RouteContext {
     return {
@@ -37,9 +39,17 @@ declare const normalizeBindings: typeof import("./initial-state").normalizeBindi
   }
 
   async function mergeBindingKeys(bindingKeys: readonly string[], subjectId: number, sourceKey: string, context: RouteContext, titleToken = ""): Promise<void> {
+    const heading = getPageTitle();
+    const series = getSeriesTitle();
     await updateBindings((bindings) => {
       const matches = (value: unknown) => (typeof value === "string" ? Number(value) : value) === subjectId;
       if (!isRouteContextCurrent(context) || !matches(bindings[sourceKey])) return false;
+      // Season labels can disappear from the normalized key. A late part
+      // list can also rule out title reuse without changing the BV or URL.
+      if (heading !== getPageTitle() || series !== getSeriesTitle()) return false;
+      if (sourceKey.startsWith("title:") && getCurrentCollectionLayoutContext()) return false;
+      const liveKeys = getBindingKeysForCurrentPage();
+      if (liveKeys.length !== bindingKeys.length || bindingKeys.some(key => !liveKeys.includes(key))) return false;
       if (bindingKeys.some(key => bindings["unbound:" + key])) return false;
       if (bindingKeys.some(key => bindings[key] != null && !matches(bindings[key]))) return false;
       if (titleToken && Object.keys(bindings).some(key => key.startsWith("title:")

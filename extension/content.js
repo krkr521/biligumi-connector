@@ -18413,9 +18413,17 @@
   }
 
   async function mergeBindingKeys(bindingKeys, subjectId, sourceKey, context, titleToken = "") {
+    const heading = getPageTitle();
+    const series = getSeriesTitle();
     await updateBindings((bindings) => {
       const matches = (value) => (typeof value === "string" ? Number(value) : value) === subjectId;
       if (!isRouteContextCurrent(context) || !matches(bindings[sourceKey])) return false;
+      // Season labels can disappear from the normalized key. A late part
+      // list can also rule out title reuse without changing the BV or URL.
+      if (heading !== getPageTitle() || series !== getSeriesTitle()) return false;
+      if (sourceKey.startsWith("title:") && getCurrentCollectionLayoutContext()) return false;
+      const liveKeys = getBindingKeysForCurrentPage();
+      if (liveKeys.length !== bindingKeys.length || bindingKeys.some(key => !liveKeys.includes(key))) return false;
       if (bindingKeys.some(key => bindings["unbound:" + key])) return false;
       if (bindingKeys.some(key => bindings[key] != null && !matches(bindings[key]))) return false;
       if (titleToken && Object.keys(bindings).some(key => key.startsWith("title:")

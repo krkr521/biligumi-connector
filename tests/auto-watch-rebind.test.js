@@ -42,7 +42,7 @@ function harness(file) {
     requestInlineConfirm: async () => true, updateBindings: update,
     buildCollectionRangeBindingProposal: async () => null, buildLongVideoRangeGroupBindingProposal: async () => null,
     getStoredSubjectDeclaredTotalEpisodeCount: () => null, resolveLongVideoBindingSubject: (id) => ({ id }),
-    getPageTitle: () => "第1集", detectCurrentEpisodeNo: () => 1, refreshStandaloneEpisodeInference: async () => null,
+    getPageTitle: () => "第1集", getSeriesTitle: () => "", detectCurrentEpisodeNo: () => 1, refreshStandaloneEpisodeInference: async () => null,
     clearLongVideoEpisodeModeDecision: noop, removeSubjectInfoPanel: noop, removeCharacterStrip: noop,
     longVideoBindWaitSeq: 0, longVideoBindWaitTimer: 0, render: noop, loadSubjectBundle: load,
   };
@@ -307,7 +307,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.deepEqual(patches, [["/v0/users/-/collections/101/episodes", 1011]]);
   });
 
-  for (const change of ["none", "other owner", "unbound", "replaced", "new route", "new session"]) {
+  for (const change of ["none", "other owner", "unbound", "replaced", "new route", "new session", "late season"]) {
     test(label + ": a title resolved at the last episode refresh migrates only while current (" + change + ")", async () => {
       const { scope, storage, crossThreshold, patches } = directWatch(file);
       const source = readSource(file);
@@ -336,6 +336,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       if (change === "replaced") storage.bindings.BVtest = 202;
       if (change === "new route") scope.location.search = "?p=2";
       if (change === "new session") scope.routeRefreshSeq++;
+      if (change === "late season") scope.getPageTitle = () => "【第二季】第1集";
       gate.resolve();
       await pending;
       const current = change === "none" || change === "other owner";

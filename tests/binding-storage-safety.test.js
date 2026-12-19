@@ -14,6 +14,7 @@ function fixture(file, additionalNames = []) {
       "COLLECTION_SEGMENT_PROGRESS_MAX_AGE_MS", "COLLECTION_SEGMENT_PROGRESS_MAX_ENTRIES"]),
     STORAGE: extractObjectConstant(source, "STORAGE"),
     state: { pageKey: "original" }, location: { href: "https://www.bilibili.com/video/BVtest" }, routeRefreshSeq: 1, store, writes: [], navigator: {}, bindingsUpdateQueue: Promise.resolve(),
+    getPageTitle: () => "Series 第1集", getSeriesTitle: () => "", getCurrentCollectionLayoutContext: () => null,
     GM_getValue(key, fallback) {
       if (api.failRead === key) throw new Error("read failed");
       return Object.hasOwn(store, key) ? store[key] : fallback;
@@ -427,6 +428,35 @@ for (const [platform, file] of [["userscript", USERSCRIPT_PATH], ["extension", E
       assert.equal(JSON.parse(api.store[key]).BVother, 101);
       assert.equal(JSON.parse(api.store[key])[source], 101);
       assert.equal(Object.keys(JSON.parse(api.store[key])).some(k => k.startsWith("unbound:")), false);
+    }
+  });
+
+  test(platform + ": queued aliases must still describe the live title, owner and collection after waiting", async () => {
+    for (const change of ["new title", "late season", "series", "owner", "part list", "direct"]) {
+      const api = fixture(file);
+      const gate = Promise.withResolvers();
+      api.bindingsUpdateQueue = gate.promise;
+      const title = "title:123|series";
+      const source = change === "direct" ? "BVtest" : title;
+      const original = { [source]: 101 };
+      api.state.bindings = { ...original };
+      api.store[api.STORAGE.bindings] = JSON.stringify(original);
+      api.getBindingKeysForCurrentPage = () => ["BVtest", title];
+      api.migrateCurrentBindingKeys(101, source);
+      // A season tag can be stripped from the title key. A late multi-P
+      // list can also keep the same archive keys while ruling out title reuse.
+      if (change === "late season") api.getPageTitle = () => "【第二季】Series 第1集";
+      if (change === "series") api.getSeriesTitle = () => "Series 第二季";
+      if (change === "part list") api.getCurrentCollectionLayoutContext = () => ({ currentKind: "episode" });
+      if (change === "owner") api.getBindingKeysForCurrentPage = () => ["BVtest", "title:456|series"];
+      if (change === "new title" || change === "direct") {
+        api.getPageTitle = () => "Other 第1集";
+        api.getBindingKeysForCurrentPage = () => ["BVtest", "title:123|other"];
+      }
+      gate.resolve();
+      await api.bindingsUpdateQueue;
+      assert.deepEqual(api.writes, [], change);
+      assert.deepEqual(JSON.parse(api.store[api.STORAGE.bindings]), original, change);
     }
   });
 
