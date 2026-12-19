@@ -204,7 +204,8 @@
       if (live && manualBindings[keys[0]] === state.subjectId
         && (removing || manualBindings[alias] === state.subjectId)) keys.push(alias);
     }
-    return [...keys, getTitleBindingKey()].filter(Boolean).filter((value, index, list) => list.indexOf(value) === index);
+    if (!state.unconfirmedVideoTitle) keys.push(getTitleBindingKey());
+    return keys.filter(Boolean).filter((value, index, list) => list.indexOf(value) === index);
   }
 
   function getDirectBindingKeysForCurrentPage() {

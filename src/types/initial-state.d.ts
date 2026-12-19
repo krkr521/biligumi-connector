@@ -49,6 +49,7 @@ interface LongVideoBindingPrompt {
 export type ConnectorState = CollectionState & EpisodeListState & BindingStore & BindingRequestState
   & EditorState & SubjectBundleState & LongVideoState & AutoWatchObservation & AutoWatchSync & {
     routeSelectionKey: string;
+    unconfirmedVideoTitle: string;
     routeSubjectReuse: CollectionState["subjectBundleContext"];
     pageTitle: string;
     officialBangumiPlayingSection: { href: string; mediaIdentity: string; title: string } | null;

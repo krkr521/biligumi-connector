@@ -111,6 +111,17 @@ test("background normalizes IDs, text, duration, and rejects foreign URLs", () =
   );
 });
 
+test("a bounded archive title can confirm an unchanged H1 after a video switch", () => {
+  const href = "https://www.bilibili.com/video/BV1PUBLIC";
+  const api = loadBackgroundApi({
+    location: { href }, __INITIAL_STATE__: { videoData: { bvid: "BV1PUBLIC", title: "x".repeat(600) } },
+  }).api;
+  const content = { URL };
+  runInSandbox(extractFunction(contentSource, "toInitialStateCompat"), content);
+  const snapshot = api.normalizeBilibiliPublicPageState(api.collectBilibiliPublicPageState());
+  assert.equal(content.toInitialStateCompat(snapshot, href).videoData.title, "x".repeat(500));
+});
+
 test("page counts cross the bridge as bounded numbers without exposing the page array", () => {
   const href = "https://www.bilibili.com/video/BV1PUBLIC";
   const api = loadBackgroundApi({

@@ -5,6 +5,12 @@
     let lastPageKey = getPageKey();
     const checkRoute = (mutations) => {
       const hrefChanged = lastHref !== location.href;
+      if (!hrefChanged && state.unconfirmedVideoTitle && !state.routeRefreshPending
+        && mutations.some(mutation => mutation.type !== "attributes")) {
+        const title = normalizeBindingToken(normalizeTitleText(getPageTitle()));
+        if (title && title !== state.unconfirmedVideoTitle) scheduleRouteRefresh(state.rawTitle, state.pageKey);
+        return;
+      }
       // Class mutations fire constantly across the whole player UI, so bail out
       // cheaply unless the batch actually touches the official episode list.
       if (!hrefChanged && (!isOfficialBangumiPage() || !mutations.some(mutationTouchesOfficialBangumiEpisodeList))) return;
@@ -20,7 +26,7 @@
     observer.observe(document.documentElement, {
       childList: true,
       subtree: true,
-      characterData: !window.navigation?.addEventListener,
+      characterData: true,
       attributes: true,
       attributeFilter: ["class"],
     });
@@ -159,6 +165,18 @@
   function getCurrentBinding() {
     if (state.message === state.bindingGuardMessage) state.message = "";
     state.bindingGuardMessage = "";
+    if (state.unconfirmedVideoTitle) {
+      const title = normalizeBindingToken(normalizeTitleText(getPageTitle()));
+      const initial = getPageInitialState();
+      const video = initial.videoData || initial.videoInfo || {};
+      const bvid = String(video.bvid || initial.bvid || "").toUpperCase();
+      const aid = /^(?:av)?0*([1-9]\d*)$/i.exec(String(video.aid || initial.aid || ""))?.[1];
+      const archive = state.routeSelectionKey.replace(/:p\d+$/, "");
+      const matches = archive === "/VIDEO/" + bvid || (aid && archive === "/VIDEO/AV" + aid);
+      if (title && (title !== state.unconfirmedVideoTitle || (matches && normalizeBindingToken(normalizeTitleText(video.title)) === title))) {
+        state.unconfirmedVideoTitle = "";
+      }
+    }
     state.bindings = normalizeBindings(readJsonValue(STORAGE.bindings, {}));
     // Missing metadata is normal on first use. A damaged cache must not let a
     // title match silently create a new direct binding without its evidence.
@@ -198,7 +216,7 @@
       if (hasUsableCache(directSubjectId) && !/^bili:BV[\w]+:range:s\d+:\d+-\d+$/i.test(key)) migrateCurrentBindingKeys(directSubjectId, key);
       return directSubjectId;
     }
-    if (collectionLayout) return null;
+    if (collectionLayout || state.unconfirmedVideoTitle) return null;
     if (getCurrentLongVideoPartBindingKey()) return null;
     // Even an EP with missing or ambiguous media links must not inherit
     // another season's title and persist it as an exact episode binding.

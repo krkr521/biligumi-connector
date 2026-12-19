@@ -63,7 +63,7 @@
     | { type: "biligumi-delete-bridge-closed"; tabId: number };
 
   type PageOwner = Partial<Record<"mid" | "uid" | "name" | "username", unknown>>;
-  type PageVideo = { owner?: PageOwner; bvid?: unknown; aid?: unknown; duration?: unknown; videos?: unknown; pages?: unknown };
+  type PageVideo = { owner?: PageOwner; bvid?: unknown; aid?: unknown; title?: unknown; duration?: unknown; videos?: unknown; pages?: unknown };
   type MediaInfo = Partial<Record<
     "season_id" | "seasonId" | "season_id_str" | "media_id" | "mediaId" | "media_id_str"
     | "title" | "name" | "season_title" | "seasonTitle", unknown
@@ -90,7 +90,7 @@
     schemaVersion: 1;
     href: string;
     identity?: Partial<Record<"bvid" | "seasonId" | "mediaId" | "episodeId", unknown>> & { avMatched?: boolean };
-    titles?: Partial<Record<"mediaTitle" | "seasonTitle" | "episodeTitle" | "episodeLongTitle" | "shareCopy", unknown>>;
+    titles?: Partial<Record<"videoTitle" | "mediaTitle" | "seasonTitle" | "episodeTitle" | "episodeLongTitle" | "shareCopy", unknown>>;
     owner?: PageOwner;
     durationSeconds?: unknown;
     pageCount?: number;
@@ -356,6 +356,7 @@
         episodeId: epInfo.id || epInfo.ep_id || epInfo.epId || initial.ep_id || initial.epId || "",
       },
       titles: {
+        videoTitle: videoData.title || "",
         mediaTitle: mediaInfo.title || mediaInfo.name || "",
         seasonTitle: mediaInfo.season_title || mediaInfo.seasonTitle || initial.season_title || initial.seasonTitle || epInfo.season_title || epInfo.seasonTitle || "",
         episodeTitle: epInfo.title || "",
@@ -393,6 +394,7 @@
         episodeId: normalizeNumericId(identity.episodeId),
       },
       titles: {
+        videoTitle: normalizePublicText(titles.videoTitle, 500),
         mediaTitle: normalizePublicText(titles.mediaTitle, 500),
         seasonTitle: normalizePublicText(titles.seasonTitle, 500),
         episodeTitle: normalizePublicText(titles.episodeTitle, 500),

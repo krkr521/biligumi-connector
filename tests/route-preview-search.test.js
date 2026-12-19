@@ -102,7 +102,7 @@ function harness(source, mode = "inline") {
   ]) scope[name] = () => "<div>preview panel</div>";
   scope.isPanelLoadActive = () => scope.state.busy;
   runInSandbox(functions(source, [
-    "scheduleRouteRefresh", "refreshAfterRouteChange", "refreshPageContext",
+    "scheduleRouteRefresh", "refreshAfterRouteChange", "refreshPageContext", "normalizeTitleText",
     "getPageKey", "getCurrentRouteSelectionKey", "getCurrentRouteKey", "getCurrentPartNoFromUrl",
     "getNonMainPreviewKeyword", "getInlineAutoPreviewKeyword", "shouldAutoShowOfficialBangumiPanel",
     "suggestSearchKeyword", "getCurrentPageSearchKeyword",

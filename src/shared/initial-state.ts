@@ -111,6 +111,7 @@ declare const normalizeAnimeMovieClassifications: typeof import("./long-video").
   const state = {
     pageKey: "",
     routeSelectionKey: "",
+    unconfirmedVideoTitle: "",
     rawTitle: "",
     pageTitle: "",
     officialBangumiPlayingSection: null,

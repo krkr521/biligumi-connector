@@ -13,12 +13,12 @@ type PageSnapshot = {
   schemaVersion?: number;
   href?: string;
   identity?: { bvid?: string; avMatched?: boolean; episodeId?: string; seasonId?: string; mediaId?: string };
-  titles?: { mediaTitle?: string; seasonTitle?: string; episodeTitle?: string; episodeLongTitle?: string; shareCopy?: string };
+  titles?: { videoTitle?: string; mediaTitle?: string; seasonTitle?: string; episodeTitle?: string; episodeLongTitle?: string; shareCopy?: string };
   owner?: Partial<PageOwner>;
   durationSeconds?: number;
   pageCount?: number;
 };
-type BridgedVideo = { bvid: string; aid?: string; duration: number; videos: number; owner: PageOwner };
+type BridgedVideo = { bvid: string; aid?: string; title: string; duration: number; videos: number; owner: PageOwner };
 type BridgedPageState = BilibiliPageState & {
   bvid?: string;
   duration?: number;
@@ -245,6 +245,7 @@ declare let cancelBridgedInitialState: (() => void) | null;
     const aid = identity.avMatched === true ? /^\/video\/av0*([1-9]\d*)(?:\/|$)/i.exec(expectedUrl.pathname)?.[1] : undefined;
     const videoData = {
       bvid: String(identity.bvid || ""),
+      title: String(titles.videoTitle || ""),
       ...(aid ? { aid } : {}),
       duration: Number(snapshot.durationSeconds) || 0,
       videos: Number.isInteger(snapshot.pageCount) && snapshot.pageCount! > 0 && snapshot.pageCount! <= 500 ? snapshot.pageCount! : 0,

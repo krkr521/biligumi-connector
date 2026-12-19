@@ -105,7 +105,7 @@ function routeHarness(source, extension, extraNames = []) {
   scope.repositionPanel = () => { scope.repositionCount += 1; };
   scope.scheduleEpisodeContextRefresh = () => { scope.episodeScheduleCount += 1; };
   const names = [
-    "scheduleRouteRefresh", "refreshAfterRouteChange", "schedulePanelReposition", "resetAutoWatchObservationState",
+    "scheduleRouteRefresh", "refreshAfterRouteChange", "normalizeTitleText", "schedulePanelReposition", "resetAutoWatchObservationState",
     "refreshCurrentEpisodeRecognitionState", "getCollectionWriteState", "trackCollectionWrite", "collectionMatchesPatch",
     "captureCollectionOperationContext", "isCollectionOperationContextCurrent",
     "captureRouteContext", "isRouteContextCurrent",
@@ -318,7 +318,7 @@ for (const [label, file, extension] of [["userscript", USERSCRIPT_PATH, false], 
         getPageKey: () => location.pathname, isOfficialBangumiPage: () => false,
         scheduleRouteRefresh: (...args) => scheduled.push(args),
       };
-      runInSandbox(functions(source, ["observeRouteChanges", "hookHistoryNavigation"]), scope);
+      runInSandbox(functions(source, ["observeRouteChanges", "hookHistoryNavigation", "normalizeTitleText"]), scope);
       scope.observeRouteChanges();
       // A page-world pushState bypasses the content script's history wrapper.
       location.pathname = "/video/BV1NEW";
@@ -330,6 +330,14 @@ for (const [label, file, extension] of [["userscript", USERSCRIPT_PATH, false], 
       events.popstate();
       observer.notify([{ type: "attributes" }]);
       assert.equal(scheduled.length, 2);
+      scope.state.unconfirmedVideoTitle = "title";
+      scope.normalizeBindingToken = value => value;
+      scope.getPageTitle = () => "";
+      observer.notify([{ type: "childList" }]);
+      assert.equal(scheduled.length, 2, "a temporarily absent H1 must not start another route pass");
+      scope.getPageTitle = () => "a delayed title";
+      if (observer.options.characterData) observer.notify([{ type: "characterData" }]);
+      assert.equal(scheduled.length, 3, "a new title can arrive after the last episode refresh");
     }
   });
 
@@ -577,6 +585,67 @@ for (const [label, file, extension] of [["userscript", USERSCRIPT_PATH, false], 
     scope.refreshAfterRouteChange(seq, scope.state.rawTitle, scope.state.pageKey, true);
     assert.equal(scope.state.routeRefreshPending, false);
     assert.deepEqual(scope.renders, [true]);
+  });
+
+  test(label + ": the forced route pass must not migrate the previous archive's title to a new BV", async () => {
+    for (const mode of ["stale", "missing", "fallback-title", "direct", "new-metadata-first", "same-title", "late-same-title"]) {
+      const scope = routeHarness(source, extension, [
+        "getCurrentBinding", "getBindingKeysForCurrentPage", "getDirectBindingKeysForCurrentPage",
+        "migrateCurrentBindingKeys", "mergeBindingKeys",
+      ]);
+      const title = scope.state.rawTitle;
+      const oldTitleKey = "title:123|" + title;
+      const newTitleKey = "title:123|Another series";
+      const bindings = mode === "direct" ? { BVNEW: 202 } : { [oldTitleKey]: 101, [newTitleKey]: 303 };
+      const metadata = { bvid: "BVNEW", title };
+      let current = mode === "missing" || mode === "late-same-title" ? {}
+        : { videoData: mode === "same-title" ? metadata : mode === "new-metadata-first"
+          ? { bvid: "BVNEW", title: "Another series" } : { bvid: "BVOLD", title } };
+      Object.assign(scope, {
+        location: new URL("https://www.bilibili.com/video/BVNEW/"),
+        STORAGE: { bindings: "bindings" },
+        readJsonValue: key => key === "bindings" ? { ...bindings } : {},
+        normalizeBindings: value => value, normalizeBindingSubjects: value => value,
+        normalizeCollectionMappings: value => value, updateBindings: async update => update(bindings),
+        getPageInitialState: () => current, getBvIdFromUrl: () => "BVNEW", getStableBiliSubjectKey: () => "",
+        getTitleBindingKey: () => "title:123|" + scope.normalizeTitleText(scope.getPageTitle()),
+        getCurrentCollectionPartContext: () => null, getCurrentCollectionLayoutContext: () => null,
+        getCurrentLongVideoPartBindingKey: () => "", getOfficialBangumiSectionBindingKeys: () => [],
+        getOfficialBangumiBaseBindingKeys: () => [], isOfficialBangumiPage: () => false,
+        canReuseOfficialDirectBinding: () => true, canReuseTitleBinding: () => true,
+        getCrossOwnerTitleBinding: () => null, getNonMainTitleBinding: () => null, getTitleBindingInfo: () => ({}),
+      });
+      scope.state.routeSelectionKey = "/VIDEO/BVOLD:p1";
+      scope.next = { pageKey: "/video/BVNEW", routeSelectionKey: "/VIDEO/BVNEW:p1", rawTitle: title };
+      if (mode === "fallback-title") scope.next.rawTitle += "_哔哩哔哩_bilibili";
+      beginRoute(scope);
+      await fireTimers(scope);
+      if (mode === "same-title") {
+        assert.equal(scope.state.subjectId, 101, "current metadata confirms the identical H1");
+        assert.equal(bindings.BVNEW, 101);
+        continue;
+      }
+      if (mode === "direct") {
+        assert.equal(scope.state.subjectId, 202, "a direct binding remains valid");
+        assert.equal(bindings[oldTitleKey], undefined, "do not add the previous title to the direct binding");
+        continue;
+      }
+      assert.equal(scope.state.subjectId, null, mode);
+      assert.equal(bindings.BVNEW, undefined, mode);
+      assert.equal(bindings["/video/BVNEW"], undefined, mode);
+      scope.location.search = "?spm_id_from=tracking";
+      beginRoute(scope);
+      await fireTimers(scope);
+      assert.equal(scope.getCurrentBinding(), null, "tracking cleanup cannot validate a stale title");
+      if (mode === "late-same-title") {
+        current = { videoData: metadata };
+        assert.equal(scope.getCurrentBinding(), 101, "late metadata can confirm a real identical title");
+      } else {
+        scope.next.rawTitle = "Another series";
+        assert.equal(scope.getCurrentBinding(), 303, "late H1 restores normal title matching");
+        assert.equal(bindings.BVNEW, 303);
+      }
+    }
   });
 
   test(`${label}: a new BV waits for its H1 before resolving the binding`, () => {

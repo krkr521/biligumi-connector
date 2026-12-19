@@ -12,6 +12,11 @@
     const currentArchiveKey = routeSelectionKey.replace(/:p\d+$/i, "");
     const bothVideoRoutes = /:p\d+$/i.test(state.routeSelectionKey) && /:p\d+$/i.test(routeSelectionKey);
     const videoChanged = bothVideoRoutes && previousArchiveKey !== currentArchiveKey;
+    // While the H1 is being replaced getPageTitle falls back to document.title,
+    // which can be the same old heading with the Bilibili suffix attached.
+    const oldHeading = videoChanged && normalizeBindingToken(normalizeTitleText(previousRawTitle));
+    const newHeading = videoChanged && normalizeBindingToken(normalizeTitleText(currentRawTitle));
+    const waitingForHeading = oldHeading && (!newHeading || oldHeading === newHeading);
     const sameVideoPartChanged = bothVideoRoutes && previousArchiveKey === currentArchiveKey && routeSelectionChanged;
     // On SS links the URL alone changes the page key. The title and the
     // canonical media link can each lag behind it, in either order.
@@ -26,12 +31,20 @@
     }
     // Bilibili can update the BV route before replacing the old H1. Do not
     // resolve the new binding against the previous archive's title.
-    if (!force && previousRawTitle && !titleChanged && (videoChanged || (!pageKeyChanged && !sameVideoPartChanged))) return;
+    if (!force && (waitingForHeading || (previousRawTitle && !titleChanged && !pageKeyChanged && !sameVideoPartChanged))) return;
     routeRefreshSeq += 1;
 
     if (routeSelectionChanged) refreshBangumiStatus();
+    // A timeout lets us display a direct BV/AV binding. It does not make
+    // the previous archive's H1 safe to use as an alias for the new one.
+    if (videoChanged || !bothVideoRoutes) {
+      state.unconfirmedVideoTitle = waitingForHeading ? oldHeading : "";
+    }
     refreshPageContext();
     state.subjectId = getCurrentBinding();
+    // Early bridge attempts may all have seen the preceding archive.
+    // The existing episode refreshes will check this late snapshot too.
+    if (videoChanged && state.unconfirmedVideoTitle) refreshPageInitialState();
     const bundle = state.routeSubjectReuse;
     const reuseSubject = Boolean(bundle && bundle === state.subjectBundleContext
       && bundle.subjectId === Number(state.subjectId)

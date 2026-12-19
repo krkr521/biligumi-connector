@@ -350,6 +350,7 @@
   const state = {
     pageKey: "",
     routeSelectionKey: "",
+    unconfirmedVideoTitle: "",
     rawTitle: "",
     pageTitle: "",
     officialBangumiPlayingSection: null,
@@ -3341,6 +3342,12 @@
     let lastPageKey = getPageKey();
     const checkRoute = (mutations) => {
       const hrefChanged = lastHref !== location.href;
+      if (!hrefChanged && state.unconfirmedVideoTitle && !state.routeRefreshPending
+        && mutations.some(mutation => mutation.type !== "attributes")) {
+        const title = normalizeBindingToken(normalizeTitleText(getPageTitle()));
+        if (title && title !== state.unconfirmedVideoTitle) scheduleRouteRefresh(state.rawTitle, state.pageKey);
+        return;
+      }
       // Class mutations fire constantly across the whole player UI, so bail out
       // cheaply unless the batch actually touches the official episode list.
       if (!hrefChanged && (!isOfficialBangumiPage() || !mutations.some(mutationTouchesOfficialBangumiEpisodeList))) return;
@@ -3356,7 +3363,7 @@
     observer.observe(document.documentElement, {
       childList: true,
       subtree: true,
-      characterData: !window.navigation?.addEventListener,
+      characterData: true,
       attributes: true,
       attributeFilter: ["class"],
     });
@@ -3481,6 +3488,11 @@
     const currentArchiveKey = routeSelectionKey.replace(/:p\d+$/i, "");
     const bothVideoRoutes = /:p\d+$/i.test(state.routeSelectionKey) && /:p\d+$/i.test(routeSelectionKey);
     const videoChanged = bothVideoRoutes && previousArchiveKey !== currentArchiveKey;
+    // While the H1 is being replaced getPageTitle falls back to document.title,
+    // which can be the same old heading with the Bilibili suffix attached.
+    const oldHeading = videoChanged && normalizeBindingToken(normalizeTitleText(previousRawTitle));
+    const newHeading = videoChanged && normalizeBindingToken(normalizeTitleText(currentRawTitle));
+    const waitingForHeading = oldHeading && (!newHeading || oldHeading === newHeading);
     const sameVideoPartChanged = bothVideoRoutes && previousArchiveKey === currentArchiveKey && routeSelectionChanged;
     // On SS links the URL alone changes the page key. The title and the
     // canonical media link can each lag behind it, in either order.
@@ -3495,12 +3507,20 @@
     }
     // Bilibili can update the BV route before replacing the old H1. Do not
     // resolve the new binding against the previous archive's title.
-    if (!force && previousRawTitle && !titleChanged && (videoChanged || (!pageKeyChanged && !sameVideoPartChanged))) return;
+    if (!force && (waitingForHeading || (previousRawTitle && !titleChanged && !pageKeyChanged && !sameVideoPartChanged))) return;
     routeRefreshSeq += 1;
 
     if (routeSelectionChanged) refreshBangumiStatus();
+    // A timeout lets us display a direct BV/AV binding. It does not make
+    // the previous archive's H1 safe to use as an alias for the new one.
+    if (videoChanged || !bothVideoRoutes) {
+      state.unconfirmedVideoTitle = waitingForHeading ? oldHeading : "";
+    }
     refreshPageContext();
     state.subjectId = getCurrentBinding();
+    // Early bridge attempts may all have seen the preceding archive.
+    // The existing episode refreshes will check this late snapshot too.
+    if (videoChanged && state.unconfirmedVideoTitle) refreshPageInitialState();
     const bundle = state.routeSubjectReuse;
     const reuseSubject = Boolean(bundle && bundle === state.subjectBundleContext
       && bundle.subjectId === Number(state.subjectId)
@@ -3601,6 +3621,18 @@
   function getCurrentBinding() {
     if (state.message === state.bindingGuardMessage) state.message = "";
     state.bindingGuardMessage = "";
+    if (state.unconfirmedVideoTitle) {
+      const title = normalizeBindingToken(normalizeTitleText(getPageTitle()));
+      const initial = getPageInitialState();
+      const video = initial.videoData || initial.videoInfo || {};
+      const bvid = String(video.bvid || initial.bvid || "").toUpperCase();
+      const aid = /^(?:av)?0*([1-9]\d*)$/i.exec(String(video.aid || initial.aid || ""))?.[1];
+      const archive = state.routeSelectionKey.replace(/:p\d+$/, "");
+      const matches = archive === "/VIDEO/" + bvid || (aid && archive === "/VIDEO/AV" + aid);
+      if (title && (title !== state.unconfirmedVideoTitle || (matches && normalizeBindingToken(normalizeTitleText(video.title)) === title))) {
+        state.unconfirmedVideoTitle = "";
+      }
+    }
     state.bindings = normalizeBindings(readJsonValue(STORAGE.bindings, {}));
     // Missing metadata is normal on first use. A damaged cache must not let a
     // title match silently create a new direct binding without its evidence.
@@ -3640,7 +3672,7 @@
       if (hasUsableCache(directSubjectId) && !/^bili:BV[\w]+:range:s\d+:\d+-\d+$/i.test(key)) migrateCurrentBindingKeys(directSubjectId, key);
       return directSubjectId;
     }
-    if (collectionLayout) return null;
+    if (collectionLayout || state.unconfirmedVideoTitle) return null;
     if (getCurrentLongVideoPartBindingKey()) return null;
     // Even an EP with missing or ambiguous media links must not inherit
     // another season's title and persist it as an exact episode binding.
@@ -7599,7 +7631,8 @@
       if (live && manualBindings[keys[0]] === state.subjectId
         && (removing || manualBindings[alias] === state.subjectId)) keys.push(alias);
     }
-    return [...keys, getTitleBindingKey()].filter(Boolean).filter((value, index, list) => list.indexOf(value) === index);
+    if (!state.unconfirmedVideoTitle) keys.push(getTitleBindingKey());
+    return keys.filter(Boolean).filter((value, index, list) => list.indexOf(value) === index);
   }
 
   function getDirectBindingKeysForCurrentPage() {

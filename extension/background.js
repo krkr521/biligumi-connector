@@ -248,6 +248,7 @@
         episodeId: epInfo.id || epInfo.ep_id || epInfo.epId || initial.ep_id || initial.epId || "",
       },
       titles: {
+        videoTitle: videoData.title || "",
         mediaTitle: mediaInfo.title || mediaInfo.name || "",
         seasonTitle: mediaInfo.season_title || mediaInfo.seasonTitle || initial.season_title || initial.seasonTitle || epInfo.season_title || epInfo.seasonTitle || "",
         episodeTitle: epInfo.title || "",
@@ -285,6 +286,7 @@
         episodeId: normalizeNumericId(identity.episodeId),
       },
       titles: {
+        videoTitle: normalizePublicText(titles.videoTitle, 500),
         mediaTitle: normalizePublicText(titles.mediaTitle, 500),
         seasonTitle: normalizePublicText(titles.seasonTitle, 500),
         episodeTitle: normalizePublicText(titles.episodeTitle, 500),
