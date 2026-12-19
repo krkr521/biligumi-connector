@@ -19485,15 +19485,31 @@
       "#eplist_module [class*='eplist_list_title']",
       "[class*='eplist_list_title']",
     ];
+    const candidates = new Map();
     for (const selector of selectors) {
       const nodes = Array.from(document.querySelectorAll(selector)).filter(isVisible).slice(0, 6);
       for (const node of nodes) {
-        const text = node.textContent || "";
+        let text = node.textContent?.trim() || "";
         const position = parseOfficialBangumiProgressEpisodeNo(text);
-        if (position) return { position, text };
+        if (!position) continue;
+        // A bare counter can also be rendered inside its labelled section heading.
+        if (/^[（(]\s*\d/.test(text)) {
+          const heading = node.closest?.("[class*='eplist_list_title']");
+          const label = heading?.textContent?.trim();
+          if (heading && label?.endsWith(text) && isVisible(heading)) text = label;
+        }
+        const key = text.normalize("NFKC").replace(/\s+/g, "");
+        if (!candidates.has(key)) candidates.set(key, { position, text });
       }
     }
-    return null;
+    const progress = Array.from(candidates.values());
+    if (progress.length < 2) return progress[0] || null;
+    // Multiple sections can be visible, and the selected tab can be unrelated to playback.
+    const section = getOfficialBangumiPlayingSectionTitle();
+    const playing = state.officialBangumiPlayingSection;
+    if (!section || !playing?.episodeId || playing.episodeConflict) return null;
+    const matches = progress.filter(item => stripOfficialBangumiProgressSuffix(item.text) === section);
+    return matches.length === 1 ? matches[0] : null;
   }
 
   function parseOfficialBangumiProgressEpisodeNo(text) {

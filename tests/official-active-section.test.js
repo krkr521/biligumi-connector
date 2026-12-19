@@ -111,6 +111,40 @@ const sources = [["userscript", readSource(USERSCRIPT_PATH)], ["extension", read
 for (const name of functions) assert.equal(extractFunction(sources[0][1], name), extractFunction(sources[1][1], name), `${name} must stay mirrored`);
 
 for (const [label, source] of sources) {
+  test(label + ": simultaneous progress indicators follow only the playing section", () => {
+    const progress = textContent => ({ textContent, offsetWidth: 80 });
+    const main = progress("正片 (2/6)");
+    const child = { ...progress("(2/6)"), closest: () => main };
+    const preview = progress("预告 (3/4)");
+    for (const path of ["ss29308", "md28224078", "ep307455"]) {
+      const api = setupProgress(source);
+      api.visit(path);
+      api.legacySection = "预告";
+      api.progress = [preview, child, main];
+      assert.equal(api.getOfficialBangumiProgress(), null, "the selected browsing tab cannot identify playback");
+      api.panels = [makePanel("预告", [{ id: 307454 }]), makePanel("正片", [{ id: 307455, active: true }])];
+      assert.equal(api.getOfficialBangumiProgress()?.text, main.textContent, path);
+      api.progress = [main, child, progress("正片（2 / 6）"), preview];
+      api.panels = [];
+      assert.equal(api.getOfficialBangumiProgressEpisodeNo(), 2, "virtualization keeps the confirmed section");
+      api.progress.push(progress("正片 (3/6)"));
+      assert.equal(api.getOfficialBangumiProgress(), null, "two visible positions conflict in the playing section");
+      api.progress = [main, preview];
+      if (path.startsWith("ep")) api.visit("ep307454");
+      else {
+        api.panels = [makePanel("预告", [{ id: 307454, active: true }]), makePanel("正片", [{ id: 307455, active: true }])];
+        assert.equal(api.getOfficialBangumiProgress(), null, "overlapping active episodes invalidate the cached choice");
+      }
+      api.panels = [makePanel("预告", [{ id: 307454, active: true }]), makePanel("正片", [{ id: 307455 }])];
+      assert.equal(api.getOfficialBangumiProgress()?.text, preview.textContent);
+    }
+    const legacy = setupProgress(source);
+    legacy.progress = [child, main];
+    assert.equal(legacy.getOfficialBangumiProgress()?.text, main.textContent);
+    legacy.progress = [progress("(2/6)")];
+    assert.equal(legacy.getOfficialBangumiProgressEpisodeNo(), 2);
+  });
+
   test(label + ": official SS and MD links honor the pause saved for this EP, never for the entire season", () => {
     const api = setupProgress(source);
     for (const path of ["ss29308", "md28224078"]) {

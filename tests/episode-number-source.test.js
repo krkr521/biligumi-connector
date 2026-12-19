@@ -13,7 +13,7 @@ const constants = [
   "LONG_VIDEO_AUTO_MARK_OVERFLOW_TOLERANCE_SECONDS", "MAX_COLLECTION_SEGMENTS",
 ];
 const functions = [
-  "detectCurrentEpisodeNo", "detectEpisodeNo", "isNonMainEpisodeTitle", "isAutoPreviewTitle", "normalizeTitleText", "isTotalEpisodeCountMatch",
+  "detectCurrentEpisodeNo", "detectEpisodeNo", "isNonMainEpisodeTitle", "isOfficialBangumiExtraTitle", "isAutoPreviewTitle", "normalizeTitleText", "isTotalEpisodeCountMatch",
   "isEpisodeRangeMatch", "hasEpisodeRangeMarker", "normalizeEpisodeSeparators", "isSeasonMarker", "hasMultipleEpisodeLabels", "parseChineseNumber", "isCommonResolutionNumber",
   "getEpisodeSortValue", "getNormalEpisodes", "getCurrentNormalEpisode", "isCurrentEpisodeNumber", "getEpisodeLabelLocalNo", "getEpisodeCollectionTypes",
   "getCollectionMappedEpisodeNo", "parseLongVideoPartTitle", "isExplicitLongVideoPartRange", "getLongVideoPartCacheKey",
@@ -416,7 +416,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       });
       api.getOfficialBangumiProgress = () => null;
       runInSandbox(["getOfficialBangumiPlayingSectionTitle", "getOfficialBangumiPlayingEpisodeId", "getRouteHrefWithoutTracking",
-        "isOfficialBangumiEpisodeExtra", "isOfficialBangumiExtraTitle",
+        "isOfficialBangumiEpisodeExtra",
         "getOfficialBangumiInitialEpisode", "getInitialBangumiIds", "stripBiliPrefix",
         "getCurrentVideoProgressKey", "getLongVideoLegacyDecisionKey", "isCurrentVideoAutoProgressDisabled",
         "stripOfficialBangumiProgressSuffix"].map(name => extractFunction(source, name)).join("\n"), api);
@@ -810,7 +810,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
           : selector.includes("eplist_ep_list_progress") ? [ordinal] : [] },
       });
       runInSandbox(["getOfficialBangumiProgressEpisodeNo", "getOfficialBangumiProgress", "parseOfficialBangumiProgressEpisodeNo",
-        "isOfficialBangumiEpisodeExtra", "isOfficialBangumiExtraTitle",
+        "isOfficialBangumiEpisodeExtra",
         "getOfficialBangumiPlayingSectionTitle", "stripOfficialBangumiProgressSuffix", "getOfficialBangumiInitialEpisode",
         "getInitialBangumiIds", "stripBiliPrefix", "getRouteHrefWithoutTracking"]
         .map(name => extractFunction(source, name)).join("\n"), api);
@@ -824,6 +824,41 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       if (mode === "offscreen") links.length = 0;
       await sample(81);
       assert.deepEqual(marked, ["normal", "hidden", "foreign"].includes(mode) ? [1001] : [], subtitle || mode);
+    }
+  });
+
+  test(label + ": another visible section cannot redirect or suppress automatic EP progress", async () => {
+    for (const other of ["第一季 (3/4)", "预告 (2/4)"]) {
+      const { api, marked, sample } = setupAutoIdentification(source);
+      const route = "/bangumi/play/ep222";
+      api.state.routeSelectionKey = route;
+      api.state.pageKey = "bili:md111";
+      api.state.episodes = episodes([0, 1, 2, 3, 4, 5]);
+      api.rawTitle = "测试动画";
+      api.getActiveVideoElement().duration = 100;
+      const row = {
+        textContent: "第1集", getAttribute: () => route,
+        closest: () => ({ querySelector: () => ({ textContent: "正片" }) }),
+      };
+      const foreign = { textContent: other };
+      const current = { textContent: "正片 (2/6)" };
+      Object.assign(api, {
+        URL, location: new URL("https://www.bilibili.com" + route), getCurrentRouteSelectionKey: () => route,
+        getSeriesTitle: () => api.rawTitle, getOfficialBangumiMediaIdFromDom: () => "111",
+        getBvIdFromUrl: () => "", getPageInitialState: () => ({ epInfo: { id: 222, title: "1" }, media_id: 111 }),
+        isVisible: () => true, isOfficialBangumiPage: () => true,
+        document: { querySelectorAll: selector => selector.includes("SectionPanel_panel") ? [row]
+          : selector.includes("eplist_ep_list_progress") ? (selector.startsWith("#") ? [foreign] : [foreign, current]) : [] },
+      });
+      runInSandbox(["getOfficialBangumiProgressEpisodeNo", "getOfficialBangumiProgress", "parseOfficialBangumiProgressEpisodeNo",
+        "isOfficialBangumiEpisodeExtra", "getOfficialBangumiPlayingSectionTitle", "stripOfficialBangumiProgressSuffix",
+        "getOfficialBangumiInitialEpisode", "getInitialBangumiIds", "stripBiliPrefix", "getRouteHrefWithoutTracking"]
+        .map(name => extractFunction(source, name)).join("\n"), api);
+      api.state.currentEpisodeNo = api.detectCurrentEpisodeNo(api.rawTitle);
+      await sample(79);
+      await sample(81);
+      assert.deepEqual(marked, [1001], other);
+      assert.equal(api.state.currentEpisodeNo, 2);
     }
   });
 

@@ -36,11 +36,13 @@ type EpisodeProgress = { total: number; watched: number; percent: number; summar
 type SubjectName = { id: number; name?: string; name_cn?: string };
 
 declare const state: EpisodeListState & {
+  officialBangumiPlayingSection: import("../types/initial-state").ConnectorState["officialBangumiPlayingSection"];
   collection: (CollectionPatch & { updated_at?: string | number }) | null;
 };
 declare const SUBJECT_TYPES: Readonly<Record<number, string>>;
 declare const episodeTooltipPointer: { x: number; y: number; hovering?: boolean };
 declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBangumiPage;
+declare function getOfficialBangumiPlayingSectionTitle(): string;
 declare const getCurrentCollectionPartContext: typeof import("./collection-layout").getCurrentCollectionPartContext;
 declare const isCurrentOrdinaryEpisodeCollection: typeof import("./collection-layout").isCurrentOrdinaryEpisodeCollection;
 declare const getCollectionMappingRule: typeof import("./collection-layout").getCollectionMappingRule;
@@ -68,15 +70,31 @@ declare const writeValueAsync: Platform["writeValueAsync"];
       "#eplist_module [class*='eplist_list_title']",
       "[class*='eplist_list_title']",
     ];
+    const candidates = new Map<string, { position: number; text: string }>();
     for (const selector of selectors) {
       const nodes = Array.from(document.querySelectorAll(selector)).filter(isVisible).slice(0, 6);
       for (const node of nodes) {
-        const text = node.textContent || "";
+        let text = node.textContent?.trim() || "";
         const position = parseOfficialBangumiProgressEpisodeNo(text);
-        if (position) return { position, text };
+        if (!position) continue;
+        // A bare counter can also be rendered inside its labelled section heading.
+        if (/^[（(]\s*\d/.test(text)) {
+          const heading = node.closest?.("[class*='eplist_list_title']");
+          const label = heading?.textContent?.trim();
+          if (heading && label?.endsWith(text) && isVisible(heading)) text = label;
+        }
+        const key = text.normalize("NFKC").replace(/\s+/g, "");
+        if (!candidates.has(key)) candidates.set(key, { position, text });
       }
     }
-    return null;
+    const progress = Array.from(candidates.values());
+    if (progress.length < 2) return progress[0] || null;
+    // Multiple sections can be visible, and the selected tab can be unrelated to playback.
+    const section = getOfficialBangumiPlayingSectionTitle();
+    const playing = state.officialBangumiPlayingSection;
+    if (!section || !playing?.episodeId || playing.episodeConflict) return null;
+    const matches = progress.filter(item => stripOfficialBangumiProgressSuffix(item.text) === section);
+    return matches.length === 1 ? matches[0] : null;
   }
 
   function parseOfficialBangumiProgressEpisodeNo(text: string | null): number | null {
