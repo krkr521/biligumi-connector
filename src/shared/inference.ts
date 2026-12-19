@@ -180,10 +180,9 @@ declare const detectEpisodeNo: typeof import("./titles").detectEpisodeNo;
   function getCollectionInferenceAirDay(value: VerifiedAirdate): number;
   function getCollectionInferenceAirDay(value: string | undefined): number | null;
   function getCollectionInferenceAirDay(value: string | undefined): number | null {
-    const text = String(value || "");
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return null;
-    const millis = Date.parse(text + "T00:00:00Z");
-    return Number.isFinite(millis) && new Date(millis).toISOString().slice(0, 10) === text ? millis : null;
+    if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+    const millis = Date.parse(value + "T00:00:00Z");
+    return Number.isFinite(millis) && new Date(millis).toISOString().slice(0, 10) === value ? millis : null;
   }
 
   function getCollectionInferenceEpisodeEvidence(subject: InferenceSubject, response: EpisodePage): EpisodeEvidence | null;

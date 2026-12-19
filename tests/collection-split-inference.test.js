@@ -650,6 +650,22 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(revised.startConfirmed, true);
   });
 
+  test(`${label}: a date inside an array cannot confirm the first P automatically`, async () => {
+    const { api } = setup(source);
+    const request = api.bgmRequestPagedData;
+    api.bgmRequestPagedData = async (path) => {
+      const page = await request(path);
+      if (path === "/v0/episodes?subject_id=200&type=0") page.data[0].airdate = [page.data[0].airdate];
+      return page;
+    };
+    const draft = await api.buildCollectionRangeBindingProposal(200);
+    assert.equal(draft.startConfirmed, false);
+    assert.equal(draft.rule.sourceStart, 14);
+    const revised = api.reviseCollectionRangeBindingProposal(draft, 12);
+    assert.equal(revised.startConfirmed, true);
+    assert.equal(revised.rule.sourceStart, 12);
+  });
+
   test(`${label}: missing relation evidence keeps the first-P selector and the complete target range`, async () => {
     const { api } = setup(source);
     api.bgmRequest = async () => { throw new Error("offline"); };
