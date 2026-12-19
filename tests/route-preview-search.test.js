@@ -122,6 +122,39 @@ function previewState(scope) {
   ].map((key) => [key, scope.state[key]]));
 }
 
+function ownerHarness(source, label) {
+  const scope = harness(source);
+  scope.location = new URL(scope.location.href);
+  scope.state.whitelist = ["420"];
+  scope.state.autoWatchThresholds = { 420: 20, 42: 90 };
+  scope.state.longVideoEpisodeOffsets = { "mid:420": 600, "mid:42": 3600 };
+  const anchor = {
+    mid: "420", textContent: "旧频道", closest: () => null,
+    getAttribute(name) { return name === "href" ? "https://space.bilibili.com/" + this.mid : ""; },
+  };
+  scope.document.querySelector = selector => selector.startsWith(".up-name[") ? anchor : null;
+  scope.document.querySelectorAll = selector => selector === "a[href*='space.bilibili.com/42']" ? [anchor] : [];
+  runInSandbox(functions(source, [
+    "getPageInitialState", "getPageOwnerInfo", "getInitialOwnerInfo", "getPrimaryDomOwnerInfo",
+    "findDomOwnerByRole", "uniqueElements", "isNonOwnerSpaceAnchor", "ownerInfoFromAnchor",
+    "findDomOwnerNameByMid", "getSpaceMidFromHref", "getOwnerNameNearAnchor", "cleanOwnerName", "isSuspiciousOwnerName",
+    "isWhitelistedPage", "isWhitelistedOwner", "getWhitelistCandidates", "matchesWhitelistEntry", "getBvIdFromUrl",
+    "normalizeWhitelistToken", "sanitizeWhitelistToken", "isSuspiciousWhitelistToken", "getPreferredWhitelistCandidate",
+    "getAutoWatchScopeKey", "getAutoWatchThreshold", "normalizeAutoWatchThreshold", "getLongVideoOwnerInfo",
+    "getLongVideoOwnerKey", "getLongVideoOffsetSeconds", "normalizeLongVideoOffsetSeconds",
+    ...(label === "extension" ? ["getBridgedInitialState", "toInitialStateCompat"] : []),
+  ]), scope);
+  const snapshot = (bvid, owner) => {
+    if (label === "extension") {
+      scope.bridgedInitialStateHref = scope.location.href;
+      scope.bridgedInitialState = scope.toInitialStateCompat({
+        schemaVersion: 1, href: scope.location.href, identity: { bvid }, owner,
+      });
+    } else scope.window.__INITIAL_STATE__ = { videoData: { bvid, owner } };
+  };
+  return { scope, anchor, snapshot };
+}
+
 async function settle(request, response, reject = false) {
   if (reject) request.reject(response);
   else request.resolve(response);
@@ -130,6 +163,65 @@ async function settle(request, response, reject = false) {
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
   const source = readSource(file);
+
+  test(label + ": the next BV can settle before its uploader card is replaced", async () => {
+    const { scope, anchor, snapshot } = ownerHarness(source, label);
+    snapshot("BV1TEST", { mid: 420, name: "旧频道" });
+    assert.equal(scope.shouldRenderFullPanel(), true);
+    assert.equal(scope.getAutoWatchThreshold(), 20);
+    assert.equal(scope.getLongVideoOffsetSeconds(), 600);
+
+    scope.location.href = "https://www.bilibili.com/video/BV1NEXT?p=2";
+    scope.nextRawTitle = "第2话 另一部动画";
+    snapshot("BV1NEXT", { mid: 42, name: "新频道" });
+    scope.scheduleRouteRefresh(scope.state.rawTitle, scope.state.pageKey);
+    scope.timers[0].callback();
+    await new Promise(setImmediate);
+    assert.equal(scope.state.routeRefreshPending, false);
+    assert.equal(scope.state.routeSelectionKey, "/VIDEO/BV1NEXT:p2");
+    assert.deepEqual({
+      page: scope.isWhitelistedPage(), owner: scope.isWhitelistedOwner(), full: scope.shouldRenderFullPanel(),
+      candidate: scope.getPreferredWhitelistCandidate(), threshold: scope.getAutoWatchThreshold(),
+      offset: scope.getLongVideoOffsetSeconds(), requests: scope.requests.length,
+    }, { page: false, owner: false, full: false, candidate: "42", threshold: 90, offset: 3600, requests: 0 });
+
+    // A later rename from the right uploader is still authoritative across parts.
+    scope.location.search = "?p=3";
+    snapshot("BV1NEXT", { mid: 42, name: "新频道" });
+    anchor.mid = "42";
+    anchor.textContent = "改名后的频道";
+    assert.equal(scope.getPageOwnerInfo().name, "改名后的频道");
+    assert.equal(scope.getLongVideoOffsetSeconds(), 3600);
+    scope.state.whitelist = ["42"];
+    assert.equal(scope.shouldRenderFullPanel(), true);
+  });
+
+  test(label + ": an uploader from a different BV or without a UID cannot replace the current card", () => {
+    const { scope, snapshot } = ownerHarness(source, label);
+    snapshot("BV1NEXT", { mid: 42, name: "其他频道" });
+    assert.equal(scope.getPreferredWhitelistCandidate(), "420");
+    assert.equal(scope.getLongVideoOffsetSeconds(), 600);
+    snapshot("BV1TEST", { name: "其他频道" });
+    assert.equal(scope.getPreferredWhitelistCandidate(), "420");
+    if (label === "userscript") {
+      // The extension's MAIN collector already normalizes both forms.
+      scope.window.__INITIAL_STATE__ = { bvid: "BV1TEST", owner: { mid: "unknown" } };
+      assert.equal(scope.getPreferredWhitelistCandidate(), "420");
+      scope.window.__INITIAL_STATE__.owner.mid = 42;
+      assert.equal(scope.getPreferredWhitelistCandidate(), "42");
+    }
+  });
+
+  test(label + ": an uploader name lookup cannot use a longer UID with the same prefix", () => {
+    const { scope, anchor, snapshot } = ownerHarness(source, label);
+    scope.document.querySelector = () => null;
+    scope.state.whitelist = ["旧频道"];
+    snapshot("BV1TEST", { mid: 42 });
+    assert.equal(scope.getPageOwnerInfo().name, "");
+    assert.equal(scope.isWhitelistedPage(), false);
+    anchor.mid = "42";
+    assert.equal(scope.isWhitelistedPage(), true);
+  });
 
   test(label + ": malformed automatic candidates leave a retryable preview instead of publishing invalid rows", async () => {
     const scope = harness(source);

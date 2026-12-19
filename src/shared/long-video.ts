@@ -86,15 +86,7 @@ declare const getLongVideoEpisodeSegment: typeof import("./parts").getLongVideoE
 declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLongVideoEpisodeTimeline;
 
   function getLongVideoOwnerInfo(): Owner {
-    const domOwner = getPrimaryDomOwnerInfo();
-    if (domOwner && (domOwner.mid || domOwner.uid)) return domOwner;
-    const initial = getPageInitialState();
-    const videoData = initial.videoData || initial.videoInfo || {};
-    const currentBvidMatch = location.pathname.match(/\/video\/(BV[\w]+)/i);
-    const currentBvid = currentBvidMatch ? currentBvidMatch[1].toUpperCase() : "";
-    const initialBvid = String(videoData.bvid || initial.bvid || "").toUpperCase();
-    if (currentBvid && initialBvid && currentBvid !== initialBvid) return {};
-    return getInitialOwnerInfo(initial, videoData);
+    return getPageOwnerInfo();
   }
 
   function getLongVideoOffsetSeconds(ownerKey = getLongVideoOwnerKey()): number {

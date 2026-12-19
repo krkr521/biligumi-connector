@@ -191,6 +191,7 @@ const sandbox = {
 // Real implementations replace former hand-written stubs; extraction is strict.
 const realHelpers = [
   ...["isInitialRecord", "normalizeStoredMap", "initialBoolean", "initialNumber"].map(name => extractFunction(userscriptSource, name)),
+  ...["getPageOwnerInfo", "getInitialOwnerInfo", "cleanOwnerName", "isSuspiciousOwnerName"].map(name => extractFunction(userscriptSource, name)),
   extractFunction(userscriptSource, "getEpisodeSortValue"),
   extractFunction(userscriptSource, "getNormalEpisodes"),
   extractFunction(userscriptSource, "isEpisodePage"),

@@ -197,10 +197,19 @@
 
   function getPageOwnerInfo() {
     const initial = getPageInitialState();
-    const videoData = initial.videoData || {};
+    const videoData = initial.videoData || initial.videoInfo || {};
+    const currentBvidMatch = location.pathname.match(/\/video\/(BV[\w]+)/i);
+    const currentBvid = currentBvidMatch ? currentBvidMatch[1].toUpperCase() : "";
+    const initialBvid = String(videoData.bvid || initial.bvid || "").toUpperCase();
+    const initialMatchesPage = !currentBvid || initialBvid === currentBvid;
+    const owner = initialMatchesPage ? getInitialOwnerInfo(initial, videoData) : {};
+    const mid = String(owner.mid || owner.uid || (initialMatchesPage ? videoData.mid : "") || "").trim();
+    // A new BV and its title can arrive before the previous uploader card
+    // disappears. Keep live names when the card belongs to the same UID.
+    const hasCurrentVideoOwner = currentBvid && /^\d{1,20}$/.test(mid);
     const domOwner = getPrimaryDomOwnerInfo();
     const domMid = String(domOwner.mid || domOwner.uid || "").trim();
-    if (domMid) {
+    if (domMid && (!hasCurrentVideoOwner || domMid === mid)) {
       return {
         mid: domMid,
         uid: String(domOwner.uid || domMid),
@@ -208,12 +217,6 @@
         username: String(domOwner.username || ""),
       };
     }
-    const currentBvidMatch = location.pathname.match(/\/video\/(BV[\w]+)/i);
-    const currentBvid = currentBvidMatch ? currentBvidMatch[1].toUpperCase() : "";
-    const initialBvid = String(videoData.bvid || initial.bvid || "").toUpperCase();
-    const initialMatchesPage = !currentBvid || (initialBvid && initialBvid === currentBvid);
-    const owner = initialMatchesPage ? getInitialOwnerInfo(initial, videoData) : {};
-    const mid = String(owner.mid || owner.uid || (initialMatchesPage ? videoData.mid : "") || "").trim();
     if (mid) {
       return {
         mid,
@@ -300,7 +303,7 @@
     if (!ownerMid) return "";
     const anchors = Array.from(document.querySelectorAll(`a[href*='space.bilibili.com/${ownerMid}']`));
     for (const anchor of anchors) {
-      if (isNonOwnerSpaceAnchor(anchor)) continue;
+      if (getSpaceMidFromHref(anchor.getAttribute("href")) !== ownerMid || isNonOwnerSpaceAnchor(anchor)) continue;
       const name = getOwnerNameNearAnchor(anchor, anchor.closest(".membersinfo-upcard-wrap, .membersinfo-upcard, .membersinfo-normalcard, .membersinfo-card, .up-card, .up-panel-container, .up-info-container, .up-info--left, .up-detail, .up-detail-top"));
       if (name) return name;
     }
