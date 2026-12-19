@@ -5654,6 +5654,12 @@
     `;
   }
 
+  function getOpedSkipModeLabel(subjectId) {
+    return hasOpedSkipSecondsOverride(subjectId)
+      ? `沿用已保存的专属时长 ${getOpedSkipConfig(subjectId).seconds} 秒，恢复默认可清除此专属时长`
+      : "跟随全局默认时长";
+  }
+
   function renderSettingsDialog() {
     const currentHints = formatWhitelistHintCandidates();
     const autoWatchThreshold = getAutoWatchThreshold();
@@ -5751,7 +5757,7 @@
               </div>
               ${renderSettingsHotkey()}
               <div class="biligumi-settings-help">按钮默认常驻，无需绑定番剧即可使用。跳过秒数在这里设置为全局默认，播放器按钮不显示悬停滑条。</div>
-              <div class="biligumi-settings-help">${state.subjectId ? `当前绑定：${escapeHtml(opedSkipSubjectLabel)}。按钮显示按 Bangumi 条目保存；当前<span data-role="settings-oped-skip-mode">${hasOpedSkipSecondsOverride() ? `沿用已保存的专属时长 ${getOpedSkipConfig().seconds} 秒，恢复默认可清除此专属时长` : "跟随全局默认时长"}</span>。` : "当前未绑定：按钮显示开关保存为全局默认；已绑定番剧的专属设置仍优先。"}</div>
+              <div class="biligumi-settings-help">${state.subjectId ? `当前绑定：${escapeHtml(opedSkipSubjectLabel)}。按钮显示按 Bangumi 条目保存；当前<span data-role="settings-oped-skip-mode">${getOpedSkipModeLabel(state.subjectId)}</span>。` : "当前未绑定：按钮显示开关保存为全局默认；已绑定番剧的专属设置仍优先。"}</div>
             </div>
           </div>
         </div>
@@ -11739,10 +11745,43 @@
     const input = settings?.querySelector("[data-role='settings-auto-watch-threshold']");
     // Update the baseline with the displayed value so closing the dialog
     // cannot write it back over a later change made in a different tab.
-    if (!snapshot || snapshot.pendingReset || !input || input.value !== String(snapshot.autoWatchThresholds)) return;
+    if (!snapshot || snapshot.pendingReset || snapshot.savingFields?.has("autoWatchThresholds")
+      || !input || input.value !== String(snapshot.autoWatchThresholds)) return;
     snapshot.autoWatchThresholds = normalizeAutoWatchThreshold(state.autoWatchThresholds[snapshot.scopeKey]);
     input.value = String(snapshot.autoWatchThresholds);
     updateAutoWatchThresholdPreview(settings);
+  }
+
+  function syncOpedSkipFromStorage(key, value) {
+    const globalSeconds = key === STORAGE.opedSkipSeconds;
+    if (globalSeconds) {
+      const seconds = value == null ? DEFAULT_OPED_SKIP_SECONDS : initialNumber(value);
+      if (seconds === undefined) return;
+      state.opedSkipSeconds = normalizeOpedSkipSeconds(seconds);
+    } else {
+      const stored = value == null ? {} : typeof value === "string" ? tryParseJson(value) : null;
+      if (!isInitialRecord(stored)) return;
+      state.opedSkips = normalizeStoredMap(stored, initialOpedSkip);
+    }
+    refreshOpedSkipButton();
+
+    // The open dialog can belong to a different subject from the player.
+    const settings = document.getElementById(SETTINGS_ID);
+    const snapshot = settings && settingsDialogSnapshots.get(settings);
+    if (!snapshot || snapshot.pendingReset || snapshot.savingFields?.has(globalSeconds ? "opedSkipSeconds" : "opedSkips")) return;
+    if (globalSeconds) {
+      const input = settings.querySelector("[data-role='settings-oped-skip-seconds']");
+      if (!input || input.value !== String(snapshot.opedSkipSeconds)) return;
+      snapshot.opedSkipSeconds = state.opedSkipSeconds;
+      input.value = String(snapshot.opedSkipSeconds);
+    } else {
+      const mode = settings.querySelector("[data-role='settings-oped-skip-mode']");
+      if (mode) mode.textContent = getOpedSkipModeLabel(snapshot.subjectId);
+      const input = settings.querySelector("[data-role='settings-oped-skip-enabled']");
+      if (!input || input.checked !== snapshot.opedSkips) return;
+      snapshot.opedSkips = getOpedSkipConfig(snapshot.subjectId).enabled;
+      input.checked = snapshot.opedSkips;
+    }
   }
 
   function syncApiRelayAutoFallbackFromStorage(value) {
@@ -11760,6 +11799,11 @@
 
   function bindAccessTokenChanges() {
     if (typeof GM_addValueChangeListener !== "function") return;
+    for (const key of [STORAGE.opedSkipSeconds, STORAGE.opedSkips]) {
+      GM_addValueChangeListener(key, (_key, _previous, value, remote) => {
+        if (remote) syncOpedSkipFromStorage(key, value);
+      });
+    }
     GM_addValueChangeListener(STORAGE.autoWatchThresholds, (_key, _previous, value, remote) => {
       if (remote) syncAutoWatchThresholdsFromStorage(value);
     });
@@ -11914,6 +11958,9 @@
             snapshot.whitelistLabelsPending = false;
           }
         };
+        // A local storage notification can arrive before the save callback.
+        // The user may already have edited a field back to its original value.
+        snapshot.savingFields = new Set(Object.keys(changes));
         if ("token" in changes) snapshot.savingToken = changes.token;
         try {
           await persistDialogSettings(changes, committed);
@@ -11922,6 +11969,7 @@
             snapshot.tokenDraftAccountVersion = state.accountVersion;
           }
         } finally {
+          delete snapshot.savingFields;
           delete snapshot.savingToken;
         }
         return true;

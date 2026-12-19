@@ -134,10 +134,43 @@
     const input = settings?.querySelector("[data-role='settings-auto-watch-threshold']");
     // Update the baseline with the displayed value so closing the dialog
     // cannot write it back over a later change made in a different tab.
-    if (!snapshot || snapshot.pendingReset || !input || input.value !== String(snapshot.autoWatchThresholds)) return;
+    if (!snapshot || snapshot.pendingReset || snapshot.savingFields?.has("autoWatchThresholds")
+      || !input || input.value !== String(snapshot.autoWatchThresholds)) return;
     snapshot.autoWatchThresholds = normalizeAutoWatchThreshold(state.autoWatchThresholds[snapshot.scopeKey]);
     input.value = String(snapshot.autoWatchThresholds);
     updateAutoWatchThresholdPreview(settings);
+  }
+
+  function syncOpedSkipFromStorage(key, value) {
+    const globalSeconds = key === STORAGE.opedSkipSeconds;
+    if (globalSeconds) {
+      const seconds = value == null ? DEFAULT_OPED_SKIP_SECONDS : initialNumber(value);
+      if (seconds === undefined) return;
+      state.opedSkipSeconds = normalizeOpedSkipSeconds(seconds);
+    } else {
+      const stored = value == null ? {} : typeof value === "string" ? tryParseJson(value) : null;
+      if (!isInitialRecord(stored)) return;
+      state.opedSkips = normalizeStoredMap(stored, initialOpedSkip);
+    }
+    refreshOpedSkipButton();
+
+    // The open dialog can belong to a different subject from the player.
+    const settings = document.getElementById(SETTINGS_ID);
+    const snapshot = settings && settingsDialogSnapshots.get(settings);
+    if (!snapshot || snapshot.pendingReset || snapshot.savingFields?.has(globalSeconds ? "opedSkipSeconds" : "opedSkips")) return;
+    if (globalSeconds) {
+      const input = settings.querySelector("[data-role='settings-oped-skip-seconds']");
+      if (!input || input.value !== String(snapshot.opedSkipSeconds)) return;
+      snapshot.opedSkipSeconds = state.opedSkipSeconds;
+      input.value = String(snapshot.opedSkipSeconds);
+    } else {
+      const mode = settings.querySelector("[data-role='settings-oped-skip-mode']");
+      if (mode) mode.textContent = getOpedSkipModeLabel(snapshot.subjectId);
+      const input = settings.querySelector("[data-role='settings-oped-skip-enabled']");
+      if (!input || input.checked !== snapshot.opedSkips) return;
+      snapshot.opedSkips = getOpedSkipConfig(snapshot.subjectId).enabled;
+      input.checked = snapshot.opedSkips;
+    }
   }
 
   function syncApiRelayAutoFallbackFromStorage(value) {

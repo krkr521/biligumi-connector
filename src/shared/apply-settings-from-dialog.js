@@ -133,6 +133,9 @@
             snapshot.whitelistLabelsPending = false;
           }
         };
+        // A local storage notification can arrive before the save callback.
+        // The user may already have edited a field back to its original value.
+        snapshot.savingFields = new Set(Object.keys(changes));
         if ("token" in changes) snapshot.savingToken = changes.token;
         try {
           await persistDialogSettings(changes, committed);
@@ -141,6 +144,7 @@
             snapshot.tokenDraftAccountVersion = state.accountVersion;
           }
         } finally {
+          delete snapshot.savingFields;
           delete snapshot.savingToken;
         }
         return true;

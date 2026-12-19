@@ -318,7 +318,7 @@ function settingsSandbox(source, extension, store, tokenInput) {
     "getSettingsDialogSnapshot", "formatWhitelistForSettings",
     "readSettingsHotkey", "setOpedSkipEnabled", "clearSavedAccessToken", "getApiRelayAutoFallbackSetting",
     "normalizeAccessTokenInput", "isValidAccessToken", "syncAccessTokenFromStorage", "syncApiRelayAutoFallbackFromStorage",
-    "syncAutoWatchThresholdsFromStorage", "tryParseJson",
+    "syncAutoWatchThresholdsFromStorage", "syncOpedSkipFromStorage", "getOpedSkipModeLabel", "tryParseJson",
     "bindAccessTokenChanges", "queueClearSavedAccessToken", "showSettingsSaveError",
     ...(extension ? ["bindStorageMirrorUpdates", "beginStorageCacheUpdate"] : ["writeValue"]),
   ], {
@@ -339,6 +339,7 @@ function settingsSandbox(source, extension, store, tokenInput) {
     writeListValue: noop, writeListValueAsync: async () => {}, writeJsonValueAsync: async () => {},
     settingsPersistQueue: Promise.resolve(), tokenStorageChangeHandler: null, relayStorageChangeHandler: null,
     videoProgressStorageChangeHandler: null, syncVideoAutoProgressFromStorage: noop, thresholdStorageChangeHandler: null,
+    opedStorageChangeHandler: null,
   });
   Object.assign(scope.state, { token: "A".repeat(40), subjectId: null, characterStripEnabled: true,
     subjectInfoPanelEnabled: false, longVideoEpisodeGuessEnabled: false, longVideoEpisodeOffsets: {}, whitelist: [], whitelistLabels: {} });
@@ -2436,6 +2437,101 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
     return update;
   }
+
+  test(label + ": remote OP/ED changes reach open players without overwriting a dialog draft", () => {
+    const b = settingsSandbox(source, extension, {}, { value: "" });
+    vm.runInContext(["getOpedSkipConfig", "getGlobalOpedSkipSeconds", "normalizeOpedSkipSeconds", "hasOpedSkipSecondsOverride",
+      "shouldShowOpedSkipButton", "skipOpedForActiveVideo", ...(extension ? ["executeExtensionOpedSkipCommand"] : [])]
+      .map(name => extractFunction(source, name)).join("\n"), b);
+    const video = { currentTime: 10, duration: 600 };
+    Object.assign(b, {
+      getActiveVideoElement: () => video, notifyExtensionPageState: noop, DEFAULT_OPED_SKIP_SECONDS: 85,
+      AUTO_WATCH_LARGE_FORWARD_JUMP_SECONDS: 300,
+    });
+    Object.assign(b.state, { subjectId: 101, opedSkipSeconds: 85, opedSkips: {} });
+    const seconds = { value: "85" }, enabled = { checked: true }, mode = {};
+    const dialog = b.document.getElementById("settings");
+    const original = dialog.querySelector;
+    dialog.querySelector = query => query.includes("oped-skip-seconds") ? seconds
+      : query.includes("oped-skip-enabled") ? enabled : query.includes("oped-skip-mode") ? mode : original(query);
+    const snapshot = b.api.getSettingsDialogSnapshot(dialog);
+    const duration = listenForRemoteSetting(b, b.STORAGE.opedSkipSeconds);
+    const settings = listenForRemoteSetting(b, b.STORAGE.opedSkips);
+    const skip = () => extension ? b.executeExtensionOpedSkipCommand() : b.skipOpedForActiveVideo();
+    assert.equal(typeof duration, "function");
+    assert.equal(typeof settings, "function");
+    duration("42");
+    skip();
+    assert.equal(video.currentTime, 52);
+    assert.equal(seconds.value, "42");
+    assert.equal(snapshot.opedSkipSeconds, 42);
+    settings('{"101":{"enabled":false},"202":{"seconds":60}}');
+    const reply = skip();
+    if (extension) assert.deepEqual(structuredClone(reply), { ok: false, handled: true, reason: "disabled" });
+    assert.equal(video.currentTime, 52);
+    assert.equal(enabled.checked, false);
+    assert.equal(snapshot.opedSkips, false);
+    b.state.subjectId = 202;
+    seconds.value = "56";
+    enabled.checked = true;
+    duration("73");
+    settings('{"default":{"enabled":false},"101":{"seconds":65},"202":{"enabled":true,"seconds":60}}');
+    skip();
+    assert.equal(video.currentTime, 112, "the current subject keeps its own override");
+    assert.equal(seconds.value, "56");
+    assert.equal(enabled.checked, true);
+    assert.equal(snapshot.opedSkipSeconds, 42);
+    assert.equal(snapshot.opedSkips, false);
+    assert.match(mode.textContent, /65/, "the dialog still belongs to the original subject");
+    for (const invalid of ["", "{", "[]", false]) {
+      settings(invalid);
+      duration(invalid);
+    }
+    assert.equal(b.state.opedSkipSeconds, 73);
+    assert.equal(b.getOpedSkipConfig().seconds, 60);
+    settings(undefined);
+    duration(undefined);
+    assert.equal(b.getOpedSkipConfig().seconds, 85);
+    assert.match(mode.textContent, /跟随全局默认时长/);
+  });
+
+  if (extension) test("extension: a local settings notification cannot undo the next edit back to the original value", async () => {
+    const store = {};
+    const b = settingsSandbox(source, true, store, { value: "" });
+    const dialog = b.document.getElementById("settings");
+    const slider = { value: "80" }, seconds = { value: "85" }, enabled = { checked: true };
+    const original = dialog.querySelector;
+    dialog.querySelector = query => query.includes("auto-watch-threshold") ? slider
+      : query.includes("oped-skip-seconds") ? seconds : query.includes("oped-skip-enabled") ? enabled : original(query);
+    Object.assign(b.state, { autoWatchThresholds: { scope: 80 }, opedSkipSeconds: 85, opedSkips: {} });
+    vm.runInContext(["getOpedSkipConfig", "getGlobalOpedSkipSeconds", "normalizeOpedSkipSeconds",
+      "setAutoWatchThreshold", "normalizeAutoWatchThreshold", "hasOpedSkipSecondsOverride"]
+      .map(name => extractFunction(source, name)).join("\n"), b);
+    b.api.getSettingsDialogSnapshot(dialog);
+    const keys = [b.STORAGE.autoWatchThresholds, b.STORAGE.opedSkipSeconds, b.STORAGE.opedSkips];
+    const notify = keys.map(key => listenForRemoteSetting(b, key));
+    const committed = deferred(), pending = deferred();
+    b.GM_setValuesAsync = async values => {
+      Object.assign(store, values);
+      pending.resolve();
+      await committed.promise;
+    };
+    slider.value = "90";
+    seconds.value = "42";
+    enabled.checked = false;
+    const first = b.api.queueApplySettingsFromDialog();
+    await pending.promise;
+    slider.value = "80";
+    seconds.value = "85";
+    enabled.checked = true;
+    const second = b.api.queueApplySettingsFromDialog();
+    keys.forEach((key, index) => notify[index](store[key]));
+    committed.resolve();
+    assert.deepEqual(await Promise.all([first, second]), [true, true]);
+    assert.equal(store[b.STORAGE.autoWatchThresholds], '{"scope":80}');
+    assert.equal(store[b.STORAGE.opedSkipSeconds], "85");
+    assert.equal(store[b.STORAGE.opedSkips], '{"default":{"enabled":true}}');
+  });
 
   test(label + ": remote watch thresholds update playback and untouched sliders without clobbering a draft", () => {
     const b = settingsSandbox(source, extension, {}, { value: "" });

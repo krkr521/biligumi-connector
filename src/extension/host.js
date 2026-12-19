@@ -40,6 +40,7 @@
   let relayStorageChangeHandler = null;
   let videoProgressStorageChangeHandler = null;
   let thresholdStorageChangeHandler = null;
+  let opedStorageChangeHandler = null;
   let bridgedInitialState = {};
   let bridgedInitialStateHref = "";
   let bridgedInitialStateRequestSeq = 0;

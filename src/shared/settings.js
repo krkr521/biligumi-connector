@@ -1,3 +1,9 @@
+  function getOpedSkipModeLabel(subjectId) {
+    return hasOpedSkipSecondsOverride(subjectId)
+      ? `沿用已保存的专属时长 ${getOpedSkipConfig(subjectId).seconds} 秒，恢复默认可清除此专属时长`
+      : "跟随全局默认时长";
+  }
+
   function renderSettingsDialog() {
     const currentHints = formatWhitelistHintCandidates();
     const autoWatchThreshold = getAutoWatchThreshold();
@@ -95,7 +101,7 @@
               </div>
               ${renderSettingsHotkey()}
               <div class="biligumi-settings-help">按钮默认常驻，无需绑定番剧即可使用。跳过秒数在这里设置为全局默认，播放器按钮不显示悬停滑条。</div>
-              <div class="biligumi-settings-help">${state.subjectId ? `当前绑定：${escapeHtml(opedSkipSubjectLabel)}。按钮显示按 Bangumi 条目保存；当前<span data-role="settings-oped-skip-mode">${hasOpedSkipSecondsOverride() ? `沿用已保存的专属时长 ${getOpedSkipConfig().seconds} 秒，恢复默认可清除此专属时长` : "跟随全局默认时长"}</span>。` : "当前未绑定：按钮显示开关保存为全局默认；已绑定番剧的专属设置仍优先。"}</div>
+              <div class="biligumi-settings-help">${state.subjectId ? `当前绑定：${escapeHtml(opedSkipSubjectLabel)}。按钮显示按 Bangumi 条目保存；当前<span data-role="settings-oped-skip-mode">${getOpedSkipModeLabel(state.subjectId)}</span>。` : "当前未绑定：按钮显示开关保存为全局默认；已绑定番剧的专属设置仍优先。"}</div>
             </div>
           </div>
         </div>

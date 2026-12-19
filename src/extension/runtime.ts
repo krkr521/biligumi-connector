@@ -74,6 +74,7 @@ declare let tokenStorageChangeHandler: ((value: unknown) => void) | null;
 declare let relayStorageChangeHandler: ((value: unknown) => void) | null;
 declare let videoProgressStorageChangeHandler: ((value: unknown) => void) | null;
 declare let thresholdStorageChangeHandler: ((value: unknown) => void) | null;
+declare let opedStorageChangeHandler: ((key: string, value: unknown) => void) | null;
 declare let bridgedInitialState: BridgedPageState;
 declare let bridgedInitialStateHref: string;
 declare let bridgedInitialStateRequestSeq: number;
@@ -281,6 +282,7 @@ declare let cancelBridgedInitialState: (() => void) | null;
           if (key === STORAGE.apiRelayAutoFallback) relayStorageChangeHandler?.(value);
           if (key === STORAGE.disabledAutoProgressVideos) videoProgressStorageChangeHandler?.(value);
           if (key === STORAGE.autoWatchThresholds) thresholdStorageChangeHandler?.(value);
+          if (key === STORAGE.opedSkipSeconds || key === STORAGE.opedSkips) opedStorageChangeHandler?.(key, value);
         };
         // Delivery order alone cannot tell whether this event predates an
         // outstanding operation. Resolve disagreements with a new snapshot.

@@ -3,4 +3,5 @@
     relayStorageChangeHandler = syncApiRelayAutoFallbackFromStorage;
     videoProgressStorageChangeHandler = syncVideoAutoProgressFromStorage;
     thresholdStorageChangeHandler = syncAutoWatchThresholdsFromStorage;
+    opedStorageChangeHandler = syncOpedSkipFromStorage;
   }

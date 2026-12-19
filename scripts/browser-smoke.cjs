@@ -816,6 +816,8 @@ async function tabs({ ctx, io, page, isExt, log }) {
   const remoteThreshold = second.locator("[data-role=settings-auto-watch-threshold]");
   await remoteThreshold.waitFor();
   await page.bringToFront();
+  await page.waitForFunction(() => document.querySelector("[data-role=settings-oped-skip-seconds]")?.value === "73");
+  log("另一视频同步已打开的全局跳过秒数", "73", await page.locator("[data-role=settings-oped-skip-seconds]").inputValue());
   const threshold = page.locator("[data-role=settings-auto-watch-threshold]");
   await threshold.press("End");
   await threshold.press("Escape");
