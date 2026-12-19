@@ -3580,7 +3580,8 @@
       return null;
     }
     const collectionLayout = getCurrentCollectionLayoutContext();
-    for (const key of getDirectBindingKeysForCurrentPage()) {
+    const directKeys = getDirectBindingKeysForCurrentPage();
+    for (const key of directKeys) {
       const raw = state.bindings[key];
       const directSubjectId = typeof raw === "string" ? Number(raw) : raw;
       if (!Number.isSafeInteger(directSubjectId) || directSubjectId <= 0 || !canReuseOfficialDirectBinding(directSubjectId, key)) continue;
@@ -3596,6 +3597,7 @@
     // those exact keys is bound, do not reuse a title binding from another
     // season and then migrate it onto the current season.
     if (isOfficialBangumiPage() && getOfficialBangumiBaseBindingKeys().length) return null;
+    if (directKeys.some(key => state.bindings["unbound:" + key])) return null;
     const canInfer = (id) => {
       if (hasUsableCache(id)) return canReuseTitleBinding(id);
       state.bindingGuardMessage = "本地条目缓存异常，已暂停按标题自动绑定。";
@@ -7057,7 +7059,10 @@
             subjectId,
           );
         } else {
-          for (const key of directBindingKeys) bindings[key] = subjectId;
+          for (const key of directBindingKeys) {
+            delete bindings["unbound:" + key];
+            bindings[key] = subjectId;
+          }
         }
         applied = true;
         return true;
@@ -7167,6 +7172,14 @@
         for (const key of bindingKeys) {
           if (Number(bindings[key]) !== subjectId) continue;
           delete bindings[key];
+          applied = true;
+        }
+        // A shared title can still resolve from another uploader, even before
+        // this video's direct aliases finish migrating. Persist the opt-out
+        // alongside the alias removal so a pending migration cannot undo it.
+        const videoKey = bindingKeys.find(key => /^BV\w+$/i.test(key));
+        if (videoKey) {
+          bindings["unbound:" + videoKey] = subjectId;
           applied = true;
         }
         return applied;
@@ -16813,6 +16826,7 @@
     await updateBindings((bindings) => {
       const matches = (value) => (typeof value === "string" ? Number(value) : value) === subjectId;
       if (!isRouteContextCurrent(context) || !matches(bindings[sourceKey])) return false;
+      if (bindingKeys.some(key => bindings["unbound:" + key])) return false;
       if (bindingKeys.some(key => bindings[key] != null && !matches(bindings[key]))) return false;
       if (titleToken && Object.keys(bindings).some(key => key.startsWith("title:")
         && key.endsWith("|" + titleToken) && !matches(bindings[key]))) return false;

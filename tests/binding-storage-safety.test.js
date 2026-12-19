@@ -253,6 +253,56 @@ for (const [platform, file] of [["userscript", USERSCRIPT_PATH], ["extension", E
     assert.deepEqual(api.writes, []);
   });
 
+  test(platform + ": a manual unbind survives title reuse, pending migrations and a reload of just this video", async () => {
+    for (const preview of [false, true]) {
+      const api = fixture(file, [
+        "getCurrentBinding", "bindSubject", "unbindSubject", "ensureRouteContext",
+        "getCrossOwnerTitleBinding", "getNonMainTitleBinding", "getUniqueTitleBindingByToken", "getTitleBindingSubjectIdsByToken",
+      ]);
+      const source = "title:222|series", key = api.STORAGE.bindings;
+      const direct = () => ["/video/" + api.state.pageKey, api.state.pageKey];
+      const title = () => preview ? "" : "title:123|series";
+      const noop = () => {};
+      Object.assign(api, {
+        isOfficialBangumiPage: () => false, isWhitelistedOwner: () => !preview, isNonMainPreviewPage: () => preview,
+        getTitleBindingKey: title, getTitleBindingTitleToken: () => preview ? "" : "series", getNonMainPreviewTitleToken: () => "series",
+        getTitleBindingInfo: () => ({ token: "series" }), canReuseTitleBinding: () => true, canReuseOfficialDirectBinding: () => true,
+        getDirectBindingKeysForCurrentPage: direct, getBindingKeysForCurrentPage: () => [...direct(), title()].filter(Boolean),
+        getCurrentLongVideoPartBindingKey: () => "", getCurrentLongVideoBindingSource: () => null,
+        getCurrentCollectionPartContext: () => null, getCurrentCollectionLayoutContext: () => null, getCollectionPartBindingKey: () => "",
+        buildCollectionRangeBindingProposal: async () => null, buildLongVideoRangeGroupBindingProposal: async () => null,
+        getStoredSubjectDeclaredTotalEpisodeCount: () => null, resolveLongVideoBindingSubject: (id) => ({ id }),
+        requestInlineConfirm: async () => true, clearLongVideoEpisodeModeDecision: noop, resetSubjectSessionState(id) { api.state.subjectId = id; },
+        removeSubjectInfoPanel: noop, removeCharacterStrip: noop, render: noop, refreshCurrentEpisodeRecognitionState: noop,
+        subjectSearchSeq: 0, subjectBindRequestSeq: 0, loadSubjectBundle: async () => {},
+      });
+      api.state.pageKey = "BVtest";
+      api.store[key] = api.storageCache[key] = JSON.stringify({ [source]: 101 });
+      api.state.subjectId = api.getCurrentBinding();
+      assert.equal(api.state.subjectId, 101);
+      await api.bindingsUpdateQueue;
+      assert.equal(JSON.parse(api.store[key]).BVtest, 101);
+      await api.unbindSubject();
+      assert.equal(api.state.subjectId, null);
+      assert.equal(JSON.parse(api.store[key])[source], 101);
+      // A queued migration in another tab still has a current route and valid source.
+      await api.mergeBindingKeys(api.getBindingKeysForCurrentPage(), 101, source, api.captureRouteContext(), "series");
+      api.state.bindings = {};
+      assert.equal(api.getCurrentBinding(), null);
+      assert.equal(JSON.parse(api.store[key]).BVtest, undefined);
+      api.state.pageKey = "BVother";
+      assert.equal(api.getCurrentBinding(), 101);
+      await api.bindingsUpdateQueue;
+      api.state.pageKey = "BVtest";
+      assert.equal(api.getCurrentBinding(), null);
+      await api.bindSubject(202);
+      assert.equal(api.getCurrentBinding(), 202);
+      assert.equal(JSON.parse(api.store[key]).BVother, 101);
+      assert.equal(JSON.parse(api.store[key])[source], 101);
+      assert.equal(Object.keys(JSON.parse(api.store[key])).some(k => k.startsWith("unbound:")), false);
+    }
+  });
+
   test(platform + ": queued migration checks source, aliases, title conflicts and URL under lock", async () => {
     for (const kind of ["deleted", "rebound", "conflict", "navigation", "title", "unchanged"]) {
       const api = fixture(file);

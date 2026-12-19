@@ -40,6 +40,7 @@ declare const normalizeBindings: typeof import("./initial-state").normalizeBindi
     await updateBindings((bindings) => {
       const matches = (value: unknown) => (typeof value === "string" ? Number(value) : value) === subjectId;
       if (!isRouteContextCurrent(context) || !matches(bindings[sourceKey])) return false;
+      if (bindingKeys.some(key => bindings["unbound:" + key])) return false;
       if (bindingKeys.some(key => bindings[key] != null && !matches(bindings[key]))) return false;
       if (titleToken && Object.keys(bindings).some(key => key.startsWith("title:")
         && key.endsWith("|" + titleToken) && !matches(bindings[key]))) return false;

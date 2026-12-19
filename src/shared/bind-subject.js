@@ -71,7 +71,10 @@
             subjectId,
           );
         } else {
-          for (const key of directBindingKeys) bindings[key] = subjectId;
+          for (const key of directBindingKeys) {
+            delete bindings["unbound:" + key];
+            bindings[key] = subjectId;
+          }
         }
         applied = true;
         return true;
@@ -181,6 +184,14 @@
         for (const key of bindingKeys) {
           if (Number(bindings[key]) !== subjectId) continue;
           delete bindings[key];
+          applied = true;
+        }
+        // A shared title can still resolve from another uploader, even before
+        // this video's direct aliases finish migrating. Persist the opt-out
+        // alongside the alias removal so a pending migration cannot undo it.
+        const videoKey = bindingKeys.find(key => /^BV\w+$/i.test(key));
+        if (videoKey) {
+          bindings["unbound:" + videoKey] = subjectId;
           applied = true;
         }
         return applied;

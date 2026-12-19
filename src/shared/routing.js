@@ -182,7 +182,8 @@
       return null;
     }
     const collectionLayout = getCurrentCollectionLayoutContext();
-    for (const key of getDirectBindingKeysForCurrentPage()) {
+    const directKeys = getDirectBindingKeysForCurrentPage();
+    for (const key of directKeys) {
       const raw = state.bindings[key];
       const directSubjectId = typeof raw === "string" ? Number(raw) : raw;
       if (!Number.isSafeInteger(directSubjectId) || directSubjectId <= 0 || !canReuseOfficialDirectBinding(directSubjectId, key)) continue;
@@ -198,6 +199,7 @@
     // those exact keys is bound, do not reuse a title binding from another
     // season and then migrate it onto the current season.
     if (isOfficialBangumiPage() && getOfficialBangumiBaseBindingKeys().length) return null;
+    if (directKeys.some(key => state.bindings["unbound:" + key])) return null;
     const canInfer = (id) => {
       if (hasUsableCache(id)) return canReuseTitleBinding(id);
       state.bindingGuardMessage = "本地条目缓存异常，已暂停按标题自动绑定。";
