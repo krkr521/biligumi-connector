@@ -8,7 +8,7 @@ const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 const ts = require("typescript");
-const { repoRoot, extractFunction, extractConstants, extractObjectConstant } = require("./_source");
+const { repoRoot, readSource, extractFunction, extractConstants, extractObjectConstant } = require("./_source");
 
 const outputs = [
   "userscript/biligumi-connector.user.js",
@@ -37,10 +37,15 @@ test("build and --check work outside the repo and detect stale scripts without r
   assert.equal(first.status, 0, first.stderr);
   assert.doesNotMatch(first.stderr, /ExperimentalWarning/);
   for (const file of outputs) assert.equal(read(root, file), read(repoRoot, file), file);
+  // Git can check out CRLF, then a platform-only edit rebuilds one script with LF.
+  const broken = "extension/content.js";
+  const installed = path.join(root, broken);
+  const lf = read(root, broken);
+  fs.writeFileSync(installed, lf.replace(/\n/g, "\r\n"));
+  assert.ok(readSource(installed) === lf, "test fixtures should see the same source as the builder");
   const clean = build("--check");
   assert.equal(clean.status, 0, clean.stderr);
-  const broken = "extension/content.js";
-  fs.appendFileSync(path.join(root, broken), "\n// manual change\n");
+  fs.appendFileSync(installed, "\n// manual change\n");
   const audit = build("--check");
   assert.equal(audit.status, 1);
   assert.match(audit.stderr, /Out of date: extension\/content\.js/);

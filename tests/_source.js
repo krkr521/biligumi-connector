@@ -20,9 +20,11 @@ const EXTENSION_PATH = path.join(repoRoot, "extension", "content.js");
 const installedSources = new Map();
 
 function readSource(filePath) {
-  if (filePath !== USERSCRIPT_PATH && filePath !== EXTENSION_PATH) return fs.readFileSync(filePath, "utf8");
-  if (!installedSources.has(filePath)) installedSources.set(filePath, fs.readFileSync(filePath, "utf8"));
-  return installedSources.get(filePath);
+  if (installedSources.has(filePath)) return installedSources.get(filePath);
+  // Match the builder before slicing or replacing multiline script fragments.
+  const source = fs.readFileSync(filePath, "utf8").replace(/\r\n?/g, "\n");
+  if (filePath === USERSCRIPT_PATH || filePath === EXTENSION_PATH) installedSources.set(filePath, source);
+  return source;
 }
 
 // Parse each installed script once per test process. Only index declarations

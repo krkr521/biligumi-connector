@@ -1,7 +1,6 @@
 "use strict";
 
 const assert = require("node:assert/strict");
-const fs = require("node:fs");
 const vm = require("node:vm");
 
 const {
@@ -37,14 +36,14 @@ assert.equal(
 );
 
 function readLogicBlock(filePath) {
-  const source = fs.readFileSync(filePath, "utf8");
+  const source = readSource(filePath);
   const start = source.indexOf("  function parseLongVideoPartTitle(");
   const medianStart = source.indexOf("  function median(values)", start);
   const end = source.indexOf("\n  function ", medianStart + 1);
   assert.notEqual(start, -1, `Missing long-video logic start in ${filePath}`);
   assert.notEqual(medianStart, -1, `Missing long-video logic median helper in ${filePath}`);
   assert.notEqual(end, -1, `Missing long-video logic end in ${filePath}`);
-  return source.slice(start, end).replace(/\r\n/g, "\n");
+  return source.slice(start, end);
 }
 
 const userscriptLogic = readLogicBlock(userscriptPath);
@@ -52,12 +51,12 @@ const extensionLogic = readLogicBlock(extensionPath);
 assert.equal(extensionLogic, userscriptLogic, "Userscript and extension long-video logic must stay identical");
 
 function readSearchRenderBlock(filePath) {
-  const source = fs.readFileSync(filePath, "utf8");
+  const source = readSource(filePath);
   const start = source.indexOf("  function renderSearchOrSubject()");
   const end = source.indexOf("\n  function ", start + 1);
   assert.notEqual(start, -1, `Missing search render start in ${filePath}`);
   assert.notEqual(end, -1, `Missing search render end in ${filePath}`);
-  return source.slice(start, end).replace(/\r\n/g, "\n");
+  return source.slice(start, end);
 }
 
 const userscriptSearchRender = readSearchRenderBlock(userscriptPath);
@@ -70,12 +69,12 @@ assert.ok(
 );
 
 function readBindingKeyBlock(filePath) {
-  const source = fs.readFileSync(filePath, "utf8");
+  const source = readSource(filePath);
   const start = source.indexOf("  function getBindingKeysForCurrentPage()");
   const end = source.indexOf("\n  async function loadSubjectBundle(", start);
   assert.notEqual(start, -1, `Missing binding-key logic in ${filePath}`);
   assert.notEqual(end, -1, `Missing binding-key logic end in ${filePath}`);
-  return source.slice(start, end).replace(/\r\n/g, "\n");
+  return source.slice(start, end);
 }
 
 const userscriptBindingKeys = readBindingKeyBlock(userscriptPath);
@@ -84,7 +83,7 @@ assert.equal(extensionBindingKeys, userscriptBindingKeys, "Userscript and extens
 assert.match(userscriptBindingKeys, /if \(longVideoPartKey\) return \[longVideoPartKey\];/, "Season-style long-video parts must use a part-scoped binding key");
 
 function readAutoWatchStateBlock(filePath) {
-  const source = fs.readFileSync(filePath, "utf8");
+  const source = readSource(filePath);
   const startNatural = source.indexOf("  function isNaturalAutoWatchTimeAdvance(");
   const start = startNatural !== -1 ? startNatural : source.indexOf("  function updateAutoWatchJumpState(");
   const end = source.indexOf("  function getCurrentNormalEpisode(", start);
@@ -98,7 +97,7 @@ const extensionAutoWatchState = readAutoWatchStateBlock(extensionPath);
 assert.equal(extensionAutoWatchState, userscriptAutoWatchState, "Userscript and extension auto-watch state logic must stay identical");
 
 function readAutoWatchFlowBlock(filePath) {
-  const source = fs.readFileSync(filePath, "utf8");
+  const source = readSource(filePath);
   const checkStart = source.indexOf("  async function checkAutoWatchProgress()");
   const checkEnd = source.indexOf("\n  function ", checkStart + 1);
   const seekStart = source.indexOf("  function handleAutoWatchSeekEnd(");
@@ -107,7 +106,7 @@ function readAutoWatchFlowBlock(filePath) {
   assert.notEqual(checkEnd, -1, `Missing auto-watch progress end in ${filePath}`);
   assert.notEqual(seekStart, -1, `Missing auto-watch seek logic in ${filePath}`);
   assert.notEqual(seekEnd, -1, `Missing auto-watch seek end in ${filePath}`);
-  return `${source.slice(checkStart, checkEnd)}\n${source.slice(seekStart, seekEnd)}`.replace(/\r\n/g, "\n");
+  return `${source.slice(checkStart, checkEnd)}\n${source.slice(seekStart, seekEnd)}`;
 }
 
 const userscriptAutoWatchFlow = readAutoWatchFlowBlock(userscriptPath);
