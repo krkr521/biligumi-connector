@@ -24,10 +24,10 @@
       removeCharacterStrip();
       return;
     }
+    if (!state.subjectId) ensureOfficialCharacterStripPreview();
     if (!getCharacterStripSubjectId() || !getCharacterStripSubject()) {
       // The host can survive SPA navigation even when the next preview fails.
       removeCharacterStrip();
-      if (!state.routeRefreshPending && isOfficialBangumiPage() && !state.subjectId) ensureOfficialCharacterStripPreview();
       return;
     }
 
@@ -60,12 +60,21 @@
   }
 
   function ensureOfficialCharacterStripPreview() {
-    if (!state.characterStripEnabled || state.subjectId || !isOfficialBangumiPage()) return;
+    if (state.routeRefreshPending || !state.characterStripEnabled || state.subjectId || !isOfficialBangumiPage()) return;
     const keyword = getOfficialBangumiCharacterKeyword();
     if (!keyword) return;
     const key = normalizeBindingToken(keyword);
     if (state.previewCharacterBusy && state.previewCharacterKey === key) return;
     if (state.previewSubject && state.previewCharacterKey === key) return;
+    // The media link can change before its text. Retire a completed preview
+    // for the previous title even when the replacement search fails.
+    if (state.previewSubject) {
+      state.previewSubject = null;
+      state.previewImageRelayBase = "";
+      state.previewCharacters = [];
+      state.previewCharacterError = "";
+      removeCharacterStrip();
+    }
     if (state.previewCharacterFailedKey === key) return;
 
     // Different EP pages can have the same normalized title. Only this
@@ -74,6 +83,7 @@
     const relayScope = createBgmApiRelayScope();
     state.previewCharacterBusy = relayScope;
     state.previewCharacterKey = key;
+    state.previewCharacterFailedKey = "";
     const isCurrent = () => state.previewCharacterBusy === relayScope && state.previewCharacterKey === key
       && route === routeRefreshSeq && !state.subjectId && state.characterStripEnabled && isOfficialBangumiPage()
       && normalizeBindingToken(getOfficialBangumiCharacterKeyword()) === key;

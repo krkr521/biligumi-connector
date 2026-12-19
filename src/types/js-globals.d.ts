@@ -78,6 +78,7 @@ declare global {
   function bindSubject(subjectId: number, context?: RouteContext, isCurrentRequest?: IsCurrentRequest): Promise<void>;
   function captureBgmApiRetryContext(): RetryContext;
   function clearLongVideoBindingPrompt(): void;
+  function ensureOfficialCharacterStripPreview(): void;
   function ensureToken(): void;
   function finishPanelLoad(loadId?: number): void;
   function getAutoWatchScopeKey(): string;

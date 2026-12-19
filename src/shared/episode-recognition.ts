@@ -40,6 +40,8 @@ declare const showError: typeof import("./relay").showError;
     if (isVideoCollectionSelectionAheadOfRoute()) return;
     const rawTitle = getPageTitle();
     refreshCurrentBindingIfChanged();
+    // The official series title can settle without a new episode or binding.
+    if (!state.subjectId && state.characterStripEnabled) ensureOfficialCharacterStripPreview();
     refreshStandaloneEpisodeInference().catch(() => {});
     if (isCurrentVideoAutoProgressDisabled()) {
       if (state.currentEpisodeNo !== null) {

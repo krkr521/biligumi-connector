@@ -189,6 +189,56 @@ for (const [label, source] of sources) {
     assert.equal(api.strip, null);
   });
 
+  for (const trigger of ["episode refresh", "panel render", "failed search"]) {
+    test(`${label}: a late official media title replaces a settled character preview on ${trigger}`, async () => {
+      const api = setupOfficialPreview(source);
+      Object.assign(api, {
+        episodeContextRefreshSeq: 1, isVideoCollectionSelectionAheadOfRoute: () => false,
+        getPageTitle: () => "Episode 2", refreshCurrentBindingIfChanged: () => false,
+        isCurrentVideoAutoProgressDisabled: () => false, getLongVideoEpisodeModeDecision: () => false,
+        detectCurrentEpisodeNo: () => 2,
+      });
+      Object.assign(api.state, { routeSelectionKey: "/bangumi/play/ss22", currentEpisodeNo: 2 });
+      runInSandbox(extractFunction(source, "refreshEpisodeContextIfChanged"), api);
+      api.render();
+      await new Promise(setImmediate);
+      assert.match(api.strip.innerHTML, /subject\/253\/characters/);
+      api.state.previewImageRelayBase = RELAY;
+      const calls = api.calls.length;
+      const check = () => trigger === "panel render" ? api.render() : api.refreshEpisodeContextIfChanged(1);
+      api.getOfficialBangumiCharacterKeyword = () => "SERIES";
+      check();
+      assert.equal(api.calls.length, calls, "a normalized match keeps the completed request");
+
+      const gate = deferred();
+      api.getOfficialBangumiCharacterKeyword = () => "New series";
+      api.respond = async ({ url }) => {
+        if (url.includes("/search/")) {
+          await gate.promise;
+          if (trigger === "failed search") throw new Error("offline");
+          return { data: [{ id: 202, name: "New series" }] };
+        }
+        return [{ id: 88, name: "New character" }];
+      };
+      check();
+      assert.equal(api.strip, null, "the old preview must retire before the new lookup resolves");
+      assert.equal(api.state.previewImageRelayBase, "");
+      check();
+      gate.resolve();
+      await new Promise(setImmediate);
+      api.pendingRequests.clear();
+      check();
+      await new Promise(setImmediate);
+      if (trigger === "failed search") {
+        assert.equal(api.strip, null);
+        assert.equal(api.calls.length, calls + 1, "do not poll the same failed search");
+      } else {
+        assert.match(api.strip.innerHTML, /subject\/202\/characters/);
+        assert.match(api.strip.innerHTML, /New character/);
+        assert.equal(api.calls.length, calls + 2, "only one new search and one character request");
+      }
+    });
+  }
 
   test(`${label}: actual relay selection routes role images and covers without changing API data`, () => {
     const api = setup(source);
