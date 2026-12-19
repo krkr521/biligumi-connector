@@ -9478,11 +9478,12 @@
       || !isCollectionOperationContextCurrent(owner) || !hasCollection()) return;
     const { count, version, readSeq, publishedRead } = getCollectionWriteState(owner.subjectId, owner.accountVersion);
     const snapshot = owner.progressRefresh;
-    // A simultaneous automatic mark may already have recorded this very
-    // map before the last manual transport incremented the write version.
+    // A pending rating can settle after this queue drains. Its completion
+    // increments version and decrements count without changing their sum.
     if (snapshot && (snapshot.confirmed !== confirmed || snapshot.readSeq !== readSeq
-      || snapshot.publishedRead !== publishedRead || snapshot.version === version)) return;
-    if (!count) owner.progressRefresh = { version, readSeq, publishedRead, confirmed, verifiedEarlier: queue.verifiedEarlier, createdAt: Date.now() };
+      || snapshot.publishedRead !== publishedRead || snapshot.version === version + count)) return;
+    owner.progressRefresh = { version: version + count, readSeq, publishedRead, confirmed, verifiedEarlier: queue.verifiedEarlier,
+      createdAt: snapshot?.createdAt ?? queue.inheritedCreatedAt ?? Date.now() };
   }
 
   function isEpisodeWriteUncertain(error) {
@@ -9534,6 +9535,7 @@
   function inheritPendingEpisodeProgress(queue, writes) {
     if (queue.confirmedEpisodes) return;
     const pending = getPendingEpisodeProgress(writes);
+    if (pending) queue.inheritedCreatedAt = state.collectionRefreshContext?.progressRefresh?.createdAt;
     // An intervening collection edit can own the refresh while still sharing
     // the automatic mark's live map. Don't copy it before the PATCH settles.
     const automatic = state.autoEpisodeSyncing;
@@ -9741,8 +9743,11 @@
     // confirmed changes and yield to any intervening read or write.
     const confirmed = new Map(queue.confirmedEpisodes);
     const { version, readSeq, publishedRead } = writes;
-    context.progressRefresh = { version, readSeq, publishedRead, confirmed, verifiedEarlier: queue.verifiedEarlier, createdAt: Date.now() };
-    window.setTimeout(() => {
+    context.progressRefresh = { version: version + writes.count, readSeq, publishedRead, confirmed, verifiedEarlier: queue.verifiedEarlier, createdAt: Date.now() };
+    window.setTimeout(async () => {
+      // An earlier rating can outlive the delay. Start the GET with a
+      // stable write version, then only if this batch still owns the read.
+      if (writes.idle) await writes.idle;
       if (!active() || state.collectionRefreshContext !== context || getPendingEpisodeProgress(writes) !== confirmed) return;
       loadSubjectBundle(null, confirmed, cleanupError).catch(showError);
     }, 900);
@@ -10289,6 +10294,7 @@
     // only the confirmed IDs from an uninterrupted series on this page.
     const writes = getCollectionWriteState(context.subjectId, context.accountVersion);
     const previousRefresh = state.collectionRefreshContext?.progressRefresh;
+    const previousRead = writes.readSeq;
     const manual = state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`);
     // The automatic PATCH may overlap a click on a different episode.
     // Either request can finish last and own the next refresh.
@@ -10324,10 +10330,11 @@
         state.autoEpisodeSyncLastKey = "";
         // A rejected automatic mark changes the refresh owner too. Preserve
         // unrelated acknowledgements without extending their expiry.
-        if (state.collectionRefreshContext === context && !writes.count) {
+        if (state.collectionRefreshContext === context && writes.readSeq === previousRead) {
           if (writes.unverifiedEpisodes?.has(currentEpisode.id)) confirmed.delete(currentEpisode.id);
           const { version, readSeq, publishedRead } = writes;
-          if (confirmed.size) context.progressRefresh = { version, readSeq, publishedRead, confirmed, verifiedEarlier, createdAt: previousRefresh?.createdAt ?? Date.now() };
+          if (confirmed.size) context.progressRefresh = { version: version + writes.count, readSeq, publishedRead, confirmed, verifiedEarlier,
+            createdAt: previousRefresh?.createdAt ?? Date.now() };
         }
         if (!active || isCurrentVideoAutoProgressDisabled() || !hasCollection() || state.collectionEditContext?.deleting) return;
         // A new threshold or player invalidates this episode's retry, but
@@ -10366,7 +10373,8 @@
       state.message = `已自动标记第 ${formatEpisodeSort(getEpisodeDisplayNo(currentEpisode))} 集看过。`;
       state.error = cleanupError;
       render();
-      window.setTimeout(() => {
+      window.setTimeout(async () => {
+        if (writes.idle) await writes.idle;
         // A successful reload rebuilds the timeline. Let other earned
         // episodes finish first so the refresh cannot invalidate their queue.
         if (isCollectionOperationContextCurrent(context) && state.collectionRefreshContext === context && !state.busy

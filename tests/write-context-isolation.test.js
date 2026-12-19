@@ -2354,6 +2354,108 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     });
   }
 
+  for (const action of ["batch", "rejected auto", "rejected click"]) {
+    test(label + ": " + action + " during a rating preserves only live episode acknowledgements", async () => {
+      for (const mode of ["mark", "undo", "refresh", "expired", "token", "route"]) {
+        const undo = mode === "undo", input = { value: undo ? "0" : "1" };
+        const rating = deferred(), patches = [];
+        const scope = progressSandbox(source, extension, {
+          document: { querySelector: () => input }, getRateLevel: () => "", sleep: async () => {},
+          getCurrentNormalEpisode: () => action === "rejected auto" ? scope.state.episodes[1] : null,
+          AUTO_WATCH_RATE_LIMIT_DEFAULT_SECONDS: 60,
+          bgmRequest: async (path, { method, body }) => {
+            if (method !== "PATCH") return path.startsWith("/v0/subjects/") ? { id: 101 } : { type: 3, rate: 7, comment: "new" };
+            const write = async () => {
+              if (body.rate === 6) await rating.promise;
+              if (!body.episode_id) return;
+              if (body.episode_id[0] === 1002) throw Object.assign(new Error("rate limited"), { status: 429 });
+              patches.push([Array.from(body.episode_id), body.type]);
+            };
+            return scope.api.trackCollectionWrite(write(), 101, scope.state.accountVersion);
+          },
+          bgmRequestPagedData: async path => ({ data: path.startsWith("/v0/episodes?") ? scope.state.episodes
+            : undo ? [{ episode: { id: 1001 }, type: 2 }] : [] }),
+        }, ["rateSubject", "refreshCollectionAfterSave", "handleAutoWatchSyncFailure", "showAutoWatchSyncNotice"], true);
+        if (undo) scope.api.applySingleEpisodeProgress(1001, 2);
+        const createdAt = Date.now() - 10000;
+        if (action !== "batch") {
+          await scope.api.saveProgressFromInput();
+          scope.state.collectionRefreshContext.progressRefresh.createdAt = createdAt;
+        }
+        const pending = scope.api.rateSubject(6);
+        await new Promise(setImmediate);
+        if (action === "batch") await scope.api.saveProgressFromInput();
+        else if (action === "rejected click") await assert.rejects(scope.api.toggleEpisode(1002, false), /rate limited/);
+        else {
+          await scope.api.checkAutoWatchProgress();
+          assert.ok(scope.state.autoWatchRateLimitRetryAt > Date.now());
+        }
+        const changed = mode === "token" || mode === "route";
+        if (changed) changeContext(scope, mode);
+        rating.resolve();
+        await pending;
+        if (changed) {
+          for (const timer of scope.timers.splice(0)) timer();
+          await new Promise(setImmediate);
+          assert.equal(scope.state.episodeCollections.length, 0);
+          assert.equal(scope.state.collection.comment, "B");
+          continue;
+        }
+        if (action !== "batch") assert.equal(scope.state.collectionRefreshContext.progressRefresh?.createdAt, createdAt);
+        if (mode === "expired") scope.state.collectionRefreshContext.progressRefresh.createdAt -= 300001;
+        if (mode === "refresh") await scope.api.loadSubjectBundle();
+        if (undo) {
+          const edit = scope.api.captureCollectionOperationContext();
+          await scope.api.writeCollectionEdit(edit, { comment: "new" }, "saving");
+          await scope.api.refreshCollectionAfterSave(edit);
+        } else await scope.api.rateSubject(7);
+        for (const timer of scope.timers.splice(0)) timer();
+        await new Promise(setImmediate);
+        assert.equal(scope.api.getEpisodeCollectionType(1001), mode === "mark" ? 2 : 0, mode);
+        input.value = "0";
+        await scope.api.saveProgressFromInput();
+        const expected = [[[1001], undo ? 0 : 2]];
+        if (mode === "mark") expected.push([[1001], 0]);
+        assert.deepEqual(patches, expected, mode);
+      }
+    });
+  }
+
+  test(label + ": a slow rating cannot invalidate the delayed batch or automatic progress read", async () => {
+    for (const action of ["batch", "auto"]) {
+      const rating = deferred(), patches = [], input = { value: "2" };
+      let reads = 0;
+      const scope = progressSandbox(source, extension, {
+        document: { querySelector: () => input }, getRateLevel: () => "",
+        getCurrentNormalEpisode: () => action === "auto" ? scope.state.episodes[1] : null,
+        bgmRequest: async (path, { method, body }) => {
+          if (method !== "PATCH") return path.startsWith("/v0/subjects/") ? { id: 101 } : { type: 3, rate: 6 };
+          if (body.episode_id) patches.push([Array.from(body.episode_id), body.type]);
+          const write = body.rate ? rating.promise : body.episode_id[0] === 1002 ? new Promise(setImmediate) : Promise.resolve();
+          return scope.api.trackCollectionWrite(write, 101, scope.state.accountVersion);
+        },
+        bgmRequestPagedData: async path => {
+          if (path.startsWith("/v0/episodes?")) return { data: scope.state.episodes };
+          reads++;
+          return { data: [] };
+        },
+      }, ["rateSubject"], true);
+      const pending = scope.api.rateSubject(6);
+      if (action === "auto") await Promise.all([scope.api.toggleEpisode(1001, false), scope.api.checkAutoWatchProgress()]);
+      else await scope.api.saveProgressFromInput();
+      assert.equal(scope.timers.length, 1);
+      scope.timers.shift()();
+      await new Promise(setImmediate);
+      rating.resolve();
+      await pending;
+      await new Promise(setImmediate);
+      input.value = "0";
+      await scope.api.saveProgressFromInput();
+      assert.deepEqual(patches.at(-1), [[1001, 1002], 0], action);
+      assert.equal(reads, 1, action);
+    }
+  });
+
   test(label + ": the delayed batch refresh keeps confirmed changes without hiding unrelated progress", async () => {
     for (const initial of [0, 2]) {
       for (const lost of [false, true]) {

@@ -43,6 +43,7 @@ export interface ManualProgressQueue {
   singles?: Set<Promise<boolean>>;
   marking?: Map<CollectionOperationContext, readonly number[]>;
   confirmedEpisodes?: Map<number, 0 | 2>;
+  inheritedCreatedAt?: number;
   verifiedEarlier?: ReadonlyMap<number, 0 | 2>;
   verifying?: boolean;
 }

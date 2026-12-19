@@ -381,6 +381,7 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     // only the confirmed IDs from an uninterrupted series on this page.
     const writes = getCollectionWriteState(context.subjectId, context.accountVersion);
     const previousRefresh = state.collectionRefreshContext?.progressRefresh;
+    const previousRead = writes.readSeq;
     const manual = state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`);
     // The automatic PATCH may overlap a click on a different episode.
     // Either request can finish last and own the next refresh.
@@ -416,10 +417,11 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
         state.autoEpisodeSyncLastKey = "";
         // A rejected automatic mark changes the refresh owner too. Preserve
         // unrelated acknowledgements without extending their expiry.
-        if (state.collectionRefreshContext === context && !writes.count) {
+        if (state.collectionRefreshContext === context && writes.readSeq === previousRead) {
           if (writes.unverifiedEpisodes?.has(currentEpisode.id)) confirmed.delete(currentEpisode.id);
           const { version, readSeq, publishedRead } = writes;
-          if (confirmed.size) context.progressRefresh = { version, readSeq, publishedRead, confirmed, verifiedEarlier, createdAt: previousRefresh?.createdAt ?? Date.now() };
+          if (confirmed.size) context.progressRefresh = { version: version + writes.count, readSeq, publishedRead, confirmed, verifiedEarlier,
+            createdAt: previousRefresh?.createdAt ?? Date.now() };
         }
         if (!active || isCurrentVideoAutoProgressDisabled() || !hasCollection() || state.collectionEditContext?.deleting) return;
         // A new threshold or player invalidates this episode's retry, but
@@ -458,7 +460,8 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
       state.message = `已自动标记第 ${formatEpisodeSort(getEpisodeDisplayNo(currentEpisode))} 集看过。`;
       state.error = cleanupError;
       render();
-      window.setTimeout(() => {
+      window.setTimeout(async () => {
+        if (writes.idle) await writes.idle;
         // A successful reload rebuilds the timeline. Let other earned
         // episodes finish first so the refresh cannot invalidate their queue.
         if (isCollectionOperationContextCurrent(context) && state.collectionRefreshContext === context && !state.busy
