@@ -83,7 +83,7 @@ const FUNCTION_NAMES = [
   "getEpisodeLabelLocalNo",
   "getAnimeMoviePlatformDecision",
   "getLongVideoDetection",
-  "buildLongVideoEpisodeTimeline",
+  "getEpisodeSortValue", "buildLongVideoEpisodeTimeline",
   "getEpisodeDurationSeconds",
   "parseEpisodeDurationText",
   "normalizeLongVideoOffsetSeconds",

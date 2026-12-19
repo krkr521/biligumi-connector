@@ -37,6 +37,7 @@ declare const getCurrentVideoProgressKey: typeof import("./long-video").getCurre
 declare const getLongVideoDecisionKey: typeof import("./long-video").getLongVideoDecisionKey;
 declare const getActiveVideoElement: typeof import("./auto-watch").getActiveVideoElement;
 declare const getEpisodeDisplayNo: typeof import("./episodes").getEpisodeDisplayNo;
+declare const getEpisodeSortValue: typeof import("./episodes").getEpisodeSortValue;
 declare const escapeHtml: typeof import("./episodes").escapeHtml;
 declare const pad2: typeof import("./episodes").pad2;
 declare const getActiveEpisodeNodeText: typeof import("./episodes").getActiveEpisodeNodeText;
@@ -62,7 +63,8 @@ declare const getOfficialBangumiProgressEpisodeNo: typeof import("./episodes").g
       startTime: startOffset,
       endTime: cursor,
       knownDurationCount: knownDurations.length,
-      safeForAutoMark: knownDurations.length === episodes.length,
+      safeForAutoMark: knownDurations.length === episodes.length
+        && (getEpisodeSortValue(episodes[0]) !== 0 || episodes.every(episode => Number.isFinite(getEpisodeSortValue(episode)))),
     };
   }
 
@@ -251,7 +253,8 @@ declare const getOfficialBangumiProgressEpisodeNo: typeof import("./episodes").g
         : (segment.rangeFallback ? ` · ${escapeHtml(segment.rangeLabel || "分P范围")} 无法与条目对应，已按整季估算` : "");
       const safety = guess.autoMarkSafe ? "" : " · 仅显示推测，不会自动标记";
       const autoMark = guess.autoMarkSafe ? ` · 达到设置的 ${getAutoWatchThreshold()}% 后自动标记` : "";
-      text = `实验推测：第 ${getEpisodeDisplayNo(guess.episode, guess.episodeNo)} 集 · 本集约 ${guess.episodePercent}%${name ? ` · ${escapeHtml(name)}` : ""}${partNote}${autoMark}${safety}`;
+      const displayNo = getEpisodeDisplayNo(guess.episode, guess.episodeNo);
+      text = `实验推测：第 ${Number.isFinite(displayNo) ? displayNo : "?"} 集 · 本集约 ${guess.episodePercent}%${name ? ` · ${escapeHtml(name)}` : ""}${partNote}${autoMark}${safety}`;
     }
     return `<div class="biligumi-long-video-hint"><div class="biligumi-long-video-hint-text">${text}</div>${actions}</div>`;
   }

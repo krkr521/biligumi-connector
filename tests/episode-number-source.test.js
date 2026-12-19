@@ -15,7 +15,7 @@ const constants = [
 const functions = [
   "detectCurrentEpisodeNo", "detectEpisodeNo", "isNonMainEpisodeTitle", "normalizeTitleText", "isTotalEpisodeCountMatch",
   "isEpisodeRangeMatch", "hasEpisodeRangeMarker", "normalizeEpisodeSeparators", "hasMultipleEpisodeLabels", "parseChineseNumber", "isCommonResolutionNumber",
-  "getNormalEpisodes", "getCurrentNormalEpisode", "isCurrentEpisodeNumber", "getEpisodeLabelLocalNo", "getEpisodeCollectionTypes",
+  "getEpisodeSortValue", "getNormalEpisodes", "getCurrentNormalEpisode", "isCurrentEpisodeNumber", "getEpisodeLabelLocalNo", "getEpisodeCollectionTypes",
   "getCollectionMappedEpisodeNo", "parseLongVideoPartTitle", "isExplicitLongVideoPartRange", "getLongVideoPartCacheKey",
   "selectLongVideoEpisodeSegment", "getLongVideoEpisodeSegment", "getLongVideoDetection",
   "getAnimeMoviePlatformDecision", "buildLongVideoEpisodeTimeline", "getEpisodeDurationSeconds",
@@ -540,6 +540,70 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(api.getEpisodeLabelLocalNo(null, rows), null);
     assert.equal(api.getEpisodeDisplayNo(rows[2], 3, rows), 3);
     assert.equal(api.getEpisodeDisplayNo(rows[3], 4, rows), 0);
+  });
+
+  test(label + ": an unnumbered chapter cannot take EP0's position or hide explicit labels", () => {
+    for (const blank of [null, "", " "]) {
+      const api = setupGrid(source, [blank, "0", 1, 2]);
+      api.officialOrdinal = 1;
+      assert.equal(currentSort(api, "番名 第0集"), "0");
+      const grid = api.renderEpisodeGrid();
+      assert.match(grid, /class="biligumi-episode [^"]*current"[^>]*data-episode-id="1001"[^>]*>0<\/button>/);
+      assert.deepEqual([...grid.matchAll(/data-episode-id="\d+"[^>]*>([^<]+)<\/button>/g)].map(match => match[1]),
+        ["0", "?", "01", "02"], "a blank sort must not duplicate a valid number");
+      assert.equal(api.getNormalEpisodes().length, 4, "retain manual access to every chapter");
+      api.officialOrdinal = null;
+      assert.equal(currentSort(api, "番名 第1集"), 1);
+      assert.equal(api.getCurrentNormalEpisode().id, 1002);
+    }
+  });
+
+  test(label + ": a chapter tied with EP0 does not advertise guessed numbering or automatic marking", () => {
+    const api = setupGrid(source, [null, 0, 1, 2, 3, 4]);
+    const video = { duration: 6 * 1440, currentTime: 1700 };
+    api.getActiveVideoElement = () => video;
+    api.renderLongVideoOffsetActions = () => "";
+    api.getAutoWatchThreshold = () => 80;
+    runInSandbox(extractFunction(source, "renderLongVideoEpisodeHint"), api);
+    api.refreshLongVideoEpisodeGuess(video);
+    const hint = api.renderLongVideoEpisodeHint();
+    assert.match(hint, /第 \? 集/);
+    assert.match(hint, /不会自动标记/);
+  });
+
+  test(label + ": mixed blank sorts cannot redirect an official threshold mark", async () => {
+    for (const [sorts, position, expected] of [
+      [[null, 0, 1, 2], 1, [1001]],
+      [[1, 2, " ", "0"], 1, [1003]],
+      [[null, 0, 1, 2], 2, []],
+      [[null, 0, 1, 2], 3, []],
+      [[2, 0, 1], 2, [1002]],
+    ]) {
+      const { api, marked, sample } = setupAutoIdentification(source);
+      runInSandbox(extractFunction(source, "isEpisodePage"), api);
+      api.state.episodes = episodes(sorts);
+      assert.equal(api.isEpisodePage({ data: api.state.episodes, total: sorts.length }, false, 111), true);
+      api.state.routeSelectionKey = "/bangumi/play/ep222";
+      api.state.pageKey = "bili:md111";
+      api.getCurrentRouteSelectionKey = () => api.state.routeSelectionKey;
+      api.getBvIdFromUrl = () => "";
+      api.officialOrdinal = position;
+      api.rawTitle = "番名 第" + (position - 1) + "集";
+      api.getActiveVideoElement().duration = 100;
+      currentSort(api, api.rawTitle);
+      await sample(79);
+      await sample(81);
+      assert.deepEqual(marked, expected, JSON.stringify({ sorts, position }));
+    }
+  });
+
+  test(label + ": a verified range can still start after an unnumbered chapter", () => {
+    const api = setupGrid(source, [null, 0, 1, 2, 3, 4, 5, 6]);
+    api.part = { title: "S1 1-6", ...api.parseLongVideoPartTitle("S1 1-6") };
+    const guess = api.refreshLongVideoEpisodeGuess({ duration: 6 * 1440, currentTime: 120 });
+    assert.equal(guess.segment.rangeApplied, true);
+    assert.equal(guess.autoMarkSafe, true);
+    assert.equal(api.getCurrentNormalEpisode()?.sort, 1);
   });
 
   test(label + ": fractional season offsets round-trip and sub-episode labels have no redundant zero", () => {

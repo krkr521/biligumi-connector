@@ -15,7 +15,7 @@ const synchronous = [
   "getCollectionInferenceSeasonInfo", "getCollectionInferenceSubjectTitles",
   "getCollectionInferenceSubjectIdentity", "collectionInferenceTitlesMatch",
   "collectionInferenceSourceMatches", "getCollectionInferenceAirDay",
-  "getCollectionInferenceEpisodeEvidence", "getEpisodeLabelLocalNo", "getNormalEpisodes",
+  "getCollectionInferenceEpisodeEvidence", "getEpisodeLabelLocalNo", "getEpisodeSortValue", "getNormalEpisodes",
   "getStandaloneEpisodeInferenceContext", "isStandaloneEpisodeInferenceContextCurrent", "getStandaloneEpisodeInferenceResult",
   "isCurrentEpisodeNumber", "getCurrentNormalEpisode",
   "detectEpisodeNo", "hasEpisodeRangeMarker", "normalizeEpisodeSeparators", "hasMultipleEpisodeLabels", "normalizeTitleText", "isNonMainEpisodeTitle",

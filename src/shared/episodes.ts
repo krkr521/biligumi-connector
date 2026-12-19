@@ -13,6 +13,7 @@ export type {
   getCurrentVideoPartEpisodeNo,
   getEpisodeCollectionType,
   getEpisodeDisplayNo,
+  getEpisodeSortValue,
   getNormalEpisodes,
   getOfficialBangumiProgressEpisodeNo,
   getRateLevel,
@@ -204,10 +205,19 @@ declare const writeValueAsync: Platform["writeValueAsync"];
     return `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
   }
 
+  function getEpisodeSortValue(episode: Episode | undefined): number {
+    const sort = episode?.sort;
+    if (sort == null || String(sort).trim() === "") return NaN;
+    const value = Number(sort);
+    return Number.isFinite(value) && value >= 0 ? value : NaN;
+  }
+
   function getNormalEpisodes(): Episode[] {
+    // Number(null) and Number("") tie with zero. Only an explicit EP0
+    // can lead that tie. Do not move unknown chapters past numbered ones.
     return state.episodes
       .filter((ep) => Number(ep.type) === 0)
-      .sort((a, b) => Number(a.sort) - Number(b.sort));
+      .sort((a, b) => Number(a.sort) - Number(b.sort) || Number(getEpisodeSortValue(b) === 0) - Number(getEpisodeSortValue(a) === 0));
   }
 
   function getLocalDateString(offsetDays: number): string {
@@ -251,12 +261,12 @@ declare const writeValueAsync: Platform["writeValueAsync"];
   }
 
   function getEpisodeDisplayNo(episode: Episode, localNo = getEpisodeLocalNo(episode), episodes = getNormalEpisodes()): number {
-    const rawSort = episode && episode.sort;
-    const bangumiSort = rawSort == null || String(rawSort).trim() === "" ? NaN : Number(rawSort);
-    if (!Number.isFinite(bangumiSort) || bangumiSort < 0) return localNo;
+    const bangumiSort = getEpisodeSortValue(episode);
+    const firstSort = getEpisodeSortValue(episodes[0]);
+    // A position in a zero-based list is not a replacement episode label.
+    if (!Number.isFinite(bangumiSort)) return firstSort === 0 ? NaN : localNo;
     // Invert the season offset used by getEpisodeLabelLocalNo. A fractional
     // chapter changes array positions without changing subsequent labels.
-    const firstSort = Number(episodes[0]?.sort);
     return firstSort > 1 && bangumiSort >= firstSort ? Number((bangumiSort - firstSort + 1).toFixed(6)) : bangumiSort;
   }
 

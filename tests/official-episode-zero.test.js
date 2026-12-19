@@ -97,6 +97,7 @@ function loadDisplayNo(episodes) {
     getNormalEpisodes: () => episodes,
     getEpisodeLocalNo: (episode) => episodes.findIndex((item) => item.id === episode.id) + 1,
   };
+  runInSandbox(extractFunction(userscriptSource, "getEpisodeSortValue"), sandbox);
   runInSandbox(
     `${extractFunction(userscriptSource, "getEpisodeDisplayNo")};globalThis.display = getEpisodeDisplayNo;`,
     sandbox,
@@ -125,6 +126,7 @@ function loadDisplayNo(episodes) {
   const sandbox = {
     state: { episodes, currentEpisodeNo: 2 },
   };
+  runInSandbox(extractFunction(userscriptSource, "getEpisodeSortValue"), sandbox);
   runInSandbox(extractFunction(userscriptSource, "getNormalEpisodes"), sandbox);
   runInSandbox(extractFunction(userscriptSource, "isCurrentEpisodeNumber"), sandbox);
   runInSandbox(extractFunction(userscriptSource, "getCurrentNormalEpisode"), sandbox);
@@ -164,6 +166,7 @@ function loadDisplayNo(episodes) {
     escapeHtml: (value) => String(value),
   };
   runInSandbox(extractFunction(userscriptSource, "formatEpisodeSort"), sandbox);
+  runInSandbox(extractFunction(userscriptSource, "getEpisodeSortValue"), sandbox);
   runInSandbox(extractFunction(userscriptSource, "getEpisodeDisplayNo"), sandbox);
   runInSandbox(extractFunction(userscriptSource, "renderEpisodeGrid"), sandbox);
   const html = sandbox.renderEpisodeGrid();

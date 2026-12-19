@@ -10566,7 +10566,17 @@
     // Official lists, collection mappings and timelines supply positions.
     // An out-of-bounds position must not fall back to a global episode label.
     if (state.currentEpisodeNumberSource === "ordinal") {
-      return Number.isInteger(currentNo) && currentNo > 0 ? episodes[currentNo - 1] || null : null;
+      if (!Number.isInteger(currentNo) || currentNo < 1 || currentNo > episodes.length) return null;
+      // A real EP0 establishes the first position. A blank sort tied with
+      // it cannot establish where later chapters go, so do not guess them.
+      const guess = state.longVideoEpisodeGuess;
+      const verifiedRange = guess?.segment?.rangeApplied && guess.episode === episodes[currentNo - 1];
+      if (!verifiedRange && currentNo > 1 && getEpisodeSortValue(episodes[0]) === 0) {
+        for (let index = 1; index < currentNo; index++) {
+          if (!Number.isFinite(getEpisodeSortValue(episodes[index]))) return null;
+        }
+      }
+      return episodes[currentNo - 1];
     }
     if (state.currentEpisodeNumberSource === "label") {
       const directNo = getEpisodeLabelLocalNo(currentNo, episodes);
@@ -17040,7 +17050,8 @@
       startTime: startOffset,
       endTime: cursor,
       knownDurationCount: knownDurations.length,
-      safeForAutoMark: knownDurations.length === episodes.length,
+      safeForAutoMark: knownDurations.length === episodes.length
+        && (getEpisodeSortValue(episodes[0]) !== 0 || episodes.every(episode => Number.isFinite(getEpisodeSortValue(episode)))),
     };
   }
 
@@ -17229,7 +17240,8 @@
         : (segment.rangeFallback ? ` · ${escapeHtml(segment.rangeLabel || "分P范围")} 无法与条目对应，已按整季估算` : "");
       const safety = guess.autoMarkSafe ? "" : " · 仅显示推测，不会自动标记";
       const autoMark = guess.autoMarkSafe ? ` · 达到设置的 ${getAutoWatchThreshold()}% 后自动标记` : "";
-      text = `实验推测：第 ${getEpisodeDisplayNo(guess.episode, guess.episodeNo)} 集 · 本集约 ${guess.episodePercent}%${name ? ` · ${escapeHtml(name)}` : ""}${partNote}${autoMark}${safety}`;
+      const displayNo = getEpisodeDisplayNo(guess.episode, guess.episodeNo);
+      text = `实验推测：第 ${Number.isFinite(displayNo) ? displayNo : "?"} 集 · 本集约 ${guess.episodePercent}%${name ? ` · ${escapeHtml(name)}` : ""}${partNote}${autoMark}${safety}`;
     }
     return `<div class="biligumi-long-video-hint"><div class="biligumi-long-video-hint-text">${text}</div>${actions}</div>`;
   }
@@ -17607,10 +17619,19 @@
     return `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
   }
 
+  function getEpisodeSortValue(episode) {
+    const sort = episode?.sort;
+    if (sort == null || String(sort).trim() === "") return NaN;
+    const value = Number(sort);
+    return Number.isFinite(value) && value >= 0 ? value : NaN;
+  }
+
   function getNormalEpisodes() {
+    // Number(null) and Number("") tie with zero. Only an explicit EP0
+    // can lead that tie. Do not move unknown chapters past numbered ones.
     return state.episodes
       .filter((ep) => Number(ep.type) === 0)
-      .sort((a, b) => Number(a.sort) - Number(b.sort));
+      .sort((a, b) => Number(a.sort) - Number(b.sort) || Number(getEpisodeSortValue(b) === 0) - Number(getEpisodeSortValue(a) === 0));
   }
 
   function getLocalDateString(offsetDays) {
@@ -17654,12 +17675,12 @@
   }
 
   function getEpisodeDisplayNo(episode, localNo = getEpisodeLocalNo(episode), episodes = getNormalEpisodes()) {
-    const rawSort = episode && episode.sort;
-    const bangumiSort = rawSort == null || String(rawSort).trim() === "" ? NaN : Number(rawSort);
-    if (!Number.isFinite(bangumiSort) || bangumiSort < 0) return localNo;
+    const bangumiSort = getEpisodeSortValue(episode);
+    const firstSort = getEpisodeSortValue(episodes[0]);
+    // A position in a zero-based list is not a replacement episode label.
+    if (!Number.isFinite(bangumiSort)) return firstSort === 0 ? NaN : localNo;
     // Invert the season offset used by getEpisodeLabelLocalNo. A fractional
     // chapter changes array positions without changing subsequent labels.
-    const firstSort = Number(episodes[0]?.sort);
     return firstSort > 1 && bangumiSort >= firstSort ? Number((bangumiSort - firstSort + 1).toFixed(6)) : bangumiSort;
   }
 

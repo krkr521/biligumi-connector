@@ -1,4 +1,4 @@
-import type { AutoWatchObservation, Episode, EpisodeListState } from "../types/episodes";
+import type { AutoWatchObservation, Episode, EpisodeListState, LongVideoGuess } from "../types/episodes";
 
 export type {
   applySingleEpisodeProgress,
@@ -13,6 +13,7 @@ type EpisodeInference = { episodeId: number };
 type SkipButtonPlacement = { host: HTMLElement; after: Element };
 
 declare const state: EpisodeListState & AutoWatchObservation & {
+  longVideoEpisodeGuess?: LongVideoGuess | null;
   standaloneEpisodeInference: { result: EpisodeInference | null } | null;
 };
 declare const getActiveVideoElement: typeof import("./auto-watch").getActiveVideoElement;
@@ -23,6 +24,7 @@ declare const refreshLongVideoEpisodeGuess: typeof import("./timeline").refreshL
 declare const getLongVideoEpisodeModeDecision: typeof import("./long-video").getLongVideoEpisodeModeDecision;
 declare const getAutoWatchProgressSample: typeof import("./auto-watch").getAutoWatchProgressSample;
 declare const getNormalEpisodes: typeof import("./episodes").getNormalEpisodes;
+declare const getEpisodeSortValue: typeof import("./episodes").getEpisodeSortValue;
 declare const getEpisodeLabelLocalNo: typeof import("./parts").getEpisodeLabelLocalNo;
 declare const getStandaloneEpisodeInferenceResult: typeof import("./inference").getStandaloneEpisodeInferenceResult;
 declare const isCurrentEpisodeNumber: typeof import("./episodes").isCurrentEpisodeNumber;
@@ -212,7 +214,17 @@ declare const isCurrentEpisodeNumber: typeof import("./episodes").isCurrentEpiso
     // Official lists, collection mappings and timelines supply positions.
     // An out-of-bounds position must not fall back to a global episode label.
     if (state.currentEpisodeNumberSource === "ordinal") {
-      return Number.isInteger(currentNo) && currentNo > 0 ? episodes[currentNo - 1] || null : null;
+      if (!Number.isInteger(currentNo) || currentNo < 1 || currentNo > episodes.length) return null;
+      // A real EP0 establishes the first position. A blank sort tied with
+      // it cannot establish where later chapters go, so do not guess them.
+      const guess = state.longVideoEpisodeGuess;
+      const verifiedRange = guess?.segment?.rangeApplied && guess.episode === episodes[currentNo - 1];
+      if (!verifiedRange && currentNo > 1 && getEpisodeSortValue(episodes[0]) === 0) {
+        for (let index = 1; index < currentNo; index++) {
+          if (!Number.isFinite(getEpisodeSortValue(episodes[index]))) return null;
+        }
+      }
+      return episodes[currentNo - 1];
     }
     if (state.currentEpisodeNumberSource === "label") {
       const directNo = getEpisodeLabelLocalNo(currentNo, episodes);

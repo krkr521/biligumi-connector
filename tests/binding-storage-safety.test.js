@@ -113,7 +113,7 @@ for (const [platform, file] of [["userscript", USERSCRIPT_PATH], ["extension", E
       "getLoadedAnimeMovieClassification", "getAnimeMoviePlatformDecision", "isSingleEpisodeAnimeMovie",
       "getEpisodeDisplayDurationSeconds", "parseEpisodeDurationText", "cacheAnimeMovieClassification",
       "normalizeAnimeMovieClassifications", "resolveLongVideoBindingSubject", "updateLongVideoMap",
-      "readEpisodePages", "getNormalEpisodes", "getLongVideoBindReadiness", "getLongVideoDurationSeconds",
+      "readEpisodePages", "getEpisodeSortValue", "getNormalEpisodes", "getLongVideoBindReadiness", "getLongVideoDurationSeconds",
       "getLongVideoBindReadinessForSubject", "classifyAnimeMovieSubjectWithTimeout"]);
     Object.assign(api, extractConstants(readSource(file), ["LONG_VIDEO_MIN_DURATION_SECONDS", "ANIME_MOVIE_MIN_EPISODE_DURATION_SECONDS",
       "ANIME_MOVIE_CLASSIFICATION_CACHE_MAX_AGE_MS", "ANIME_MOVIE_CLASSIFICATION_CACHE_MAX_ENTRIES"]), {
