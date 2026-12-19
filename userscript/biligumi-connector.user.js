@@ -330,6 +330,7 @@
     rawTitle: "",
     pageTitle: "",
     officialBangumiPlayingSection: null,
+    officialBangumiSeasonMedia: null,
     username: "",
     accountId: null,
     accountVersion: 0,
@@ -3452,6 +3453,17 @@
     const bothVideoRoutes = /:p\d+$/i.test(state.routeSelectionKey) && /:p\d+$/i.test(routeSelectionKey);
     const videoChanged = bothVideoRoutes && previousArchiveKey !== currentArchiveKey;
     const sameVideoPartChanged = bothVideoRoutes && previousArchiveKey === currentArchiveKey && routeSelectionChanged;
+    // On SS links the URL alone changes the page key. The title and the
+    // canonical media link can each lag behind it, in either order.
+    const nextSeason = routeSelectionChanged && routeSelectionKey.match(/^\/bangumi\/play\/(ss\d+)$/i)?.[1].toLowerCase();
+    if (!force && nextSeason) {
+      if (/^\/bangumi\/play\/ss\d+$/i.test(state.routeSelectionKey) && previousRawTitle && !titleChanged) return;
+      const previous = state.officialBangumiSeasonMedia;
+      if (previous && previous.season !== nextSeason) {
+        const mediaId = getOfficialBangumiMediaIdFromDom();
+        if (!mediaId || mediaId === previous.mediaId) return;
+      }
+    }
     // Bilibili can update the BV route before replacing the old H1. Do not
     // resolve the new binding against the previous archive's title.
     if (!force && previousRawTitle && !titleChanged && (videoChanged || (!pageKeyChanged && !sameVideoPartChanged))) return;
@@ -13073,7 +13085,19 @@
     const pathMedia = getPathToken("md");
     if (pathMedia) liveKeys.push(`bili:md${stripBiliPrefix(pathMedia, "md")}`);
     const mediaId = getOfficialBangumiMediaIdFromDom();
-    if (mediaId) liveKeys.push(`bili:md${mediaId}`);
+    // An SS navigation can leave the previous season's media link visible
+    // even after the final route timer. Never migrate it onto the new SS.
+    const previous = state.officialBangumiSeasonMedia;
+    const staleMedia = pathSeason && previous && previous.season !== pathSeason && previous.mediaId === mediaId;
+    if (mediaId && !staleMedia) {
+      liveKeys.push(`bili:md${mediaId}`);
+      // getPageKey also probes aliases while navigation is still pending.
+      // Only remember a pair after refreshPageContext selects that route.
+      if (pathSeason && previous?.season !== pathSeason
+        && state.routeSelectionKey?.toLowerCase() === `/bangumi/play/${pathSeason}`) {
+        state.officialBangumiSeasonMedia = { season: pathSeason, mediaId };
+      }
+    }
     if (pathSeason) liveKeys.push(`bili:ss${stripBiliPrefix(pathSeason, "ss")}`);
     if (liveKeys.length) return liveKeys.filter((value, index, list) => list.indexOf(value) === index);
     const fallbackKey = getStableBiliSubjectKey();

@@ -13,6 +13,17 @@
     const bothVideoRoutes = /:p\d+$/i.test(state.routeSelectionKey) && /:p\d+$/i.test(routeSelectionKey);
     const videoChanged = bothVideoRoutes && previousArchiveKey !== currentArchiveKey;
     const sameVideoPartChanged = bothVideoRoutes && previousArchiveKey === currentArchiveKey && routeSelectionChanged;
+    // On SS links the URL alone changes the page key. The title and the
+    // canonical media link can each lag behind it, in either order.
+    const nextSeason = routeSelectionChanged && routeSelectionKey.match(/^\/bangumi\/play\/(ss\d+)$/i)?.[1].toLowerCase();
+    if (!force && nextSeason) {
+      if (/^\/bangumi\/play\/ss\d+$/i.test(state.routeSelectionKey) && previousRawTitle && !titleChanged) return;
+      const previous = state.officialBangumiSeasonMedia;
+      if (previous && previous.season !== nextSeason) {
+        const mediaId = getOfficialBangumiMediaIdFromDom();
+        if (!mediaId || mediaId === previous.mediaId) return;
+      }
+    }
     // Bilibili can update the BV route before replacing the old H1. Do not
     // resolve the new binding against the previous archive's title.
     if (!force && previousRawTitle && !titleChanged && (videoChanged || (!pageKeyChanged && !sameVideoPartChanged))) return;

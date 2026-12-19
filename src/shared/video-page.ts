@@ -26,7 +26,7 @@ type TitleBindingInfo = {
 };
 type SubdivisionInfo = { explicit: boolean; number: number; ambiguous: boolean };
 
-declare const state: {
+declare const state: Pick<import("../types/initial-state").ConnectorState, "routeSelectionKey" | "officialBangumiSeasonMedia"> & {
   pageTitle: string;
   bindings: Record<string, SubjectId>;
   bindingSubjects: BindingSubjects;
@@ -107,7 +107,19 @@ declare const getNonMainPreviewTitleToken: typeof import("./titles").getNonMainP
     const pathMedia = getPathToken("md");
     if (pathMedia) liveKeys.push(`bili:md${stripBiliPrefix(pathMedia, "md")}`);
     const mediaId = getOfficialBangumiMediaIdFromDom();
-    if (mediaId) liveKeys.push(`bili:md${mediaId}`);
+    // An SS navigation can leave the previous season's media link visible
+    // even after the final route timer. Never migrate it onto the new SS.
+    const previous = state.officialBangumiSeasonMedia;
+    const staleMedia = pathSeason && previous && previous.season !== pathSeason && previous.mediaId === mediaId;
+    if (mediaId && !staleMedia) {
+      liveKeys.push(`bili:md${mediaId}`);
+      // getPageKey also probes aliases while navigation is still pending.
+      // Only remember a pair after refreshPageContext selects that route.
+      if (pathSeason && previous?.season !== pathSeason
+        && state.routeSelectionKey?.toLowerCase() === `/bangumi/play/${pathSeason}`) {
+        state.officialBangumiSeasonMedia = { season: pathSeason, mediaId };
+      }
+    }
     if (pathSeason) liveKeys.push(`bili:ss${stripBiliPrefix(pathSeason, "ss")}`);
     if (liveKeys.length) return liveKeys.filter((value, index, list) => list.indexOf(value) === index);
     const fallbackKey = getStableBiliSubjectKey();

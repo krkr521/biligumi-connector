@@ -71,6 +71,82 @@ function createSandbox(source, extension) {
   return scope;
 }
 
+async function checkSeasonSwitch(source, label) {
+  for (const stage of ["delayed", "title-first", "same-title", "stale-at-timeout", "bound-at-timeout", "same-season-ep"]) {
+    const scope = createSandbox(source, label === "extension");
+    const timers = new Map();
+    const noop = () => {};
+    const link = () => ({ getAttribute: () => "/bangumi/media/md" + scope.mediaId });
+    Object.assign(scope, {
+      URL, section: "", mediaId: "28224078", title: seriesTitle,
+      getPageTitle: () => scope.title + " 第1集",
+      getSeriesTitle: () => scope.title, resolveCurrentPageTitle: () => scope.title,
+      getCurrentSeasonSearchKeyword: () => scope.title,
+      getPageInitialState: () => ({ season_id: 29308, media_id: 28224078 }),
+      document: { querySelector: link, querySelectorAll: () => [link()] },
+      window: { setTimeout: (fn, ms) => timers.set(ms, fn) },
+      isCurrentVideoAutoProgressDisabled: () => true, isVideoCollectionSelectionAheadOfRoute: () => false,
+      invalidatePageInitialState: noop, refreshPageInitialState: noop, removeModal: noop, settleInlineConfirm: noop,
+      refreshBangumiStatus: noop, resetAutoWatchObservationState: noop, clearLongVideoBindingPrompt: noop,
+      panelLoadProgress: { loadId: 1 }, finishPanelLoad: noop, refreshOpedSkipButton: noop,
+      refreshDanmakuFavoriteButtons: noop, injectWhenReady: noop,
+    });
+    const names = ["getPathToken", "stripBiliPrefix", "getOfficialBangumiMediaIdFromDom", "getStableBiliSubjectKey",
+      "getOfficialBangumiBaseBindingKeys", "getPageKey", "getCurrentRouteKey", "getCurrentRouteSelectionKey",
+      "refreshPageContext", "refreshAfterRouteChange", "scheduleRouteRefresh"];
+    runInSandbox(names.map(name => extractFunction(source, name)).join("\n"), scope);
+    const visit = token => {
+      scope.location.pathname = "/bangumi/play/" + token;
+      scope.location.href = "https://www.bilibili.com" + scope.location.pathname;
+    };
+    scope.refreshPageContext();
+    scope.state.subjectId = scope.getCurrentBinding();
+    await scope.bindingsUpdateQueue;
+    assert.equal(scope.storage.bindings["bili:ss29308"], PARENT_SUBJECT);
+    const sameSeason = stage === "same-season-ep";
+    const destination = stage === "bound-at-timeout" ? MINI_SUBJECT : null;
+    if (destination) scope.storage.bindings["bili:ss99999"] = destination;
+    visit(sameSeason ? "ep5161246" : "ss99999");
+    scope.scheduleRouteRefresh(scope.state.rawTitle, scope.state.pageKey);
+    const newTitle = "无关联的新作品";
+    for (const [ms, run] of timers) {
+      if (ms === 350 && (stage === "title-first" || destination)) scope.title = newTitle;
+      if (ms === 900 && !sameSeason && !stage.endsWith("-timeout")) {
+        scope.mediaId = "888888";
+        if (stage !== "same-title") scope.title = newTitle;
+      }
+      run();
+      await Promise.resolve();
+      await scope.bindingsUpdateQueue;
+      if (sameSeason) {
+        assert.equal(scope.state.routeRefreshPending, false, "same-season EP can use the unchanged live media");
+        assert.equal(scope.state.subjectId, PARENT_SUBJECT);
+      } else {
+        if (ms < 3000 && scope.mediaId === "28224078") {
+          assert.equal(scope.state.routeRefreshPending, true, label + " " + stage + " waits for the new season");
+        }
+        assert.notEqual(scope.storage.bindings["bili:ss99999"], PARENT_SUBJECT, label + " " + stage);
+      }
+    }
+    assert.equal(scope.state.routeRefreshPending, false, "the forced pass must still settle");
+    if (sameSeason) continue;
+    assert.equal(scope.state.subjectId, destination, stage);
+    assert.equal(scope.getCurrentBinding(), destination, "late reads must not resurrect the previous media");
+    scope.mediaId = "888888";
+    scope.title = newTitle;
+    scope.refreshPageContext();
+    assert.equal(scope.getCurrentBinding(), destination);
+    await scope.bindingsUpdateQueue;
+    visit("ep88888");
+    scope.refreshPageContext();
+    assert.equal(scope.getCurrentBinding(), destination, "EP inherits only a confirmed new season binding");
+    await scope.bindingsUpdateQueue;
+    assert.equal(scope.storage.bindings[BASE_KEY], PARENT_SUBJECT);
+    assert.notEqual(scope.storage.bindings["bili:md888888"], PARENT_SUBJECT);
+    assert.notEqual(scope.storage.bindings[scope.getTitleBindingKey()], PARENT_SUBJECT);
+  }
+}
+
 (async () => {
   const userscript = readSource(USERSCRIPT_PATH);
   const extension = readSource(EXTENSION_PATH);
@@ -78,6 +154,7 @@ function createSandbox(source, extension) {
     assert.equal(extractFunction(extension, name), extractFunction(userscript, name), `${name}: keep both implementations aligned`);
   }
   for (const [label, source] of [["userscript", userscript], ["extension", extension]]) {
+    await checkSeasonSwitch(source, label);
     for (const stage of ["proposal", "lock"]) {
       const delayed = createSandbox(source, label === "extension");
       delayed.section = "";
