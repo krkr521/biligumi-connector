@@ -203,6 +203,11 @@ declare const isCurrentEpisodeNumber: typeof import("./episodes").isCurrentEpiso
     if (state.currentEpisodeNo == null) return null;
     const currentNo = Number(state.currentEpisodeNo);
     if (!Number.isFinite(currentNo)) return null;
+    // Official lists, collection mappings and timelines supply positions.
+    // An out-of-bounds position must not fall back to a global episode label.
+    if (state.currentEpisodeNumberSource === "ordinal") {
+      return Number.isInteger(currentNo) && currentNo > 0 ? episodes[currentNo - 1] || null : null;
+    }
     if (state.currentEpisodeNumberSource === "label") {
       const directNo = getEpisodeLabelLocalNo(currentNo, episodes);
       if (directNo != null) return episodes[directNo - 1] || null;

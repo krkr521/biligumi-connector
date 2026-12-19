@@ -326,7 +326,22 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
       return { ...base, rangeFallback: true };
     }
     const selected = allEpisodes.slice(localStart - 1, localEnd);
-    return selected.length
+    // Endpoints alone cannot prove that the episodes in between are present.
+    // Keep fractional chapters on the timeline, but never count them as a
+    // missing integer episode or accept a duplicate with a different ID.
+    const firstSort = Number(selected[0].sort);
+    let previous = -1;
+    let count = 0;
+    for (const episode of selected) {
+      const sort = Number(episode.sort);
+      if (!Number.isFinite(sort) || sort <= previous) return { ...base, rangeFallback: true };
+      if (Number.isInteger(sort)) {
+        if (sort !== firstSort + count) return { ...base, rangeFallback: true };
+        count += 1;
+      }
+      previous = sort;
+    }
+    return count === end - start + 1
       ? { ...base, episodes: selected, firstEpisodeNo: localStart, rangeApplied: true }
       : { ...base, rangeFallback: true };
   }

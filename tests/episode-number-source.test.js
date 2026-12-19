@@ -523,6 +523,56 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(renders, 1);
   });
 
+  test(label + ": an out-of-bounds official or mapped position cannot select a matching global label", () => {
+    const sorts = Array.from({ length: 12 }, (_, index) => 13 + index);
+    for (const kind of ["official", "mapping"]) {
+      const api = setupGrid(source, sorts);
+      if (kind === "official") api.officialOrdinal = 13;
+      else {
+        api.collection = { episodeNo: 13, fragmentIndex: 1 };
+        api.rule = { sourceStart: 1, targetStart: 1 };
+      }
+      assert.equal(currentSort(api, "番名 第13集"), null, kind);
+      assert.equal(api.state.currentEpisodeNumberSource, "ordinal");
+      assert.doesNotMatch(api.renderEpisodeGrid(), /class="biligumi-episode [^"]*current"/);
+      if (kind === "official") api.officialOrdinal = 12;
+      else api.collection.episodeNo = 12;
+      assert.equal(currentSort(api, "番名 第12集"), 24, kind);
+    }
+    const api = setupGrid(source, sorts);
+    assert.equal(currentSort(api, "番名 第13集"), 13);
+    assert.equal(api.state.currentEpisodeNumberSource, "label");
+  });
+
+  test(label + ": explicit ranges require each integer label once, without discarding fractional chapters", () => {
+    for (const [sorts, expected] of [
+      [[13, 14, 15, 16, 17, 18], true],
+      [[13, 14, 15, 15.5, 16, 17, 18], true],
+      [[13, 14, 16, 17, 18], false],
+      [[13, 14, 15.5, 16, 17, 18], false],
+      [[13, 14, 16, 16, 17, 18], false],
+      [[13, 14, 15, 15, 16, 17, 18], false],
+      [[13, 14, 15, 15.5, 15.5, 16, 17, 18], false],
+    ]) {
+      for (const title of ["S2 13-18", "S2 1-6"]) {
+        const api = setupGrid(source, sorts);
+        api.part = api.parseLongVideoPartTitle(title);
+        // Keep the timeline within the duration tolerance so only the
+        // numbering evidence can prevent a mistaken automatic mark.
+        const video = { duration: Math.max(6, sorts.length) * 1440, currentTime: 4080 };
+        const guess = api.refreshLongVideoEpisodeGuess(video);
+        const detail = title + " " + sorts;
+        assert.equal(guess?.segment.rangeApplied, expected, detail);
+        assert.equal(guess?.segment.rangeFallback, !expected, detail);
+        assert.equal(guess?.autoMarkSafe, expected, detail);
+        if (expected) {
+          assert.equal(guess.episode.sort, 15);
+          assert.deepEqual(Array.from(guess.segment.episodes, episode => episode.sort), sorts);
+        }
+      }
+    }
+  });
+
   test(`${label}: later seasons preserve local numbering and explicit global ranges`, () => {
     const api = setup(source);
     api.state.episodes = episodes(Array.from({ length: 13 }, (_, index) => index + 12));

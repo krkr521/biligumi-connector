@@ -9982,6 +9982,11 @@
     if (state.currentEpisodeNo == null) return null;
     const currentNo = Number(state.currentEpisodeNo);
     if (!Number.isFinite(currentNo)) return null;
+    // Official lists, collection mappings and timelines supply positions.
+    // An out-of-bounds position must not fall back to a global episode label.
+    if (state.currentEpisodeNumberSource === "ordinal") {
+      return Number.isInteger(currentNo) && currentNo > 0 ? episodes[currentNo - 1] || null : null;
+    }
     if (state.currentEpisodeNumberSource === "label") {
       const directNo = getEpisodeLabelLocalNo(currentNo, episodes);
       if (directNo != null) return episodes[directNo - 1] || null;
@@ -15827,7 +15832,22 @@
       return { ...base, rangeFallback: true };
     }
     const selected = allEpisodes.slice(localStart - 1, localEnd);
-    return selected.length
+    // Endpoints alone cannot prove that the episodes in between are present.
+    // Keep fractional chapters on the timeline, but never count them as a
+    // missing integer episode or accept a duplicate with a different ID.
+    const firstSort = Number(selected[0].sort);
+    let previous = -1;
+    let count = 0;
+    for (const episode of selected) {
+      const sort = Number(episode.sort);
+      if (!Number.isFinite(sort) || sort <= previous) return { ...base, rangeFallback: true };
+      if (Number.isInteger(sort)) {
+        if (sort !== firstSort + count) return { ...base, rangeFallback: true };
+        count += 1;
+      }
+      previous = sort;
+    }
+    return count === end - start + 1
       ? { ...base, episodes: selected, firstEpisodeNo: localStart, rangeApplied: true }
       : { ...base, rangeFallback: true };
   }
