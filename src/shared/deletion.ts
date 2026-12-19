@@ -411,7 +411,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
   function getPendingEpisodeProgress(writes: CollectionWriteState): Map<number, WatchedStatus> | undefined {
     const owner = state.collectionRefreshContext;
     const snapshot = owner?.progressRefresh;
-    if (!snapshot || writes.count || writes.version !== snapshot.version
+    if (!snapshot || Date.now() - snapshot.createdAt > 5 * 60 * 1000 || writes.count || writes.version !== snapshot.version
       || writes.readSeq !== snapshot.readSeq || writes.publishedRead !== snapshot.publishedRead
       || !isCollectionOperationContextCurrent(owner)) return;
     return snapshot.confirmed;
@@ -546,10 +546,9 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     // confirmed changes and yield to any intervening read or write.
     const confirmed = new Map(queue.confirmedEpisodes);
     const { version, readSeq, publishedRead } = writes;
-    context.progressRefresh = { version, readSeq, publishedRead, confirmed };
+    context.progressRefresh = { version, readSeq, publishedRead, confirmed, createdAt: Date.now() };
     window.setTimeout(() => {
       if (!active() || state.collectionRefreshContext !== context || getPendingEpisodeProgress(writes) !== confirmed) return;
-      delete context.progressRefresh;
       loadSubjectBundle(null, confirmed).catch(showError);
     }, 900);
   }

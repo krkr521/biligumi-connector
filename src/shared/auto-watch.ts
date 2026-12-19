@@ -335,7 +335,7 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
       applySingleEpisodeProgress(Number(currentEpisode.id), 2);
       confirmed.set(currentEpisode.id, 2);
       const { version, readSeq, publishedRead } = writes;
-      context.progressRefresh = { version, readSeq, publishedRead, confirmed };
+      context.progressRefresh = { version, readSeq, publishedRead, confirmed, createdAt: Date.now() };
       releaseProgress();
       delete context.applied;
       clearAutoWatchFailureRecord(syncKey);
@@ -360,7 +360,6 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
         // episodes finish first so the refresh cannot invalidate their queue.
         if (isCollectionOperationContextCurrent(context) && state.collectionRefreshContext === context && !state.busy
           && !state.autoWatchBoundary?.pending.size && getPendingEpisodeProgress(writes) === confirmed) {
-          delete context.progressRefresh;
           loadSubjectBundle(null, confirmed).catch(showError);
         }
       }, 900);

@@ -125,6 +125,12 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
       // response newer. Keep the initial sequence for the subject and cache.
       const subjectRead = ++writes.readSeq;
       readSeq = subjectRead;
+      // A second write can start while its predecessor's own delayed GET
+      // is in flight. Only that GET keeps the snapshot eligible for reuse.
+      const snapshot = collectionRefreshContext?.progressRefresh;
+      if (snapshot && snapshot.confirmed === uiContext.confirmedEpisodes && snapshot.readSeq === subjectRead - 1) {
+        snapshot.readSeq = subjectRead;
+      }
       const [subject, episodes, charactersResult, initialCollection, initialProgress] = await Promise.all([
         trackProgress(bgmRequest(`/v0/subjects/${subjectId}`, { relayScope }) as Promise<InferenceSubject>, "已读取条目信息"),
         trackProgress(bgmRequestPagedData(`/v0/episodes?subject_id=${subjectId}&type=0`, { pageSize: 200, relayScope }), "已读取章节列表"),
@@ -196,12 +202,25 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
           state.episodeCollections = episodeCollections?.data ?? [];
           const queue = collection ? state.manualProgressWrites?.get(`${accountVersion}:${subjectId}`) : undefined;
           if (collection && episodeCollections && writes.unverifiedEpisodes?.size) acknowledgeEpisodeWrites(writes, queue);
-          // Only the scheduled read may carry a finished queue's changes.
-          // A reread after an overlapping write must use the newer result.
-          if (collection && uiContext.confirmedEpisodes && reusableWriteVersion === readVersion) {
-            applyLocalEpisodeProgress(uiContext.confirmedEpisodes);
+          // Keep changes the server has not acknowledged in a GET yet.
+          // A separate refresh, an overlapping write or a matching read
+          // retires them so remote edits can take effect normally.
+          const scheduled = collection && reusableWriteVersion === readVersion ? uiContext.confirmedEpisodes : undefined;
+          if (scheduled?.size || queue?.confirmedEpisodes?.size) {
+            const pending = new Map(scheduled);
+            queue?.confirmedEpisodes?.forEach((type, id) => pending.set(id, type));
+            const remote = new Map(state.episodeCollections.map(row => [row.episode.id, row.type]));
+            for (const [id, type] of pending) {
+              if ((remote.get(id) ?? 0) === type) pending.delete(id);
+            }
+            if (collectionRefreshContext && writes.readSeq === readSeq && reusableWriteVersion === readVersion) {
+              collectionRefreshContext.progressRefresh = pending.size ? {
+                version: writes.version, readSeq, publishedRead: readSeq, confirmed: pending,
+                createdAt: scheduled && snapshot ? snapshot.createdAt : Date.now(),
+              } : undefined;
+            }
+            if (pending.size) applyLocalEpisodeProgress(pending);
           }
-          if (queue?.confirmedEpisodes) applyLocalEpisodeProgress(queue.confirmedEpisodes);
         }
         writes.publishedRead = readSeq;
       }

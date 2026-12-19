@@ -1594,6 +1594,56 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a lagging progress read cannot erase a prior change during or just after readback", async () => {
+    for (const mode of ["during", "after", "click", "matched", "expired"]) {
+      const gate = deferred(), entered = deferred(), input = { value: "1" };
+      const patches = [];
+      let reads = 0;
+      const scope = progressSandbox(source, extension, {
+        document: { querySelector: () => input },
+        bgmRequest: async (path, { method, body }) => {
+          if (method !== "PATCH") return path.startsWith("/v0/subjects/") ? { id: 101 } : { type: 3 };
+          patches.push([Array.from(body.episode_id), body.type]);
+          return scope.api.trackCollectionWrite(Promise.resolve(), 101, scope.state.accountVersion);
+        },
+        bgmRequestPagedData: async path => {
+          if (path.startsWith("/v0/episodes?")) return { data: scope.state.episodes };
+          if (++reads === 1) {
+            entered.resolve();
+            await gate.promise;
+            if (mode === "matched") return { data: [{ episode: { id: 1001 }, type: 2 }] };
+          }
+          return { data: [] };
+        },
+      }, [], true);
+      const first = mode === "click" ? scope.api.toggleEpisode(1001, false) : scope.api.saveProgressFromInput();
+      if (mode !== "click") {
+        await first;
+        scope.timers.shift()();
+      }
+      await entered.promise;
+      if (mode !== "during") {
+        gate.resolve();
+        await first;
+        await new Promise(setImmediate);
+      }
+      if (mode === "expired") scope.state.collectionRefreshContext.progressRefresh.createdAt -= 300001;
+      input.value = "2";
+      await scope.api.saveProgressFromInput();
+      gate.resolve();
+      await new Promise(setImmediate);
+      for (const timer of scope.timers.splice(0)) timer();
+      await new Promise(setImmediate);
+      // A matching read or elapsed protection period lets a later remote
+      // change win. Otherwise the first acknowledgement is still pending.
+      const protect = mode !== "matched" && mode !== "expired";
+      assert.equal(scope.api.getEpisodeCollectionType(1001), protect ? 2 : 0, mode);
+      input.value = "0";
+      await scope.api.saveProgressFromInput();
+      assert.deepEqual(patches[2], [protect ? [1001, 1002] : [1002], 0], mode);
+    }
+  });
+
   test(label + ": the delayed batch refresh keeps confirmed changes without hiding unrelated progress", async () => {
     for (const initial of [0, 2]) {
       for (const lost of [false, true]) {
