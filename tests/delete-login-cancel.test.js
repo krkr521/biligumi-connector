@@ -58,6 +58,23 @@ function setup(file) {
   return { db, api, start, close, bridge, nonce };
 }
 
+function failNextClaimRelease(api, onFailure) {
+  const write = api.writeJsonValueAsync;
+  const remove = api.deleteValueAsync;
+  const key = api.STORAGE.deleteBridge + ".claim";
+  api.deleteValueAsync = async k => {
+    if (k === key) throw new Error("storage unavailable");
+    return remove(k);
+  };
+  api.writeJsonValueAsync = async (k, value) => {
+    if (k !== key || value !== null) return write(k, value);
+    api.deleteValueAsync = remove;
+    api.writeJsonValueAsync = write;
+    onFailure?.();
+    throw new Error("storage unavailable");
+  };
+}
+
 // Use the real request map and relay prompt. No expiry callbacks are run while
 // polling, even when both the GET cache and the poll interval are 500 ms.
 function verificationFixture(file, respond) {
@@ -397,6 +414,102 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       db.onTick = () => { assert.equal(db.task.subjectId, 202); db.task.status = "success"; };
       await api.requestBangumiFirstPartyDelete(202, "account", "token");
       assert.equal(db.opens, 1);
+      assert.equal(db.task, null);
+    }
+  });
+
+  test(label + ": an abandoned processing write releases only its own unsent claim", async () => {
+    for (const phase of ["expired reply", "failed release", "new claim", "new task"]) {
+      const { api, db, nonce } = setup(file);
+      db.task = { version: 1, nonce, subjectId: 101, expectedUsername: "account", createdAt: db.clock, status: "pending" };
+      let replacement;
+      if (phase === "failed release") {
+        failNextClaimRelease(api);
+      } else {
+        const write = api.writeJsonValueAsync;
+        api.writeJsonValueAsync = async (key, value) => {
+          await write(key, value);
+          if (key !== api.STORAGE.deleteBridge || value?.status !== "processing") return;
+          // The write is durable, but this tab is suspended before the reply.
+          db.clock += api.DELETE_BRIDGE_GRACE_MS + 1;
+          if (phase === "new claim") replacement = db.task = { ...value, processingAt: db.clock };
+          if (phase === "new task") replacement = db.task = { ...value, nonce: "b".repeat(32) };
+        };
+      }
+      await api.runBangumiDeleteBridgePage().catch(() => api.failBangumiDeleteBridgeFromPage("bridge-failed"));
+      assert.equal(db.removes, 0);
+      if (replacement) {
+        assert.equal(db.task, replacement);
+        continue;
+      }
+      assert.equal(db.task.status, "error", phase);
+      assert.equal(db.intents.size, 0);
+      api.createDeleteBridgeNonce = () => "b".repeat(32);
+      db.onTick = () => { db.task.status = "success"; };
+      await api.requestBangumiFirstPartyDelete(202, "account", "token");
+      assert.equal(db.task, null);
+    }
+  });
+
+  test(label + ": an expired login handoff reports failure without disturbing a newer login", async () => {
+    for (const changed of [false, true]) {
+      const { api, db, nonce } = setup(file);
+      db.task = { version: 1, nonce, subjectId: 101, expectedUsername: "account", createdAt: db.clock, status: "pending" };
+      api.parseBangumiWebUsername = () => "";
+      api.location.assign = () => assert.fail("an abandoned handoff must not navigate");
+      const write = api.writeJsonValueAsync;
+      let replacement;
+      api.writeJsonValueAsync = async (key, value) => {
+        await write(key, value);
+        if (key !== api.STORAGE.deleteBridge || value?.status !== "awaiting-login") return;
+        db.clock += api.DELETE_BRIDGE_GRACE_MS + 1;
+        if (changed) replacement = db.task = { ...value, loginRequestedAt: db.clock };
+      };
+      await api.runBangumiDeleteBridgePage();
+      if (changed) assert.equal(db.task, replacement);
+      else assert.equal(db.task.status, "error");
+      assert.equal(db.removes, 0);
+    }
+  });
+
+  test(label + ": a failed login intent release cannot invalidate a queued login redirect", async () => {
+    const { api, db, nonce } = setup(file);
+    db.task = { version: 1, nonce, subjectId: 101, expectedUsername: "account", createdAt: db.clock, status: "pending" };
+    let second, redirects = 0;
+    api.parseBangumiWebUsername = () => "";
+    api.location.assign = () => { redirects++; };
+    failNextClaimRelease(api, () => {
+      db.clock++;
+      second = api.runBangumiDeleteBridgePage();
+    });
+    await api.runBangumiDeleteBridgePage().catch(() => api.failBangumiDeleteBridgeFromPage("bridge-failed"));
+    await second;
+    assert.equal(redirects, 1);
+    assert.equal(db.task.status, "awaiting-login");
+    assert.equal(db.task.loginRequestedAt, db.clock);
+  });
+
+  test(label + ": a failed replacement cannot leave an unopened task blocking the next deletion", async () => {
+    for (const changed of [false, true]) {
+      const { api, db, nonce } = setup(file);
+      db.task = { version: 1, nonce, subjectId: 101, expectedUsername: "account", createdAt: db.clock, status: "pending" };
+      db.clock += api.DELETE_BRIDGE_TTL_MS + 1;
+      api.createDeleteBridgeNonce = () => "b".repeat(32);
+      const write = api.writeJsonValueAsync;
+      let replacement = null;
+      api.writeJsonValueAsync = async (key, value) => {
+        await write(key, value);
+        if (key !== api.STORAGE.deleteBridge || value?.subjectId !== 202) return;
+        db.clock += api.DELETE_BRIDGE_GRACE_MS + 1;
+        if (changed) replacement = db.task = { ...value, nonce: "c".repeat(32) };
+      };
+      await assert.rejects(api.requestBangumiFirstPartyDelete(202, "account", "token"), /删除操作正在/);
+      assert.equal(db.opens, 0);
+      assert.equal(db.task, replacement);
+      if (changed) continue;
+      api.createDeleteBridgeNonce = () => "d".repeat(32);
+      db.onTick = () => { db.task.status = "success"; };
+      await api.requestBangumiFirstPartyDelete(303, "account", "token");
       assert.equal(db.task, null);
     }
   });

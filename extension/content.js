@@ -8296,6 +8296,7 @@
       createdAt,
       status: "pending",
     };
+    let installed = false;
     await withBindingsLock(async () => {
       // Token changes share this lock, but their notifications can arrive later.
       if (!tokenSnapshot || await readValueFresh(STORAGE.token, "") !== tokenSnapshot) {
@@ -8312,6 +8313,7 @@
           throw new Error("当前番剧或账号已切换，已停止删除。");
         }
         await writeJsonValueAsync(STORAGE.deleteBridge, task);
+        installed = true;
         return true;
       };
       if (existing?.nonce && existing.status !== "success" && existing.status !== "error") {
@@ -8326,6 +8328,11 @@
       } else {
         await install();
       }
+    }).catch(async error => {
+      // A replacement intent may expire after writing our pending task.
+      // No tab will open for it. Release it after leaving the storage lock.
+      if (installed) await clearDeleteBridgeTask(nonce, "pending");
+      throw error;
     });
     if (operationContext && !isCollectionOperationContextCurrent(operationContext)) {
       await clearDeleteBridgeTask(nonce);
@@ -8670,12 +8677,15 @@
   }
 
   async function updateDeleteBridgeTask(task, patch) {
+    let actionPending = false;
     const transition = async (valid) => {
       const current = await readJsonValueFresh(STORAGE.deleteBridge, null);
       if (!valid() || !current || current.nonce !== task.nonce || current.subjectId !== task.subjectId
         || current.expectedUsername !== task.expectedUsername || current.createdAt !== task.createdAt
         || current.version !== task.version || current.status !== task.status) return false;
       if (current.status === "success" || current.status === "error") return false;
+      if (current.status === "awaiting-login" && task.status === "awaiting-login"
+        && current.loginRequestedAt !== task.loginRequestedAt) return false;
       if (current.status === "processing") {
         if (task.status !== "processing" || !Number.isSafeInteger(task.processingAt) || current.processingAt !== task.processingAt) return false;
         if (patch.status !== "success" && patch.status !== "error") return false;
@@ -8689,10 +8699,22 @@
       }
       // Flush before navigation or close so the opener sees the result.
       await writeJsonValueAsync(STORAGE.deleteBridge, { ...current, ...patch });
+      actionPending = patch.status === "processing" || patch.status === "awaiting-login";
       return true;
     };
     // Even a terminal result can race with replacement after the task TTL.
-    return withBindingsLock(() => withDeleteBridgeIntent(task.nonce, task.status === "processing" ? "finish" : "claim", transition));
+    const intent = task.status === "processing" ? "finish" : "claim";
+    const accepted = await withBindingsLock(() => withDeleteBridgeIntent(task.nonce, intent, transition)).catch(error => {
+      if (!actionPending) throw error;
+      return false;
+    });
+    // An expired intent or failed release after the write prevents the
+    // login redirect or fetch. Reacquire the lock and verify this exact
+    // transition. The page-level error handler might see a newer login.
+    if (actionPending && !accepted) {
+      await updateDeleteBridgeTask({ ...task, ...patch }, { status: "error", errorCode: "bridge-failed", completedAt: Date.now() });
+    }
+    return accepted;
   }
 
   async function failBangumiDeleteBridgeFromPage(errorCode) {

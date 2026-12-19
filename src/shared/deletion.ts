@@ -272,12 +272,15 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
   }
 
   async function updateDeleteBridgeTask(task: DeleteBridgeTask, patch: DeleteBridgePatch): Promise<boolean> {
+    let actionPending = false;
     const transition = async (valid: () => boolean) => {
       const current = await readJsonValueFresh(STORAGE.deleteBridge, null) as DeleteBridgeTask | null;
       if (!valid() || !current || current.nonce !== task.nonce || current.subjectId !== task.subjectId
         || current.expectedUsername !== task.expectedUsername || current.createdAt !== task.createdAt
         || current.version !== task.version || current.status !== task.status) return false;
       if (current.status === "success" || current.status === "error") return false;
+      if (current.status === "awaiting-login" && task.status === "awaiting-login"
+        && current.loginRequestedAt !== task.loginRequestedAt) return false;
       if (current.status === "processing") {
         if (task.status !== "processing" || !Number.isSafeInteger(task.processingAt) || current.processingAt !== task.processingAt) return false;
         if (patch.status !== "success" && patch.status !== "error") return false;
@@ -291,10 +294,22 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       }
       // Flush before navigation or close so the opener sees the result.
       await writeJsonValueAsync(STORAGE.deleteBridge, { ...current, ...patch });
+      actionPending = patch.status === "processing" || patch.status === "awaiting-login";
       return true;
     };
     // Even a terminal result can race with replacement after the task TTL.
-    return withBindingsLock(() => withDeleteBridgeIntent(task.nonce, task.status === "processing" ? "finish" : "claim", transition));
+    const intent = task.status === "processing" ? "finish" : "claim";
+    const accepted = await withBindingsLock(() => withDeleteBridgeIntent(task.nonce, intent, transition)).catch(error => {
+      if (!actionPending) throw error;
+      return false;
+    });
+    // An expired intent or failed release after the write prevents the
+    // login redirect or fetch. Reacquire the lock and verify this exact
+    // transition. The page-level error handler might see a newer login.
+    if (actionPending && !accepted) {
+      await updateDeleteBridgeTask({ ...task, ...patch }, { status: "error", errorCode: "bridge-failed", completedAt: Date.now() });
+    }
+    return accepted;
   }
 
   async function failBangumiDeleteBridgeFromPage(errorCode: "bridge-failed"): Promise<void> {

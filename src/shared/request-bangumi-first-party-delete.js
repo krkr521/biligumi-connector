@@ -9,6 +9,7 @@
       createdAt,
       status: "pending",
     };
+    let installed = false;
     await withBindingsLock(async () => {
       // Token changes share this lock, but their notifications can arrive later.
       if (!tokenSnapshot || await readValueFresh(STORAGE.token, "") !== tokenSnapshot) {
@@ -25,6 +26,7 @@
           throw new Error("当前番剧或账号已切换，已停止删除。");
         }
         await writeJsonValueAsync(STORAGE.deleteBridge, task);
+        installed = true;
         return true;
       };
       if (existing?.nonce && existing.status !== "success" && existing.status !== "error") {
@@ -39,6 +41,11 @@
       } else {
         await install();
       }
+    }).catch(async error => {
+      // A replacement intent may expire after writing our pending task.
+      // No tab will open for it. Release it after leaving the storage lock.
+      if (installed) await clearDeleteBridgeTask(nonce, "pending");
+      throw error;
     });
     if (operationContext && !isCollectionOperationContextCurrent(operationContext)) {
       await clearDeleteBridgeTask(nonce);
