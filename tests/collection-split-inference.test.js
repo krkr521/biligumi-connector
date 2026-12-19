@@ -110,11 +110,14 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       const before = structuredClone(storage.progress);
       const lock = Promise.withResolvers();
       last.api.bindingsUpdateQueue = lock.promise;
-      const pending = last.api.recordCurrentCollectionSegmentProgressIfNeeded();
+      let rejected = 0;
+      const options = { onBindingChange: () => { rejected++; } };
+      const pending = last.api.recordCurrentCollectionSegmentProgressIfNeeded(undefined, {}, options);
       const edited = first.api.reviseCollectionRangeBindingProposal(proposal, 13);
       first.api.putCollectionMappingRule(storage.mappings, edited.rule);
       lock.resolve();
       assert.equal(await pending, false, "the old target 3 must not be marked after changing the target to 2");
+      assert.equal(rejected, 1);
       const editedMappings = storage.mappings;
       storage.mappings = {};
       assert.equal(await last.api.recordCurrentCollectionSegmentProgressIfNeeded(), false, "unbound");
@@ -125,7 +128,8 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       storage.mappings = editedMappings;
       last.api.state.collectionMappings = structuredClone(storage.mappings);
       const operation = {};
-      assert.equal(await last.api.recordCurrentCollectionSegmentProgressIfNeeded(undefined, operation), fragments === 1);
+      assert.equal(await last.api.recordCurrentCollectionSegmentProgressIfNeeded(undefined, operation, options), fragments === 1);
+      assert.equal(rejected, 1, "incomplete fragments do not invalidate a valid watch");
       if (fragments === 2) {
         first.api.state.collectionMappings = structuredClone(storage.mappings);
         assert.equal(await first.api.recordCurrentCollectionSegmentProgressIfNeeded(undefined, operation), true,
@@ -154,7 +158,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       const read = api.readJsonValueFresh;
       let reads = 0;
       api.readJsonValueFresh = key => { reads++; return read(key); };
-      assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(undefined, {}, true), false);
+      assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(undefined, {}, { fragmentsOnly: true }), false);
       if (fragments === 1) assert.equal(reads, 0);
       else {
         assert.deepEqual(Array.from(Object.values(storage.progress)[0].completed), [1]);

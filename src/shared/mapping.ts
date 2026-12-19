@@ -377,9 +377,21 @@ declare const withBindingsLock: Platform["withBindingsLock"];
   async function recordCurrentCollectionSegmentProgressIfNeeded(
     canRecord?: () => boolean,
     operation?: { segmentProgressKey?: string; revalidateBinding?: () => Promise<boolean> },
-    fragmentsOnly = false,
+    options: { fragmentsOnly?: boolean; onBindingChange?: () => void } = {},
   ): Promise<boolean> {
     const context = getCurrentCollectionPartContext();
+    // Only a rejected binding invalidates the crossing. Incomplete fragments
+    // can become ready when another tab records a different part.
+    const guard = (read: () => Promise<boolean>) => {
+      const check = async () => {
+        if (await read()) return true;
+        options.onBindingChange?.();
+        return false;
+      };
+      // Retries must never recreate a fragment that has already been cleared.
+      if (operation) operation.revalidateBinding = () => withBindingsLock(check);
+      return check;
+    };
     // Wait behind any initial title migration. Only read the current direct
     // binding here so a watch cannot recreate an alias removed by another tab.
     const stillBound = async () => {
@@ -387,11 +399,10 @@ declare const withBindingsLock: Platform["withBindingsLock"];
       return isAutoWatchDirectBindingCurrent(bindings, context) && isAutoWatchLongVideoContextCurrent();
     };
     if (!context) {
-      if (fragmentsOnly) return false;
+      if (options.fragmentsOnly) return false;
       const layout = getCurrentCollectionLayoutContext();
       if (layout && layout.currentKind !== "long-range") return false;
-      if (operation) operation.revalidateBinding = () => withBindingsLock(stillBound);
-      return withBindingsLock(stillBound);
+      return withBindingsLock(guard(stillBound));
     }
     // Invalid numbering cannot contribute watched fragments: after an uploader
     // repairs the labels, old indexes could otherwise stand for different parts.
@@ -402,7 +413,7 @@ declare const withBindingsLock: Platform["withBindingsLock"];
     if (rule && !rule.autoProgress) return false;
     // A different tab can change the mapping without navigating this player.
     // Check it under the binding lock before using either a whole or split P.
-    const stillMapped = async () => {
+    const stillMapped = guard(async () => {
       const latest = normalizeCollectionMappings(await readJsonValueFresh(STORAGE.collectionMappings, {}));
       const { rule: stored, ambiguous } = getCollectionMappingResolution(context, latest);
       // A whole-archive binding loses precedence when a new range covers this P.
@@ -410,12 +421,9 @@ declare const withBindingsLock: Platform["withBindingsLock"];
       // A pure extension preserves the identity of every earlier episode.
       return !!stored && stored.sourceEnd >= rule.sourceEnd
         && sameCollectionMappingRule({ ...rule, sourceEnd: stored.sourceEnd }, stored);
-    };
-    // Retry only the read. Replaying the fragment update could restore
-    // a record another tab has already completed and cleared.
-    if (operation) operation.revalidateBinding = () => withBindingsLock(stillMapped);
+    });
     const segmentCount = rule ? getCollectionSegmentCount(context, rule) : 1;
-    if (!rule || segmentCount <= 1) return !fragmentsOnly && withBindingsLock(stillMapped);
+    if (!rule || segmentCount <= 1) return !options.fragmentsOnly && withBindingsLock(stillMapped);
     const fragmentIndex = Math.max(1, Number(context.fragmentIndex) || 1);
     const key = getCollectionSegmentProgressKey(context, rule);
     if (!key) return false;

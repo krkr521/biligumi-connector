@@ -346,7 +346,17 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     };
     // A blocked request can still earn a local fragment. Whole episodes
     // need no storage lock until a PATCH is possible again.
-    if (!(await recordCurrentCollectionSegmentProgressIfNeeded(canAutoMark, context, syncBlocked()))) return;
+    if (!(await recordCurrentCollectionSegmentProgressIfNeeded(canAutoMark, context, {
+      fragmentsOnly: syncBlocked(),
+      onBindingChange: () => {
+        // Restoring this ID must not credit playback from an unbound video.
+        // A later crossing below and back above the threshold can earn it again.
+        if ((!state.autoEpisodeSyncing || state.autoEpisodeSyncing === context)
+          && canAutoMark() && getEpisodeCollectionType(currentEpisode.id) !== 2) {
+          cancelPendingAutoWatch([currentEpisode.id]);
+        }
+      },
+    }))) return;
     if (!canAutoMark()
       || state.autoEpisodeSyncing || manualProgressPending() || getEpisodeCollectionType(currentEpisode.id) === 2 || syncBlocked()) return;
 
@@ -434,6 +444,7 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     } finally {
       releaseProgress();
       delete context.applied;
+      delete context.revalidateBinding;
       if (state.autoEpisodeSyncing === context) state.autoEpisodeSyncing = false;
     }
   }

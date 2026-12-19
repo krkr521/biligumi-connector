@@ -47,7 +47,7 @@ function harness(file) {
     longVideoBindWaitSeq: 0, longVideoBindWaitTimer: 0, render: noop, loadSubjectBundle: load,
   };
   const names = [
-    "checkAutoWatchProgress", "getLongVideoPartCacheKey", "getAutoWatchProgressSample", "getAutoWatchFailureRecord", "clearAutoWatchFailureRecord",
+    "checkAutoWatchProgress", "cancelPendingAutoWatch", "getLongVideoPartCacheKey", "getAutoWatchProgressSample", "getAutoWatchFailureRecord", "clearAutoWatchFailureRecord",
     "captureCollectionOperationContext", "isCollectionOperationContextCurrent", "patchEpisodes", "getCollectionWriteState", "getPendingEpisodeProgress", "isEpisodeWriteUncertain",
     "hasCollection", "ensureCollectionForEpisodeSync", "getEpisodeSortValue", "getNormalEpisodes", "getEpisodeCollectionType",
     "getCurrentNormalEpisode", "isCurrentEpisodeNumber", "updateAutoWatchJumpState", "applySingleEpisodeProgress",
@@ -129,6 +129,27 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       await scope.checkAutoWatchProgress();
       assert.ok(storage.reads > 0, reason);
       assert.equal(patches.length, 1, reason);
+    }
+  });
+
+  test(label + ": rebinding a video cannot retroactively claim a rejected watch", async () => {
+    for (const change of ["removed", "replaced", "mode"]) {
+      const { scope, storage, crossThreshold, patches } = directWatch(file);
+      if (change === "mode") storage.modes = { "bvid:BVTEST": true };
+      else storage.bindings = change === "removed" ? { "unbound:BVtest": 101 } : { BVtest: 202 };
+      await crossThreshold();
+      assert.deepEqual(patches, []);
+      const reads = storage.reads;
+      storage.bindings = { BVtest: 101 };
+      storage.modes = {};
+      for (const time of [85, 90, 95, 100]) {
+        scope.getActiveVideoElement().currentTime = time;
+        await scope.checkAutoWatchProgress();
+      }
+      assert.deepEqual(patches, [], change);
+      assert.equal(storage.reads, reads, "the rejected sample cannot keep polling the binding");
+      await crossThreshold();
+      assert.deepEqual(patches, [["/v0/users/-/collections/101/episodes", 1011]]);
     }
   });
 
