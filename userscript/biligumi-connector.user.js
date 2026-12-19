@@ -3938,7 +3938,7 @@
     }
     if (existing) existing.remove();
 
-    const host = findRightColumn();
+    const host = findRightColumn(true);
     if (!host) {
       scheduleInjectRetry(forceRefresh);
       return;
@@ -3978,10 +3978,11 @@
     injectRetryTimer = 0;
   }
 
-  function findRightColumn() {
+  function findRightColumn(allowNarrow = false) {
+    const playerSibling = ".bpx-player-sending-area + div";
     const selectors = [
       ".right-container",
-      ".bpx-player-sending-area + div",
+      playerSibling,
       ".video-container-v1 .right-container",
       "#app .right",
       ".player-auxiliary-area",
@@ -3992,6 +3993,10 @@
     for (const selector of selectors) {
       const el = document.querySelector(selector);
       if (el && el.offsetWidth > 240) return el;
+      // A named sidebar can start in the same fixed layout used on resize.
+      // Keep the width guard for anchoring and for generic player siblings.
+      if (allowNarrow && selector !== playerSibling && el && el.offsetWidth > 0 && el.offsetHeight > 0
+        && window.getComputedStyle(el).visibility === "visible") return el;
     }
 
     const candidates = Array.from(document.querySelectorAll("aside, [class*='right'], [class*='Right']"));

@@ -72,6 +72,24 @@ function exerciseFallbackLayout(filePath, officialPage, rightColumnAvailable = t
 
 for (const [label, filePath] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
   const source = readSource(filePath);
+  const narrow = { offsetWidth: 166, offsetHeight: 488, visibility: "visible" };
+  let selector = ".right-container";
+  const columns = runInSandbox(extractFunction(source, "findRightColumn"), {
+    document: { querySelector: query => query === selector ? narrow : null, querySelectorAll: () => [narrow] },
+    window: { getComputedStyle: node => node },
+  });
+  assert.equal(columns.findRightColumn(), null, `${label}: a thin column cannot fit the anchored panel`);
+  assert.equal(columns.findRightColumn(true), narrow, `${label}: a visible thin sidebar can start fixed layout`);
+  narrow.visibility = "hidden";
+  assert.equal(columns.findRightColumn(true), null, `${label}: a hidden sidebar must wait`);
+  narrow.visibility = "visible";
+  narrow.offsetHeight = 0;
+  assert.equal(columns.findRightColumn(true), null, `${label}: an empty placeholder must wait`);
+  narrow.offsetHeight = 488;
+  selector = ".bpx-player-sending-area + div";
+  assert.equal(columns.findRightColumn(true), null, `${label}: a small player sibling is not a sidebar`);
+  selector = "";
+  assert.equal(columns.findRightColumn(true), null, `${label}: no narrow fallback on unrelated elements`);
   assert.doesNotMatch(source, /officialBangumiLayoutEnabled/, `${label}: official layout must not have a runtime opt-out`);
   assert.doesNotMatch(source, /biligumi\.officialBangumiLayout/, `${label}: obsolete official layout preference must not be read or written`);
   assert.doesNotMatch(source, /settings-official-bangumi-layout/, `${label}: settings must not expose an official layout toggle`);

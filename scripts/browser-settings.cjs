@@ -15,8 +15,15 @@ module.exports = async function settings({ ctx, page, io, isExt, log, panel, act
     await dialog.waitFor();
   };
   const closed = () => dialog.waitFor({ state: "detached" });
+  const viewport = page.viewportSize();
+  await page.setViewportSize({ width: 620, height: 500 });
   await page.goto(url + "?case=tabs&main=1");
   await panel.locator("[data-role=progress]").waitFor();
+  await open();
+  log("窄窗口首次进入播放页也能打开设置", "fixed", await panel.evaluate(node => node.style.position));
+  await dialog.click({ position: { x: 8, y: 8 } });
+  await closed();
+  await page.setViewportSize(viewport);
 
   const listKey = "biligumi.whitelist", labelsKey = "biligumi.whitelistLabels";
   const initial = await readStorage(listKey);
