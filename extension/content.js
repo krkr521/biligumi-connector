@@ -3311,12 +3311,24 @@
     let lastHref = location.href;
     let lastPageKey = getPageKey();
     let lastSelectionKey = state.routeSelectionKey;
+    // An identical H1 can be rendered after the last scheduled page read.
+    // Use the normal route pass so binding migration keeps its write context.
+    document.addEventListener("loadedmetadata", event => {
+      if (state.unconfirmedVideoTitle && !state.routeRefreshPending && event.target === getActiveVideoElement()) {
+        scheduleRouteRefresh(state.rawTitle, state.pageKey);
+      }
+    }, true);
     const checkRoute = (mutations) => {
       const hrefChanged = lastHref !== location.href;
       if (!hrefChanged && state.unconfirmedVideoTitle && !state.routeRefreshPending
         && mutations.some(mutation => mutation.type !== "attributes")) {
         const title = normalizeBindingToken(normalizeTitleText(getPageTitle()));
-        if (title && title !== state.unconfirmedVideoTitle) scheduleRouteRefresh(state.rawTitle, state.pageKey);
+        if (!title) return;
+        const heading = title === state.unconfirmedVideoTitle
+          && (document.querySelector("h1.video-title, h1, .video-title") || document.querySelector("title"));
+        const redrawn = heading && mutations.some(mutation => heading.contains(mutation.target)
+          || Array.from(mutation.addedNodes || []).some(node => node === heading || node.contains(heading)));
+        if (title !== state.unconfirmedVideoTitle || redrawn) scheduleRouteRefresh(state.rawTitle, state.pageKey);
         return;
       }
       // Class mutations fire constantly across the whole player UI, so bail out

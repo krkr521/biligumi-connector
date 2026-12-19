@@ -129,6 +129,7 @@ function videoHistoryHarness(source, extension, bindings) {
   const events = {};
   const listen = (name, callback) => { events[name] = callback; };
   Object.assign(scope.window, { addEventListener: listen, navigation: { addEventListener: listen } });
+  scope.document.addEventListener = listen;
   Object.assign(scope, {
     URL, location: new URL("https://www.bilibili.com/video/BVOLD"), history: {},
     MutationObserver: class { constructor(callback) { events.mutate = callback; } observe() {} },
@@ -384,7 +385,7 @@ for (const [label, file, extension] of [["userscript", USERSCRIPT_PATH, false], 
       const scope = {
         location, window: { addEventListener: add, navigation: native ? { addEventListener: add } : undefined },
         getCurrentRouteSelectionKey: () => location.pathname,
-        state: { pageKey: "old", rawTitle: "title" }, document: { documentElement: {} },
+        state: { pageKey: "old", rawTitle: "title" }, document: { documentElement: {}, addEventListener: add },
         MutationObserver: class {
           constructor(callback) { this.notify = callback; }
           observe(_root, options) { this.options = options; observer = this; }
@@ -665,6 +666,57 @@ for (const [label, file, extension] of [["userscript", USERSCRIPT_PATH, false], 
     scope.refreshAfterRouteChange(seq, scope.state.rawTitle, scope.state.pageKey, true);
     assert.equal(scope.state.routeRefreshPending, false);
     assert.deepEqual(scope.renders, [true]);
+  });
+
+  test(label + ": late evidence for an identical title triggers one current-page check without polling", async () => {
+    for (const signal of ["heading", "replacement", "metadata", "different title", "superseded"]) {
+      const bindings = { BVOLD: 101, "title:123|Series episode 1": 101 };
+      const { scope, visit, events } = videoHistoryHarness(source, extension, bindings);
+      visit("/video/BVNEW");
+      await fireTimers(scope);
+      assert.equal(scope.state.subjectId, null);
+      const video = {}, titleText = {}, heading = { contains: node => node === titleText };
+      const read = deferred();
+      let reads = 0, refreshes = 0;
+      scope.document.querySelector = () => heading;
+      scope.getActiveVideoElement = () => video;
+      scope.refreshPageInitialState = () => { reads++; return read.promise; };
+      const refresh = scope.refreshPageContext;
+      scope.refreshPageContext = () => { refreshes++; refresh(); };
+      scope.updateBindings = async update => {
+        // The storage lock resumes after binding resolution, when the
+        // originating route sequence must still be current.
+        await Promise.resolve();
+        return update(bindings);
+      };
+      events.mutate([{ type: "characterData", target: {} }]);
+      events.loadedmetadata?.({ target: {} });
+      assert.equal(reads, 0, "ignore other players and incidental DOM updates");
+      if (signal === "metadata") events.loadedmetadata?.({ target: video });
+      else if (signal === "replacement") events.mutate([{ type: "childList", target: {}, addedNodes: [heading] }]);
+      else events.mutate([{ type: "characterData", target: titleText }]);
+      assert.equal(reads, 1, signal);
+      events.loadedmetadata({ target: video });
+      assert.equal(reads, 1, "the pending bridge already covers this event");
+      assert.equal(scope.timers.length, 0);
+      if (signal === "superseded") visit("/video/BVTHIRD");
+      scope.snapshot = { videoData: {
+        bvid: "BVNEW", title: signal === "different title" ? "Unrelated series" : "Series episode 1",
+      } };
+      read.resolve(scope.snapshot);
+      await new Promise(setImmediate);
+      const confirmed = signal !== "different title" && signal !== "superseded";
+      assert.equal(scope.state.subjectId, confirmed ? 101 : null, signal);
+      assert.equal(bindings.BVNEW, confirmed ? 101 : undefined, signal);
+      assert.equal(bindings.BVTHIRD, undefined);
+      if (signal === "superseded") assert.equal(refreshes, 0);
+      if (confirmed) {
+        assert.equal(refreshes, 1, "the ordinary page pass commits the confirmed binding");
+        assert.equal(scope.state.unconfirmedVideoTitle, "");
+        events.loadedmetadata({ target: video });
+        assert.equal(reads, 1, "confirmation ends the watch");
+      }
+    }
   });
 
   for (const destination of ["BVOLD", "av0003003", "BVNEXT"]) {
