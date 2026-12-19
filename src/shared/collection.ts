@@ -5,7 +5,7 @@ export type {
   getCollectionReadPath, writeCollectionEdit, handleCollectionOperationFailure,
 };
 
-declare const state: CollectionState;
+declare const state: CollectionState & Pick<import("./auto-watch").AutoWatchSync, "autoEpisodeSyncing">;
 declare const hasCollection: typeof import("./episodes").hasCollection;
 declare const getRateLevel: typeof import("./episodes").getRateLevel;
 declare const showError: typeof import("./relay").showError;
@@ -15,6 +15,7 @@ declare const loadSubjectBundle: Platform["loadSubjectBundle"];
 declare const loadSubjectBundlePreservingLocal: Platform["loadSubjectBundlePreservingLocal"];
 declare const trackCollectionWrite: typeof import("./api").trackCollectionWrite;
 declare const getCollectionWriteState: typeof import("./api").getCollectionWriteState;
+declare const getPendingEpisodeProgress: typeof import("./deletion").getPendingEpisodeProgress;
 declare const bgmRequest: typeof import("./relay").bgmRequest;
 
   async function getCollectionReadPath(subjectId = state.subjectId, tokenSnapshot = state.token || "", relayScope: RelayScope | null = null): Promise<string> {
@@ -76,6 +77,23 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
     const payload = { ...patch };
     const metadata = { subjectId: context.subjectId, accountVersion: context.accountVersion, createdAt: Date.now() };
     const draft = exists ? { ...recent, ...payload, ...metadata, snapshot: recent?.snapshot ?? state.collection } : null;
+    // A rating, status or comment PATCH doesn't change any episode. Its
+    // follow-up GET can still predate a watch or undo on this same page.
+    const owner = state.collectionRefreshContext;
+    if (exists && isCollectionOperationContextCurrent(owner)) {
+      const writes = getCollectionWriteState(context.subjectId, context.accountVersion);
+      const queue = state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`);
+      const automatic = state.autoEpisodeSyncing;
+      // Share a pending write's map so only acknowledged IDs travel with
+      // the edit, even when the episode PATCH finishes after this one.
+      const confirmed = (queue?.refreshOwner === owner && queue.confirmedEpisodes)
+        || (automatic && automatic === owner && automatic.writing && automatic.confirmedEpisodes)
+        || getPendingEpisodeProgress(writes);
+      if (confirmed) {
+        const { version, readSeq, publishedRead } = writes;
+        context.progressRefresh = { version, readSeq, publishedRead, confirmed, createdAt: owner.progressRefresh?.createdAt ?? Date.now() };
+      }
+    }
     state.collectionEditContext = context;
     state.collectionRefreshContext = context;
     if (exists) state.collection = { ...state.collection, ...payload };
@@ -146,7 +164,7 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
     const searchSeq = subjectSearchSeq;
     if (!await writeCollectionEdit(context, patch, "正在更新记录...")) return;
     if (isCollectionOperationContextCurrent(context) && state.collectionRefreshContext === context && searchSeq === subjectSearchSeq) {
-      await loadSubjectBundle();
+      await loadSubjectBundle(null, getPendingEpisodeProgress(getCollectionWriteState(context.subjectId)));
     }
   }
 

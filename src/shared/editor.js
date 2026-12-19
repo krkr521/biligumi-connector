@@ -50,7 +50,9 @@
             if (!isCurrent()) return;
           }
           const readVersion = writes.version;
+          const scheduled = context.progressRefresh && getPendingEpisodeProgress(writes);
           const readSeq = ++writes.readSeq;
+          if (scheduled) context.progressRefresh.readSeq = readSeq;
           // Only mutable user data needs refreshing after an edit. Bypass reads
           // cached before the write; retries here must never repeat the write.
           const options = { auth: true, authToken: context.token, allow404: true, dedup: false, relayScope };
@@ -67,8 +69,12 @@
             if (episodeCollections && currentProgress && !progressUnavailable
               && (collection || !state.collection || episodeCollections.data?.length)) {
               state.episodeCollections = episodeCollections.data || [];
-              const confirmed = collection && state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`)?.confirmedEpisodes;
-              if (confirmed) applyLocalEpisodeProgress(confirmed);
+              const queue = state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`);
+              if (state.collection && (scheduled?.size || queue?.confirmedEpisodes?.size)) {
+                reconcileEpisodeProgress(writes, readSeq, scheduled, queue);
+              }
+            } else if (currentProgress && scheduled && scheduled === context.progressRefresh?.confirmed && writes.readSeq === readSeq) {
+              context.progressRefresh.publishedRead = readSeq;
             }
             writes.publishedRead = readSeq;
           }

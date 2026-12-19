@@ -9,6 +9,7 @@ export type {
   SyncHistory,
   acknowledgeEpisodeWrites,
   applyLocalEpisodeProgress,
+  reconcileEpisodeProgress,
   getPendingEpisodeProgress,
   patchEpisodes,
 };
@@ -432,10 +433,36 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
   function getPendingEpisodeProgress(writes: CollectionWriteState): Map<number, WatchedStatus> | undefined {
     const owner = state.collectionRefreshContext;
     const snapshot = owner?.progressRefresh;
-    if (!snapshot || Date.now() - snapshot.createdAt > 5 * 60 * 1000 || writes.count || writes.version !== snapshot.version
+    // A collection edit advances the write version without altering the
+    // episodes. A different episode operation always takes over the owner.
+    const editing = owner === state.collectionEditContext && !owner?.deleting;
+    if (!snapshot || Date.now() - snapshot.createdAt > 5 * 60 * 1000
+      || (!editing && (writes.count || writes.version !== snapshot.version))
       || writes.readSeq !== snapshot.readSeq || writes.publishedRead !== snapshot.publishedRead
       || !isCollectionOperationContextCurrent(owner)) return;
     return snapshot.confirmed;
+  }
+
+  // Overlay only changes not yet reflected by this GET. A matching row
+  // retires the acknowledgement so another tab's later edits can appear.
+  function reconcileEpisodeProgress(writes: CollectionWriteState, readSeq: number | null,
+    scheduled?: ReadonlyMap<number, WatchedStatus>, queue?: ManualProgressQueue): void {
+    const owner = state.collectionRefreshContext;
+    const pending = new Map(scheduled);
+    queue?.confirmedEpisodes?.forEach((type, id) => pending.set(id, type));
+    const remote = new Map(state.episodeCollections.map(row => [row.episode.id, row.type]));
+    for (const [id, type] of pending) {
+      if ((remote.get(id) ?? 0) !== type) continue;
+      pending.delete(id);
+      queue?.confirmedEpisodes?.delete(id);
+    }
+    if (owner && writes.readSeq === readSeq) {
+      owner.progressRefresh = pending.size ? {
+        version: writes.version, readSeq, publishedRead: readSeq, confirmed: pending,
+        createdAt: scheduled && owner.progressRefresh ? owner.progressRefresh.createdAt : Date.now(),
+      } : undefined;
+    }
+    if (pending.size) applyLocalEpisodeProgress(pending);
   }
 
   async function applyProgressTarget(count: number, context: CollectionOperationContext, queue: ManualProgressQueue,

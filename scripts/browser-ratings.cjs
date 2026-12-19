@@ -72,4 +72,26 @@ module.exports = async function ratings({ page, io, isExt, panel, url, video, ht
       [expected, expected, "只改评论"], [visible, await io.evaluate(() => fixture.rate), patches.at(-1).comment]);
     await io.evaluate(() => { globalThis.fetch = fixture.baseRatingFetch; fixture.rate = 4; });
   }
+
+  // The fixture always reads both episodes as watched, even after a reset.
+  // Neither of the rating's automatic reads should undo that successful PATCH.
+  await page.goto(url + "?case=rating-after-reset");
+  await progress.waitFor();
+  await io.evaluate(() => { fixture.requests.length = 0; });
+  const setCount = async value => {
+    await progress.fill(String(value));
+    await action("save-progress").click();
+    await panel.getByText(new RegExp("章节进度已(?:提交为|经是) " + value + "/2")).first().waitFor();
+  };
+  await setCount(0);
+  await rate(8);
+  await panel.getByText(/评分已更新为 8/).first().waitFor();
+  const episodeRequests = async method => (await requests()).filter(req => req.method === method && req.p.endsWith("/collections/101/episodes"));
+  const deadline = Date.now() + 7000;
+  while ((await episodeRequests("GET")).length < 2 && Date.now() < deadline) await wait(25);
+  assert.ok((await episodeRequests("GET")).length >= 2);
+  const count = await panel.locator('.biligumi-episode[data-done="1"]').count();
+  await setCount(2);
+  log("清空进度后评分，滞后回读不影响重新标记", [0, [0, 2]],
+    [count, (await episodeRequests("PATCH")).map(req => req.body.type)]);
 };

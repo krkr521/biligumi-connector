@@ -108,6 +108,7 @@ function routeHarness(source, extension, extraNames = []) {
   const names = [
     "scheduleRouteRefresh", "refreshAfterRouteChange", "normalizeTitleText", "schedulePanelReposition", "resetAutoWatchObservationState",
     "refreshCurrentEpisodeRecognitionState", "getCollectionWriteState", "trackCollectionWrite", "collectionMatchesPatch",
+    "getPendingEpisodeProgress", "reconcileEpisodeProgress",
     "captureCollectionOperationContext", "isCollectionOperationContextCurrent",
     "captureRouteContext", "isRouteContextCurrent", "capturePanelRouteDraft", "capturePanelInputDrafts",
     "isPanelInputDraftContextCurrent", "restorePanelInputDrafts", "bindPanelInputDrafts", "getPendingPanelProgressWrite",

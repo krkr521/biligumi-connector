@@ -37,7 +37,7 @@ function sandbox(source, extension, names, extra = {}) {
   };
   const functions = [...new Set([
     "captureCollectionOperationContext", "isCollectionOperationContextCurrent", "setAccessTokenState", "resetAutoWatchObservationState", "getCollectionWriteState", "trackCollectionWrite",
-    "finishManualProgressQueue",
+    "finishManualProgressQueue", "reconcileEpisodeProgress",
     "writeCollectionEdit", "handleCollectionOperationFailure", "cancelPendingAutoWatch", "getPendingEpisodeProgress", "applyProgressTarget", "ensureToken", "hasCollection", "getCollectionType", "ensureCollectionForEpisodeSync",
     "initialSyncEntry", "normalizeStoredMap", "initialNumber", "isInitialRecord",
     "getEpisodeSortValue", "getNormalEpisodes", "getEpisodeCollectionType", "collectionMatchesPatch", "setBusy", "applySingleEpisodeProgress", "isEpisodeWriteUncertain", "acknowledgeEpisodeWrites", "readEpisodeWriteResult",
@@ -1589,6 +1589,82 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       }
     }
   });
+
+  for (const edit of ["rating", "status", "editor"]) {
+    test(label + ": " + edit + " readback cannot undo a confirmed episode change", async () => {
+      for (const mode of ["auto", "batch", "toggle", "undo", "matched", "expired", "manual read", "pending auto", "missing progress", "missing collection"]) {
+        const gate = deferred(), started = deferred(), patches = [];
+        const input = { value: "1" };
+        const undo = mode === "undo";
+        const missing = mode.startsWith("missing");
+        let unavailable = missing;
+        let playing = mode === "auto" || mode === "pending auto";
+        let reflect = false;
+        const scope = progressSandbox(source, extension, {
+          getRateLevel: () => "", document: { querySelector: () => input },
+          getCurrentNormalEpisode: () => playing ? scope.state.episodes[0] : null,
+          bgmRequest: async (path, { method, body }) => {
+            if (method !== "PATCH") {
+              if (path.startsWith("/v0/subjects/")) return { id: 101 };
+              if (mode === "missing collection" && unavailable) return null;
+              return { type: 4, rate: 8, comment: "new" };
+            }
+            if (body.episode_id) {
+              patches.push([Array.from(body.episode_id), body.type]);
+              started.resolve();
+            }
+            const pending = mode === "pending auto" && body.episode_id && body.type === 2;
+            return scope.api.trackCollectionWrite(pending ? gate.promise : Promise.resolve(), 101, scope.state.accountVersion);
+          },
+          bgmRequestPagedData: async path => {
+            if (path.startsWith("/v0/episodes?")) return { data: scope.state.episodes };
+            if (unavailable) {
+              unavailable = false;
+              return { data: [], notFound: true };
+            }
+            const data = [{ episode: { id: 1002 }, type: 1 }];
+            if (reflect || undo) data.push({ episode: { id: 1001 }, type: 2 });
+            return { data };
+          },
+          sleep: async () => {},
+        }, ["rateSubject", "updateCollection", "refreshCollectionAfterSave"], true);
+        if (undo) scope.state.episodeCollections = [{ episode: { id: 1001 }, type: 2 }];
+        const mark = playing ? scope.api.checkAutoWatchProgress()
+          : mode === "toggle" || undo ? scope.api.toggleEpisode(1001, undo) : scope.api.saveProgressFromInput();
+        if (mode === "pending auto") await started.promise;
+        else await mark;
+        playing = false;
+        if (mode === "expired") scope.state.collectionRefreshContext.progressRefresh.createdAt -= 300001;
+        if (mode === "manual read") await scope.api.loadSubjectBundle();
+        reflect = mode === "matched";
+        const save = async () => {
+          if (edit === "rating") return scope.api.rateSubject(8);
+          if (edit === "status") return scope.api.updateCollection({ type: 4 });
+          const context = scope.api.captureCollectionOperationContext();
+          await scope.api.writeCollectionEdit(context, { comment: "new" }, "saving");
+          await scope.api.refreshCollectionAfterSave(context);
+        };
+        const saved = save();
+        await new Promise(setImmediate);
+        gate.resolve();
+        await Promise.all([mark, saved]);
+        assert.equal(scope.state.busy, false, mode);
+        if (!missing) assert.equal(scope.api.getEpisodeCollectionType(1002), 1, "read unrelated remote changes");
+        const keep = !["expired", "manual read"].includes(mode);
+        assert.equal(scope.api.getEpisodeCollectionType(1001), keep && !undo ? 2 : 0, mode);
+        reflect = false;
+        for (const timer of scope.timers.splice(0)) timer();
+        await new Promise(setImmediate);
+        if ((mode === "matched" || missing) && edit !== "rating") await save();
+        assert.equal(scope.api.getEpisodeCollectionType(1002), 1, "read unrelated remote changes");
+        const retained = keep && mode !== "matched";
+        assert.equal(scope.api.getEpisodeCollectionType(1001), retained && !undo ? 2 : 0, mode);
+        input.value = undo ? "1" : "0";
+        await scope.api.saveProgressFromInput();
+        assert.deepEqual(patches.slice(1), retained ? [[[1001], undo ? 2 : 0]] : [], mode);
+      }
+    });
+  }
 
   test(label + ": an automatic refresh retains each acknowledged episode until an independent read", async () => {
     for (const action of ["one", "two", "manual", "between"]) {

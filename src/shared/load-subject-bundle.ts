@@ -13,7 +13,8 @@ declare const bgmRequestPagedData: typeof import("./api").bgmRequestPagedData;
 declare const parseCollectionResponse: typeof import("./api").parseCollectionResponse;
 declare const getCollectionWriteState: typeof import("./api").getCollectionWriteState;
 declare const acknowledgeEpisodeWrites: typeof import("./deletion").acknowledgeEpisodeWrites;
-declare const applyLocalEpisodeProgress: typeof import("./deletion").applyLocalEpisodeProgress;
+declare const getPendingEpisodeProgress: typeof import("./deletion").getPendingEpisodeProgress;
+declare const reconcileEpisodeProgress: typeof import("./deletion").reconcileEpisodeProgress;
 declare const isBgmApiRelayScopeActive: typeof import("./relay").isBgmApiRelayScopeActive;
 declare const getCollectionReadPath: typeof import("./collection").getCollectionReadPath;
 declare const rememberBindingSubject: typeof import("./video-page").rememberBindingSubject;
@@ -48,7 +49,7 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
     const writes = getCollectionWriteState(subjectId);
     const collectionWriteVersion = writes.count ? null : writes.version;
     // A delayed progress refresh must neither replace nor serve a manual GET.
-    if (existing && confirmedEpisodes) return;
+    if (existing && confirmedEpisodes && existing.collectionRefreshContext === state.collectionRefreshContext) return;
     if (existing && !existing.uiContext.confirmedEpisodes && existing.automatic === automatic && existing.collectionRefreshContext === state.collectionRefreshContext
       && collectionWriteVersion !== null && existing.collectionWriteVersion === collectionWriteVersion
       && isBgmApiRelayScopeActive(existing.relayScope)
@@ -123,12 +124,13 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
         : Promise.resolve(null);
       // A private reread after a PATCH cannot make the original public
       // response newer. Keep the initial sequence for the subject and cache.
+      const snapshot = collectionRefreshContext?.progressRefresh;
+      const confirmed = uiContext.confirmedEpisodes ?? (preserveLocal && snapshot ? getPendingEpisodeProgress(writes) : undefined);
       const subjectRead = ++writes.readSeq;
       readSeq = subjectRead;
       // A second write can start while its predecessor's own delayed GET
       // is in flight. Only that GET keeps the snapshot eligible for reuse.
-      const snapshot = collectionRefreshContext?.progressRefresh;
-      if (snapshot && snapshot.confirmed === uiContext.confirmedEpisodes && snapshot.readSeq === subjectRead - 1) {
+      if (snapshot && snapshot.confirmed === confirmed && snapshot.readSeq === subjectRead - 1) {
         snapshot.readSeq = subjectRead;
       }
       const [subject, episodes, charactersResult, initialCollection, initialProgress] = await Promise.all([
@@ -201,33 +203,21 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
         // loading. Its progress wins, but the collection read is still useful.
         const currentProgress = !writes.progressReadBarrier || readSeq > writes.progressReadBarrier;
         progressUnavailable = Boolean(currentProgress && collection && episodeCollections?.notFound);
+        const editRead = snapshot && snapshot.confirmed === confirmed && collectionRefreshContext === state.collectionEditContext
+          && snapshot.readSeq === subjectRead && snapshot.publishedRead === writes.publishedRead;
+        const canCarry = reusableWriteVersion === readVersion || editRead;
+        const scheduled = state.collection && canCarry ? confirmed : undefined;
         if (currentProgress && !progressUnavailable && (collection || !state.collection || episodeCollections?.data.length)) {
           state.episodeCollections = episodeCollections?.data ?? [];
           const queue = collection ? state.manualProgressWrites?.get(`${accountVersion}:${subjectId}`) : undefined;
           if (collection && episodeCollections && writes.unverifiedEpisodes?.size) acknowledgeEpisodeWrites(writes, queue);
-          // Keep changes the server has not acknowledged in a GET yet.
-          // A separate refresh, an overlapping write or a matching read
-          // retires them so remote edits can take effect normally.
-          const scheduled = collection && reusableWriteVersion === readVersion ? uiContext.confirmedEpisodes : undefined;
           if (scheduled?.size || queue?.confirmedEpisodes?.size) {
-            const pending = new Map(scheduled);
-            queue?.confirmedEpisodes?.forEach((type, id) => pending.set(id, type));
-            const remote = new Map(state.episodeCollections.map(row => [row.episode.id, row.type]));
-            for (const [id, type] of pending) {
-              if ((remote.get(id) ?? 0) !== type) continue;
-              pending.delete(id);
-              // A batch queued during this toggle's GET shares the same
-              // map. A matching read retires the entry there as well.
-              queue?.confirmedEpisodes?.delete(id);
-            }
-            if (collectionRefreshContext && writes.readSeq === readSeq && reusableWriteVersion === readVersion) {
-              collectionRefreshContext.progressRefresh = pending.size ? {
-                version: writes.version, readSeq, publishedRead: readSeq, confirmed: pending,
-                createdAt: scheduled && snapshot ? snapshot.createdAt : Date.now(),
-              } : undefined;
-            }
-            if (pending.size) applyLocalEpisodeProgress(pending);
+            reconcileEpisodeProgress(writes, canCarry ? readSeq : null, scheduled, queue);
           }
+        } else if (currentProgress && snapshot && scheduled === snapshot.confirmed && writes.readSeq === readSeq) {
+          // An unavailable progress page cannot confirm a watch or undo.
+          snapshot.readSeq = readSeq;
+          snapshot.publishedRead = readSeq;
         }
         writes.publishedRead = readSeq;
       }
