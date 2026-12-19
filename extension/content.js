@@ -14984,7 +14984,7 @@
       const episodeId = episodeIds.size === 1 ? [...episodeIds][0] : "";
       if (!episodeId) episodeText = "";
       else if (state.officialBangumiPlayingSection?.episodeId === episodeId) episodeText ||= state.officialBangumiPlayingSection.episodeText;
-      state.officialBangumiPlayingSection = { href, mediaIdentity, title, episodeId, episodeText };
+      state.officialBangumiPlayingSection = { href, mediaIdentity, title, episodeId, episodeText, episodeConflict: episodeIds.size > 1 };
     }
     // Virtual lists unmount the playing item when scrolled or while another tab
     // is browsed. Keep its confirmed section until playback or route changes.
@@ -17785,6 +17785,10 @@
     const map = state.disabledAutoProgressVideos;
     if (!map || typeof map !== "object") return false;
     const key = getCurrentVideoProgressKey();
+    // Two active EPs can overlap while the season player switches. Block
+    // recognition and retries until they agree, without saving a pause.
+    const playing = state.officialBangumiPlayingSection;
+    if (!key && playing?.episodeConflict && playing.href === location.href) return true;
     if (key && Object.prototype.hasOwnProperty.call(map, key)) return map[key] === true;
     const legacyKey = getLongVideoLegacyDecisionKey();
     if (legacyKey && legacyKey !== key && Object.prototype.hasOwnProperty.call(map, legacyKey)) return map[legacyKey] === true;

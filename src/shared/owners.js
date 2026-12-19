@@ -519,7 +519,7 @@
       const episodeId = episodeIds.size === 1 ? [...episodeIds][0] : "";
       if (!episodeId) episodeText = "";
       else if (state.officialBangumiPlayingSection?.episodeId === episodeId) episodeText ||= state.officialBangumiPlayingSection.episodeText;
-      state.officialBangumiPlayingSection = { href, mediaIdentity, title, episodeId, episodeText };
+      state.officialBangumiPlayingSection = { href, mediaIdentity, title, episodeId, episodeText, episodeConflict: episodeIds.size > 1 };
     }
     // Virtual lists unmount the playing item when scrolled or while another tab
     // is browsed. Keep its confirmed section until playback or route changes.

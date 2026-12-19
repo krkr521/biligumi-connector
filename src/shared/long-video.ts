@@ -56,7 +56,7 @@ export type LongVideoState = Pick<CollectionState, "subjectId" | "message" | "er
   longVideoDetectionCache: { key: string; value: ActiveDetection } | null;
   longVideoDetectionKeyMemo: { cheapKey: string; fullKey: string; stamp: number } | null;
 };
-declare const state: LongVideoState;
+declare const state: LongVideoState & Pick<import("../types/initial-state").ConnectorState, "officialBangumiPlayingSection">;
 declare const normalizeStoredMap: typeof import("./initial-state").normalizeStoredMap;
 declare const isInitialRecord: typeof import("./initial-state").isInitialRecord;
 declare const tryParseJson: typeof import("./episodes").tryParseJson;
@@ -109,6 +109,10 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
     const map = state.disabledAutoProgressVideos;
     if (!map || typeof map !== "object") return false;
     const key = getCurrentVideoProgressKey();
+    // Two active EPs can overlap while the season player switches. Block
+    // recognition and retries until they agree, without saving a pause.
+    const playing = state.officialBangumiPlayingSection;
+    if (!key && playing?.episodeConflict && playing.href === location.href) return true;
     if (key && Object.prototype.hasOwnProperty.call(map, key)) return map[key] === true;
     const legacyKey = getLongVideoLegacyDecisionKey();
     if (legacyKey && legacyKey !== key && Object.prototype.hasOwnProperty.call(map, legacyKey)) return map[legacyKey] === true;

@@ -340,6 +340,12 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         "stripOfficialBangumiProgressSuffix"].map(name => extractFunction(source, name)).join("\n"), api);
       api.refreshEpisodeContextIfChanged(1);
       assert.equal(api.state.currentEpisodeNo, null, "the first EP is paused");
+      links.push(row(307455, "第2集"));
+      api.refreshEpisodeContextIfChanged(1);
+      assert.equal(api.getCurrentVideoProgressKey(), "");
+      await sample(79);
+      await sample(81);
+      assert.deepEqual(marked, [], "overlapping active rows cannot enable writes for a paused EP");
       links = [row(307455, "第2集")];
       api.refreshEpisodeContextIfChanged(1);
       assert.equal(api.getCurrentVideoProgressKey(), "bangumi:ep307455");
@@ -351,6 +357,25 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       links = [row(307454, "第1集")];
       api.refreshEpisodeContextIfChanged(1);
       assert.equal(api.state.currentEpisodeNo, null);
+
+      // A grid and a list showing the same EP agree. A second ID can
+      // appear during a retry, before the route observer has run.
+      links = [row(307456, "第3集"), row(307456, "3")];
+      api.refreshEpisodeContextIfChanged(1);
+      assert.equal(api.getCurrentVideoProgressKey(), "bangumi:ep307456");
+      assert.equal(api.state.currentEpisodeNo, 3);
+      let retried = false;
+      api.patchEpisodes = async ([id], type, message, reload, context, canContinue) => {
+        retried = true;
+        links.push(row(307455, "第2集"));
+        if (!canContinue()) return false;
+        marked.push(id);
+        return true;
+      };
+      await sample(79);
+      await sample(81);
+      assert.equal(retried, true);
+      assert.deepEqual(marked, [1001], "the previous EP cannot retry during a conflict");
     });
   }
 

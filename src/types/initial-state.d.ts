@@ -53,7 +53,14 @@ export type ConnectorState = CollectionState & EpisodeListState & BindingStore &
     routeSubjectReuse: CollectionState["subjectBundleContext"];
     routeProgressOwner: CollectionState["collectionRefreshContext"];
     pageTitle: string;
-    officialBangumiPlayingSection: { href: string; mediaIdentity: string; title: string; episodeId: string; episodeText: string } | null;
+    officialBangumiPlayingSection: {
+      href: string;
+      mediaIdentity: string;
+      title: string;
+      episodeId: string;
+      episodeText: string;
+      episodeConflict: boolean;
+    } | null;
     officialBangumiSeasonMedia: { season: string; mediaId: string; aliases: Map<string, string> } | null;
     standaloneEpisodeInference: StandaloneCache | null;
     bindingGuardMessage: string;

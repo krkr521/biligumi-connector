@@ -116,6 +116,7 @@ for (const [label, source] of sources) {
     api.visit("ss29308");
     api.mediaId = "99999";
     assert.equal(api.getCurrentVideoProgressKey(), "", "live media contradicts the preload");
+    assert.equal(api.isCurrentVideoAutoProgressDisabled(), false, "an absent list alone is not a conflicting selection");
     api.mediaId = "28224078";
     api.initial = { season_id: 29308 };
     assert.equal(api.getCurrentVideoProgressKey(), "", "do not build a key from a season or a list position");
@@ -134,8 +135,10 @@ for (const [label, source] of sources) {
     assert.equal(api.isCurrentVideoAutoProgressDisabled(), true);
     api.panels.push(makePanel("正片", [{ id: 307455, active: true }]));
     assert.equal(api.getCurrentVideoProgressKey(), "", "ambiguous active items cannot be used to edit a pause");
+    assert.equal(api.isCurrentVideoAutoProgressDisabled(), true, "block writes until the playing EP is known");
     api.visit("ep307455");
     assert.equal(api.getCurrentVideoProgressKey(), "bangumi:ep307455");
+    assert.equal(api.isCurrentVideoAutoProgressDisabled(), false);
   });
 
   test(label + ": playing a different EP without changing the SS URL refreshes tracking once per switch", () => {
