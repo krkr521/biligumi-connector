@@ -793,6 +793,30 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a loading label or duration alone cannot close an unfinished split", async () => {
+    const { api, progress } = setup(source);
+    runInSandbox(extractFunction(source, "getVideoPartNodeTitle"), api);
+    const nodes = ["1.1", "1.2", "2.1", "2.2", "", "3.1"].map(textContent => ({ textContent }));
+    let partNo = 3;
+    api.getVideoPartListNodes = () => nodes;
+    api.getCurrentVideoPartContext = () => ({ bvid: "BVTEST", partCount: 6, partNo, title: nodes[partNo - 1].textContent });
+    api.putCollectionMappingRule(api.state.collectionMappings, {
+      seasonKey: "default", sourceStart: 1, sourceEnd: 3, targetStart: 1, subjectId: 200, segmentCount: 2,
+    });
+    assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), false);
+    partNo = 4;
+    for (const title of ["加载中…", "載入中...", "Loading...", "加载中…11:52", "…", "11:52", "01:02:03", ""]) {
+      nodes[4].textContent = title;
+      assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), false, title);
+      assert.deepEqual(Array.from(Object.values(progress)[0].completed), [1, 2]);
+    }
+    nodes[4].textContent = "2.3 11:52";
+    assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), false, "the third part is still unwatched");
+    partNo = 5;
+    assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), true);
+    assert.deepEqual(Array.from(Object.values(progress)[0].completed), [1, 2, 3]);
+  });
+
   test(label + ": a partial menu cannot confirm the last split even when the saved count is reached", async () => {
     for (const count of [2, 3]) for (const next of ["2.3", "3.1"]) {
       const { api, progress } = setup(source);

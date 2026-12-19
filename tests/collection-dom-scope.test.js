@@ -613,6 +613,20 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": an active placeholder is not an episode title but its real child label can arrive first", () => {
+    const titles = ["加载中...", "第4集"];
+    const parts = partList(titles, 0, true);
+    const api = setup(source, element("document", {}, [parts.root]), { titles });
+    assert.equal(api.detectCurrentEpisodeNo("动画 第1集"), null);
+    const item = parts.rows[0].children[0];
+    item.children.push(element("duration", {}, [], "11:52"));
+    assert.equal(api.detectCurrentEpisodeNo("动画 第1集"), null, "adjacent cells need not have whitespace between them");
+    item.children[0] = element("title", {}, [], "第3集 11:52");
+    assert.equal(api.detectCurrentEpisodeNo("动画 第1集"), 3, "prefer the new text over a stale placeholder title");
+    item.children[0] = element("title", {}, [], "Loading 第2集");
+    assert.equal(api.detectCurrentEpisodeNo("动画 第1集"), 2, "keep real names that include Loading");
+  });
+
   test(label + ": a linked P2 for this BV rules out an early single-page snapshot", () => {
     const heading = "测试动画 第1集";
     for (const nested of [false, true]) {

@@ -18012,9 +18012,15 @@
       });
     }
     candidates.push(node.textContent);
+    // A virtualized row can expose the duration or a loading label first.
+    // Neither confirms the selected episode or the end of the previous one.
     return candidates
       .map((text) => stripTrailingDurationText(String(text || "").replace(/\s+/g, " ").trim()))
-      .find(Boolean) || "";
+      .find(text => {
+        // Sibling elements can contribute text without a separating space.
+        const label = text.replace(/\d{1,3}:[0-5]\d(?::[0-5]\d)?$/, "").trim();
+        return label && !/^(?:(?:正在)?(?:加[载載]|[载載]入)中|loading)?[.。…]*$/i.test(label);
+      }) || "";
   }
 
   function getCurrentVideoPartContext(nodes = getVideoPartListNodes()) {
