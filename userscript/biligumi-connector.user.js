@@ -4066,6 +4066,7 @@
 
     panel.className = `biligumi-panel${state.panelCollapsed ? " biligumi-panel-collapsed" : ""}${isPanelLoadActive() ? " biligumi-panel-loading" : ""}`;
     const progress = getProgressInfo();
+    const progressSummary = !state.token && progress.total ? `正片 ${progress.total} 集` : progress.summary;
     const safeSubjectId = Number(state.subjectId) || 0;
     const bangumiUrl = safeSubjectId ? `${BGM_WEB_BASE}/subject/${safeSubjectId}` : `${BGM_WEB_BASE}/`;
     const subjectName = state.subject ? displaySubjectName(state.subject) : "Bangumi";
@@ -4102,7 +4103,7 @@
       ${state.message ? `<div class="biligumi-notice">${escapeHtml(state.message)}</div>` : ""}
       ${state.error ? `<div class="biligumi-notice error">${escapeHtml(state.error)}</div>` : ""}
       <div class="biligumi-foot">
-        <span>${state.busy ? "处理中..." : progress.summary} · v${SCRIPT_VERSION}</span>
+        <span>${state.busy ? "处理中..." : progressSummary} · v${SCRIPT_VERSION}</span>
         ${renderFooterLinks(state.subjectId ? bangumiUrl : "", "打开 Bangumi")}
       </div>
     `, preserveContent);

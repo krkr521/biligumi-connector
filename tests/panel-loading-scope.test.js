@@ -82,6 +82,26 @@ function assertSlot(api, { active, indeterminate = false, width }) {
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
   const source = readSource(file);
 
+  test(label + ": a signed-out footer reports public episodes without claiming a watched count", () => {
+    const api = setup(source);
+    api.whitelisted = true;
+    api.state.subject = { id: api.state.subjectId };
+    api.state.episodes = [{ id: 1, type: 0, sort: 1 }, { id: 2, type: 0, sort: 2 }, { id: 3, type: 1, sort: 3 }];
+    runInSandbox(["getProgressInfo", "getNormalEpisodes", "getEpisodeSortValue", "getWatchedCount", "getEpisodeCollectionTypes"]
+      .map(name => extractFunction(source, name)).join("\n"), api);
+    const footer = (token, episodeCollections = []) => {
+      Object.assign(api.state, { token, episodeCollections });
+      api.render();
+      return api.panel.innerHTML.split('class="biligumi-foot"')[1];
+    };
+    assert.match(footer(""), /正片 2 集/);
+    assert.match(footer("account"), /0\/2 已看/);
+    assert.match(footer("account", [{ episode: { id: 1 }, type: 2 }]), /1\/2 已看/);
+    assert.doesNotMatch(footer(""), /已看/);
+    api.state.episodes = [];
+    assert.match(footer(""), /未读取章节/);
+  });
+
   test(label + ": a failed collapse preference is visible in either panel state", () => {
     const api = setup(source);
     api.whitelisted = true;
