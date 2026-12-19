@@ -235,6 +235,7 @@ function createSandbox({ withSettings = false } = {}) {
     assert.ok(html.includes('class="biligumi-button danger"'), "danger pending renders a danger button");
     assert.ok(html.includes('data-action="inline-confirm-accept"'), "accept button action");
     assert.ok(html.includes('data-action="inline-confirm-cancel"'), "cancel button action");
+    assert.ok(!html.includes("inline-confirm-secondary"), "ordinary confirmations keep two buttons");
     assert.ok(html.includes(">删除</button>"), "custom confirm label");
     assert.ok(html.includes(">取消</button>"), "custom cancel label");
 

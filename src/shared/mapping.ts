@@ -275,7 +275,7 @@ declare const withBindingsLock: Platform["withBindingsLock"];
   function formatLongVideoRangeGroupBindingPrompt(proposal: GroupProposal, subjectId: number): string {
     const subject = resolveLongVideoBindingSubject(subjectId);
     const subjectName = subject ? displaySubjectName(subject) : `Bangumi subject ${subjectId}`;
-    return `检测到同一季度被连续拆成 ${proposal.partCount} 个长视频分P（第${proposal.seasonNo}季 ${proposal.groupStart}-${proposal.groupEnd}集）。\n\n“${subjectName}”有 ${proposal.episodeCount} 集正片，可以让这些分P共用一次绑定；各分P的长视频起点和自动识别决定仍单独保存。\n\n确定应用到这一整组吗？\n\n取消只会绑定当前分P。`;
+    return `第${proposal.seasonNo}季第 ${proposal.groupStart}–${proposal.groupEnd} 集分布在连续 ${proposal.partCount} 个长视频分 P 中。\n\n“${subjectName}”有 ${proposal.episodeCount} 集正片。绑定整组后，各分 P 仍单独保存首集起点和自动识别设置。`;
   }
 
   function formatCollectionSourceRange(rule: Pick<MappingRule, "seasonKey" | "sourceStart" | "sourceEnd">): string {

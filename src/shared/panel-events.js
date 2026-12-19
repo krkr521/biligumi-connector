@@ -120,6 +120,7 @@
       requestBindSubject(Number(subjectId)).catch(showError);
     }
     if (action === "inline-confirm-accept") settleInlineConfirm(true);
+    if (action === "inline-confirm-secondary") settleInlineConfirm("secondary");
     if (action === "inline-confirm-cancel") settleInlineConfirm(false);
     if (action === "dismiss-api-relay") settleBgmApiRelayPrompt("cancel");
     if (action === "retry-official-api") settleBgmApiRelayPrompt("official");
@@ -181,7 +182,7 @@
         event.preventDefault();
         event.stopPropagation();
         // Escape dismisses the prompt without taking its secondary action.
-        settleInlineConfirm(null);
+        settleInlineConfirm(false);
       }
       return;
     }
@@ -340,8 +341,7 @@
   }
 
   function supersedeSubjectSearch() {
-    // Invalidate before dismissing. Cancelling a current range prompt would
-    // otherwise bind just this part. Unrelated confirmations stay open.
+    // Invalidate before dismissing so unrelated confirmations stay open.
     const searchId = ++subjectSearchSeq;
     const pending = state.inlineConfirm;
     if (pending?.context === "panel" && pending.isCurrent && !pending.isCurrent()) settleInlineConfirm(false);

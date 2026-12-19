@@ -207,7 +207,7 @@ function installPanelClick(file, api) {
 }
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
-  for (const action of ["Escape", "outside-escape", "close", "reset", "part", "group"]) {
+  for (const action of ["Escape", "outside-escape", "dismiss", "close", "reset", "part", "group"]) {
     test(label + ": only a deliberate long-video range choice may bind after " + action, async () => {
       const { api, storage, writes, requests } = loadBindingSearch(file);
       const click = installPanelClick(file, api);
@@ -228,7 +228,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         getCurrentVideoPartContext: () => part, isVideoCollectionSelectionAheadOfRoute: () => false,
         getCurrentLongVideoRangeGroupContext: () => group,
         getSubjectDeclaredTotalEpisodeCountForMapping: async () => 12, getSubjectMainEpisodeCountForMapping: async () => 12,
-        focusInlineConfirmButton() {}, canUsePlaybackSettings: () => true, renderSettingsDialog: () => "",
+        focusInlineConfirmButton() {}, escapeHtml: String, canUsePlaybackSettings: () => true, renderSettingsDialog: () => "",
         mountModal() { api.bindModalEvents(wrapper); }, removeModal() {}, mountSettingsInlineConfirm() {}, removeSettingsInlineConfirm() {},
         syncSettingsUpdateUi() {}, syncSettingsExtensionUpdateUi() {}, checkScriptUpdate: async () => {}, checkExtensionUpdate: async () => {},
         bindPlatformHotkeyInput() {}, bindSettingsAutoSave() {}, trapSettingsInlineConfirmFocus: () => false,
@@ -236,7 +236,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         queueApplySettingsFromDialog() { return api.settingsPersistQueue = Promise.resolve(true); },
       });
       const names = ["getBindingKeysForCurrentPage", "getCurrentLongVideoPartBindingKey", "buildLongVideoRangeGroupBindingProposal",
-        "formatLongVideoRangeGroupBindingPrompt", "applyLongVideoRangeGroupBinding", "requestInlineConfirm", "settleInlineConfirm",
+        "formatLongVideoRangeGroupBindingPrompt", "applyLongVideoRangeGroupBinding", "requestInlineConfirm", "settleInlineConfirm", "renderInlineConfirm",
         "openSettings", "closeSettings", "isSettingsDialogOpen", "resetSettingsToDefaults", "handlePanelKeydown",
         "bindModalEvents", "handleModalPointerDown", "handleModalPointerUp"];
       runInSandbox(names.map(name => extractFunction(source, name, { async: source.includes("  async function " + name + "(") })).join("\n"), api);
@@ -247,15 +247,19 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       } else click("bind", "123");
       await new Promise(setImmediate);
       const prompt = api.state.inlineConfirm;
-      assert.match(prompt.message, /取消只会绑定当前分P/);
+      const html = api.renderInlineConfirm();
+      assert.match(html, /data-action="inline-confirm-cancel">取消</);
+      assert.match(html, /data-action="inline-confirm-secondary">只绑当前分 P</);
+      assert.match(html, /data-action="inline-confirm-accept">绑定整组</);
       if (action === "part" || action === "group") {
-        click(action === "part" ? "inline-confirm-cancel" : "inline-confirm-accept");
+        click(action === "part" ? "inline-confirm-secondary" : "inline-confirm-accept");
         await new Promise(setImmediate);
         assert.deepEqual(storage.bindings, { [action === "part" ? "bili:BV1A:p1" : group.key]: 123 });
         return;
       }
-      if (action === "outside-escape") {
-        api.handlePanelKeydown({ key: "Escape", target: {}, isTrusted: true, preventDefault() {}, stopPropagation() {} });
+      if (action === "outside-escape" || action === "dismiss") {
+        if (action === "dismiss") click("inline-confirm-cancel");
+        else api.handlePanelKeydown({ key: "Escape", target: {}, isTrusted: true, preventDefault() {}, stopPropagation() {} });
         await new Promise(setImmediate);
         assert.equal(api.state.inlineConfirm, null);
         assert.deepEqual(writes, []);

@@ -74,18 +74,20 @@
     }
     // Replacing a prompt is not a click on its secondary action. Ordinary
     // yes/no confirmations still treat an interrupted choice as a decline.
-    settleInlineConfirm(null);
+    settleInlineConfirm(false);
+    const secondaryLabel = context === "panel" && options.secondaryLabel ? String(options.secondaryLabel) : "";
     return new Promise((resolve) => {
       state.inlineConfirm = {
         message: String(options.message || ""),
         confirmLabel: options.confirmLabel ? String(options.confirmLabel) : "确定",
         cancelLabel: options.cancelLabel ? String(options.cancelLabel) : "取消",
+        secondaryLabel,
         danger: Boolean(options.danger),
         collectionProposal: context === "panel" ? options.collectionProposal || null : null,
         isCurrent: typeof options.isCurrent === "function" ? options.isCurrent : null,
         context,
         returnFocus: context === "settings" ? document.activeElement : null,
-        resolve: choice => resolve(options.requireExplicitChoice ? choice : Boolean(choice)),
+        resolve,
       };
       if (state.inlineConfirm.context === "settings") {
         mountSettingsInlineConfirm();
@@ -96,11 +98,11 @@
     });
   }
 
-  function settleInlineConfirm(accepted) {
+  function settleInlineConfirm(choice) {
     const pending = state.inlineConfirm;
-    if (!pending) return;
-    if (accepted && pending.isCurrent && !pending.isCurrent()) accepted = false;
-    if (accepted && pending.collectionProposal) {
+    if (!pending || (choice === "secondary" && !pending.secondaryLabel)) return;
+    if (choice && pending.isCurrent && !pending.isCurrent()) choice = false;
+    if (choice === true && pending.collectionProposal) {
       const proposal = pending.collectionProposal;
       if (!proposal.startConfirmed || proposal.editError) return;
       try {
@@ -120,7 +122,11 @@
     } else {
       render();
     }
-    pending.resolve(accepted);
+    // A three-way prompt reserves false for the explicit secondary button.
+    // Every cancellation path, including navigation, dismisses both choices.
+    if (choice === "secondary") pending.resolve(false);
+    else if (!choice && pending.secondaryLabel) pending.resolve(null);
+    else pending.resolve(choice);
   }
 
   function focusInlineConfirmButton() {

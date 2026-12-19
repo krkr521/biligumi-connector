@@ -59,11 +59,12 @@
       checkLongVideoRange();
       const useLongVideoRangeGroup = longVideoRangeProposal
         ? longVideoRangeProposal.alreadyBound || await requestInlineConfirm({
-          message: formatLongVideoRangeGroupBindingPrompt(longVideoRangeProposal, subjectId), isCurrent, requireExplicitChoice: true,
+          message: formatLongVideoRangeGroupBindingPrompt(longVideoRangeProposal, subjectId), isCurrent,
+          confirmLabel: "绑定整组", secondaryLabel: "只绑当前分 P",
         })
         : false;
       if (!isCurrent()) return;
-      // Only a deliberate decline selects the current part instead of the group.
+      // The secondary action binds the current part. Dismissal writes nothing.
       if (useLongVideoRangeGroup === null) {
         if (state.busy && !state.busyOwner) {
           state.busy = false;

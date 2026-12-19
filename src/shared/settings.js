@@ -472,6 +472,7 @@
       + (proposal ? renderCollectionBindingEditor(proposal) : '')
       + '<div class="biligumi-inline-confirm-actions">'
       + '<button type="button" class="biligumi-button" data-action="inline-confirm-cancel">' + escapeHtml(pending.cancelLabel) + '</button>'
+      + (pending.secondaryLabel ? '<button type="button" class="biligumi-button" data-action="inline-confirm-secondary">' + escapeHtml(pending.secondaryLabel) + '</button>' : '')
       + '<button type="button" class="biligumi-button ' + (pending.danger ? 'danger' : 'primary')
       + '" data-action="inline-confirm-accept"' + (disabled ? ' disabled' : '') + '>' + escapeHtml(pending.confirmLabel) + '</button>'
       + '</div></div>';

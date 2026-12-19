@@ -22,6 +22,7 @@ interface InlineConfirmation {
   message: string;
   confirmLabel: string;
   cancelLabel: string;
+  secondaryLabel: string;
   danger: boolean;
   collectionProposal: (RangeProposal & { editError?: string }) | null;
   isCurrent: IsCurrentRequest | null;

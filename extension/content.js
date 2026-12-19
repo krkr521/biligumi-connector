@@ -6214,6 +6214,7 @@
       + (proposal ? renderCollectionBindingEditor(proposal) : '')
       + '<div class="biligumi-inline-confirm-actions">'
       + '<button type="button" class="biligumi-button" data-action="inline-confirm-cancel">' + escapeHtml(pending.cancelLabel) + '</button>'
+      + (pending.secondaryLabel ? '<button type="button" class="biligumi-button" data-action="inline-confirm-secondary">' + escapeHtml(pending.secondaryLabel) + '</button>' : '')
       + '<button type="button" class="biligumi-button ' + (pending.danger ? 'danger' : 'primary')
       + '" data-action="inline-confirm-accept"' + (disabled ? ' disabled' : '') + '>' + escapeHtml(pending.confirmLabel) + '</button>'
       + '</div></div>';
@@ -6624,6 +6625,7 @@
       requestBindSubject(Number(subjectId)).catch(showError);
     }
     if (action === "inline-confirm-accept") settleInlineConfirm(true);
+    if (action === "inline-confirm-secondary") settleInlineConfirm("secondary");
     if (action === "inline-confirm-cancel") settleInlineConfirm(false);
     if (action === "dismiss-api-relay") settleBgmApiRelayPrompt("cancel");
     if (action === "retry-official-api") settleBgmApiRelayPrompt("official");
@@ -6689,7 +6691,7 @@
         event.preventDefault();
         event.stopPropagation();
         // Escape dismisses the prompt without taking its secondary action.
-        settleInlineConfirm(null);
+        settleInlineConfirm(false);
       }
       return;
     }
@@ -6859,8 +6861,7 @@
   }
 
   function supersedeSubjectSearch() {
-    // Invalidate before dismissing. Cancelling a current range prompt would
-    // otherwise bind just this part. Unrelated confirmations stay open.
+    // Invalidate before dismissing so unrelated confirmations stay open.
     const searchId = ++subjectSearchSeq;
     const pending = state.inlineConfirm;
     if (pending?.context === "panel" && pending.isCurrent && !pending.isCurrent()) settleInlineConfirm(false);
@@ -7301,18 +7302,20 @@
     }
     // Replacing a prompt is not a click on its secondary action. Ordinary
     // yes/no confirmations still treat an interrupted choice as a decline.
-    settleInlineConfirm(null);
+    settleInlineConfirm(false);
+    const secondaryLabel = context === "panel" && options.secondaryLabel ? String(options.secondaryLabel) : "";
     return new Promise((resolve) => {
       state.inlineConfirm = {
         message: String(options.message || ""),
         confirmLabel: options.confirmLabel ? String(options.confirmLabel) : "确定",
         cancelLabel: options.cancelLabel ? String(options.cancelLabel) : "取消",
+        secondaryLabel,
         danger: Boolean(options.danger),
         collectionProposal: context === "panel" ? options.collectionProposal || null : null,
         isCurrent: typeof options.isCurrent === "function" ? options.isCurrent : null,
         context,
         returnFocus: context === "settings" ? document.activeElement : null,
-        resolve: choice => resolve(options.requireExplicitChoice ? choice : Boolean(choice)),
+        resolve,
       };
       if (state.inlineConfirm.context === "settings") {
         mountSettingsInlineConfirm();
@@ -7323,11 +7326,11 @@
     });
   }
 
-  function settleInlineConfirm(accepted) {
+  function settleInlineConfirm(choice) {
     const pending = state.inlineConfirm;
-    if (!pending) return;
-    if (accepted && pending.isCurrent && !pending.isCurrent()) accepted = false;
-    if (accepted && pending.collectionProposal) {
+    if (!pending || (choice === "secondary" && !pending.secondaryLabel)) return;
+    if (choice && pending.isCurrent && !pending.isCurrent()) choice = false;
+    if (choice === true && pending.collectionProposal) {
       const proposal = pending.collectionProposal;
       if (!proposal.startConfirmed || proposal.editError) return;
       try {
@@ -7347,7 +7350,11 @@
     } else {
       render();
     }
-    pending.resolve(accepted);
+    // A three-way prompt reserves false for the explicit secondary button.
+    // Every cancellation path, including navigation, dismisses both choices.
+    if (choice === "secondary") pending.resolve(false);
+    else if (!choice && pending.secondaryLabel) pending.resolve(null);
+    else pending.resolve(choice);
   }
 
   function focusInlineConfirmButton() {
@@ -7674,11 +7681,12 @@
       checkLongVideoRange();
       const useLongVideoRangeGroup = longVideoRangeProposal
         ? longVideoRangeProposal.alreadyBound || await requestInlineConfirm({
-          message: formatLongVideoRangeGroupBindingPrompt(longVideoRangeProposal, subjectId), isCurrent, requireExplicitChoice: true,
+          message: formatLongVideoRangeGroupBindingPrompt(longVideoRangeProposal, subjectId), isCurrent,
+          confirmLabel: "绑定整组", secondaryLabel: "只绑当前分 P",
         })
         : false;
       if (!isCurrent()) return;
-      // Only a deliberate decline selects the current part instead of the group.
+      // The secondary action binds the current part. Dismissal writes nothing.
       if (useLongVideoRangeGroup === null) {
         if (state.busy && !state.busyOwner) {
           state.busy = false;
@@ -17180,7 +17188,7 @@
   function formatLongVideoRangeGroupBindingPrompt(proposal, subjectId) {
     const subject = resolveLongVideoBindingSubject(subjectId);
     const subjectName = subject ? displaySubjectName(subject) : `Bangumi subject ${subjectId}`;
-    return `检测到同一季度被连续拆成 ${proposal.partCount} 个长视频分P（第${proposal.seasonNo}季 ${proposal.groupStart}-${proposal.groupEnd}集）。\n\n“${subjectName}”有 ${proposal.episodeCount} 集正片，可以让这些分P共用一次绑定；各分P的长视频起点和自动识别决定仍单独保存。\n\n确定应用到这一整组吗？\n\n取消只会绑定当前分P。`;
+    return `第${proposal.seasonNo}季第 ${proposal.groupStart}–${proposal.groupEnd} 集分布在连续 ${proposal.partCount} 个长视频分 P 中。\n\n“${subjectName}”有 ${proposal.episodeCount} 集正片。绑定整组后，各分 P 仍单独保存首集起点和自动识别设置。`;
   }
 
   function formatCollectionSourceRange(rule) {
