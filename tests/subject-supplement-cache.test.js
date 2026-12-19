@@ -25,6 +25,40 @@ function createSupplementLoader(sourcePath, parse = (html) => ({
 }
 
 for (const [label, sourcePath] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
+  test(`${label}: login redirects, sign-in forms and empty responses cannot poison the subject cache`, async () => {
+    const source = readSource(sourcePath);
+    const url = "https://bgm.tv/subject/1";
+    const responses = [
+      { status: 200, finalUrl: "https://bgm.tv/login?referer=/subject/1", responseText: "login" },
+      { status: 200, responseText: '<form action="/login"></form>' },
+      { status: 204, finalUrl: url, responseText: "" },
+      { status: 302, responseText: "redirect" },
+      { status: 200, finalUrl: url, responseText: "subject" },
+    ];
+    const api = {
+      URL, SCRIPT_VERSION: "test", BGM_WEB_BASE: "https://bgm.tv",
+      state: { subjectInfoPanelEnabled: true }, subjectInfoLinkCache: new Map(), subjectInfoLinkRequests: new Map(),
+      GM_xmlhttpRequest: request => request.onload(responses.shift()),
+      DOMParser: class {
+        parseFromString(html) {
+          return { html, querySelectorAll: selector => selector.includes("form") && html.startsWith("<form") ? [{}] : [] };
+        }
+      },
+      parseSubjectInfoWebRows: doc => [doc.html], parseCharacterActorRelations: () => ({}),
+    };
+    vm.runInNewContext(["bgmWebRequest", "parseSubjectInfoSupplement", "loadSubjectInfoSupplement"]
+      .map(name => extractFunction(source, name, { async: name === "loadSubjectInfoSupplement" })).join("\n"), api);
+    for (let i = 0; i < 4; i++) {
+      const invalid = await api.loadSubjectInfoSupplement(1);
+      assert.equal(invalid.rows.length, 0);
+      assert.equal(api.subjectInfoLinkCache.size, 0);
+    }
+    const restored = await api.loadSubjectInfoSupplement(1);
+    assert.equal(restored.rows[0], "subject");
+    assert.equal(await api.loadSubjectInfoSupplement(1), restored);
+    assert.equal(responses.length, 0);
+  });
+
   test(`${label}: disabling the info panel while the supplement loads leaves the page untouched`, async () => {
     const gate = Promise.withResolvers();
     const scope = {

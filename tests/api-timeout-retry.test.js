@@ -221,6 +221,8 @@ for (const [label, source] of sources) {
       api.GM_xmlhttpRequest = request => request.onload({ status: 200, finalUrl, responseText: "web" });
       if (finalUrl.endsWith("/1/") || finalUrl.includes("/login")) assert.equal(await api.bgmWebRequest("/subject/1"), "web");
       else await assert.rejects(api.bgmWebRequest("/subject/1"), /意外地址/);
+      if (finalUrl.endsWith("/1/")) assert.equal(await api.bgmWebRequest("/subject/1", { requireSamePath: true }), "web");
+      else await assert.rejects(api.bgmWebRequest("/subject/1", { requireSamePath: true }), /意外地址/);
     }
     assert.equal(api.decodeJsString("\\u0041\\x42\\'\\\"\\\\"), "AB'\"\\");
     assert.equal(api.decodeJsString("\\u005cx41"), "\\x41", "a decoded backslash must not start a second escape");

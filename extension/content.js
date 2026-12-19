@@ -7583,7 +7583,7 @@
     const key = String(subjectId);
     if (subjectInfoLinkCache.has(key)) return subjectInfoLinkCache.get(key);
     if (subjectInfoLinkRequests.has(key)) return subjectInfoLinkRequests.get(key);
-    const promise = bgmWebRequest(`/subject/${encodeURIComponent(key)}`)
+    const promise = bgmWebRequest(`/subject/${encodeURIComponent(key)}`, { requireSamePath: true })
       .then(parseSubjectInfoSupplement)
       .then((supplement) => {
         subjectInfoLinkCache.set(key, supplement);
@@ -7615,7 +7615,12 @@
 
   function parseSubjectInfoSupplement(html) {
     const links = {};
-    const doc = new DOMParser().parseFromString(String(html || ""), "text/html");
+    if (!html?.trim()) throw new Error("Bangumi 条目页为空。");
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    // Some GM adapters omit finalUrl. A sign-in form is not evidence that
+    // the subject has no links, so let a later refresh retry the request.
+    if (doc.querySelectorAll('form#loginForm, form[action="/login"], form[action^="/login?"], form[action^="https://bgm.tv/login"]').length
+      && !doc.querySelectorAll("#infobox, .infobox").length) throw new Error("Bangumi 返回了登录页。");
     const anchors = doc.querySelectorAll("#infobox a[href], .infobox a[href]");
     anchors.forEach((anchor) => {
       const text = normalizeSubjectInfoLinkText(anchor.textContent || "");
@@ -12242,7 +12247,7 @@
     });
   }
 
-  function bgmWebRequest(path) {
+  function bgmWebRequest(path, options = {}) {
     const url = `${BGM_WEB_BASE}${path}`;
     return new Promise((resolve, reject) => {
       GM_xmlhttpRequest({
@@ -12261,8 +12266,9 @@
           if (response.finalUrl) {
             try {
               const target = new URL(response.finalUrl);
+              const finalPath = target.pathname.replace(/\/$/, "");
               if (target.origin !== BGM_WEB_BASE || target.username || target.password || target.hash
-                || ![path, "/login"].includes(target.pathname.replace(/\/$/, ""))) {
+                || (finalPath !== path && (options.requireSamePath || finalPath !== "/login"))) {
                 throw new Error();
               }
             } catch (_) {
@@ -12270,7 +12276,7 @@
               return;
             }
           }
-          if (response.status < 200 || response.status >= 400) {
+          if (response.status < 200 || response.status >= 300) {
             reject(new Error(`Bangumi 网页请求返回 ${response.status}`));
             return;
           }

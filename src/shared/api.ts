@@ -348,7 +348,7 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
 
   // @platform bgm-request-once.ts
 
-  function bgmWebRequest(path: string): Promise<string> {
+  function bgmWebRequest(path: string, options: { requireSamePath?: boolean } = {}): Promise<string> {
     const url = `${BGM_WEB_BASE}${path}`;
     return new Promise((resolve, reject) => {
       GM_xmlhttpRequest({
@@ -367,8 +367,9 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
           if (response.finalUrl) {
             try {
               const target = new URL(response.finalUrl);
+              const finalPath = target.pathname.replace(/\/$/, "");
               if (target.origin !== BGM_WEB_BASE || target.username || target.password || target.hash
-                || ![path, "/login"].includes(target.pathname.replace(/\/$/, ""))) {
+                || (finalPath !== path && (options.requireSamePath || finalPath !== "/login"))) {
                 throw new Error();
               }
             } catch (_) {
@@ -376,7 +377,7 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
               return;
             }
           }
-          if (response.status < 200 || response.status >= 400) {
+          if (response.status < 200 || response.status >= 300) {
             reject(new Error(`Bangumi 网页请求返回 ${response.status}`));
             return;
           }
