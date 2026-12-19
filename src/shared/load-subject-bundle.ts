@@ -87,6 +87,8 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
       setBusy(loading, relayScope);
     }
     let loadId = 0;
+    let readSeq = 0;
+    let supersededFailure = false;
     const collectionRefreshContext = state.collectionRefreshContext;
     const isCurrentTarget = () => state.accountVersion === accountVersion && state.collectionRefreshContext === collectionRefreshContext
       && isRouteContextCurrent(routeContext) && Number(state.subjectId) === Number(subjectId) && String(state.token || "") === String(tokenSnapshot || "");
@@ -112,7 +114,10 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
       const readProgress = () => tokenSnapshot
         ? bgmRequestPagedData(`/v0/users/-/collections/${subjectId}/episodes?episode_type=0`, { auth: true, authToken: tokenSnapshot, allow404: true, dedup: false, pageSize: 200, relayScope })
         : Promise.resolve(null);
-      let readSeq = ++writes.readSeq;
+      // A private reread after a PATCH cannot make the original public
+      // response newer. Keep the initial sequence for the subject and cache.
+      const subjectRead = ++writes.readSeq;
+      readSeq = subjectRead;
       const [subject, episodes, charactersResult, initialCollection, initialProgress] = await Promise.all([
         trackProgress(bgmRequest(`/v0/subjects/${subjectId}`, { relayScope }) as Promise<InferenceSubject>, "已读取条目信息"),
         trackProgress(bgmRequestPagedData(`/v0/episodes?subject_id=${subjectId}&type=0`, { pageSize: 200, relayScope }), "已读取章节列表"),
@@ -121,11 +126,14 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
         tokenSnapshot ? trackProgress(readProgress(), "已读取观看进度") : null,
       ]);
       if (!isCurrent()) return;
+      writes.latestSubjectRead = Math.max(writes.latestSubjectRead, subjectRead);
+      const currentSubjectRead = () => isCurrent() && writes.latestSubjectRead === subjectRead;
       let cacheUnavailable = false;
       try {
-        await rememberBindingSubject(subject);
+        if (currentSubjectRead()) await rememberBindingSubject(subject, currentSubjectRead);
       } catch (error) {
         if (!isCurrent() || uiContext.searchSeq !== subjectSearchSeq) return;
+        if (!currentSubjectRead()) throw error;
         // The cache supplies evidence for inferred bindings, but is optional
         // for an already saved exact binding. Never overwrite damaged data.
         if (Number(subject.id) !== subjectId || (getCurrentDirectBindingSubjectId() !== subjectId
@@ -151,15 +159,18 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
           if (!isCurrent()) return;
         }
       }
-      state.subject = subject;
-      state.subjectImageRelayBase = relayScope.imageRelayBase || "";
-      state.subjectInfoLinks = {};
-      state.subjectInfoWebRows = [];
-      state.episodes = episodes.data || [];
-      state.longVideoDetectionCache = null;
-      state.longVideoDetectionKeyMemo = null;
-      state.characters = charactersResult.characters;
-      state.characterError = charactersResult.error;
+      const publishSubject = currentSubjectRead();
+      if (publishSubject) {
+        state.subject = subject;
+        state.subjectImageRelayBase = relayScope.imageRelayBase || "";
+        state.subjectInfoLinks = {};
+        state.subjectInfoWebRows = [];
+        state.episodes = episodes.data || [];
+        state.longVideoDetectionCache = null;
+        state.longVideoDetectionKeyMemo = null;
+        state.characters = charactersResult.characters;
+        state.characterError = charactersResult.error;
+      }
       const stableRead = stable();
       // A foreground refresh can acknowledge a saved edit before an older
       // background read returns. Only a published response supersedes a read.
@@ -177,7 +188,7 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
         }
         writes.publishedRead = readSeq;
       }
-      if (!superseded) {
+      if (!superseded && publishSubject) {
         state.subjectBundleContext = stableRead && reusableWriteVersion === readVersion
           ? { subjectId, token: String(tokenSnapshot || ""), collectionRefreshContext } : null;
       }
@@ -191,15 +202,22 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
         state.busyOwner = null;
       }
       render();
-      refreshSubjectInfoLinksInBackground(subjectId);
-      refreshStandaloneEpisodeInference().catch(() => {});
-      if (preserveLocal) checkAutoWatchProgress().catch((error) => {
+      if (publishSubject) {
+        refreshSubjectInfoLinksInBackground(subjectId);
+        refreshStandaloneEpisodeInference().catch(() => {});
+      }
+      if (preserveLocal && (publishSubject || !superseded)) checkAutoWatchProgress().catch((error) => {
         if (!state.busy && isCurrentTarget() && uiContext.searchSeq === subjectSearchSeq) showError(error);
       });
     } catch (error) {
-      if (isCurrent() && uiContext.searchSeq === subjectSearchSeq) throw error;
+      if (isCurrent() && uiContext.searchSeq === subjectSearchSeq) {
+        // A newer successful bundle has both halves of this response. Retire
+        // the old foreground spinner without replacing the new data with an error.
+        supersededFailure = readSeq > 0 && readSeq < writes.latestSubjectRead && readSeq < writes.publishedRead;
+        if (!supersededFailure) throw error;
+      }
     } finally {
-      const interrupted = !preserveLocal && !relayScope.closed && state.collectionRefreshContext !== collectionRefreshContext
+      const interrupted = !preserveLocal && !relayScope.closed && (supersededFailure || state.collectionRefreshContext !== collectionRefreshContext)
         && uiContext.searchSeq === subjectSearchSeq && state.busyOwner === relayScope && isRouteContextCurrent(routeContext)
         && state.accountVersion === accountVersion && Number(state.subjectId) === subjectId && String(state.token || "") === tokenSnapshot;
       finishBgmApiRelayScope(relayScope);

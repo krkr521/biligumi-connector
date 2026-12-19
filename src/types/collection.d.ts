@@ -38,6 +38,7 @@ export interface ManualProgressQueue {
 
 export interface CollectionWriteState {
   readSeq: number;
+  latestSubjectRead: number;
   publishedRead: number;
   count: number;
   version: number;

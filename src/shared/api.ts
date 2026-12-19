@@ -71,7 +71,7 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
     const key = `${accountVersion}:${subjectId}`;
     let writes = state.collectionWrites.get(key);
     if (!writes) {
-      writes = { count: 0, version: 0, idle: null, readSeq: 0, publishedRead: 0 };
+      writes = { count: 0, version: 0, idle: null, readSeq: 0, latestSubjectRead: 0, publishedRead: 0 };
       state.collectionWrites.set(key, writes);
     }
     return writes;

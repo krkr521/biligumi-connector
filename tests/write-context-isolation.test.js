@@ -1476,6 +1476,65 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": late bundles cannot roll back public details or their binding evidence", async () => {
+    for (const delay of ["collection", "cache", "progress retry", "foreground", "anonymous", "late cache error", "late request error"]) {
+      const entered = deferred(), release = deferred(), remembered = [];
+      const block = async () => { entered.resolve(); await release.promise; };
+      let revision = 0, collectionReads = 0, supplementReads = 0;
+      const scope = bundleSandbox(source, extension, {
+        bgmRequest: async path => {
+          if (path.startsWith("/v0/subjects/")) return { id: 101, name: "version " + ++revision, eps: revision };
+          const read = ++collectionReads;
+          if (read === 1 && !delay.includes("cache")) {
+            await block();
+            if (delay === "late request error") throw new Error("stale request");
+          }
+          return { type: 3, rate: read + 3 };
+        },
+        bgmRequestPagedData: async path => {
+          if (!path.startsWith("/v0/episodes?")) return { data: [] };
+          const data = Array.from({ length: revision }, (_, i) => ({ id: 1001 + i, type: 0, sort: i + 1 }));
+          if (revision === 1 && delay === "anonymous") await block();
+          return { data };
+        },
+        loadSubjectCharacters: async () => ({ characters: [{ id: revision }], error: "" }),
+        rememberBindingSubject: async (subject, canRemember = () => true) => {
+          if (subject.eps === 1 && delay.includes("cache")) {
+            await block();
+            if (delay === "late cache error") throw new Error("stale cache");
+          }
+          if (canRemember()) remembered.push(subject.eps);
+        },
+        refreshSubjectInfoLinksInBackground: () => { supplementReads++; },
+      });
+      if (delay === "anonymous") scope.state.token = "";
+      const foreground = delay === "foreground" || delay.includes("error");
+      const first = foreground ? scope.api.loadSubjectBundle() : scope.api.loadSubjectBundlePreservingLocal(null);
+      await entered.promise;
+      if (delay === "progress retry") scope.api.getCollectionWriteState(101).version++;
+      if (foreground) await scope.api.loadSubjectBundlePreservingLocal(null);
+      else await scope.api.loadSubjectBundle();
+      assert.equal(scope.state.episodes.length, 2, delay);
+      scope.state.subjectInfoLinks = { site: "latest" };
+      scope.state.longVideoDetectionCache = { ready: true };
+      const context = scope.state.subjectBundleContext;
+      release.resolve();
+      await first;
+      assert.deepEqual(remembered, [2], delay);
+      assert.equal(scope.state.subject.name, "version 2", delay);
+      assert.equal(scope.state.episodes.length, 2, delay);
+      assert.equal(scope.state.characters[0].id, 2, delay);
+      assert.equal(scope.state.subjectInfoLinks.site, "latest", delay);
+      assert.equal(scope.state.longVideoDetectionCache?.ready, true, delay);
+      assert.equal(supplementReads, 1, delay);
+      assert.equal(scope.state.subjectBundleContext, context, delay);
+      if (delay === "progress retry") assert.equal(scope.state.collection.rate, 6, "a fresh private reread still applies");
+      assert.equal(scope.state.busy, false, delay);
+      assert.equal(scope.state.busyOwner, null, delay);
+      assert.doesNotMatch(scope.state.message, /正在读取/, delay);
+    }
+  });
+
   test(label + ": an older read cannot undo a newer rating acknowledgement or episode progress", async () => {
     for (const first of ["rating timer", "editor", "manual"]) {
       const entered = deferred();

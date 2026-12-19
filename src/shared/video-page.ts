@@ -356,12 +356,13 @@ declare const getNonMainPreviewTitleToken: typeof import("./titles").getNonMainP
       .trim();
   }
 
-  async function rememberBindingSubject(subject: InferenceSubject): Promise<void> {
+  async function rememberBindingSubject(subject: InferenceSubject, canRemember?: () => boolean): Promise<void> {
     const subjectId = Number(subject && subject.id);
     const extractedNames = extractSubjectBindingNames(subject);
     const declaredTotalEpisodes = getDeclaredTotalEpisodeCount(subject);
     if (!subjectId || (!extractedNames.length && declaredTotalEpisodes == null)) return;
     await updateStoredBindingSubjects((subjects) => {
+      if (canRemember && !canRemember()) return false;
       const key = String(subjectId);
       const stored = subjects[key];
       if (Object.hasOwn(subjects, key) && !isUsableBindingEvidence(stored)) {
