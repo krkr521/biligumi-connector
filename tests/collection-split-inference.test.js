@@ -230,7 +230,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
-  test(label + ": a short split upload cannot inherit an archive binding or mark the whole episode", async () => {
+  test(label + ": short split and EP0 uploads cannot inherit an archive binding or mark the whole episode", async () => {
     const { api } = setup(source);
     const names = ["getDirectBindingKeysForCurrentPage", "getBindingKeysForCurrentPage"];
     runInSandbox(names.map(name => extractFunction(source, name)).join("\n"), api);
@@ -245,6 +245,12 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       [["1.1", "1.2"], true],
       [["S4E1.1", "S4E1.2", "S4E1.3", "S4E1.4"], true],
       [["4.1.1", "4.1.2"], true],
+      [["0", "1"], true],
+      [["EP00", "EP01", "EP02"], true],
+      [["第零集", "第一集"], true],
+      [["S1E0", "S1E1", "S1E2"], true],
+      [["0", "2", "3"], false],
+      [["EP01", "EP02", "EP03", "EP04"], false],
       [["01", "02", "03"], false],
       [["第1集", "第2集"], false],
       [["1.5", "2.5"], false],

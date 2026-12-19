@@ -14373,12 +14373,16 @@
     return result && episode.explicitFragment ? { ...result, explicitFragment: true } : result;
   }
 
-  function parseBareCollectionEpisodeTitle(value) {
-    const text = stripTrailingDurationText(String(value || "").replace(/\s+/g, " ").trim());
-    const match = text.match(/^(?:0*(\d{1,3})|\(\s*0*(\d{1,3})\s*\)|（\s*0*(\d{1,3})\s*）)$/);
+  function parseBareCollectionEpisodeTitle(value, nextFromZero = 0) {
+    const text = stripTrailingDurationText(String(value || "").normalize("NFKC").replace(/\s+/g, " ").trim());
+    const match = text.match(/^(?:0*(\d{1,3})|\(\s*0*(\d{1,3})\s*\)|(?:episode|ep?\.?|#)\s*([\d零〇一二两兩三四五六七八九十百]+)|(?:第\s*)?([\d零〇一二两兩三四五六七八九十百]+)\s*[话話集])$/i);
     if (!match) return null;
-    const episodeNo = Number(match[1] || match[2] || match[3]);
-    if (!Number.isFinite(episodeNo) || episodeNo < 0) return null;
+    const bare = match[1] || match[2];
+    const episodeNo = bare ? Number(bare) : parseChineseNumber(match[3] || match[4]);
+    if (!Number.isInteger(episodeNo) || episodeNo < 0 || episodeNo > 999) return null;
+    // Keep ordinary labeled 1…N uploads on the regular title path. A run
+    // starting at EP0 needs the same explicit alignment as bare 0, 1, 2.
+    if (!bare && episodeNo !== 0 && episodeNo !== nextFromZero) return null;
     return {
       seasonKey: "default",
       seasonNo: null,
@@ -14433,11 +14437,14 @@
     const spacedCandidates = new Map();
     const pairedSeasons = new Set();
     const lastEpisodeBySeason = new Map();
+    let nextFromZero = 0;
     const rows = nodes.map((node, index) => {
       const title = getVideoPartNodeTitle(node);
       const candidate = parseCollectionPartTitle(title, true);
       const structuredParsed = candidate?.spacedLetter ? parseCollectionPartTitle(title) : candidate;
-      const bareNumericParsed = structuredParsed ? null : parseBareCollectionEpisodeTitle(title);
+      const bareNumericParsed = structuredParsed ? null : parseBareCollectionEpisodeTitle(title, nextFromZero);
+      nextFromZero = bareNumericParsed && (bareNumericParsed.episodeNo === 0 || bareNumericParsed.episodeNo === nextFromZero)
+        ? bareNumericParsed.episodeNo + 1 : 0;
       if (candidate?.spacedLetter) spacedCandidates.set(index, candidate);
       const episode = candidate || bareNumericParsed;
       if (episode) lastEpisodeBySeason.set(episode.seasonKey, Math.max(lastEpisodeBySeason.get(episode.seasonKey) ?? 0, episode.episodeNo));
@@ -14619,7 +14626,9 @@
       });
       const seasonNo = currentRow?.parsed?.seasonNo;
       const multiSeason = seasonNo && rows.some(row => row.parsed?.seasonNo && row.parsed.seasonNo !== seasonNo);
-      if (!split && !multiSeason && !hasMultipleEpisodeLabels(currentRow?.title || part.title)) return null;
+      const startsAtZero = rows.some(({ parsed }, index) => parsed?.episodeNo === 0
+        && rows[index + 1]?.parsed?.episodeNo === 1 && rows[index + 1].parsed?.seasonKey === parsed.seasonKey);
+      if (!split && !multiSeason && !startsAtZero && !hasMultipleEpisodeLabels(currentRow?.title || part.title)) return null;
     }
     const qualifiedCurrentRow = shortList ? null : parsedRows.find((row) => row.partNo === part.partNo) || null;
     // A new season may contain only its first episode, possibly split into

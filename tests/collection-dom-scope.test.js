@@ -322,6 +322,28 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": labeled EP0 runs require alignment before P2 can resolve to the second main episode", () => {
+    for (const titles of [
+      ["第0集", "第1集", "第2集", "第3集"],
+      ["EP00", "EP01", "EP02", "EP03"],
+      ["第零话", "第一话", "第二话", "第三话"],
+      ["ＥＰ００", "(1)", "第２話", "＃０３"],
+    ]) {
+      const list = partList(titles, 1);
+      const api = setup(source, element("document", {}, [list.root]), { titles, urlPart: 2 });
+      const context = api.getCurrentCollectionPartContext();
+      assert.equal(context.groupStart, 0, titles.join(", "));
+      assert.equal(context.episodeNo, 1);
+      assert.equal(api.isCurrentOrdinaryEpisodeCollection(context), false);
+      assert.equal(api.detectCurrentEpisodeNo("测试动画 第1集"), null);
+      api.state.collectionMappings[context.bvid] = [{
+        seasonKey: "default", sourceStart: 0, sourceEnd: 3, targetStart: 1, subjectId: 999,
+      }];
+      assert.equal(api.detectCurrentEpisodeNo("测试动画 第1集"), 2);
+      assert.equal(api.state.currentEpisodeNumberSource, "ordinal");
+    }
+  });
+
   test(label + ": an ordinary P switch cannot take its episode from the still-active adjacent row", () => {
     for (const titles of [["1", "2", "3", "4", "5"], ["第1集", "第2集", "第3集", "第4集", "第5集"]]) {
       for (const makeList of [partList, playerPartList]) {
