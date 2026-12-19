@@ -193,6 +193,7 @@ const sandbox = {
 const realHelpers = [
   ...["isInitialRecord", "normalizeStoredMap", "initialBoolean", "initialNumber"].map(name => extractFunction(userscriptSource, name)),
   extractFunction(userscriptSource, "getNormalEpisodes"),
+  extractFunction(userscriptSource, "isEpisodePage"),
   extractFunction(userscriptSource, "getEpisodeDisplayNo"),
   extractFunction(userscriptSource, "getEpisodeLocalNo"),
   extractFunction(userscriptSource, "escapeHtml"),

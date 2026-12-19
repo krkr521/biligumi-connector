@@ -81,6 +81,7 @@ declare const isExplicitLongVideoPartRange: typeof import("./parts").isExplicitL
 declare const getEpisodeDisplayDurationSeconds: typeof import("./timeline").getEpisodeDisplayDurationSeconds;
 declare const getNormalEpisodes: typeof import("./episodes").getNormalEpisodes;
 declare const bgmRequest: typeof import("./relay").bgmRequest;
+declare const isEpisodePage: typeof import("./api").isEpisodePage;
 declare const getLongVideoEpisodeSegment: typeof import("./parts").getLongVideoEpisodeSegment;
 declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLongVideoEpisodeTimeline;
 
@@ -415,7 +416,7 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
     if (loaded !== null && loaded === cached) return Promise.resolve(loaded);
     if (loaded === null && cached !== null) return Promise.resolve(cached);
     const request = (async () => {
-      let episodes = loaded === null ? [] : getNormalEpisodes();
+      const episodes = loaded === null ? [] : getNormalEpisodes();
       if (!episodes.length) {
         let response;
         try {
@@ -425,12 +426,20 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
         }
         const total = response?.total;
         const data = response?.data;
-        if (typeof total !== "number" || !Number.isSafeInteger(total) || total < 0
+        if (!isEpisodePage(response, false, safeSubjectId) || typeof total !== "number"
+          || (response.offset != null && response.offset !== 0)
           || !Array.isArray(data) || data.length !== Math.min(2, total)
-          || data.some((item) => !item || typeof item !== "object"
-            || (item.subject_id !== undefined && item.subject_id !== safeSubjectId))) return false;
-        episodes = total === 1 ? data : [];
-        return remember(total === 1 && isSingleEpisodeAnimeMovie(episodes));
+          || data.some((item) => item.type !== 0)
+          || new Set(data.map((item) => item.id)).size !== data.length) return false;
+        if (total === 1) {
+          // The short probe may only cache a decision about one main
+          // episode when its runtime is usable. Retry incomplete responses.
+          const { duration_seconds: seconds, duration } = data[0];
+          if ((seconds != null && typeof seconds !== "number" && typeof seconds !== "string")
+            || (duration != null && typeof duration !== "string")
+            || !getEpisodeDisplayDurationSeconds(data[0])) return false;
+        }
+        return remember(total === 1 && isSingleEpisodeAnimeMovie(data));
       }
       return remember(isSingleEpisodeAnimeMovie(episodes));
     })().finally(() => animeMovieClassificationRequests.delete(requestKey));

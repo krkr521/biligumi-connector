@@ -1390,7 +1390,7 @@ globalThis.readHybridContext = getCurrentCollectionPartContext;`, hybridSandbox)
     },
   };
   runInSandbox(
-    `${functionSource("getSubjectMainEpisodeCountForMapping", true)};globalThis.readCount = getSubjectMainEpisodeCountForMapping;`,
+    `${functionSource("isEpisodePage")}${functionSource("getSubjectMainEpisodeCountForMapping", true)};globalThis.readCount = getSubjectMainEpisodeCountForMapping;`,
     countSandbox,
   );
   assert.equal(await countSandbox.readCount(42), 2, "prefer already-loaded type=0 main episodes");
@@ -1401,7 +1401,7 @@ globalThis.readHybridContext = getCurrentCollectionPartContext;`, hybridSandbox)
   countSandbox.bgmRequest = async (path) => {
     apiCalls += 1;
     assert.match(path, /subject_id=99&type=0/);
-    return { total: 12, data: [{ id: 1 }] };
+    return { total: 12, data: [{ id: 1, sort: 1, type: 0 }] };
   };
   apiCalls = 0;
   assert.equal(await countSandbox.readCount(99), 12, "fall back to type=0 episodes API total");

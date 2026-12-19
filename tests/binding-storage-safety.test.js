@@ -108,17 +108,46 @@ for (const [platform, file] of [["userscript", USERSCRIPT_PATH], ["extension", E
     assert.equal(JSON.parse(api.store[key])[101], "damaged");
   });
 
+  test(platform + ": a movie probe must see valid main episodes before updating its cache", async () => {
+    const api = fixture(file, ["classifyAnimeMovieSubject", "isEpisodePage", "getCachedAnimeMovieClassification",
+      "getLoadedAnimeMovieClassification", "getAnimeMoviePlatformDecision", "isSingleEpisodeAnimeMovie",
+      "getEpisodeDisplayDurationSeconds", "parseEpisodeDurationText", "cacheAnimeMovieClassification",
+      "normalizeAnimeMovieClassifications", "resolveLongVideoBindingSubject", "updateLongVideoMap"]);
+    Object.assign(api, extractConstants(readSource(file), ["ANIME_MOVIE_MIN_EPISODE_DURATION_SECONDS",
+      "ANIME_MOVIE_CLASSIFICATION_CACHE_MAX_AGE_MS", "ANIME_MOVIE_CLASSIFICATION_CACHE_MAX_ENTRIES"]), {
+      animeMovieClassificationRequests: new Map(),
+    });
+    Object.assign(api.state, { searchResults: [], animeMovieClassifications: {} });
+    const movie = { id: 1001, type: 0, sort: 1, duration_seconds: 8500 };
+    for (const invalid of [
+      { total: 1, data: [{ ...movie, type: 1 }] },
+      { total: 1, data: [{ ...movie, duration_seconds: [8500] }] },
+      { total: 1, data: [{ ...movie, duration_seconds: null, duration: ["02:20:00"] }] },
+      { total: 1, data: [{}] },
+      { total: 1, data: [movie], offset: 1 },
+      { total: 2, data: [movie, movie] },
+    ]) {
+      api.bgmRequest = async () => invalid;
+      assert.equal(await api.classifyAnimeMovieSubject(101), false);
+      assert.equal(api.state.animeMovieClassifications[101], undefined);
+      assert.deepEqual(api.writes, []);
+    }
+    api.bgmRequest = async () => ({ total: 1, data: [{ ...movie, duration_seconds: "8500" }] });
+    assert.equal(await api.classifyAnimeMovieSubject(101), true, "retry a corrected episode list");
+    assert.equal(api.state.animeMovieClassifications[101].isMovie, true);
+  });
+
   test(platform + ": a broken movie cache cannot block initial TV binding or change a known classification", async () => {
     const api = fixture(file, ["getLongVideoBindReadinessForSubject", "getLongVideoBindReadiness",
       "getLongVideoDurationSeconds", "classifyAnimeMovieSubjectWithTimeout", "classifyAnimeMovieSubject",
       "getCachedAnimeMovieClassification", "getLoadedAnimeMovieClassification", "getAnimeMoviePlatformDecision",
       "isSingleEpisodeAnimeMovie", "getEpisodeDisplayDurationSeconds", "cacheAnimeMovieClassification",
       "normalizeAnimeMovieClassifications", "resolveLongVideoBindingSubject", "setLongVideoEpisodeModeDecision",
-      "updateLongVideoMap", "initialBoolean", "requestBindSubject"]);
+      "updateLongVideoMap", "initialBoolean", "requestBindSubject", "isEpisodePage"]);
     const key = api.STORAGE.animeMovieClassifications;
     const damaged = api.store[key] = '{"101":';
     const calls = [];
-    const movie = { duration_seconds: 5400 };
+    const movie = { id: 1001, type: 0, sort: 1, duration_seconds: 5400 };
     Object.assign(api, extractConstants(readSource(file), [
       "LONG_VIDEO_MIN_DURATION_SECONDS", "LONG_VIDEO_BIND_WAIT_TIMEOUT_MS", "ANIME_MOVIE_MIN_EPISODE_DURATION_SECONDS",
       "ANIME_MOVIE_CLASSIFICATION_CACHE_MAX_AGE_MS", "ANIME_MOVIE_CLASSIFICATION_CACHE_MAX_ENTRIES",

@@ -12502,7 +12502,7 @@
 
   // Dropping malformed rows can shift episode numbers or silently clear progress.
   // Validate the whole page before publishing any part of a new snapshot.
-  function isEpisodePage(value, progress, subjectId) {
+  function isEpisodePage(value, progress, subjectId, mainOnly = false) {
     const isRecord = (row) =>
       row !== null && typeof row === "object" && !Array.isArray(row);
     if (!isRecord(value) || !Array.isArray(value.data)) return false;
@@ -12518,6 +12518,9 @@
       // including the nested episode on a user's progress row.
       if ((episode.subject_id !== undefined && episode.subject_id !== subjectId)
         || (row.subject_id !== undefined && row.subject_id !== subjectId)) return false;
+      // On progress rows the outer type describes watch status. Some API
+      // versions return only the nested ID, but an explicit type must match.
+      if (mainOnly && episode.type !== undefined && episode.type !== 0) return false;
       if (progress) return true;
       const sort = episode.sort;
       return sort === null || typeof sort === "string" || Number.isFinite(sort);
@@ -12527,11 +12530,12 @@
     const { pageSize = 100, ...requestOptions } = options;
     const limit = Math.max(1, Math.min(1000, Number(pageSize) || 100));
     const progress = path.startsWith("/v0/users/-/collections/");
+    const mainOnly = progress ? /[?&]episode_type=0(?:&|$)/.test(path) : /[?&]type=0(?:&|$)/.test(path);
     const subjectId = Number(progress ? path.match(/\/collections\/(\d+)\/episodes/)?.[1]
       : path.match(/[?&]subject_id=(\d+)(?:&|$)/)?.[1]);
     return readEpisodePages(
       (offset) => bgmRequest(appendQuery(path, { limit, offset }), requestOptions),
-      { progress, limit, subjectId, allow404: requestOptions.allow404 },
+      { progress, limit, subjectId, mainOnly, allow404: requestOptions.allow404 },
     );
   }
 
@@ -12549,7 +12553,7 @@
       if (response === null && allow404 && offset === 0) {
         return { data: [], total: 0, limit, offset, notFound: true };
       }
-      if (!isEpisodePage(response, progress, options.subjectId) || (response.offset != null && response.offset !== offset)
+      if (!isEpisodePage(response, progress, options.subjectId, options.mainOnly) || (response.offset != null && response.offset !== offset)
         || (total != null && response.total != null && response.total !== total)) {
         throw new Error(`Bangumi ${label}数据格式异常，请刷新后重试。`);
       }
@@ -12636,7 +12640,7 @@
       const wanted = new Set(body.episode_id.map(Number));
       const { data: entries } = await readEpisodePages(
         (offset) => read(pathname + "?episode_type=0&limit=200&offset=" + offset),
-        { progress: true, limit: 200, subjectId, label: "写入超时，核对时读取的观看进度" },
+        { progress: true, mainOnly: true, limit: 200, subjectId, label: "写入超时，核对时读取的观看进度" },
       );
       for (const { episode, type } of entries) {
         if (wanted.has(episode.id) && type !== body.type) return false;
@@ -16025,11 +16029,13 @@
     }
     // Never trust search-result eps/total_episodes; they are often stale or include specials.
     const response = await bgmRequest(`/v0/episodes?subject_id=${safeSubjectId}&type=0&limit=1&offset=0`);
-    const total = Number(response?.total);
     if (Array.isArray(response?.data) && response.data.some(row => row?.subject_id !== undefined && row.subject_id !== safeSubjectId)) {
       throw new Error("Bangumi 正片话数对应的条目 ID 异常，请稍后重新绑定。");
     }
-    if (Number.isSafeInteger(total) && total > 0) return total;
+    if (isEpisodePage(response, false, safeSubjectId, true) && response.data.length === 1
+      && (response.offset == null || response.offset === 0) && response.total != null && response.total > 0) {
+      return response.total;
+    }
     // This request intentionally uses limit=1, so data.length is not a total.
     throw new Error("无法读取该 Bangumi 条目的正片话数");
   }
@@ -16916,7 +16922,7 @@
     if (loaded !== null && loaded === cached) return Promise.resolve(loaded);
     if (loaded === null && cached !== null) return Promise.resolve(cached);
     const request = (async () => {
-      let episodes = loaded === null ? [] : getNormalEpisodes();
+      const episodes = loaded === null ? [] : getNormalEpisodes();
       if (!episodes.length) {
         let response;
         try {
@@ -16926,12 +16932,20 @@
         }
         const total = response?.total;
         const data = response?.data;
-        if (typeof total !== "number" || !Number.isSafeInteger(total) || total < 0
+        if (!isEpisodePage(response, false, safeSubjectId) || typeof total !== "number"
+          || (response.offset != null && response.offset !== 0)
           || !Array.isArray(data) || data.length !== Math.min(2, total)
-          || data.some((item) => !item || typeof item !== "object"
-            || (item.subject_id !== undefined && item.subject_id !== safeSubjectId))) return false;
-        episodes = total === 1 ? data : [];
-        return remember(total === 1 && isSingleEpisodeAnimeMovie(episodes));
+          || data.some((item) => item.type !== 0)
+          || new Set(data.map((item) => item.id)).size !== data.length) return false;
+        if (total === 1) {
+          // The short probe may only cache a decision about one main
+          // episode when its runtime is usable. Retry incomplete responses.
+          const { duration_seconds: seconds, duration } = data[0];
+          if ((seconds != null && typeof seconds !== "number" && typeof seconds !== "string")
+            || (duration != null && typeof duration !== "string")
+            || !getEpisodeDisplayDurationSeconds(data[0])) return false;
+        }
+        return remember(total === 1 && isSingleEpisodeAnimeMovie(data));
       }
       return remember(isSingleEpisodeAnimeMovie(episodes));
     })().finally(() => animeMovieClassificationRequests.delete(requestKey));

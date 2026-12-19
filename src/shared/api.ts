@@ -10,6 +10,7 @@ export type {
   buildBgmApiUrl,
   getCollectionWriteState,
   getCurrentRouteSelectionKey,
+  isEpisodePage,
   isExpectedBgmApiFinalUrl,
   isRelayEligibleTransportError,
   isRetryableApiError,
@@ -26,7 +27,7 @@ export type {
 type EpisodeItem = EpisodeCollection | Episode;
 type EpisodePage<T> = Pick<BgmPage<T>, "data"> & Partial<Pick<BgmPage<T>, "total" | "limit" | "offset">>;
 type ReadEpisodePage = (offset: number) => Promise<unknown>;
-type EpisodePageOptions = { progress: boolean; limit: number; subjectId: number; allow404?: boolean; label?: string };
+type EpisodePageOptions = { progress: boolean; limit: number; subjectId: number; mainOnly?: boolean; allow404?: boolean; label?: string };
 type ApiErrorBody = NonNullable<ApiErrorResponse["response"]>;
 type TransportFailure = Parameters<TransportRequest["onerror"]>[0];
 
@@ -102,7 +103,7 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
 
   // Dropping malformed rows can shift episode numbers or silently clear progress.
   // Validate the whole page before publishing any part of a new snapshot.
-  function isEpisodePage(value: unknown, progress: boolean, subjectId: number): value is EpisodePage<EpisodeItem> {
+  function isEpisodePage(value: unknown, progress: boolean, subjectId: number, mainOnly = false): value is EpisodePage<EpisodeItem> {
     const isRecord = (row: unknown): row is Record<string, unknown> =>
       row !== null && typeof row === "object" && !Array.isArray(row);
     if (!isRecord(value) || !Array.isArray(value.data)) return false;
@@ -118,6 +119,9 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
       // including the nested episode on a user's progress row.
       if ((episode.subject_id !== undefined && episode.subject_id !== subjectId)
         || (row.subject_id !== undefined && row.subject_id !== subjectId)) return false;
+      // On progress rows the outer type describes watch status. Some API
+      // versions return only the nested ID, but an explicit type must match.
+      if (mainOnly && episode.type !== undefined && episode.type !== 0) return false;
       if (progress) return true;
       const sort = episode.sort;
       return sort === null || typeof sort === "string" || Number.isFinite(sort);
@@ -131,11 +135,12 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
     const { pageSize = 100, ...requestOptions } = options;
     const limit = Math.max(1, Math.min(1000, Number(pageSize) || 100));
     const progress = path.startsWith("/v0/users/-/collections/");
+    const mainOnly = progress ? /[?&]episode_type=0(?:&|$)/.test(path) : /[?&]type=0(?:&|$)/.test(path);
     const subjectId = Number(progress ? path.match(/\/collections\/(\d+)\/episodes/)?.[1]
       : path.match(/[?&]subject_id=(\d+)(?:&|$)/)?.[1]);
     return readEpisodePages(
       (offset) => bgmRequest(appendQuery(path, { limit, offset }), requestOptions),
-      { progress, limit, subjectId, allow404: requestOptions.allow404 },
+      { progress, limit, subjectId, mainOnly, allow404: requestOptions.allow404 },
     );
   }
 
@@ -155,7 +160,7 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
       if (response === null && allow404 && offset === 0) {
         return { data: [], total: 0, limit, offset, notFound: true };
       }
-      if (!isEpisodePage(response, progress, options.subjectId) || (response.offset != null && response.offset !== offset)
+      if (!isEpisodePage(response, progress, options.subjectId, options.mainOnly) || (response.offset != null && response.offset !== offset)
         || (total != null && response.total != null && response.total !== total)) {
         throw new Error(`Bangumi ${label}数据格式异常，请刷新后重试。`);
       }
@@ -242,7 +247,7 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
       const wanted = new Set(body.episode_id.map(Number));
       const { data: entries } = await readEpisodePages(
         (offset) => read(pathname + "?episode_type=0&limit=200&offset=" + offset),
-        { progress: true, limit: 200, subjectId, label: "写入超时，核对时读取的观看进度" },
+        { progress: true, mainOnly: true, limit: 200, subjectId, label: "写入超时，核对时读取的观看进度" },
       );
       for (const { episode, type } of entries) {
         if (wanted.has(episode.id) && type !== body.type) return false;

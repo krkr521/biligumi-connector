@@ -46,12 +46,27 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
   const source = readSource(file);
   const editingNames = ["getCollectionBindingStartOptions", "reviseCollectionRangeBindingProposal", "sameCollectionMappingRule"];
 
+  test(label + ": a mapping count requires a real first row from the requested main-episode page", async () => {
+    const api = load(source, ["getSubjectMainEpisodeCountForMapping", "isEpisodePage"]);
+    const episode = { id: 101, subject_id: subjectId, type: 0, sort: 1 };
+    const valid = { total: 12, offset: 0, limit: 1, data: [episode] };
+    for (const patch of [
+      { total: [12] }, { total: true }, { offset: 3 }, { data: [] }, { data: null }, { data: [null] },
+      { data: [episode, episode] }, { data: [{ ...episode, id: 0 }] }, { data: [{ ...episode, type: 1 }] },
+    ]) {
+      api.bgmRequest = async () => ({ ...valid, ...patch });
+      await assert.rejects(api.getSubjectMainEpisodeCountForMapping(subjectId), /正片话数/);
+    }
+    api.bgmRequest = async () => valid;
+    assert.equal(await api.getSubjectMainEpisodeCountForMapping(subjectId), 12);
+  });
+
   test(label + ": a first mapping checks one episode and inspects the full list only for an EP0 source", async () => {
     const requests = [];
     const current = context();
     const api = load(source, [
       ...editingNames, "buildCollectionRangeBindingProposal", "getSubjectMainEpisodeInfoForMapping",
-      "getSubjectMainEpisodeCountForMapping",
+      "getSubjectMainEpisodeCountForMapping", "isEpisodePage",
     ], {
       getCurrentCollectionPartContext: () => current,
       getCollectionMappingResolution: () => ({ ambiguous: false, rule: null }),

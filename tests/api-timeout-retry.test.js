@@ -752,8 +752,10 @@ for (const [label, source] of sources) {
     for (const [badPath, badRow] of [
       ["/v0/episodes", null], ["/v0/episodes", { id: 0, type: 0, sort: 1 }],
       ["/v0/episodes", { id: 1, type: 0, sort: {} }],
+      ["/v0/episodes", { id: 1, type: 1, sort: 1, subject_id: 100 }],
       ["/v0/episodes", { id: 1, type: 0, sort: 1, subject_id: 202 }],
       ["/v0/users/-/collections/100/episodes", { episode: { id: 1, subject_id: 202 }, type: 2 }],
+      ["/v0/users/-/collections/100/episodes", { episode: { id: 1, type: 1 }, type: 2 }],
       ["/v0/users/-/collections/100/episodes", { episode: { id: 1 }, subject_id: 202, type: 2 }],
       ["/v0/users/-/collections/100/episodes", null],
       ["/v0/users/-/collections/100/episodes", { episode: null, type: 2 }],
@@ -1365,7 +1367,7 @@ for (const [label, source] of sources) {
   });
 
   test(label + ": remote verification follows short episode pages and refuses malformed responses", async () => {
-    for (const kind of ["short-page", "malformed", "bad-row", "wrong subject", "incomplete"]) {
+    for (const kind of ["short-page", "malformed", "bad-row", "wrong subject", "special", "incomplete"]) {
       const api = setup(source);
       api.respond = async ({ method, url }) => {
         if (api.calls.length === 1) throw timeout();
@@ -1374,6 +1376,7 @@ for (const [label, source] of sources) {
         const offset = Number(new URL(url).searchParams.get("offset"));
         if (kind === "bad-row" && offset) return { data: [null], total: 2 };
         if (kind === "wrong subject" && offset) return { data: [{ episode: { id: 1002, subject_id: 999 }, type: 2 }], total: 2 };
+        if (kind === "special" && offset) return { data: [{ episode: { id: 1002, type: 1 }, type: 2 }], total: 2 };
         if (kind === "incomplete" && offset) return { data: [], total: 2 };
         return { data: [{ episode: { id: 1001 + offset }, type: 2 }], total: 2 };
       };

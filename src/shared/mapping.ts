@@ -51,6 +51,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
 declare const formatEpisodeSort: typeof import("./episodes").formatEpisodeSort;
 declare const readJsonValue: typeof import("./episodes").readJsonValue;
 declare const bgmRequest: typeof import("./relay").bgmRequest;
+declare const isEpisodePage: typeof import("./api").isEpisodePage;
 
 declare const bgmRequestPagedData: typeof import("./api").bgmRequestPagedData;
 declare const updateStoredCollectionSegmentProgress: Platform["updateStoredCollectionSegmentProgress"];
@@ -189,11 +190,13 @@ declare const updateStoredCollectionSegmentProgress: Platform["updateStoredColle
     }
     // Never trust search-result eps/total_episodes; they are often stale or include specials.
     const response = await bgmRequest(`/v0/episodes?subject_id=${safeSubjectId}&type=0&limit=1&offset=0`) as Partial<BgmPage<Episode>> | null;
-    const total = Number(response?.total);
     if (Array.isArray(response?.data) && response.data.some(row => row?.subject_id !== undefined && row.subject_id !== safeSubjectId)) {
       throw new Error("Bangumi 正片话数对应的条目 ID 异常，请稍后重新绑定。");
     }
-    if (Number.isSafeInteger(total) && total > 0) return total;
+    if (isEpisodePage(response, false, safeSubjectId, true) && response.data.length === 1
+      && (response.offset == null || response.offset === 0) && response.total != null && response.total > 0) {
+      return response.total;
+    }
     // This request intentionally uses limit=1, so data.length is not a total.
     throw new Error("无法读取该 Bangumi 条目的正片话数");
   }
