@@ -588,6 +588,35 @@ for (const [label, source] of sources) {
     assert.equal(api.state.error, "");
   });
 
+  test(label + ": header refresh retries a replacement search without hiding the recovered bind button", async () => {
+    const api = setupRelayPanel(source);
+    runInSandbox(["isModalBackdropTarget", "renderSearchOrSubject", "renderSearchResults", "renderSearchResult",
+      "renderNonMainCandidate"].map(name => extractFunction(source, name)).join("\n"), api);
+    Object.assign(api, {
+      BGM_WEB_BASE: "https://bgm.tv", getBestSubjectCover: () => "",
+      renderInlineAutoPreview: () => "", renderLongVideoBindingPrompt: () => "", renderInlineConfirm: () => "",
+    });
+    api.loadSubjectBundle().catch(api.showError);
+    await flushPanel();
+    api.click("dismiss-api-relay");
+    await flushPanel();
+    api.inputValue = "replacement";
+    api.click("search");
+    await flushPanel();
+    assert.match(api.markup, /data-action="retry-official-api"/);
+    const before = api.calls.length;
+    api.respond = async ({ method }) => method === "POST" ? { data: [{ id: 202, name: "replacement" }] } : { id: 100 };
+    api.click("refresh");
+    await flushPanel();
+    assert.equal(api.state.searchResults[0].id, 202);
+    assert.equal(api.state.subjectSearchOpen, true);
+    assert.match(api.renderSearchOrSubject(), /data-action="bind" data-subject-id="202"/);
+    assert.deepEqual(api.calls.slice(before).map(call => call.url), ["https://api.bgm.tv/v0/search/subjects?limit=8"]);
+    api.click("refresh");
+    await flushPanel();
+    assert.equal(api.state.subject?.id, 100, "a later refresh without a pending retry reloads the bound subject");
+  });
+
   test(`${label}: a late transport failure cannot open a relay card over the recovered next page`, async () => {
     const api = setupRelayPanel(source);
     const gate = deferred();

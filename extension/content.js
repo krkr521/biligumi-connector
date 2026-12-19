@@ -6532,7 +6532,9 @@
       const pending = pruneBgmApiRelayPrompt();
       if (pending) settleBgmApiRelayPrompt("official", { readsOnly: true });
       if (getCurrentBgmApiRelayRetryNotice()) retryBgmApiRelayNotice().catch(showError);
-      else if (!pending || state.subjectId) {
+      // A pending retry can already be resuming a replacement search.
+      // Reloading the old subject would close the search and hide its results.
+      else if (!pending || (state.subjectId && !state.subjectSearchOpen)) {
         // On an unbound official page the render below starts the preview.
         // Release its cached result or failure only on an explicit refresh.
         if (!state.subjectId && state.characterStripEnabled && !state.previewCharacterBusy && isOfficialBangumiPage()) {
