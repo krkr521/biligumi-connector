@@ -15858,10 +15858,9 @@
     if (selectedBvids.size && !selectedBvids.has(routeBvid)) return true;
     const urlPart = getCurrentPartNoFromUrl();
     if (!selectedBvids.size && !urlPart) return false;
-    const selectedItem = selectedItems.find((item) => String(item.getAttribute("data-key") || "").toUpperCase() === routeBvid);
-    // Ordinary multi-P uploads can have a sidebar or player menu without
-    // a video-pod header. Only consult lists belonging to the current BV.
-    const parts = selectedItem ? Array.from(selectedItem.querySelectorAll(".page-list .page-item")) : getVideoPartListNodes();
+    // A collection can reverse the linked rows inside its active archive.
+    // Compare the URL to the same BV-scoped P order used for recognition.
+    const parts = getVideoPartListNodes();
     if (urlPart && parts.length && urlPart > parts.length) return true;
     const activeParts = parts.map((node, index) => isActiveVideoPartNode(node) ? index + 1 : 0).filter(Boolean);
     return activeParts.length === 1 && activeParts[0] !== (urlPart || 1);

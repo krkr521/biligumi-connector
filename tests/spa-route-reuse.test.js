@@ -544,13 +544,11 @@ for (const [label, file, extension] of [["userscript", USERSCRIPT_PATH, false], 
 
   test(`${label}: a sidebar BV or P selection ahead of the URL is recognized as a partial transition`, () => {
     let selected = [{ bvid: "BV1GfeJ6PEWC", activePart: 1, itemClass: "normal" }];
-    const item = ({ bvid, activePart }) => ({
-      getAttribute: () => bvid,
-      querySelectorAll: () => Array.from({ length: 7 }, (_, index) => ({ active: index + 1 === activePart })),
-    });
+    const item = ({ bvid }) => ({ getAttribute: () => bvid });
     const scope = {
       getBvIdFromUrl: () => "BV1D4bV6AE8p",
       getCurrentPartNoFromUrl: () => 2,
+      getVideoPartListNodes: () => Array.from({ length: 7 }, (_, index) => ({ active: index + 1 === selected[0].activePart })),
       isActiveVideoPartNode: (node) => node.active,
       document: { querySelectorAll: (selector) => selected.filter((record) => (
         !selector.includes(":is(.head, .normal)") || ["head", "normal"].includes(record.itemClass)

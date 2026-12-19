@@ -32,6 +32,8 @@ function matchesCompound(node, selector, scope) {
 }
 
 function matchesSelector(node, selector, scope) {
+  const group = selector.match(/^(.*):is\(([^()]+)\)$/);
+  if (group) return group[2].split(",").some(option => matchesSelector(node, group[1] + option.trim(), scope));
   return selector.split(",").some((branch) => {
     const tokens = branch.trim().match(/(?:\[[^\]]*\]|[^\s>])+|>/g) || [];
     let candidate = node;
@@ -106,10 +108,10 @@ const CURRENT_BVID = "BV1Nce56BENd";
 const FIRST_BVID = "BV1AWTd6SEio";
 const CURRENT_TITLE = "『碧蓝之海 第三季』第11话";
 
-function partList(titles, activeIndex = 0, nestedActive = false) {
+function partList(titles, activeIndex = 0, nestedActive = false, links = []) {
   const rows = titles.map((title, index) => element(
     `page-item${!nestedActive && index === activeIndex ? " active" : ""}`,
-    { title },
+    { title, ...(links[index] ? { href: links[index] } : {}) },
     [element(`simple-base-item sub${nestedActive && index === activeIndex ? " active" : ""}`, {},
       [element("title", { title }, [], title)])],
   ));
@@ -356,6 +358,20 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(context.partNo, 3);
     assert.equal(context.partCount, 4);
     assert.equal(context.title, titles[2]);
+  });
+
+  test(label + ": a UGC sidebar's selected P follows the same link order as recognition", () => {
+    const titles = ["第3集", "第2集"];
+    for (const order of [[2, 1], [1, 2]]) {
+      const links = order.map(p => "/video/" + CURRENT_BVID + "/" + (p === 1 ? "" : "?p=" + p));
+      for (const selected of [1, 2]) {
+        const own = partList(order.map(p => titles[p - 1]), order.indexOf(selected), true, links);
+        const fixture = ugcFixture(own);
+        const api = setup(source, fixture.document, { titles, urlPart: 2 });
+        assert.equal(api.getCurrentVideoPartContext().title, titles[1]);
+        assert.equal(api.isVideoCollectionSelectionAheadOfRoute(), selected !== 2, order + " active P" + selected);
+      }
+    }
   });
 
   test(`${label}: an unowned player menu for another UGC archive cannot revive a stale mapping`, () => {
