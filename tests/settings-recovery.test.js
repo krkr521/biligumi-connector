@@ -104,6 +104,69 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(api.state.settingsOpen, false);
   });
 
+  test(label + ": a failed score display change stays retryable on the same button", async () => {
+    const { api, store } = settingsFixture(source);
+    runInSandbox(functions(source, [
+      "setScoreDetailMode", "normalizeScoreDetailMode", "renderScoreModeToggle", "readValue", "withBindingsLock",
+    ]), api);
+    const key = api.STORAGE.scoreDetailMode;
+    store.set(key, "simple");
+    api.state.scoreDetailMode = "simple";
+    api.state.settingsOpen = false;
+    api.navigator = {};
+    api.bindingsUpdateQueue = Promise.resolve();
+    api.document.getElementById = id => id === api.PANEL_ID ? { contains: () => true } : null;
+    let failing = true;
+    if (label === "userscript") {
+      const write = api.GM_setValue;
+      api.GM_setValue = (...args) => {
+        if (failing) throw new Error("quota");
+        write(...args);
+      };
+    } else {
+      const runtime = { id: "test" };
+      const local = { set(values, done) {
+        queueMicrotask(() => {
+          if (failing) runtime.lastError = { message: "quota" };
+          else store.set(key, values[key]);
+          done();
+          delete runtime.lastError;
+        });
+      } };
+      Object.assign(api, {
+        chrome: { runtime, storage: { local } }, STORAGE_PREFIX: "", storageCache: { [key]: "simple" },
+        storageCacheRevisions: new Map(), showExtensionReloadRequired: noop, console: { warn: noop },
+      });
+      runInSandbox(functions(source, [
+        "GM_setValue", "GM_setValueAsync", "GM_setValuesAsync", "changeChromeStorage", "beginStorageCacheUpdate",
+        "normalizeStorageKey", "isExtensionRuntimeAvailable", "isChromeStorageAvailable",
+      ]), api);
+    }
+    const click = mode => {
+      const target = { dataset: { action: "set-score-mode", mode }, closest() { return this; } };
+      api.handlePanelClick({ isTrusted: true, target });
+      return new Promise(setImmediate);
+    };
+    const reload = () => api.normalizeScoreDetailMode(api.readValue(key, "simple"));
+    await click("complex");
+    assert.equal(api.state.scoreDetailMode, "simple");
+    assert.equal(reload(), "simple");
+    assert.match(api.state.error, /评分.*失败/);
+    failing = false;
+    await click("complex");
+    assert.equal(api.state.error, "");
+    assert.equal(api.state.scoreDetailMode, "complex");
+    assert.equal(reload(), "complex");
+    assert.match(api.renderScoreModeToggle(reload()), /active" data-action="set-score-mode" data-mode="complex"/);
+    // The other tab saved a different mode after this panel was rendered.
+    store.set(key, "simple");
+    await click("complex");
+    assert.equal(reload(), "complex");
+    await Promise.all([click("simple"), click("complex")]);
+    assert.equal(api.state.scoreDetailMode, "complex");
+    assert.equal(reload(), "complex");
+  });
+
   test(label + ": revoking automatic relay persists independently of a damaged, dirty settings map", async () => {
     const { api, inputs, store, toggleRelay, writes, reads } = settingsFixture(source);
     const keys = api.STORAGE;

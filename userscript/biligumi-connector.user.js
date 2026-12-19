@@ -6155,7 +6155,7 @@
 
     if (action === "toggle-panel") togglePanelCollapsed();
     if (action === "toggle-standalone-search") toggleStandaloneSearchExpanded();
-    if (action === "set-score-mode") setScoreDetailMode(target.dataset.mode);
+    if (action === "set-score-mode") setScoreDetailMode(target.dataset.mode).catch(showError);
     if (action === "set-auto-progress-mode") {
       setCurrentVideoAutoProgressDisabled(target.dataset.mode === "paused").catch(showError);
     }
@@ -6396,11 +6396,18 @@
     if (isScriptUpdateCheckActive()) checkScriptUpdate().catch(() => {});
   }
 
-  function setScoreDetailMode(mode) {
+  async function setScoreDetailMode(mode) {
     const nextMode = normalizeScoreDetailMode(mode);
-    if (nextMode === state.scoreDetailMode) return;
-    state.scoreDetailMode = nextMode;
-    writeValue(STORAGE.scoreDetailMode, state.scoreDetailMode);
+    const failure = "评分显示模式保存失败，请重试。";
+    // Another tab may have changed the saved mode. Commit each explicit
+    // choice in click order and only switch the display after confirmation.
+    try {
+      await withBindingsLock(() => writeValueAsync(STORAGE.scoreDetailMode, nextMode));
+      state.scoreDetailMode = nextMode;
+      if (state.error === failure) state.error = "";
+    } catch (_) {
+      state.error = failure;
+    }
     render();
   }
 
