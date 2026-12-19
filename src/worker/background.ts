@@ -89,7 +89,7 @@
   type RawPageState = {
     schemaVersion: 1;
     href: string;
-    identity?: Partial<Record<"bvid" | "seasonId" | "mediaId" | "episodeId", unknown>>;
+    identity?: Partial<Record<"bvid" | "seasonId" | "mediaId" | "episodeId", unknown>> & { avMatched?: boolean };
     titles?: Partial<Record<"mediaTitle" | "seasonTitle" | "episodeTitle" | "episodeLongTitle" | "shareCopy", unknown>>;
     owner?: PageOwner;
     durationSeconds?: unknown;
@@ -327,8 +327,10 @@
     const videoData = initial.videoData || initial.videoInfo || {};
     // Validate legacy AV links here so aid never needs to cross the page-state bridge.
     const pathAid = /^\/video\/av0*([1-9]\d*)(?:\/|$)/i.exec(location.pathname)?.[1];
-    const aid = /^(?:av)?0*([1-9]\d*)$/i.exec(String(videoData.aid || initial.aid || ""))?.[1];
+    const rawAid = videoData.aid || initial.aid;
+    const aid = /^(?:av)?0*([1-9]\d*)$/i.exec(String(rawAid || ""))?.[1];
     if (pathAid && aid && pathAid !== aid) return { schemaVersion: 1, href: location.href };
+    const avMatched = pathAid && pathAid === aid && (typeof rawAid === "string" || Number.isSafeInteger(rawAid));
     const declared = Number(videoData.videos);
     const pages = Array.isArray(videoData.pages) ? videoData.pages.length : 0;
     const ownerCandidates = [
@@ -348,6 +350,7 @@
       href: location.href,
       identity: {
         bvid: videoData.bvid || initial.bvid || "",
+        ...(avMatched ? { avMatched: true } : {}),
         seasonId: initial.season_id || mediaInfo.season_id || mediaInfo.seasonId || mediaInfo.season_id_str || "",
         mediaId: initial.media_id || mediaInfo.media_id || mediaInfo.mediaId || mediaInfo.media_id_str || "",
         episodeId: epInfo.id || epInfo.ep_id || epInfo.epId || initial.ep_id || initial.epId || "",
@@ -384,6 +387,7 @@
       href,
       identity: {
         bvid: /^BV[a-z0-9]{5,20}$/i.test(String(identity.bvid || "")) ? String(identity.bvid) : "",
+        ...(identity.avMatched === true ? { avMatched: true } : {}),
         seasonId: normalizeNumericId(identity.seasonId),
         mediaId: normalizeNumericId(identity.mediaId),
         episodeId: normalizeNumericId(identity.episodeId),

@@ -1,9 +1,10 @@
 "use strict";
 
 const assert = require("node:assert/strict");
+const path = require("node:path");
 const test = require("node:test");
 const {
-  USERSCRIPT_PATH, EXTENSION_PATH, readSource, extractFunction, runInSandbox,
+  repoRoot, USERSCRIPT_PATH, EXTENSION_PATH, readSource, extractFunction, runInSandbox,
 } = require("./_source");
 
 const noop = () => {};
@@ -144,13 +145,23 @@ function ownerHarness(source, label) {
     "getLongVideoOwnerKey", "getLongVideoOffsetSeconds", "normalizeLongVideoOffsetSeconds",
     ...(label === "extension" ? ["getBridgedInitialState", "toInitialStateCompat"] : []),
   ]), scope);
-  const snapshot = (bvid, owner) => {
+  const collector = { URL, location: scope.location };
+  if (label === "extension") {
+    runInSandbox(functions(readSource(path.join(repoRoot, "extension", "background.js")), [
+      "collectBilibiliPublicPageState", "normalizeBilibiliPublicPageState",
+      "normalizeBilibiliStateHref", "normalizeNumericId", "normalizePublicText",
+    ]), collector);
+  }
+  const snapshot = (bvid, owner, aid) => {
+    const initial = { videoData: { bvid, owner, aid } };
     if (label === "extension") {
+      collector.__INITIAL_STATE__ = initial;
+      const raw = collector.collectBilibiliPublicPageState();
+      const normalized = collector.normalizeBilibiliPublicPageState(raw);
+      for (const state of [raw, normalized]) assert.doesNotMatch(JSON.stringify(state), /"aid":/);
       scope.bridgedInitialStateHref = scope.location.href;
-      scope.bridgedInitialState = scope.toInitialStateCompat({
-        schemaVersion: 1, href: scope.location.href, identity: { bvid }, owner,
-      });
-    } else scope.window.__INITIAL_STATE__ = { videoData: { bvid, owner } };
+      scope.bridgedInitialState = scope.toInitialStateCompat(normalized);
+    } else scope.window.__INITIAL_STATE__ = initial;
   };
   return { scope, anchor, snapshot };
 }
@@ -194,6 +205,40 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(scope.getLongVideoOffsetSeconds(), 3600);
     scope.state.whitelist = ["42"];
     assert.equal(scope.shouldRenderFullPanel(), true);
+  });
+
+  test(label + ": only a verified AV may supersede the old uploader card", async () => {
+    const { scope, anchor, snapshot } = ownerHarness(source, label);
+    scope.location.href = "https://www.bilibili.com/video/av1001";
+    scope.state.pageKey = scope.getPageKey();
+    scope.state.routeSelectionKey = scope.getCurrentRouteSelectionKey();
+    snapshot("BV1TEST", { mid: 420, name: "旧频道" }, 1001);
+    assert.equal(scope.shouldRenderFullPanel(), true);
+
+    scope.location.href = "https://www.bilibili.com/video/av0001002/?p=2";
+    scope.nextRawTitle = "第2话 另一部动画";
+    const owner = { mid: 42, name: "新频道" };
+    for (const aid of [1001, undefined, "ep1002", [1002]]) {
+      snapshot("BV1NEXT", owner, aid);
+      assert.equal(scope.getPreferredWhitelistCandidate(), "420");
+      assert.equal(scope.getLongVideoOffsetSeconds(), 600);
+    }
+    snapshot("BV1NEXT", owner, 1002);
+    scope.scheduleRouteRefresh(scope.state.rawTitle, scope.state.pageKey);
+    scope.timers[0].callback();
+    await new Promise(setImmediate);
+    assert.equal(scope.state.routeRefreshPending, false);
+    assert.deepEqual({
+      page: scope.isWhitelistedPage(), owner: scope.isWhitelistedOwner(), full: scope.shouldRenderFullPanel(),
+      candidate: scope.getPreferredWhitelistCandidate(), threshold: scope.getAutoWatchThreshold(),
+      offset: scope.getLongVideoOffsetSeconds(), requests: scope.requests.length,
+    }, { page: false, owner: false, full: false, candidate: "42", threshold: 90, offset: 3600, requests: 0 });
+
+    snapshot("", owner, "av001002");
+    assert.equal(scope.getPreferredWhitelistCandidate(), "42");
+    anchor.mid = "42";
+    anchor.textContent = "改名后的频道";
+    assert.equal(scope.getPageOwnerInfo().name, "改名后的频道");
   });
 
   test(label + ": an uploader from a different BV or without a UID cannot replace the current card", () => {

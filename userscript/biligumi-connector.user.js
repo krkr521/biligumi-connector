@@ -14174,13 +14174,17 @@
     const videoData = initial.videoData || initial.videoInfo || {};
     const currentBvidMatch = location.pathname.match(/\/video\/(BV[\w]+)/i);
     const currentBvid = currentBvidMatch ? currentBvidMatch[1].toUpperCase() : "";
+    const currentAid = /^\/video\/av0*([1-9]\d*)(?:\/|$)/i.exec(location.pathname)?.[1];
+    const rawAid = videoData.aid || initial.aid;
+    const aidMatches = currentAid && (typeof rawAid === "string" || Number.isSafeInteger(rawAid))
+      && currentAid === /^(?:av)?0*([1-9]\d*)$/i.exec(String(rawAid))?.[1];
     const initialBvid = String(videoData.bvid || initial.bvid || "").toUpperCase();
     const initialMatchesPage = !currentBvid || initialBvid === currentBvid;
     const owner = initialMatchesPage ? getInitialOwnerInfo(initial, videoData) : {};
     const mid = String(owner.mid || owner.uid || (initialMatchesPage ? videoData.mid : "") || "").trim();
-    // A new BV and its title can arrive before the previous uploader card
+    // A new video and its title can arrive before the previous uploader card
     // disappears. Keep live names when the card belongs to the same UID.
-    const hasCurrentVideoOwner = currentBvid && /^\d{1,20}$/.test(mid);
+    const hasCurrentVideoOwner = (currentBvid || aidMatches) && /^\d{1,20}$/.test(mid);
     const domOwner = getPrimaryDomOwnerInfo();
     const domMid = String(domOwner.mid || domOwner.uid || "").trim();
     if (domMid && (!hasCurrentVideoOwner || domMid === mid)) {
