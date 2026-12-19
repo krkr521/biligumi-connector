@@ -775,6 +775,50 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(prompts, 1);
   });
 
+  test(label + ": a 40-character IME preedit cannot replace the account before commit", async () => {
+    for (const commit of [false, true]) {
+      const { api, inputs, store, writes } = settingsFixture(source);
+      const key = api.STORAGE.token, original = store.get(key), prefix = "B".repeat(39);
+      inputs.token.value = prefix;
+      inputs.token.input();
+      inputs.token.value = prefix + "x";
+      inputs.token.input({ isComposing: true });
+      await api.settingsPersistQueue;
+      assert.equal(store.get(key), original);
+      assert.equal(inputs.token.value, prefix + "x");
+      // Chromium delivers the final input with isComposing still set.
+      inputs.token.value = commit ? prefix + "y" : prefix;
+      inputs.token.input({ isComposing: true });
+      inputs.token.compositionend();
+      await api.settingsPersistQueue;
+      assert.equal(store.get(key), commit ? prefix + "y" : original);
+      assert.equal(inputs.token.value, commit ? "" : prefix);
+      assert.deepEqual(writes, commit ? [key] : []);
+    }
+  });
+
+  test(label + ": queued saves and closing do not commit an IME draft or revive it after a remote login", async () => {
+    const { api, inputs, store, writes } = settingsFixture(source);
+    const key = api.STORAGE.token, original = store.get(key);
+    inputs["character-strip"].checked = false;
+    inputs["character-strip"].change();
+    inputs.token.value = "B".repeat(40);
+    inputs.token.input({ isComposing: true });
+    await api.closeSettings();
+    assert.equal(store.get(key), original);
+    assert.equal(api.state.settingsOpen, true);
+    assert.equal(inputs.token.value, "B".repeat(40));
+    store.set(key, "C".repeat(40));
+    api.syncAccessTokenFromStorage(store.get(key));
+    inputs.token.value = "B".repeat(39) + "y";
+    inputs.token.input({ isComposing: true });
+    inputs.token.compositionend();
+    await api.closeSettings();
+    assert.equal(api.state.settingsOpen, false);
+    assert.equal(store.get(key), "C".repeat(40));
+    assert.deepEqual(writes, [api.STORAGE.characterStrip]);
+  });
+
   test(label + ": delayed token replacement checks the live draft and current account inside the lock", async () => {
     for (const mode of ["blank", "invalid", "replace", "remote", "undelivered", "clear", "ABA", "during-read"]) {
       const { api, inputs, store, writes } = settingsFixture(source);

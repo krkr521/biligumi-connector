@@ -51,7 +51,7 @@
     const opedSkipEnabledInput = settings.querySelector("[data-role='settings-oped-skip-enabled']");
     const opedSkipSecondsInput = settings.querySelector("[data-role='settings-oped-skip-seconds']");
     const replacementToken = normalizeAccessTokenInput(tokenInput && tokenInput.value);
-    const hasValidReplacementToken = isValidAccessToken(replacementToken);
+    const hasValidReplacementToken = !snapshot.tokenComposing && isValidAccessToken(replacementToken);
     const tokenRevision = snapshot.tokenDraftRevision;
     const originalToken = state.token;
     const accountVersion = snapshot.tokenDraftAccountVersion ?? state.accountVersion;

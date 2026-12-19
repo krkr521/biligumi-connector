@@ -7,7 +7,7 @@
     if (!discard) {
       const saving = queueApplySettingsFromDialog({ closing: true });
       // A new edit during the write belongs to the still-open form.
-      if (!await saving || saving !== settingsPersistQueue) return;
+      if (!await saving || saving !== settingsPersistQueue || settingsDialogSnapshots.get(root)?.tokenComposing) return;
     }
     if (state.apiRelayRevocationPending || root !== document.getElementById(SETTINGS_ID)) return;
     state.settingsOpen = false;
@@ -107,7 +107,7 @@
       delete snapshot.pendingTokenClear;
       // A failed replacement must not be retried by the next unrelated save.
       // The extension can notify us of our own write before its callback.
-      if (snapshot.savingToken !== token) {
+      if (snapshot.savingToken !== token && !snapshot.tokenComposing) {
         delete snapshot.tokenDraftAccountVersion;
         if (input && isValidAccessToken(input.value)) {
           input.value = "";

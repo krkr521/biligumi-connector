@@ -11386,7 +11386,7 @@
     if (!discard) {
       const saving = queueApplySettingsFromDialog({ closing: true });
       // A new edit during the write belongs to the still-open form.
-      if (!await saving || saving !== settingsPersistQueue) return;
+      if (!await saving || saving !== settingsPersistQueue || settingsDialogSnapshots.get(root)?.tokenComposing) return;
     }
     if (state.apiRelayRevocationPending || root !== document.getElementById(SETTINGS_ID)) return;
     state.settingsOpen = false;
@@ -11486,7 +11486,7 @@
       delete snapshot.pendingTokenClear;
       // A failed replacement must not be retried by the next unrelated save.
       // The extension can notify us of our own write before its callback.
-      if (snapshot.savingToken !== token) {
+      if (snapshot.savingToken !== token && !snapshot.tokenComposing) {
         delete snapshot.tokenDraftAccountVersion;
         if (input && isValidAccessToken(input.value)) {
           input.value = "";
@@ -11597,7 +11597,7 @@
     const opedSkipEnabledInput = settings.querySelector("[data-role='settings-oped-skip-enabled']");
     const opedSkipSecondsInput = settings.querySelector("[data-role='settings-oped-skip-seconds']");
     const replacementToken = normalizeAccessTokenInput(tokenInput && tokenInput.value);
-    const hasValidReplacementToken = isValidAccessToken(replacementToken);
+    const hasValidReplacementToken = !snapshot.tokenComposing && isValidAccessToken(replacementToken);
     const tokenRevision = snapshot.tokenDraftRevision;
     const originalToken = state.token;
     const accountVersion = snapshot.tokenDraftAccountVersion ?? state.accountVersion;
@@ -12441,7 +12441,7 @@
 
   function bindSettingsAutoSave(wrapper) {
     if (!isSettingsDialogOpen(wrapper)) return;
-    getSettingsDialogSnapshot(wrapper);
+    const snapshot = getSettingsDialogSnapshot(wrapper);
 
     const autoSave = () => {
       queueApplySettingsFromDialog();
@@ -12500,6 +12500,7 @@
     const tokenInput = wrapper.querySelector("[data-role='settings-token']");
     if (tokenInput) {
       const handleTokenDraft = () => {
+        if (snapshot.tokenComposing || wrapper !== document.getElementById(SETTINGS_ID)) return;
         const draft = normalizeAccessTokenInput(tokenInput.value);
         if (!draft) {
           refreshSettingsTokenHelp(wrapper);
@@ -12511,11 +12512,17 @@
         }
         refreshSettingsTokenHelp(wrapper, { invalidToken: true, draftToken: draft });
       };
-      tokenInput.addEventListener("input", () => {
-        const snapshot = getSettingsDialogSnapshot(wrapper);
+      tokenInput.addEventListener("input", (event) => {
         snapshot.tokenDraftRevision = (snapshot.tokenDraftRevision || 0) + 1;
-        snapshot.tokenDraftAccountVersion = state.accountVersion;
+        // An IME candidate can temporarily reach 40 characters. It belongs to
+        // the account that was active when composition began.
+        if (!snapshot.tokenComposing) snapshot.tokenDraftAccountVersion = state.accountVersion;
+        snapshot.tokenComposing = Boolean(event?.isComposing);
         delete snapshot.pendingTokenClear;
+        handleTokenDraft();
+      });
+      tokenInput.addEventListener("compositionend", () => {
+        snapshot.tokenComposing = false;
         handleTokenDraft();
       });
       tokenInput.addEventListener("change", handleTokenDraft);

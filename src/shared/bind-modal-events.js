@@ -120,7 +120,7 @@
 
   function bindSettingsAutoSave(wrapper) {
     if (!isSettingsDialogOpen(wrapper)) return;
-    getSettingsDialogSnapshot(wrapper);
+    const snapshot = getSettingsDialogSnapshot(wrapper);
 
     const autoSave = () => {
       queueApplySettingsFromDialog();
@@ -179,6 +179,7 @@
     const tokenInput = wrapper.querySelector("[data-role='settings-token']");
     if (tokenInput) {
       const handleTokenDraft = () => {
+        if (snapshot.tokenComposing || wrapper !== document.getElementById(SETTINGS_ID)) return;
         const draft = normalizeAccessTokenInput(tokenInput.value);
         if (!draft) {
           refreshSettingsTokenHelp(wrapper);
@@ -190,11 +191,17 @@
         }
         refreshSettingsTokenHelp(wrapper, { invalidToken: true, draftToken: draft });
       };
-      tokenInput.addEventListener("input", () => {
-        const snapshot = getSettingsDialogSnapshot(wrapper);
+      tokenInput.addEventListener("input", (event) => {
         snapshot.tokenDraftRevision = (snapshot.tokenDraftRevision || 0) + 1;
-        snapshot.tokenDraftAccountVersion = state.accountVersion;
+        // An IME candidate can temporarily reach 40 characters. It belongs to
+        // the account that was active when composition began.
+        if (!snapshot.tokenComposing) snapshot.tokenDraftAccountVersion = state.accountVersion;
+        snapshot.tokenComposing = Boolean(event?.isComposing);
         delete snapshot.pendingTokenClear;
+        handleTokenDraft();
+      });
+      tokenInput.addEventListener("compositionend", () => {
+        snapshot.tokenComposing = false;
         handleTokenDraft();
       });
       tokenInput.addEventListener("change", handleTokenDraft);
