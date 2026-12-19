@@ -96,6 +96,10 @@
       && !isVideoCollectionSelectionAheadOfRoute();
     const unchangedTitle = sameSelection
       && normalizeBindingToken(getPageTitle()) === normalizeBindingToken(state.rawTitle);
+    // Only carry edited fields across a tracking rewrite. The old route's
+    // network requests still expire when routeRefreshSeq advances below.
+    if (!unchangedTitle) state.routePanelDraft = null;
+    else if (!state.routeRefreshPending) state.routePanelDraft = capturePanelRouteDraft();
     if (!state.routeRefreshPending) {
       const bundle = state.subjectBundleContext;
       // Capture before setting busy, and retain the decision across duplicate
@@ -873,14 +877,31 @@
     return state.manualProgressWrites?.get(`${state.accountVersion}:${state.subjectId}`)?.latest || state.autoEpisodeSyncing;
   }
 
-  function capturePanelInputDrafts(panel) {
+  function capturePanelRouteDraft() {
+    const panel = document.getElementById(PANEL_ID);
+    if (!panel) return null;
+    // Search and progress are mutually exclusive. An intermediate loading
+    // skeleton can span several rewrites before either field is available.
+    const folded = collapsedPanelDrafts.get(panel);
+    const drafts = folded?.drafts || capturePanelInputDrafts(panel, true);
+    const draft = drafts.find(item => item.edited);
+    if (!draft || !isPanelInputDraftContextCurrent(draft.context, true)) return null;
+    return {
+      role: draft.role, value: draft.value, edited: true, focused: false,
+      standalone: folded?.standalone ?? !shouldRenderFullPanel(),
+      expanded: state.standaloneSearchExpanded,
+      context: { ...draft.context, editedDuring: null },
+    };
+  }
+
+  function capturePanelInputDrafts(panel, allowHrefChange = false) {
     const drafts = [];
     if (!panel || typeof panel.querySelector !== "function") return drafts;
     ["search-keyword", "progress"].forEach((role) => {
       const input = panel.querySelector(`[data-role='${role}']`);
       if (!input) return;
       const context = panelInputDraftContexts.get(input);
-      if (!isPanelInputDraftContextCurrent(context)) return;
+      if (!isPanelInputDraftContextCurrent(context, allowHrefChange)) return;
       const edited = input.value !== input.defaultValue
         || Boolean(context.editedDuring && context.editedDuring === getPendingPanelProgressWrite());
       const focused = document.activeElement === input;
@@ -900,13 +921,21 @@
 
   function restorePanelInputDrafts(panel, drafts, standalone = false) {
     if (!panel || !Array.isArray(drafts)) return;
-    // Folding removes the fields. Keep edits local to this panel, without
-    // returning focus to an input when the user opens it again.
+    // Folding or loading can temporarily remove the fields. Keep edits local
+    // to this panel, without stealing focus when the field reappears.
     const saved = collapsedPanelDrafts.get(panel);
     collapsedPanelDrafts.delete(panel);
+    const collapsed = standalone ? !state.standaloneSearchExpanded : state.panelCollapsed;
+    const pending = !state.routeRefreshPending && state.routePanelDraft;
+    if (pending) {
+      state.routePanelDraft = null;
+      if (pending.standalone === standalone && !drafts.some(draft => draft.edited)) drafts = [pending];
+    }
     if (!drafts.length && saved?.standalone === standalone) drafts = saved.drafts;
     if (!drafts.length) return;
-    if (standalone ? !state.standaloneSearchExpanded : state.panelCollapsed) {
+    const awaitingField = state.subjectId && !state.subject && !state.error
+      && !panel.querySelector(`[data-role='${drafts[0].role}']`);
+    if (collapsed || awaitingField) {
       const edits = drafts.filter(draft => draft.edited && isPanelInputDraftContextCurrent(draft.context))
         .map(draft => ({ ...draft, focused: false }));
       if (edits.length) collapsedPanelDrafts.set(panel, { standalone, drafts: edits });
@@ -950,6 +979,7 @@
       if (previousContext && !isPanelInputDraftContextCurrent(previousContext)) input.value = input.defaultValue;
       panelInputDraftContexts.set(input, {
         pageKey: state.pageKey,
+        routeSelectionKey: state.routeSelectionKey,
         routeSeq: routeRefreshSeq,
         href: location.href,
         subjectId: state.subjectId,
@@ -959,11 +989,12 @@
     });
   }
 
-  function isPanelInputDraftContextCurrent(context) {
+  function isPanelInputDraftContextCurrent(context, allowHrefChange = false) {
     return Boolean(context
       && context.pageKey === state.pageKey
+      && context.routeSelectionKey === state.routeSelectionKey
       && context.routeSeq === routeRefreshSeq
-      && context.href === location.href
+      && (allowHrefChange || context.href === location.href)
       && context.subjectId === state.subjectId
       && context.token === state.token
       && context.accountVersion === state.accountVersion);

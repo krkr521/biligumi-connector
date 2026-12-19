@@ -76,6 +76,16 @@ export type ConnectorState = CollectionState & EpisodeListState & BindingStore &
     scoreDetailMode: "simple" | "complex";
     panelCollapsed: boolean;
     panelCollapseSave: { failed: boolean } | null;
+    routePanelDraft: {
+      role: "progress" | "search-keyword";
+      value: string;
+      edited: true;
+      focused: false;
+      standalone: boolean;
+      expanded: boolean;
+      context: RouteContext & Pick<CollectionState, "subjectId" | "token" | "accountVersion">
+        & { routeSelectionKey: string; editedDuring: null };
+    } | null;
     settingsOpen: boolean;
     subjectInfoPanelEnabled: boolean;
     characterStripEnabled: boolean;

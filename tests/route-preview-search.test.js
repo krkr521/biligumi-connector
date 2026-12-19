@@ -66,6 +66,7 @@ function harness(source, mode = "inline") {
     refreshCurrentEpisodeRecognitionState: noop,
     refreshPageInitialState: () => Promise.resolve(),
     getProgressInfo: () => ({ summary: "" }),
+    capturePanelRouteDraft: () => null,
     capturePanelInputDrafts: () => [],
     escapeHtml: (value) => String(value),
     displaySubjectName: () => "示例动画",

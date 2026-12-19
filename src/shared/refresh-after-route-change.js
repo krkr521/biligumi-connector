@@ -109,7 +109,12 @@
     state.busy = false;
     state.busyOwner = null;
     state.message = state.bindingGuardMessage || "";
-    state.standaloneSearchExpanded = false;
+    if (state.routePanelDraft) {
+      const context = { ...state.routePanelDraft.context, routeSeq: routeRefreshSeq, href: location.href };
+      if (routeSelectionChanged || pageKeyChanged || !isPanelInputDraftContextCurrent(context)) state.routePanelDraft = null;
+      else state.routePanelDraft.context = context;
+    }
+    state.standaloneSearchExpanded = Boolean(state.routePanelDraft?.expanded);
     state.autoEpisodeSyncing = false;
     state.autoEpisodeSyncLastKey = "";
     state.autoWatchFailures = {};

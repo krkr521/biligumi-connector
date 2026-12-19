@@ -64,6 +64,7 @@ function routeHarness(source, extension, extraNames = []) {
       inlineConfirm: null, longVideoBindingPrompt: null, apiRelayPrompt: null,
       bindingGuardMessage: "", standaloneSearchExpanded: false,
     },
+    panelInputDraftContexts: new WeakMap(), collapsedPanelDrafts: new WeakMap(),
     invalidatePageInitialState: noop,
     refreshPageInitialState: () => Promise.resolve(),
     removeModal: noop,
@@ -108,7 +109,8 @@ function routeHarness(source, extension, extraNames = []) {
     "scheduleRouteRefresh", "refreshAfterRouteChange", "normalizeTitleText", "schedulePanelReposition", "resetAutoWatchObservationState",
     "refreshCurrentEpisodeRecognitionState", "getCollectionWriteState", "trackCollectionWrite", "collectionMatchesPatch",
     "captureCollectionOperationContext", "isCollectionOperationContextCurrent",
-    "captureRouteContext", "isRouteContextCurrent",
+    "captureRouteContext", "isRouteContextCurrent", "capturePanelRouteDraft", "capturePanelInputDrafts",
+    "isPanelInputDraftContextCurrent", "restorePanelInputDrafts", "bindPanelInputDrafts", "getPendingPanelProgressWrite",
     ...extraNames,
   ];
   runInSandbox(functions(source, [...new Set(names)]), scope);
@@ -206,6 +208,46 @@ function bundleHarness(source, extension) {
 
 for (const [label, file, extension] of [["userscript", USERSCRIPT_PATH, false], ["extension", EXTENSION_PATH, true]]) {
   const source = readSource(file);
+
+  for (const role of ["progress", "search-keyword"]) {
+    test(label + ": only a tracking rewrite transfers the edited " + role + " to a replacement panel", async () => {
+      for (const mode of ["tracking", "duplicate", "part", "late part", "binding", "token", "account", "untouched"]) {
+        const scope = routeHarness(source, extension);
+        const { state } = scope;
+        scope.fullPanel = role === "progress";
+        if (!scope.fullPanel) {
+          state.standaloneSearchExpanded = true;
+          state.subjectId = state.subject = state.subjectBundleContext = null;
+        }
+        const priorRoute = scope.captureRouteContext();
+        const edited = role === "progress" ? "0" : "待搜索的作品";
+        const field = { value: mode === "untouched" ? "1" : edited, defaultValue: "1" };
+        scope.document.activeElement = field;
+        scope.panel.querySelector = selector => selector.includes(role) ? field : null;
+        scope.bindPanelInputDrafts(scope.panel);
+        scope.next = { pageKey: state.pageKey, rawTitle: state.rawTitle, subjectId: state.subjectId, episodeNo: 1 };
+        scope.location.href += "&spm_id_from=tracking";
+        if (mode === "part") scope.next.routeSelectionKey = "video:A:p2";
+        if (mode === "binding") scope.next.subjectId = 202;
+        beginRoute(scope);
+        if (mode === "duplicate") beginRoute(scope);
+        if (mode === "late part") scope.next.routeSelectionKey = "video:A:p2";
+        if (mode === "token") state.token = "token-b";
+        if (mode === "account") state.accountVersion++;
+        await fireTimers(scope);
+        await fireTimers(scope);
+        assert.equal(scope.isRouteContextCurrent(priorRoute), false, mode);
+        const fresh = { value: "2", defaultValue: "2" };
+        const replacement = { querySelector: selector => selector.includes(role) ? fresh : null };
+        scope.bindPanelInputDrafts(replacement);
+        scope.restorePanelInputDrafts(replacement, [], !scope.fullPanel);
+        const keep = mode === "tracking" || mode === "duplicate";
+        assert.equal(fresh.value, keep ? edited : "2", mode);
+        assert.equal(state.routePanelDraft, null, mode);
+        if (!scope.fullPanel) assert.equal(state.standaloneSearchExpanded, keep, mode);
+      }
+    });
+  }
 
   for (const dialog of ["settings", "collection"]) {
     test(label + ": preserve the " + dialog + " draft only while playback and binding stay unchanged", async () => {

@@ -6,6 +6,31 @@ module.exports = async function progress({ page, io, isExt, panel, action, log, 
   await page.goto(url);
   const input = panel.locator('[data-role="progress"]');
   await input.waitFor();
+  // A tracking rewrite goes through the real SPA bridge, including a possible
+  // panel replacement. Wait for its inert phase instead of assuming a delay.
+  const rewrite = async (tag) => {
+    await panel.evaluate((root, tag) => {
+      window.panelRefreshing = false;
+      const observer = new MutationObserver(() => {
+        window.panelRefreshing = true;
+        observer.disconnect();
+      });
+      observer.observe(root, { attributes: true, attributeFilter: ["inert"] });
+      history.replaceState({}, "", location.pathname + "?spm_id_from=" + tag);
+      document.body.appendChild(document.createElement("i")).remove();
+    }, tag);
+    await page.waitForFunction(() => window.panelRefreshing && document.querySelector("#biligumi-connector-panel")?.inert === false);
+  };
+  await input.fill("1");
+  await rewrite("first");
+  log("同一分 P 的跟踪参数变化保留进度草稿", ["1", "2"], await input.evaluate(field => [field.value, field.defaultValue]));
+  await input.fill("1");
+  await action("toggle-panel").click();
+  await input.waitFor({ state: "detached" });
+  await rewrite("second");
+  await action("toggle-panel").click();
+  log("折叠期间改写跟踪参数仍保留进度", "1", await input.inputValue());
+  await input.fill("2");
   await io.evaluate(() => {
     const original = globalThis.fetch;
     const supplement = Promise.withResolvers();
@@ -164,4 +189,11 @@ module.exports = async function progress({ page, io, isExt, panel, action, log, 
     [[{ episode_id: [1001], type: 2 }, { episode_id: [1001], type: 0 }], [], 0, 0],
     [await io.evaluate(() => fixture.commits), await io.evaluate(() => [...fixture.remote]),
       await panel.locator(".biligumi-episode.done").count(), await errors.count()]);
+
+  if (isExt) await io.evaluate(() => { fixture.scenario = "denied"; });
+  await page.goto(url + "?case=search");
+  const search = panel.locator("[data-role=search-keyword]");
+  await search.fill("另一部作品");
+  await rewrite("search");
+  log("同一条目重新加载时保留替代搜索词", "另一部作品", await search.inputValue());
 };

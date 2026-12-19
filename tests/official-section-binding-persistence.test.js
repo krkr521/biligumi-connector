@@ -85,6 +85,7 @@ function createSeasonSwitchSandbox(source, label) {
     document: { querySelector: link, querySelectorAll: () => [link()] },
     window: { setTimeout: (fn, ms) => timers.set(ms, fn) },
     isCurrentVideoAutoProgressDisabled: () => true, isVideoCollectionSelectionAheadOfRoute: () => false,
+    capturePanelRouteDraft: () => null,
     invalidatePageInitialState: noop, refreshPageInitialState: noop, removeModal: noop, settleInlineConfirm: noop,
     refreshBangumiStatus: noop, resetAutoWatchObservationState: noop, clearLongVideoBindingPrompt: noop,
     panelLoadProgress: { loadId: 1 }, finishPanelLoad: noop, refreshOpedSkipButton: noop,
