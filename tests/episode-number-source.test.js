@@ -123,6 +123,33 @@ function setupGrid(source, sorts) {
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
   const source = readSource(file);
+  test(label + ": movie lookup completion uses current duration, player and identification settings", async () => {
+    for (const [change, expected] of [
+      ["short", "short_duration"], ["replacement", "short_duration"], ["removed", "duration_unknown"],
+      ["disabled", "long_duration"], ["enabled", "auto_identify"], ["known", "decision_known"],
+      ["movie", "anime_movie"], ["timeout", "short_duration"],
+    ]) {
+      const { api } = setupAutoIdentification(source);
+      const classification = Promise.withResolvers();
+      api.classifyAnimeMovieSubjectWithTimeout = () => classification.promise;
+      api.getLongVideoDurationSeconds = video => video?.duration || 0;
+      api.state.longVideoEpisodeGuessEnabled = change !== "enabled";
+      runInSandbox(extractFunction(source, "getLongVideoBindReadinessForSubject", { async: true }), api);
+      const video = api.getActiveVideoElement();
+      const pending = api.getLongVideoBindReadinessForSubject(111, video);
+      if (["short", "movie", "timeout"].includes(change)) video.duration = 1440;
+      if (change === "replacement") api.getActiveVideoElement = () => ({ duration: 1440 });
+      if (change === "removed") api.getActiveVideoElement = () => null;
+      if (change === "disabled") api.state.longVideoEpisodeGuessEnabled = false;
+      if (change === "enabled") api.state.longVideoEpisodeGuessEnabled = true;
+      if (change === "known") api.state.longVideoEpisodeModes = { "bvid:BVTEST": false };
+      classification.resolve(change === "timeout" ? null : change === "movie");
+      const result = await pending;
+      assert.equal(result.reason, expected, change);
+      if (expected === "short_duration") assert.equal(result.durationSeconds, 1440);
+    }
+  });
+
   test(label + ": a corrected ordinary P cannot transfer the previous episode's watch interval", async () => {
     for (const title of ["花絮", "第2集", "第1集"]) {
       const { api, marked, sample } = setupAutoIdentification(source);

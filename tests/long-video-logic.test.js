@@ -1008,6 +1008,7 @@ sandbox.state.episodes = episodes;
 sandbox.state.animeMovieClassifications = {};
 sandbox.state.searchResults = [];
 sandbox.animeMovieApiCallCount = 0;
+sandbox.getActiveVideoElement = () => ({ duration: 3 * 60 * 60, currentTime: 10 });
 sandbox.animeMovieApiResponse = { total: 1, data: movieEpisode };
 const remoteMovieReadiness = await logic.getLongVideoBindReadinessForSubject(77, { duration: 3 * 60 * 60 });
 assert.equal(remoteMovieReadiness.action, "bind", "Pre-bind classification must suppress the prompt for a remote movie subject");
@@ -1052,8 +1053,9 @@ const classificationStartedAt = Date.now();
 const timedReadiness = await logic.getLongVideoBindReadinessForSubject(81, { duration: 3 * 60 * 60 }, {
   classificationTimeoutMs: 20,
 });
-assert.equal(timedReadiness.action, "prompt", "A stalled movie lookup must fall back to the original readiness");
+assert.equal(timedReadiness.action, "prompt", "A stalled movie lookup must fall back to the current player");
 assert.ok(Date.now() - classificationStartedAt < 1000, "A stalled movie lookup must respect its wait budget");
+sandbox.getActiveVideoElement = () => null;
 
 sandbox.state.episodes = episodes;
 sandbox.state.animeMovieClassifications = {};

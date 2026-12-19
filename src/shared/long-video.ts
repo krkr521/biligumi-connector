@@ -456,7 +456,9 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
     }
     if (!["prompt", "auto"].includes(readiness.action)) return readiness;
     const isMovie = await classifyAnimeMovieSubjectWithTimeout(subjectId, options.classificationTimeoutMs);
-    if (isMovie !== true) return readiness;
+    // Metadata, the active player and the user's preference can all change
+    // while the episode lookup is pending, including when it times out.
+    if (isMovie !== true) return getLongVideoBindReadiness(getActiveVideoElement(), subjectId);
     return { action: "bind", reason: "anime_movie", durationSeconds: readiness.durationSeconds };
   }
 
