@@ -44,11 +44,12 @@
         : typeof value === "object" ? JSON.stringify(value) : String(value);
     }
     const tokenSnapshot = state.token;
+    const accountVersion = state.accountVersion;
     await writeSettingsValues(values, (key) => {
       const field = fields[key];
       if (field === "token") {
         const nextToken = changes.token;
-        if (state.token === tokenSnapshot) setAccessTokenState(nextToken);
+        if (state.token === tokenSnapshot && state.accountVersion === accountVersion) setAccessTokenState(nextToken);
       } else if (field === "apiRelayAutoFallbackEnabled") {
         if (!changes[field]) state.apiRelayRevocationPending = false;
         syncApiRelayAutoFallbackFromStorage(values[key]);
@@ -97,8 +98,20 @@
     if (!setAccessTokenState(token)) return;
     const settings = document.getElementById(SETTINGS_ID);
     const snapshot = settingsDialogSnapshots.get(settings);
-    if (snapshot) delete snapshot.pendingTokenClear;
-    refreshSettingsTokenHelp(settings, { draftToken: settings?.querySelector("[data-role='settings-token']")?.value });
+    const input = settings?.querySelector("[data-role='settings-token']");
+    if (snapshot) {
+      delete snapshot.pendingTokenClear;
+      // A failed replacement must not be retried by the next unrelated save.
+      // The extension can notify us of our own write before its callback.
+      if (snapshot.savingToken !== token) {
+        delete snapshot.tokenDraftAccountVersion;
+        if (input && isValidAccessToken(input.value)) {
+          input.value = "";
+          snapshot.tokenDraftRevision = (snapshot.tokenDraftRevision || 0) + 1;
+        }
+      }
+    }
+    refreshSettingsTokenHelp(settings, { draftToken: input?.value });
     render();
     if (shouldRenderFullPanel() && state.subjectId) loadSubjectBundle().catch(showError);
   }

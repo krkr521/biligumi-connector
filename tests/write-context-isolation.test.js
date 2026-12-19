@@ -2123,7 +2123,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
 
   test(label + ": settings keep the draft after failed persistence and allow retrying close", async () => {
     const draft = { value: "B".repeat(40) };
-    const scope = settingsSandbox(source, extension, {}, draft);
+    const scope = settingsSandbox(source, extension, { "biligumi.token": "A".repeat(40) }, draft);
     const persist = scope.writeSettingsValues;
     const errors = [];
     let removed = 0;

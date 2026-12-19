@@ -177,6 +177,7 @@
       tokenInput.addEventListener("input", () => {
         const snapshot = getSettingsDialogSnapshot(wrapper);
         snapshot.tokenDraftRevision = (snapshot.tokenDraftRevision || 0) + 1;
+        snapshot.tokenDraftAccountVersion = state.accountVersion;
         delete snapshot.pendingTokenClear;
         handleTokenDraft();
       });

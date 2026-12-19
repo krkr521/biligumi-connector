@@ -10400,11 +10400,12 @@
         : typeof value === "object" ? JSON.stringify(value) : String(value);
     }
     const tokenSnapshot = state.token;
+    const accountVersion = state.accountVersion;
     await writeSettingsValues(values, (key) => {
       const field = fields[key];
       if (field === "token") {
         const nextToken = changes.token;
-        if (state.token === tokenSnapshot) setAccessTokenState(nextToken);
+        if (state.token === tokenSnapshot && state.accountVersion === accountVersion) setAccessTokenState(nextToken);
       } else if (field === "apiRelayAutoFallbackEnabled") {
         if (!changes[field]) state.apiRelayRevocationPending = false;
         syncApiRelayAutoFallbackFromStorage(values[key]);
@@ -10453,8 +10454,20 @@
     if (!setAccessTokenState(token)) return;
     const settings = document.getElementById(SETTINGS_ID);
     const snapshot = settingsDialogSnapshots.get(settings);
-    if (snapshot) delete snapshot.pendingTokenClear;
-    refreshSettingsTokenHelp(settings, { draftToken: settings?.querySelector("[data-role='settings-token']")?.value });
+    const input = settings?.querySelector("[data-role='settings-token']");
+    if (snapshot) {
+      delete snapshot.pendingTokenClear;
+      // A failed replacement must not be retried by the next unrelated save.
+      // The extension can notify us of our own write before its callback.
+      if (snapshot.savingToken !== token) {
+        delete snapshot.tokenDraftAccountVersion;
+        if (input && isValidAccessToken(input.value)) {
+          input.value = "";
+          snapshot.tokenDraftRevision = (snapshot.tokenDraftRevision || 0) + 1;
+        }
+      }
+    }
+    refreshSettingsTokenHelp(settings, { draftToken: input?.value });
     render();
     if (shouldRenderFullPanel() && state.subjectId) loadSubjectBundle().catch(showError);
   }
@@ -10546,8 +10559,12 @@
     const opedSkipSecondsInput = settings.querySelector("[data-role='settings-oped-skip-seconds']");
     const replacementToken = normalizeAccessTokenInput(tokenInput && tokenInput.value);
     const hasValidReplacementToken = isValidAccessToken(replacementToken);
-    const hasInvalidReplacementToken = Boolean(replacementToken) && !hasValidReplacementToken;
-    const tokenChanged = hasValidReplacementToken && replacementToken !== state.token;
+    const tokenRevision = snapshot.tokenDraftRevision;
+    const originalToken = state.token;
+    const accountVersion = snapshot.tokenDraftAccountVersion ?? state.accountVersion;
+    const sameDraft = () => snapshot.tokenDraftRevision === tokenRevision
+      && normalizeAccessTokenInput(tokenInput?.value) === replacementToken;
+    const sameAccount = () => state.token === originalToken && state.accountVersion === accountVersion;
     const parsedOffsetSeconds = parseTimecode(longVideoOffsetInput && longVideoOffsetInput.value);
     const offsetIsInvalid = Boolean(snapshot.ownerKey) && parsedOffsetSeconds === null;
     // Keep custom validity in sync with parse result — do not clear it first.
@@ -10573,7 +10590,7 @@
       opedSkips: opedSkipEnabledInput?.checked ?? snapshot.opedSkips,
     };
     const changes = Object.fromEntries(Object.entries(draft).filter(([field, value]) => value !== snapshot[field]));
-    if (tokenChanged) changes.token = replacementToken;
+    if (hasValidReplacementToken && replacementToken !== originalToken) changes.token = replacementToken;
     if (Object.keys(changes).length || snapshot.whitelistLabelsPending) {
       const saved = await withBindingsLock(async () => {
         let whitelist;
@@ -10597,10 +10614,21 @@
           changes.longVideoEpisodeOffsets = await readJsonValueFresh(STORAGE.longVideoEpisodeOffsets, {});
           changes.longVideoEpisodeOffsets[snapshot.ownerKey] = draft.longVideoEpisodeOffsets;
         }
+        // A paste can be withdrawn while waiting for the lock. Also check
+        // storage here, since another tab's account change may not have
+        // reached its listener yet. Keep unrelated settings in this save.
+        if ("token" in changes) {
+          if (sameDraft() && sameAccount()) {
+            const stored = await readValueFresh(STORAGE.token, "");
+            if (sameAccount() && stored !== originalToken) syncAccessTokenFromStorage(stored);
+          }
+          if (!sameDraft() || !sameAccount()) delete changes.token;
+        }
         if (settings !== document.getElementById(SETTINGS_ID)) return false;
+        if (!Object.keys(changes).length) return true;
         // GM commits one key at a time. Keep failed fields dirty and never
         // treat a newer edit made during the write as already persisted.
-        await persistDialogSettings(changes, (field) => {
+        const committed = (field) => {
           if (Object.hasOwn(draft, field)) snapshot[field] = draft[field];
           if (snapshot.pendingReset) delete snapshot.pendingReset.defaults[field];
           // The userscript can commit the list and fail on its labels.
@@ -10609,7 +10637,17 @@
             state.whitelist = whitelist.items;
             snapshot.whitelistLabelsPending = false;
           }
-        });
+        };
+        if ("token" in changes) snapshot.savingToken = changes.token;
+        try {
+          await persistDialogSettings(changes, committed);
+          // A second paste during our own write belongs to the new account.
+          if ("token" in changes && state.token === replacementToken && state.accountVersion === accountVersion + 1) {
+            snapshot.tokenDraftAccountVersion = state.accountVersion;
+          }
+        } finally {
+          delete snapshot.savingToken;
+        }
         return true;
       });
       if (!saved || settings !== document.getElementById(SETTINGS_ID)) return false;
@@ -10635,11 +10673,8 @@
       }
     }
 
-    if (tokenInput && hasValidReplacementToken && normalizeAccessTokenInput(tokenInput.value) === replacementToken) tokenInput.value = "";
-    refreshSettingsTokenHelp(settings, {
-      invalidToken: hasInvalidReplacementToken,
-      draftToken: hasInvalidReplacementToken ? replacementToken : "",
-    });
+    if (tokenInput && hasValidReplacementToken && sameDraft()) tokenInput.value = "";
+    refreshSettingsTokenHelp(settings, { draftToken: tokenInput?.value });
     if (autoWatchThresholdInput && autoWatchThresholdInput.value === thresholdDraft) {
       autoWatchThresholdInput.value = String(draft.autoWatchThresholds);
       updateAutoWatchThresholdPreview(settings);
@@ -10656,7 +10691,7 @@
     }
     refreshOpedSkipButton();
     state.error = "";
-    if (tokenChanged && shouldRenderFullPanel() && state.subjectId) {
+    if ("token" in changes && state.token === replacementToken && shouldRenderFullPanel() && state.subjectId) {
       loadSubjectBundle().catch(showError);
     }
     return true;
@@ -11351,6 +11386,7 @@
       tokenInput.addEventListener("input", () => {
         const snapshot = getSettingsDialogSnapshot(wrapper);
         snapshot.tokenDraftRevision = (snapshot.tokenDraftRevision || 0) + 1;
+        snapshot.tokenDraftAccountVersion = state.accountVersion;
         delete snapshot.pendingTokenClear;
         handleTokenDraft();
       });

@@ -581,6 +581,89 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(prompts, 1);
   });
 
+  test(label + ": delayed token replacement checks the live draft and current account inside the lock", async () => {
+    for (const mode of ["blank", "invalid", "replace", "remote", "undelivered", "clear", "ABA", "during-read"]) {
+      const { api, inputs, store, writes } = settingsFixture(source);
+      const key = api.STORAGE.token, original = store.get(key), next = "C".repeat(40);
+      const gate = Promise.withResolvers();
+      let locked = false;
+      api.withBindingsLock = run => { locked = true; return gate.promise.then(run); };
+      inputs["character-strip"].checked = false;
+      inputs.token.value = "B".repeat(40);
+      inputs.token.input();
+      await new Promise(setImmediate);
+      assert.equal(locked, true);
+      if (["blank", "invalid", "replace"].includes(mode)) {
+        inputs.token.value = mode === "replace" ? next : mode === "blank" ? "" : "incomplete";
+        inputs.token.input();
+      } else if (mode === "ABA") {
+        api.setAccessTokenState(next);
+        api.setAccessTokenState(original);
+      } else if (mode === "during-read") {
+        api.readValueFresh = async () => {
+          store.set(key, next);
+          api.syncAccessTokenFromStorage(next);
+          return original;
+        };
+      } else {
+        store.set(key, mode === "clear" ? "" : next);
+        if (mode === "remote") api.syncAccessTokenFromStorage(next);
+      }
+      gate.resolve();
+      await api.settingsPersistQueue;
+      const expected = ["blank", "invalid", "ABA"].includes(mode) ? original : mode === "clear" ? "" : next;
+      assert.equal(store.get(key), expected, mode);
+      assert.equal(api.state.token, expected, mode);
+      assert.equal(inputs.token.value, mode === "invalid" ? "incomplete" : "", mode);
+      assert.equal(store.get(api.STORAGE.characterStrip), "0", mode);
+      assert.equal(writes.filter(k => k === key).length, mode === "replace" ? 1 : 0, mode);
+    }
+  });
+
+  test(label + ": retrying a failed replacement cannot revive a draft after a remote account change", async () => {
+    for (const notify of [true, false]) {
+      const { api, inputs, store, writes } = settingsFixture(source);
+      const key = api.STORAGE.token;
+      const write = api.writeSettingsValues;
+      api.writeSettingsValues = async () => { throw new Error("out of space"); };
+      inputs.token.value = "B".repeat(40);
+      inputs.token.input();
+      await api.settingsPersistQueue;
+      assert.equal(inputs.token.value, "B".repeat(40));
+      api.writeSettingsValues = write;
+      store.set(key, "C".repeat(40));
+      if (notify) api.syncAccessTokenFromStorage(store.get(key));
+      inputs["character-strip"].checked = false;
+      inputs["character-strip"].change();
+      await api.settingsPersistQueue;
+      assert.equal(api.state.token, "C".repeat(40));
+      assert.equal(store.get(key), api.state.token);
+      assert.equal(inputs.token.value, "");
+      assert.deepEqual(writes, [api.STORAGE.characterStrip]);
+    }
+  });
+
+  test(label + ": an early notification for our own token write does not discard a newer paste", async () => {
+    const { api, inputs, store, writes } = settingsFixture(source);
+    const write = api.writeSettingsValues;
+    api.writeSettingsValues = async (values, commit) => {
+      if (values[api.STORAGE.token] === "B".repeat(40)) {
+        inputs.token.value = "C".repeat(40);
+        inputs.token.input();
+        api.syncAccessTokenFromStorage("B".repeat(40));
+      }
+      return write(values, commit);
+    };
+    inputs.token.value = "B".repeat(40);
+    inputs.token.input();
+    await api.settingsPersistQueue;
+    await api.settingsPersistQueue;
+    assert.equal(api.state.token, "C".repeat(40));
+    assert.equal(store.get(api.STORAGE.token), api.state.token);
+    assert.deepEqual(writes, [api.STORAGE.token, api.STORAGE.token]);
+    assert.equal(inputs.token.value, "");
+  });
+
   test(label + ": token clear retry cannot delete another draft, account, stored token or dialog", async () => {
     for (const mode of ["paste", "remote", "undelivered", "ABA", "discard", "navigate", "during-read"]) {
       const { api, store, inputs, reopen } = settingsFixture(source);
