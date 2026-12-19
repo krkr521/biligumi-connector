@@ -72,10 +72,8 @@
                 <span class="biligumi-threshold-value">首集开始</span>
               </div>
               <div class="biligumi-settings-help">${longVideoContext.ownerKey ? `当前 UP：${escapeHtml(longVideoContext.ownerLabel)}。首集开始时间按 UP 单独保存，可填 02:00:00、120:00 或 120 分钟。` : "暂未识别当前 UP，无法保存专属首集开始时间。"}</div>
-              <div class="biligumi-settings-help">${longVideoContext.videoOffsetSeconds != null
-                ? `本视频已设专属首集起点 ${escapeHtml(formatTimecode(longVideoContext.videoOffsetSeconds))}（优先于 UP 默认）；可在长视频推测提示条里重新取进度或清除。`
-                : "本视频专属首集起点：未设置。启用分集推测后，可在提示条里一键取当前播放进度。"}</div>
-              <div class="biligumi-settings-help">默认关闭。关闭时，普通 B站视频超过 2 小时会弹出确认，询问是否为“一个视频内包含多集正片”。勾选后遇到超长视频将不再询问，直接按多集长视频处理并启用分集推测。${escapeHtml(longVideoContext.statusText)}</div>
+              <div class="biligumi-settings-help" data-role="settings-video-offset-help">${escapeHtml(formatVideoOffsetHelp(longVideoContext.videoOffsetSeconds))}</div>
+              <div class="biligumi-settings-help">默认关闭。关闭时，普通 B站视频超过 2 小时会弹出确认，询问是否为“一个视频内包含多集正片”。勾选后遇到超长视频将不再询问，直接按多集长视频处理并启用分集推测。<span data-role="settings-long-video-status">${escapeHtml(longVideoContext.statusText)}</span></div>
               <div class="biligumi-settings-help warning">这是基于 Bangumi 分集时长和人工偏移的估算；视频中插入额外片段时可能发生偏移。</div>
             </div>
             <div class="biligumi-settings-field">
@@ -107,6 +105,22 @@
   }
 
   // @platform render-settings-dialog.js
+
+  function formatVideoOffsetHelp(seconds) {
+    return seconds != null
+      ? `本视频已设专属首集起点 ${formatTimecode(seconds)}（优先于 UP 默认）；可在长视频推测提示条里重新取进度或清除。`
+      : "本视频专属首集起点：未设置。启用分集推测后，可在提示条里一键取当前播放进度。";
+  }
+
+  // A panel action can finish after settings opened. Keep the form and any
+  // writes queued on it, and update just the read-only playback details.
+  function refreshLongVideoSettingsHelp(settings) {
+    const context = getLongVideoSettingsContext();
+    const offset = settings.querySelector("[data-role='settings-video-offset-help']");
+    const status = settings.querySelector("[data-role='settings-long-video-status']");
+    if (offset) offset.textContent = formatVideoOffsetHelp(context.videoOffsetSeconds);
+    if (status) status.textContent = context.statusText;
+  }
 
   function formatWhitelistHintCandidates() {
     const candidates = getWhitelistCandidates()

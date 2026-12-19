@@ -105,6 +105,41 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(api.state.settingsOpen, false);
   });
 
+  test(label + ": finishing a video offset change preserves the open settings draft and its queued save", async () => {
+    const { api, inputs, store, reopen } = settingsFixture(source);
+    runInSandbox(functions(source, [
+      "remountSettingsDialog", "refreshLongVideoSettingsHelp", "formatVideoOffsetHelp", "formatTimecode",
+      "normalizeLongVideoOffsetSeconds", "pad2",
+    ]), api);
+    const lock = Promise.withResolvers();
+    const video = { videoOffsetSeconds: 150, statusText: "当前检测：已设置" };
+    const dialog = api.document.getElementById("settings");
+    Object.assign(api, {
+      withBindingsLock: task => lock.promise.then(task), getLongVideoSettingsContext: () => video,
+      mountModal: reopen, renderSettingsDialog: noop, syncSettingsUpdateUi: noop, syncSettingsExtensionUpdateUi: noop,
+    });
+    const offset = inputs["video-offset-help"] = {};
+    const status = inputs["long-video-status"] = {};
+    inputs.token.value = "abc";
+    inputs["oped-skip-seconds"].value = "72";
+    const save = api.queueApplySettingsFromDialog();
+    await new Promise(setImmediate);
+    api.remountSettingsDialog();
+    lock.resolve();
+    assert.equal(await save, true);
+    assert.equal(store.get(api.STORAGE.opedSkipSeconds), "72");
+    assert.equal(api.document.getElementById("settings"), dialog);
+    assert.equal(inputs.token.value, "abc");
+    assert.match(offset.textContent, /00:02:30/);
+    assert.equal(status.textContent, video.statusText);
+    video.videoOffsetSeconds = null;
+    video.statusText = "当前检测：已清除";
+    api.remountSettingsDialog();
+    assert.match(offset.textContent, /未设置/);
+    assert.equal(status.textContent, video.statusText);
+    assert.equal(api.document.getElementById("settings"), dialog);
+  });
+
   test(label + ": clearing skip seconds preserves the draft on focus and restores the shown value on blur", async () => {
     const { api, inputs, writes, store } = settingsFixture(source);
     const seconds = inputs["oped-skip-seconds"];

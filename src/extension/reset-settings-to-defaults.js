@@ -1,6 +1,7 @@
   function remountSettingsDialog() {
     if (!state.settingsOpen) return;
-    removeModal();
-    mountModal("settings-cancel", renderSettingsDialog());
+    const settings = document.getElementById(SETTINGS_ID);
+    if (settings) refreshLongVideoSettingsHelp(settings);
+    else mountModal("settings-cancel", renderSettingsDialog());
     syncSettingsExtensionUpdateUi();
   }
