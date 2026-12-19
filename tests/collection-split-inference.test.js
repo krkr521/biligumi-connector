@@ -174,6 +174,41 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), false);
   });
 
+  test(label + ": a short split upload cannot inherit an archive binding or mark the whole episode", async () => {
+    const { api } = setup(source);
+    const names = ["getDirectBindingKeysForCurrentPage", "getBindingKeysForCurrentPage"];
+    runInSandbox(names.map(name => extractFunction(source, name)).join("\n"), api);
+    Object.assign(api, {
+      getCurrentLongVideoPartBindingKey: () => "", getOfficialBangumiSectionBindingKeys: () => [],
+      getOfficialBangumiBaseBindingKeys: () => [], getStableBiliSubjectKey: () => "BVTEST",
+      location: { pathname: "/video/BVTEST" }, getTitleBindingKey: () => "title:sample",
+    });
+    for (const [titles, split] of [
+      [["第1集上", "第1集下"], true],
+      [["EP1-A", "EP1-B", "EP2-A"], true],
+      [["1.1", "1.2"], true],
+      [["S4E1.1", "S4E1.2", "S4E1.3", "S4E1.4"], true],
+      [["4.1.1", "4.1.2"], true],
+      [["01", "02", "03"], false],
+      [["第1集", "第2集"], false],
+      [["1.5", "2.5"], false],
+      [["上篇", "下篇"], false],
+    ]) {
+      const nodes = titles.map(title => ({ title }));
+      api.getVideoPartListNodes = () => nodes;
+      for (let partNo = 1; partNo <= nodes.length; partNo++) {
+        api.getCurrentVideoPartContext = () => ({ bvid: "BVTEST", partCount: nodes.length, partNo, title: titles[partNo - 1] });
+        const detail = titles.join(", ") + " P" + partNo;
+        assert.equal(api.getCurrentCollectionPartContext(), null, detail);
+        assert.equal(api.isCurrentCollectionPartAutoMarkEligible(), !split, detail);
+        assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), !split, detail);
+        const keys = Array.from(api.getBindingKeysForCurrentPage());
+        if (split) assert.deepEqual(keys, ["bili:BVTEST:p" + partNo], detail);
+        else assert.ok(keys.includes("BVTEST"), detail);
+      }
+    }
+  });
+
   test(`${label}: one explicit logical episode split across several P never falls back to whole-video auto progress`, async () => {
     const { api, progress } = setup(source);
     const nodes = ["S4E1.1", "S4E1.2", "S4E1.3", "S4E1.4"].map((title) => ({ title }));
@@ -329,6 +364,39 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     gate.resolve();
     assert.equal(await recording, false);
     assert.deepEqual(progress, {});
+  });
+
+  test(label + ": an unfinished seasonless tail respects earlier splits until the next episode arrives", async () => {
+    for (const format of [(ep, part) => "第" + ep + "集第" + part + "段", (ep, part) => ep + "." + part]) {
+      const { api } = setup(source);
+      const nodes = [1, 2, 3].map(part => ({ title: format(1, part) }));
+      const append = (ep, part) => nodes.push({ title: format(ep, part) });
+      let partNo = 4;
+      api.getVideoPartListNodes = () => nodes;
+      api.getCurrentVideoPartContext = () => ({ bvid: "BVTEST", partCount: nodes.length, partNo, title: nodes[partNo - 1].title });
+      api.putCollectionMappingRule(api.state.collectionMappings, {
+        seasonKey: "default", sourceStart: 1, sourceEnd: 4, targetStart: 1, subjectId: 200, segmentCount: 3,
+      });
+      append(2, 1);
+      append(2, 2);
+      for (partNo of [4, 5]) {
+        const context = api.getCurrentCollectionPartContext();
+        assert.equal(context.segmentCount, 3, context.title);
+        assert.equal(api.getCollectionInferenceSourceCount(context), 0);
+        assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), false);
+      }
+      append(3, 1);
+      assert.equal(api.getCurrentCollectionPartContext().segmentCount, 2);
+      assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), true);
+      append(3, 2);
+      partNo = 6;
+      assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), false);
+      partNo = 7;
+      assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), false);
+      append(3, 3);
+      partNo = 8;
+      assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), true);
+    }
   });
 
   test(`${label}: a later episode inherits the mapping and waits for its declared second fragment`, async () => {

@@ -7179,7 +7179,7 @@
     const longVideoPartKey = getCurrentLongVideoPartBindingKey();
     if (longVideoPartKey) return [longVideoPartKey];
     const collectionLayout = getCurrentCollectionLayoutContext();
-    if (collectionLayout && collectionLayout.currentKind !== "episode") {
+    if (collectionLayout && (collectionLayout.currentKind !== "episode" || collectionLayout.singleSplitEpisode)) {
       return getDirectBindingKeysForCurrentPage();
     }
     return [
@@ -7194,7 +7194,7 @@
       return [longVideoPartKey, getCurrentLongVideoRangeGroupKey()].filter(Boolean);
     }
     const collectionLayout = getCurrentCollectionLayoutContext();
-    if (collectionLayout && collectionLayout.currentKind !== "episode") {
+    if (collectionLayout && (collectionLayout.currentKind !== "episode" || collectionLayout.singleSplitEpisode)) {
       return [`bili:${collectionLayout.part.bvid}:p${collectionLayout.part.partNo}`];
     }
     const officialSectionKeys = getOfficialBangumiSectionBindingKeys();
@@ -14595,8 +14595,26 @@
     // rather than falling through to the ordinary-video progress path.
     const rejectedStructuredList = currentRow && currentRow.parsed && !currentRow.bareNumeric
       && rows.filter((row) => row.parsed && !row.bareNumeric).length >= MIN_COLLECTION_PARSED_PARTS;
-    if (parsedRows.length < MIN_COLLECTION_PARSED_PARTS && !rejectedStructuredList) return null;
-    const qualifiedCurrentRow = parsedRows.find((row) => row.partNo === part.partNo) || null;
+    const shortList = parsedRows.length < MIN_COLLECTION_PARSED_PARTS && !rejectedStructuredList;
+    if (shortList) {
+      // Two distinct fragments of one episode are enough to rule out a
+      // whole-video mark, even before there is enough evidence for mapping.
+      const firstFragment = new Map();
+      const split = rows.some(({ parsed }) => {
+        if (!parsed || parsed.fragmentCount <= 1) return false;
+        const key = parsed.seasonKey + ":" + parsed.episodeNo;
+        if (firstFragment.has(key)) return firstFragment.get(key) !== parsed.fragmentIndex;
+        firstFragment.set(key, parsed.fragmentIndex);
+        return false;
+      });
+      if (!split) return null;
+    }
+    const qualifiedCurrentRow = shortList ? null : parsedRows.find((row) => row.partNo === part.partNo) || null;
+    // An upload may contain four or more fragments but only one logical
+    // episode. Without a mapping context its manual binding belongs to this P.
+    const singleSplitEpisode = !!qualifiedCurrentRow && qualifiedCurrentRow.parsed.fragmentCount > 1
+      && !parsedRows.some(row => row.parsed.seasonKey === qualifiedCurrentRow.parsed.seasonKey
+        && row.parsed.episodeNo !== qualifiedCurrentRow.parsed.episodeNo);
     const currentLongVideo = currentRow && currentRow.longVideo || parseLongVideoPartTitle(part.title);
     const isLongRange = currentLongVideo
       && currentLongVideo.episodeStart != null
@@ -14609,6 +14627,7 @@
       rows,
       parsedRows,
       currentRow,
+      singleSplitEpisode,
       currentParsed: qualifiedCurrentRow && qualifiedCurrentRow.parsed || null,
       currentLongVideo: isLongRange ? currentLongVideo : null,
       currentKind: qualifiedCurrentRow ? "episode" : (isLongRange ? "long-range" : "unmapped"),
@@ -14642,11 +14661,12 @@
     // A tail episode is still being uploaded. Do not lower an established split
     // count until a following episode establishes its end; explicit whole episodes
     // (without a fragment suffix) are unaffected.
-    const fragmentMinimum = (row) => row.parsed.seasonKey !== "default"
-      && row.parsed.episodeNo === groupEnd && Number(row.parsed.fragmentCount) > 1
-      ? Math.max(knownFragmentCount, Number(row.parsed.fragmentCount)) : Number(row.parsed.fragmentCount) || 1;
+    const fragmentMinimum = ({ parsed }) => parsed.episodeNo === groupEnd && parsed.fragmentCount > 1
+      && (parsed.seasonKey !== "default" || parsed.explicitFragment || (fragmentsByEpisode.get(parsed.episodeNo)?.size ?? 0) > 1)
+      ? knownFragmentCount : parsed.fragmentCount;
+    const confirmedSplit = fragmentSequenceValid && (actualFragments?.size ?? 0) > 1;
     const declaredFragments = currentEpisodeRows.reduce((count, row) => (
-      row.parsed.seasonKey === "default" && !row.parsed.explicitFragment
+      row.parsed.seasonKey === "default" && !row.parsed.explicitFragment && !confirmedSplit
         ? count : Math.max(count, fragmentMinimum(row))
     ), 1);
     const hasSplitEpisodes = Array.from(fragmentsByEpisode.values()).some((fragments) => fragments.size > 1);
