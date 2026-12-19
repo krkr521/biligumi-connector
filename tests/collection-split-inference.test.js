@@ -950,6 +950,40 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a late next episode after an extra closes a shorter split during storage", async () => {
+    for (const phase of ["before", "after"]) for (const extras of [["SP"], ["番外篇"], ["ED", "SP"]]) {
+      const { api, progress } = setup(source);
+      const nodes = ["1.1", "1.2", "1.3", "2.1", "2.2"].map(title => ({ title }));
+      let partNo = 4;
+      api.getVideoPartListNodes = () => nodes;
+      api.getCurrentVideoPartContext = () => ({ bvid: "BVTEST", partCount: 6 + extras.length, partNo, title: nodes[partNo - 1].title });
+      api.putCollectionMappingRule(api.state.collectionMappings, {
+        seasonKey: "default", sourceStart: 1, sourceEnd: 3, targetStart: 1, subjectId: 200, segmentCount: 3,
+      });
+      assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), false);
+      partNo = 5;
+      const gate = Promise.withResolvers();
+      api.updateStoredCollectionSegmentProgress = async mutate => {
+        if (phase === "after") mutate(progress);
+        await gate.promise;
+        if (phase === "before") mutate(progress);
+      };
+      const operation = {};
+      const pending = api.recordCurrentCollectionSegmentProgressIfNeeded(undefined, operation);
+      nodes.push(...extras.concat("3.1").map(title => ({ title })));
+      gate.resolve();
+      const marked = await pending;
+      assert.deepEqual(Array.from(Object.values(progress)[0].completed), [1, 2], phase);
+      assert.equal(marked, true, phase);
+      assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), marked, "same result as a fresh sample");
+      assert.equal(await operation.revalidateBinding(), true);
+      for (const title of ["加载中", "2.3", "2.4", "3.2"]) {
+        nodes[5].title = title;
+        assert.equal(await operation.revalidateBinding(), false, "unconfirmed boundary: " + title);
+      }
+    }
+  });
+
   test(label + ": an unfinished seasonless tail respects earlier splits until the next episode arrives", async () => {
     for (const format of [(ep, part) => "第" + ep + "集第" + part + "段", (ep, part) => ep + "." + part]) {
       const { api } = setup(source);

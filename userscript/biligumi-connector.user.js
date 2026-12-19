@@ -17941,9 +17941,20 @@
       // Never shrink it just because an existing fragment disappeared.
       if (count < segmentCount) {
         const next = live.partNo - fragmentIndex + count + 1;
+        const following = live.sourceEpisodes.find(row => row.partNo >= next);
         if (!context.pendingSplit || live.pendingSplit || count < fragmentIndex
           || context.sourceEpisodes.some(row => row.episodeNo === context.episodeNo && row.partNo >= next)
-          || !live.sourceEpisodes.some(row => row.partNo === next && row.episodeNo > live.episodeNo)) return 0;
+          || !following || following.episodeNo <= live.episodeNo || following.fragmentIndex !== 1) return 0;
+        // The same-season list omits extras. Only cross a gap when every
+        // intervening title identifies an extra, never a loading placeholder.
+        if (following.partNo > next) {
+          const rows = getCurrentCollectionLayoutContext()?.rows;
+          if (!rows || rows.length < following.partNo) return 0;
+          for (let index = next - 1; index < following.partNo - 1; index++) {
+            const title = rows[index].title;
+            if (!isNonMainEpisodeTitle(title) && !/^番外(?:篇)?$/.test(title)) return 0;
+          }
+        }
       }
       return count;
     };
