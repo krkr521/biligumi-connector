@@ -647,6 +647,49 @@ for (const [label, source] of [["userscript", userscriptSource], ["extension", e
     }
   }
 
+  test(label + ": undoing a successful mark permits only a fresh threshold crossing", async () => {
+    for (const long of [false, true]) {
+      for (const action of ["toggle", "manually marked early", "reset during PATCH", "replacement", "unrelated"]) {
+        const playback = long ? createLongPlayback(80, source, [100, 100, 1440, 1440, 1440, 1440, 1440])
+          : { sandbox: ordinaryPlaybackWithControls(source) };
+        if (long) addManualControls(source, playback);
+        const { sandbox } = playback;
+        sandbox.state.episodeCollections = [];
+        sandbox.recordEpisodeSync = () => {};
+        runInSandbox(["patchEpisodes", "getEpisodeCollectionType", "applySingleEpisodeProgress", "applyLocalEpisodeProgress"]
+          .map(name => extractFunction(source, name, { async: name === "patchEpisodes" })).join("\n"), sandbox);
+        const gate = Promise.withResolvers();
+        const writes = [];
+        sandbox.bgmRequest = async (_url, { body }) => {
+          writes.push([body.episode_id[0], body.type]);
+          if (writes.length === 1 && action === "reset during PATCH") await gate.promise;
+        };
+        await playTo(sandbox, [15]);
+        const mark = action === "manually marked early" ? sandbox.toggleEpisode(11, false) : playTo(sandbox, [79, 81]);
+        await new Promise(setImmediate);
+        assert.deepEqual(writes, [[11, 2]]);
+        if (action === "reset during PATCH") {
+          const reset = sandbox.saveProgressFromInput();
+          await playTo(sandbox, [82]);
+          gate.resolve();
+          await reset;
+        } else {
+          await playTo(sandbox, [82]);
+          await sandbox.toggleEpisode(action === "unrelated" ? 12 : 11, true);
+        }
+        await mark;
+        if (action === "replacement") sandbox.video = { ...sandbox.video };
+        if (action === "unrelated") sandbox.state.episodeCollections = []; // A lagging GET.
+        const expected = [[11, 2], [action === "unrelated" ? 12 : 11, 0]];
+        await playTo(sandbox, [83, 83, 95]);
+        assert.deepEqual(writes, expected, "holding above threshold after " + action);
+        await playTo(sandbox, [5, 79, 81, 90]);
+        if (action !== "unrelated") expected.push([11, 2]);
+        assert.deepEqual(writes, expected, (long ? "long " : "ordinary ") + action);
+      }
+    }
+  });
+
   test(label + ": a manual reset supersedes a retry for the ordinary episode already at threshold", async () => {
     for (const status of [429, 503]) {
       for (const action of ["batch", "undo", "other"]) {

@@ -9816,22 +9816,26 @@
     if (!episodeIds.length) return;
     // Remember a manual cancellation even if the player is replaced before
     // the outstanding PATCH settles and its observation is discarded.
-    if (state.autoEpisodeSyncing && episodeIds.some(id => state.autoEpisodeSyncLastKey.startsWith(`${state.subjectId}:${id}:`))) {
-      state.autoEpisodeSyncing.failureCancelled = true;
+    const previous = state.autoEpisodeSyncLastKey;
+    if (previous && episodeIds.some(id => previous.startsWith(`${state.subjectId}:${id}:`))) {
+      if (state.autoEpisodeSyncing) state.autoEpisodeSyncing.failureCancelled = true;
+      // An undo retires the completed mark too, allowing a later rewatch.
+      state.autoEpisodeSyncLastKey = "";
     }
     const boundary = state.autoWatchBoundary;
-    if (!boundary) {
-      // A normal episode retries from the live player without a timeline
-      // queue. Cancel only an already sampled threshold, including any
-      // check still waiting for fragment storage or a retry probe.
-      const key = state.autoWatchLastVideoKey;
-      if (key && episodeIds.some(id => key.startsWith(`${state.subjectId}:${id}:`))
-        && state.autoWatchLastVideoPercent >= getAutoWatchThreshold()) {
-        state.autoWatchBlockedKey = key;
-        state.autoWatchGeneration = (state.autoWatchGeneration || 0) + 1;
-      }
-      return;
+    const key = state.autoWatchLastVideoKey;
+    const sampled = key && episodeIds.find(id => key.startsWith(`${state.subjectId}:${id}:`));
+    if (sampled && state.autoWatchLastVideoPercent >= getAutoWatchThreshold()) {
+      // Keep the old crossing blocked, even after its queue entry is gone.
+      state.autoWatchBlockedKey = key;
+      // Ordinary checks may still be awaiting fragment storage or a retry.
+      if (!boundary) state.autoWatchGeneration = (state.autoWatchGeneration || 0) + 1;
+    } else if (sampled && getEpisodeCollectionType(sampled) === 2) {
+      // Watched episodes aren't sampled. A position from before the manual
+      // mark cannot prove a new threshold crossing after the user undoes it.
+      state.autoWatchLastVideoKey = "";
     }
+    if (!boundary) return;
     const ids = new Set(episodeIds);
     for (const [key, entry] of boundary.pending) {
       if (!ids.has(entry.episode.id)) continue;
