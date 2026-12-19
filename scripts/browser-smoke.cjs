@@ -481,6 +481,8 @@ async function run(isExt, regression) {
     };
     log("未失焦按 Esc 保存跳过秒数", "47",
       await saveWithEscape("settings-oped-skip-seconds", "47", "biligumi.opedSkipSeconds"));
+    log("清空跳过秒数后退出保留原时长", "47",
+      await saveWithEscape("settings-oped-skip-seconds", "", "biligumi.opedSkipSeconds"));
     const offsets = await saveWithEscape("settings-long-video-offset", "01:23:45", "biligumi.longVideoEpisodeOffsets");
     log("未失焦按 Esc 保存首集时间", 5025, JSON.parse(offsets)["mid:123456"]);
     const thresholdKey = "biligumi.autoWatchThresholds";

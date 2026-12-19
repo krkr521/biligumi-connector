@@ -11443,7 +11443,9 @@
       characterStripEnabled: characterStripInput?.checked ?? snapshot.characterStripEnabled,
       subjectInfoPanelEnabled: subjectInfoPanelInput?.checked ?? snapshot.subjectInfoPanelEnabled,
       longVideoEpisodeGuessEnabled: longVideoEpisodeGuessInput?.checked ?? snapshot.longVideoEpisodeGuessEnabled,
-      opedSkipSeconds: opedSkipSecondsInput ? normalizeOpedSkipSeconds(secondsDraft) : snapshot.opedSkipSeconds,
+      // A cleared or incomplete number is exposed as "". Converting it to
+      // zero would overwrite the saved duration with the one-second minimum.
+      opedSkipSeconds: secondsDraft ? normalizeOpedSkipSeconds(secondsDraft) : snapshot.opedSkipSeconds,
       opedSkipHotkey: readSettingsHotkey(settings),
       longVideoEpisodeOffsets: snapshot.ownerKey && !offsetIsInvalid
         ? normalizeLongVideoOffsetSeconds(parsedOffsetSeconds) : snapshot.longVideoEpisodeOffsets,
@@ -11540,7 +11542,10 @@
       autoWatchThresholdInput.value = String(draft.autoWatchThresholds);
       updateAutoWatchThresholdPreview(settings);
     }
-    if (opedSkipSecondsInput && opedSkipSecondsInput.value === secondsDraft) opedSkipSecondsInput.value = String(draft.opedSkipSeconds);
+    if (opedSkipSecondsInput && opedSkipSecondsInput.value === secondsDraft
+      && (secondsDraft || document.activeElement !== opedSkipSecondsInput)) {
+      opedSkipSecondsInput.value = String(draft.opedSkipSeconds);
+    }
 
     if ("characterStripEnabled" in changes || "subjectInfoPanelEnabled" in changes) {
       if (changes.subjectInfoPanelEnabled && state.subjectId) {

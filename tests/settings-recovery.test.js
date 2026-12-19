@@ -104,6 +104,29 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(api.state.settingsOpen, false);
   });
 
+  test(label + ": clearing skip seconds preserves the draft on focus and restores the shown value on blur", async () => {
+    const { api, inputs, writes, store } = settingsFixture(source);
+    const seconds = inputs["oped-skip-seconds"];
+    const key = api.STORAGE.opedSkipSeconds;
+    store.set(key, "50"); // edited in another tab after the dialog opened
+    seconds.value = "";
+    api.document.activeElement = seconds;
+    inputs["character-strip"].checked = false;
+    assert.equal(await api.queueApplySettingsFromDialog(), true);
+    assert.equal(api.state.characterStripEnabled, false);
+    assert.equal(seconds.value, "");
+    api.document.activeElement = null;
+    seconds.blur();
+    await api.settingsPersistQueue;
+    assert.equal(seconds.value, "85");
+    assert.equal(store.get(key), "50");
+    assert.equal(writes.includes(key), false);
+    seconds.value = "0";
+    seconds.blur();
+    await api.settingsPersistQueue;
+    assert.equal(store.get(key), "1");
+  });
+
   test(label + ": a failed score display change stays retryable on the same button", async () => {
     const { api, store } = settingsFixture(source);
     runInSandbox(functions(source, [
