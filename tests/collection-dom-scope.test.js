@@ -589,6 +589,39 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": equivalent season labels keep tracking pauses on the selected P", async () => {
+    const base = "bvid:" + CURRENT_BVID.toUpperCase();
+    for (const labels of [["S1E1", "S1E2", "S2E1", "S2E2"],
+      ["Season I EP1", "Season I EP2", "Season II EP1", "Season II EP2"],
+      ["第1期第1话", "第1期第2话", "第2期第1话", "第2期第2话"]]) {
+      let paused = {};
+      const open = partNo => {
+        const list = partList(labels, partNo - 1);
+        const api = setup(source, element("document", {}, [list.root]), { titles: labels, urlPart: partNo });
+        Object.assign(api, {
+          isOfficialBangumiPage: () => false, refreshVideoAutoProgressMode: () => {},
+          updateLongVideoMap: async (name, update) => {
+            assert.equal(name, "disabledAutoProgressVideos");
+            paused = api.state.disabledAutoProgressVideos = update({ ...paused });
+          },
+        });
+        api.state.disabledAutoProgressVideos = paused;
+        loadParsingFixture(source, ["getCurrentLongVideoPartBindingKey", "getLongVideoLegacyDecisionKey",
+          "getLongVideoDecisionKey", "getCurrentVideoProgressKey", "isCurrentVideoAutoProgressDisabled"], api, []);
+        require("node:vm").runInContext(extractFunction(source, "setCurrentVideoAutoProgressDisabled", { async: true }), api);
+        return api;
+      };
+      await open(3).setCurrentVideoAutoProgressDisabled(true);
+      assert.deepEqual(paused, { [base + ":p3"]: true }, labels[2]);
+      assert.equal(open(1).isCurrentVideoAutoProgressDisabled(), false);
+      await open(1).setCurrentVideoAutoProgressDisabled(true);
+      await open(3).setCurrentVideoAutoProgressDisabled(false);
+      assert.deepEqual(paused, { [base + ":p1"]: true });
+      assert.equal(open(1).isCurrentVideoAutoProgressDisabled(), true);
+      assert.equal(open(3).isCurrentVideoAutoProgressDisabled(), false);
+    }
+  });
+
   test(label + ": quality tags preserve mapped episode fragments", () => {
     for (const suffixes of [["上 / 1080P", "下 / 1080P"], [".1 + 4K", ".2 + 4K"]]) {
       const titles = [1, 2, 3].flatMap(episode => suffixes.map(suffix => "S3E" + episode + suffix));

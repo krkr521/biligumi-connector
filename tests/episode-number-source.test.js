@@ -10,7 +10,7 @@ const constants = [
   "EPISODE_RANGE_MARKER_SOURCE", "LABELED_EPISODE_RANGE_SOURCE", "COMMON_RESOLUTIONS",
   "NON_MAIN_EPISODE_PATTERN", "NON_MAIN_KEYWORD_PATTERN", "LONG_VIDEO_MIN_DURATION_SECONDS", "DEFAULT_EPISODE_DURATION_SECONDS",
   "DEFAULT_LONG_VIDEO_EPISODE_OFFSET_SECONDS", "LONG_VIDEO_DISPLAY_OVERFLOW_TOLERANCE_SECONDS", "ANIME_MOVIE_MIN_EPISODE_DURATION_SECONDS",
-  "LONG_VIDEO_AUTO_MARK_OVERFLOW_TOLERANCE_SECONDS",
+  "LONG_VIDEO_AUTO_MARK_OVERFLOW_TOLERANCE_SECONDS", "MAX_COLLECTION_SEGMENTS",
 ];
 const functions = [
   "detectCurrentEpisodeNo", "detectEpisodeNo", "isNonMainEpisodeTitle", "normalizeTitleText", "isTotalEpisodeCountMatch",
@@ -91,7 +91,8 @@ function setupAutoIdentification(source) {
   });
   const names = [
     "maybeOfferLongVideoAutoIdentify", "applyLongVideoAutoAccept", "getLongVideoBindReadiness",
-    "getLongVideoDecisionKey", "getLongVideoLegacyDecisionKey", "getStoredLongVideoEpisodeModeDecision", "getLongVideoEpisodeModeDecision",
+    "getLongVideoDecisionKey", "getCurrentLongVideoPartBindingKey", "parseCollectionPartTitle", "stripTrailingDurationText", "parseCollectionFragment",
+    "getLongVideoLegacyDecisionKey", "getStoredLongVideoEpisodeModeDecision", "getLongVideoEpisodeModeDecision",
     "getLongVideoIdentifyDismissKey", "captureRouteContext", "isRouteContextCurrent",
     "setLongVideoEpisodeModeDecision", "updateLongVideoMap", "buildLongVideoBindingPromptState",
     "captureVideoPartBindingGuard", "clearLongVideoBindingPrompt",

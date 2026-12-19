@@ -2,6 +2,7 @@ import type { Episode, EpisodeSegment, VideoPart, VideoPartRange } from "../type
 
 export type {
   getCurrentAvEpisodePart,
+  getCurrentLongVideoPartBindingKey,
   getCurrentLongVideoRangeGroupContext,
   getCurrentVideoPartContext,
   getEpisodeLabelLocalNo,
@@ -300,8 +301,7 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
     return { ...part, title };
   }
 
-  function getCurrentLongVideoPartBindingKey(): string {
-    const part = getCurrentVideoPartContext();
+  function getCurrentLongVideoPartBindingKey(part = getCurrentVideoPartContext()): string {
     if (!part || part.partCount <= 1) return "";
     // Short lists can already identify the season (e.g. "Season IV EP2")
     // before they qualify for a range mapping or a long-video timeline.

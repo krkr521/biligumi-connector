@@ -17575,8 +17575,7 @@
     return { ...part, title };
   }
 
-  function getCurrentLongVideoPartBindingKey() {
-    const part = getCurrentVideoPartContext();
+  function getCurrentLongVideoPartBindingKey(part = getCurrentVideoPartContext()) {
     if (!part || part.partCount <= 1) return "";
     // Short lists can already identify the season (e.g. "Season IV EP2")
     // before they qualify for a range mapping or a long-video timeline.
@@ -17938,7 +17937,9 @@
     // AV links lack a reliable BV identity for matching sidebar parts.
     if (legacyKey.startsWith("aid:")) return `${legacyKey}:p${getCurrentPartNoFromUrl() || 1}`;
     const part = getCurrentVideoPartContext();
-    return legacyKey && part && part.partCount > 1 && part.seasonNo
+    // Keep equivalent season labels (e.g. S2 and Season II) scoped just
+    // like their bindings, including pauses and per-video start times.
+    return legacyKey && part && getCurrentLongVideoPartBindingKey(part)
       ? `${legacyKey}:p${part.partNo}`
       : legacyKey;
   }

@@ -78,6 +78,7 @@ declare const resetLongVideoEpisodeGuess: typeof import("./timeline").resetLongV
 declare const detectCurrentEpisodeNo: typeof import("./titles").detectCurrentEpisodeNo;
 declare const refreshStandaloneEpisodeInference: typeof import("./inference").refreshStandaloneEpisodeInference;
 declare const getCurrentVideoPartContext: typeof import("./parts").getCurrentVideoPartContext;
+declare const getCurrentLongVideoPartBindingKey: typeof import("./parts").getCurrentLongVideoPartBindingKey;
 declare const getCurrentPartNoFromUrl: typeof import("./episodes").getCurrentPartNoFromUrl;
 declare const isExplicitLongVideoPartRange: typeof import("./parts").isExplicitLongVideoPartRange;
 declare const getEpisodeDisplayDurationSeconds: typeof import("./timeline").getEpisodeDisplayDurationSeconds;
@@ -304,7 +305,9 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
     // AV links lack a reliable BV identity for matching sidebar parts.
     if (legacyKey.startsWith("aid:")) return `${legacyKey}:p${getCurrentPartNoFromUrl() || 1}`;
     const part = getCurrentVideoPartContext();
-    return legacyKey && part && part.partCount > 1 && part.seasonNo
+    // Keep equivalent season labels (e.g. S2 and Season II) scoped just
+    // like their bindings, including pauses and per-video start times.
+    return legacyKey && part && getCurrentLongVideoPartBindingKey(part)
       ? `${legacyKey}:p${part.partNo}`
       : legacyKey;
   }

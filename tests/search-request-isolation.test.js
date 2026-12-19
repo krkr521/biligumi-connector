@@ -705,7 +705,7 @@ function partBindingHarness(file) {
     resetAutoWatchObservationState() {},
     getBindingKeysForCurrentPage: () => ["bili:BV1A:p" + part.partNo],
   });
-  const names = ["getLongVideoDecisionKey", "getLongVideoLegacyDecisionKey", "setLongVideoEpisodeModeDecision",
+  const names = ["getLongVideoDecisionKey", "getCurrentLongVideoPartBindingKey", "getLongVideoLegacyDecisionKey", "setLongVideoEpisodeModeDecision",
     "updateLongVideoMap", "normalizeStoredMap", "initialBoolean", "isInitialRecord", "showError"];
   runInSandbox(names.map(name => extractFunction(source, name, {
     async: source.includes("  async function " + name + "("),
