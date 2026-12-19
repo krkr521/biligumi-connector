@@ -614,6 +614,10 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
     if (!state.subjectId) return { active: false, reason: "当前视频尚未绑定 Bangumi 条目。" };
     const allEpisodes = getNormalEpisodes();
     let segment = getLongVideoEpisodeSegment(allEpisodes);
+    // A BV-wide preference cannot tell us which season or range is playing.
+    if (segment.part && segment.part.partCount > 1 && !segment.part.title) {
+      return { active: false, reason: "正在等待当前分P标题。" };
+    }
     let episodes = segment.episodes;
     const minimumEpisodes = segment.rangeApplied ? 1 : 4;
     if (episodes.length < minimumEpisodes) return { active: false, reason: `Bangumi 可用正片章节少于 ${minimumEpisodes} 集。` };

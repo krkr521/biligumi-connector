@@ -16,7 +16,11 @@
     }
     if (!state.subjectId || state.unconfirmedVideoTitle) return false;
     if (!state.subject || !getNormalEpisodes().length) return false;
-    const key = getLongVideoIdentifyDismissKey();
+    const part = getCurrentVideoPartContext();
+    // A delayed part title may require its own decision instead of the
+    // archive-wide one. Keep polling without starting a prompt or a save.
+    if (part && part.partCount > 1 && !part.title) return false;
+    const key = getLongVideoIdentifyDismissKey(part);
     const pending = longVideoAutoAcceptInFlight;
     if (pending && pending.key === key && isRouteContextCurrent(pending.route)
       && getLongVideoEpisodeModeDecision() === null) return true;

@@ -7168,8 +7168,8 @@
     };
   }
 
-  function getLongVideoIdentifyDismissKey() {
-    return `${state.pageKey}|${getLongVideoPartCacheKey()}|${state.subjectId || 0}`;
+  function getLongVideoIdentifyDismissKey(part) {
+    return `${state.pageKey}|${getLongVideoPartCacheKey(part)}|${state.subjectId || 0}`;
   }
 
   function maybeOfferLongVideoAutoIdentify(video = getActiveVideoElement()) {
@@ -7190,7 +7190,11 @@
     }
     if (!state.subjectId || state.unconfirmedVideoTitle) return false;
     if (!state.subject || !getNormalEpisodes().length) return false;
-    const key = getLongVideoIdentifyDismissKey();
+    const part = getCurrentVideoPartContext();
+    // A delayed part title may require its own decision instead of the
+    // archive-wide one. Keep polling without starting a prompt or a save.
+    if (part && part.partCount > 1 && !part.title) return false;
+    const key = getLongVideoIdentifyDismissKey(part);
     const pending = longVideoAutoAcceptInFlight;
     if (pending && pending.key === key && isRouteContextCurrent(pending.route)
       && getLongVideoEpisodeModeDecision() === null) return true;
@@ -18249,6 +18253,10 @@
     if (!state.subjectId) return { active: false, reason: "当前视频尚未绑定 Bangumi 条目。" };
     const allEpisodes = getNormalEpisodes();
     let segment = getLongVideoEpisodeSegment(allEpisodes);
+    // A BV-wide preference cannot tell us which season or range is playing.
+    if (segment.part && segment.part.partCount > 1 && !segment.part.title) {
+      return { active: false, reason: "正在等待当前分P标题。" };
+    }
     let episodes = segment.episodes;
     const minimumEpisodes = segment.rangeApplied ? 1 : 4;
     if (episodes.length < minimumEpisodes) return { active: false, reason: `Bangumi 可用正片章节少于 ${minimumEpisodes} 集。` };

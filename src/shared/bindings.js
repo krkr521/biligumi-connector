@@ -27,8 +27,8 @@
     };
   }
 
-  function getLongVideoIdentifyDismissKey() {
-    return `${state.pageKey}|${getLongVideoPartCacheKey()}|${state.subjectId || 0}`;
+  function getLongVideoIdentifyDismissKey(part) {
+    return `${state.pageKey}|${getLongVideoPartCacheKey(part)}|${state.subjectId || 0}`;
   }
 
   // @shared long-video-prompt.js

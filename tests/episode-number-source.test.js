@@ -200,6 +200,31 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.deepEqual(marked, [1001]);
   });
 
+  test(label + ": a long BV waits for the selected part before identifying or marking an episode", async () => {
+    for (const mode of ["legacy", "automatic", "prompt"]) {
+      const { api, marked, sample, saves } = setupAutoIdentification(source);
+      api.part = { bvid: "BVTEST", partNo: 2, partCount: 2, title: "" };
+      api.rawTitle = "测试动画 第1集";
+      api.state.currentEpisodeNo = api.detectCurrentEpisodeNo(api.rawTitle);
+      api.state.longVideoEpisodeGuessEnabled = mode !== "prompt";
+      api.getLongVideoDetectionCacheKey = () => api.getLongVideoPartCacheKey();
+      if (mode === "legacy") api.state.longVideoEpisodeModes = { "bvid:BVTEST": true };
+      await sample(1151);
+      await sample(1153);
+      assert.deepEqual(marked, [], mode);
+      assert.equal(api.state.currentEpisodeNo, null, mode);
+      assert.equal(saves.length, 0, mode);
+      assert.ok(!api.state.longVideoBindingPrompt, mode);
+      if (mode !== "legacy") continue;
+      api.part.title = "第二部分";
+      await sample(1154);
+      assert.deepEqual(marked, [], "do not credit the missing part's crossing");
+      await sample(1151);
+      await sample(1153);
+      assert.deepEqual(marked, [1000]);
+    }
+  });
+
   test(label + ": a corrected ordinary P cannot transfer the previous episode's watch interval", async () => {
     for (const title of ["花絮", "第2集", "第1集"]) {
       const { api, marked, sample } = setupAutoIdentification(source);
