@@ -83,6 +83,7 @@ function createWorker({
   })();`), sandbox);
   return {
     store,
+    area,
     tabMap,
     reloaded,
     emit: listeners,
@@ -119,6 +120,32 @@ test("first upgrade marks all existing Bilibili tabs and reloads each only on re
   await worker.wait();
   assert.deepEqual(worker.reloaded, [1, 2]);
   assert.equal(worker.store[pendingKey], undefined);
+});
+
+test("a pending update never reloads a document that navigated while its marker was being consumed", async () => {
+  for (const change of [{ url: "https://example.org/draft" }, { url: videoB }, { status: "loading" },
+    { pendingUrl: "https://example.org/draft" }, { discarded: true }, { active: false }]) {
+    const tab = { id: 1, windowId: 10, url: videoA, active: true, status: "complete" };
+    const worker = createWorker({ tabs: [tab] });
+    worker.emit.installed({ reason: "update", previousVersion: "0.3.26" });
+    await worker.wait();
+    const remove = worker.area.remove;
+    worker.area.remove = (key, callback) => {
+      if (key === pendingKey) Object.assign(tab, change);
+      remove(key, callback);
+    };
+    worker.emit.activated({ tabId: 1, windowId: 10 });
+    await worker.wait();
+    assert.deepEqual(worker.reloaded, [], JSON.stringify(change));
+    worker.area.remove = remove;
+    if (change.active === false) {
+      tab.active = true;
+      worker.emit.activated({ tabId: 1, windowId: 10 });
+      await worker.wait();
+      assert.deepEqual(worker.reloaded, [1]);
+    }
+    assert.equal(worker.store[pendingKey], undefined);
+  }
 });
 
 test("pending tabs survive MV3 worker suspension; ordinary switches before a real upgrade do nothing", async () => {

@@ -745,6 +745,7 @@
       .filter((tab) => Number.isInteger(tab.id)
         && tab.id > 0
         && tab.status === "complete"
+        && !tab.pendingUrl
         && !tab.discarded
         && isBilibiliVideoUrl(tab.url))
       .map((tab) => ({ id: tab.id, url: tab.url }));
@@ -779,13 +780,22 @@
     }
     if (!state.tabs.some((entry) => entry.id === tabId)) return;
     const tab = await tabsGet(tabId);
-    if (!tab || !isBilibiliVideoUrl(tab.url) || tab.status === "loading" || tab.discarded) {
+    if (!tab || !isBilibiliVideoUrl(tab.url) || tab.pendingUrl || tab.status === "loading" || tab.discarded) {
       await removePendingUpdateTab(tabId);
       return;
     }
     if (!tab.active || tab.status !== "complete") return;
     // Consume before reload so overlapping activation and focus events cannot reload twice.
+    const expectedUrl = tab.url;
     await removePendingUpdateTab(tabId);
+    // Storage callbacks can run after a navigation or another tab switch.
+    const current = await tabsGet(tabId);
+    if (!current || current.url !== expectedUrl || current.pendingUrl || current.status !== "complete" || current.discarded) return;
+    if (!current.active) {
+      // The same document is still present. Wait for its next activation.
+      await setPendingUpdateTabs(state);
+      return;
+    }
     await tabsReload(tabId);
   }
 
