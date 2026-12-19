@@ -11,7 +11,7 @@ function setup(file) {
   };
   runInSandbox([
     "stripTrailingDurationText", "normalizeTitleText", "isNonMainEpisodeTitle", "parseChineseNumber",
-    "parseCollectionFragment", "normalizeEpisodeSeparators", "hasMultipleEpisodeLabels", "parseCollectionPartTitle", "getQualifiedCollectionPartRows",
+    "parseCollectionFragment", "normalizeEpisodeSeparators", "isSeasonMarker", "hasMultipleEpisodeLabels", "parseCollectionPartTitle", "getQualifiedCollectionPartRows",
   ].map((name) => extractFunction(source, name)).join("\n"), scope);
   return scope;
 }
@@ -137,6 +137,22 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
   test(`${label}: ambiguous compact numbers, ranges, releases and non-content labels cannot become an episode binding`, () => {
     const api = setup(file);
     for (const title of rejected) assert.equal(api.parseCollectionPartTitle(title), null, title);
+  });
+
+  test(label + ": repeating or translating a season at a range endpoint never selects one episode", () => {
+    const api = setup(file);
+    for (const start of ["S4E12", "S4-12", "第四季12", "第4期第十二話", "4x12话", "Season IV EP12", "シーズン4 第12話", "Season IV 12", "第4季十二", "4.12.1"]) {
+      for (const end of ["Season IV EP13", "4th Season EP13", "第四期第13话", "シーズン4 第13話", "4x13", "S4E13", "S-04 E13", "4.13.1", "Season IV 13"]) {
+        for (const join of ["-", " ～ ", " + ", "、"]) {
+          const title = start + join + end;
+          assert.equal(api.hasMultipleEpisodeLabels(title), true, title);
+          assert.equal(api.parseCollectionPartTitle(title), null, title);
+        }
+      }
+    }
+    for (const title of ["S4 第四季 第12集", "Season IV 第四季 EP12", "第四季 4th Season EP12", "S4E12 / 1080P"]) {
+      assert.equal(api.parseCollectionPartTitle(title)?.episodeNo, 12, title);
+    }
   });
 
   test(`${label}: numeric work names survive range checks while mixed episode markers fail closed`, () => {

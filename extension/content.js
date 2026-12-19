@@ -14612,16 +14612,32 @@
       // first episode. The 4 in "S4-14.2" only names the season.
       if (/(?:^|季|第|episode|ep?\.?|#|s(?:eason)?\s*\d+\s+)\s*[\d零〇一二两兩三四五六七八九十百]+\s*(?:[话話集]\s*)?(?:[-~〜至到]|to)\s*(?:第\s*)?[\d零〇一二两兩三四五六七八九十百]+(?:\s*[话話集])?$/i.test(title.slice(0, fragment.index))) return true;
     }
-    const labels = /(?<![a-z])(?:(?:s(?:eason)?\s*\d+\s*)?(?:episode|ep?\.?)|#|\d{1,2}[x×])\s*[\d零〇一二两兩三四五六七八九十百]+(?:\.\d+)?|(?:第\s*)?[\d零〇一二两兩三四五六七八九十百]{1,6}\s*[话話集]/gi;
+    // Treat "S4-12" and "Season IV 12" as labels while checking for
+    // adjacent episodes. A simple "S4 1-12" range is handled separately
+    // by the long-video parser, including its bracket and alias checks.
+    const seasonMarker = (name) => /^s\s*[:._-]?\s*\d{1,2}$/i.test(name)
+      || /^(?:第\s*)?[\d零〇一二两兩三四五六七八九十百IVXLC]+\s*(?:季|期|シーズン)$/i.test(name)
+      || isSeasonMarker(name);
+    const bare = /((?<![a-z0-9])(?:(?:season|s|シーズン)\s*[:._-]?\s*(?:0*\d{1,2}(?!\d)|[a-z]+)|(?:\d{1,2}(?:st|nd|rd|th)|[a-z]+)\s+(?:season|シーズン))|(?:第\s*)?[\d零〇一二两兩三四五六七八九十百IVXLC]+\s*(?:季|期|シーズン))[\s:._-]*([\d零〇一二两兩三四五六七八九十百]+)(?![a-z\d×零〇一二两兩三四五六七八九十百])/gi;
+    const scan = title.replace(bare, (label, season, number, index) => {
+      if (!seasonMarker(season) || /^\s*[-~〜至到]\s*\d+(?![a-z\d×]|\.\d)/i.test(title.slice(index + label.length))) return label;
+      return " #" + number;
+    });
+    const labels = /(?<![a-z])(?:(?:s(?:eason)?\s*\d+\s*)?(?:episode|ep?\.?)|#|\d{1,2}[x×])\s*[\d零〇一二两兩三四五六七八九十百]+(?:\.\d+)?[话話集]?|(?:第\s*)?[\d零〇一二两兩三四五六七八九十百]{1,6}\s*[话話集]|(?<![a-z\d.])\d{1,2}\.\d{1,3}\.[1-8](?![\d.])/gi;
     // A second number can itself be followed by more numbers or by a
     // compilation suffix, including after a complete range ("E1-E3+4+5").
     const joinedNumber = /^\s*(?:[-~〜/、,+&至到和与及]|to|and)\s*[\d零〇一二两兩三四五六七八九十百]+(?:\.\d+)?(?=$|\s|[-~〜/、,+&至到和与及话話集]|合[集辑輯并併]|[连連]播)/i;
     if (afterEpisode && joinedNumber.test(title)) return true;
     let previousEnd = afterEpisode ? 0 : -1;
-    for (const label of title.matchAll(labels)) {
-      if (previousEnd >= 0 && /^\s*(?:[-~〜/、,+&至到和与及]|to|and)?\s*(?:第?[\d一二两兩三四五六七八九十]+季\s*)?$/i.test(title.slice(previousEnd, label.index))) return true;
+    for (const label of scan.matchAll(labels)) {
+      if (previousEnd >= 0) {
+        // The second label can repeat the season in a different notation,
+        // as in "S4E12 - Season IV EP13". An intervening subtitle still breaks the pair.
+        const gap = scan.slice(previousEnd, label.index).replace(/^\s*(?:[-~〜/、,+&至到和与及]|to|and)?\s*/i, "");
+        if (!gap || seasonMarker(gap.replace(/[\s:._-]+$/, ""))) return true;
+      }
       previousEnd = label.index + label[0].length;
-      if (joinedNumber.test(title.slice(previousEnd))) return true;
+      if (joinedNumber.test(scan.slice(previousEnd))) return true;
     }
     return false;
   }

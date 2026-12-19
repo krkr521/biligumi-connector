@@ -202,6 +202,7 @@ const realHelpers = [
   extractFunction(userscriptSource, "stripTrailingDurationText"),
   extractFunction(userscriptSource, "parseChineseNumber"),
   extractFunction(userscriptSource, "normalizeEpisodeSeparators"),
+  extractFunction(userscriptSource, "isSeasonMarker"),
   extractFunction(userscriptSource, "hasMultipleEpisodeLabels"),
 ].join("\n");
 const rangeGroupProposalSource = extractFunction(userscriptSource, "buildLongVideoRangeGroupBindingProposal", { async: true });

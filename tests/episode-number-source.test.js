@@ -14,7 +14,7 @@ const constants = [
 ];
 const functions = [
   "detectCurrentEpisodeNo", "detectEpisodeNo", "isNonMainEpisodeTitle", "normalizeTitleText", "isTotalEpisodeCountMatch",
-  "isEpisodeRangeMatch", "hasEpisodeRangeMarker", "normalizeEpisodeSeparators", "hasMultipleEpisodeLabels", "parseChineseNumber", "isCommonResolutionNumber",
+  "isEpisodeRangeMatch", "hasEpisodeRangeMarker", "normalizeEpisodeSeparators", "isSeasonMarker", "hasMultipleEpisodeLabels", "parseChineseNumber", "isCommonResolutionNumber",
   "getEpisodeSortValue", "getNormalEpisodes", "getCurrentNormalEpisode", "isCurrentEpisodeNumber", "getEpisodeLabelLocalNo", "getEpisodeCollectionTypes",
   "getCollectionMappedEpisodeNo", "parseLongVideoPartTitle", "isExplicitLongVideoPartRange", "getLongVideoPartCacheKey",
   "selectLongVideoEpisodeSegment", "getLongVideoEpisodeSegment", "getLongVideoDetection",
@@ -124,6 +124,18 @@ function setupGrid(source, sorts) {
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
   const source = readSource(file);
+  test(label + ": a repeated season between episode labels cannot become an ordinary watch target", () => {
+    const api = setup(source);
+    api.state.episodes = episodes([11, 12, 13]);
+    for (const title of ["Season IV EP12-Season IV EP13", "4th Season EP12 - 4th Season EP13",
+      "シーズン4 第12話～シーズン4 第13話", "Ｓ４Ｅ１２＋Ｓｅａｓｏｎ Ｆｏｕｒ ＥＰ１３"]) {
+      assert.equal(currentSort(api, title), null, title);
+      api.part = { partCount: 2, partNo: 2, title };
+      assert.equal(currentSort(api, "作品 第11集"), null, title);
+      api.part = null;
+    }
+    assert.equal(currentSort(api, "Season IV EP12 - 1080P"), 12);
+  });
   test(label + ": movie lookup completion uses current duration, player and identification settings", async () => {
     for (const [change, expected] of [
       ["short", "short_duration"], ["replacement", "short_duration"], ["removed", "duration_unknown"],

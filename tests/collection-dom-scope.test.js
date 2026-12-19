@@ -171,7 +171,7 @@ const functions = [
   "normalizeBindingEpisodeTotal", "getDeclaredTotalEpisodeCount", "getStoredSubjectDeclaredTotalEpisodeCount", "getCollectionMappingRules",
   "getCollectionMappingResolution", "getCollectionMappingRule", "getCollectionMappedEpisodeNo",
   "detectCurrentEpisodeNo", "detectEpisodeNo", "isTotalEpisodeCountMatch", "isEpisodeRangeMatch",
-  "hasEpisodeRangeMarker", "normalizeEpisodeSeparators", "hasMultipleEpisodeLabels", "isCommonResolutionNumber", "getCurrentVideoPartEpisodeNo",
+  "hasEpisodeRangeMarker", "normalizeEpisodeSeparators", "isSeasonMarker", "hasMultipleEpisodeLabels", "isCommonResolutionNumber", "getCurrentVideoPartEpisodeNo",
   "formatCollectionTargetEpisodeLabel", "formatCollectionSourceRange", "formatCollectionTargetRange",
   "renderCollectionMappingHint",
 ];
