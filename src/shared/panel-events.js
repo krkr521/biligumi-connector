@@ -6,7 +6,9 @@
     const inSettings = Boolean(settings && settings.contains(event.target));
     const inApiRelay = Boolean(apiRelay && apiRelay.contains(event.target));
     if (!inPanel && !inSettings && !inApiRelay) return;
-    if (state.routeRefreshPending) {
+    // A background refresh can focus a panel button behind the dialog.
+    // Its keyboard click must not replace the draft or submit another change.
+    if (state.routeRefreshPending || (settings && inPanel && !inSettings)) {
       blockPanelEvent(event);
       return;
     }

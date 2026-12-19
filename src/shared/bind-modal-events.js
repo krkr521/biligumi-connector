@@ -6,11 +6,26 @@
     // capture-phase handlers (e.g. OP/ED hotkey input clears on Escape and
     // stops propagation), so those keep their behavior.
     wrapper.addEventListener("keydown", (event) => {
+      if (event.isComposing || event.keyCode === 229) return;
       if (trapSettingsInlineConfirmFocus(event, wrapper)) {
         event.stopPropagation();
         return;
       }
-      if (event.key !== "Escape" || event.isComposing || event.keyCode === 229) return;
+      if (event.key === "Tab" && state.inlineConfirm?.context !== "settings") {
+        // The editor's checked type is the sole tab stop in its radio group.
+        // Recovery buttons can appear or disappear while the dialog is open.
+        const controls = Array.from(wrapper.querySelectorAll("button:enabled, input:enabled, textarea:enabled, select:enabled, a[href]"))
+          .filter(node => node.tabIndex >= 0 && (node.type !== "radio" || node.checked) && node.getClientRects().length);
+        const first = controls[0];
+        const last = controls[controls.length - 1];
+        if (!first || document.activeElement === wrapper || document.activeElement === (event.shiftKey ? first : last)) {
+          event.preventDefault();
+          event.stopPropagation();
+          (event.shiftKey ? last : first)?.focus();
+        }
+        return;
+      }
+      if (event.key !== "Escape") return;
       if (state.inlineConfirm && state.inlineConfirm.context === "settings") {
         event.stopPropagation();
         settleInlineConfirm(false);

@@ -65,14 +65,20 @@ for (const [label, file] of builds) {
     assert.equal(rootZIndex(rules, SETTINGS_ID), 2147483647);
     assert.equal(rootZIndex(rules, "", ["biligumi-episode-tip"]), 2147483646);
     let mounted = null;
+    let focused = null;
     const scope = {
       SETTINGS_ID, removeModal() {}, bindModalEvents() {},
-      document: { createElement: () => ({ dataset: {} }), body: { appendChild: (node) => { mounted = node; } } },
+      document: {
+        createElement: () => ({ dataset: {}, focus() { focused = this; } }),
+        body: { appendChild: (node) => { mounted = node; } },
+      },
     };
     runInSandbox(extractFunction(source, "mountModal"), scope);
     scope.mountModal("close-settings", "settings fixture");
     assert.equal(mounted.id, SETTINGS_ID, "the settings dialog remains attached to body, outside the lowered panel's stacking context");
     assert.equal(mounted.dataset.action, "close-settings");
+    assert.equal(mounted.tabIndex, -1);
+    assert.equal(focused, mounted, "opening a dialog must move focus off the underlying panel button");
   });
 }
 

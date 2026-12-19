@@ -35,6 +35,30 @@ function keyboard(source) {
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
   const source = readSource(file);
+  test(label + ": Tab wraps inside the modal without landing on hidden or unchecked controls", () => {
+    const { api, wrapper, actions, key } = keyboard(source);
+    const control = options => ({
+      tabIndex: 0, getClientRects: () => [{}], focus() { api.document.activeElement = this; }, ...options,
+    });
+    const first = control({ type: "radio", checked: true });
+    const last = control({ type: "button" });
+    wrapper.querySelectorAll = () => [
+      control({ getClientRects: () => [] }), control({ type: "radio", checked: false }),
+      first, last, control({ tabIndex: -1 }),
+    ];
+    api.document.activeElement = wrapper;
+    key(wrapper.keydown, "Tab", { shiftKey: true });
+    assert.equal(api.document.activeElement, last);
+    key(wrapper.keydown, "Tab");
+    assert.equal(api.document.activeElement, first);
+    key(wrapper.keydown, "Tab", { shiftKey: true });
+    assert.equal(api.document.activeElement, last);
+    actions.length = 0;
+    key(wrapper.keydown, "Tab", { isComposing: true });
+    key(wrapper.keydown, "Tab", { shiftKey: true });
+    assert.deepEqual(actions, [], "IME and ordinary movement within the dialog remain native");
+  });
+
   for (const flags of [{ isComposing: true }, { isComposing: false, keyCode: 229 }]) {
     test(label + ": Escape keeps the collection draft during IME input " + JSON.stringify(flags), () => {
       const { api, wrapper, actions, key } = keyboard(source);

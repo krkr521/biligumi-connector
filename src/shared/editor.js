@@ -117,10 +117,12 @@
     removeModal();
     const wrapper = document.createElement("div");
     wrapper.id = SETTINGS_ID;
+    wrapper.tabIndex = -1;
     wrapper.dataset.action = cancelAction;
     wrapper.innerHTML = html;
     document.body.appendChild(wrapper);
     bindModalEvents(wrapper);
+    wrapper.focus({ preventScroll: true });
   }
 
   // @shared bind-modal-events.js
