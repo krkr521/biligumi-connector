@@ -223,9 +223,16 @@ declare const showError: typeof import("./relay").showError;
   function normalizeCollectionMappings(value: unknown): MappingTable {
     const source = value && typeof value === "object" && !Array.isArray(value) ? value : {};
     const result: MappingTable = {};
+    const seen = new Set<string>();
     for (const [rawBvid, rawRules] of Object.entries(source)) {
       const bvid = String(rawBvid || "").toUpperCase();
-      if (!/^BV[\w]+$/i.test(bvid) || !Array.isArray(rawRules)) continue;
+      if (!/^BV[\w]+$/i.test(bvid)) continue;
+      if (seen.has(bvid)) {
+        delete result[bvid];
+        continue;
+      }
+      seen.add(bvid);
+      if (!Array.isArray(rawRules)) continue;
       const rules = rawRules.map(normalizeCollectionMappingRule).filter((item) => item !== null);
       if (rules.length) result[bvid] = rules;
     }
@@ -234,7 +241,12 @@ declare const showError: typeof import("./relay").showError;
 
   function normalizeCollectionMappingRule(value: unknown): MappingRule | null {
     const rule = value && typeof value === "object" ? value as Record<string, unknown> : {};
-    const seasonKey = String(rule.seasonKey || "").trim();
+    const seasonKey = typeof rule.seasonKey === "string" ? rule.seasonKey.trim() : "";
+    // A malformed flag (for example the string "false") must not opt a
+    // mapping into automatic progress. Older records can omit the flags.
+    if ((rule.id !== undefined && typeof rule.id !== "string")
+      || (rule.autoProgress !== undefined && typeof rule.autoProgress !== "boolean")
+      || (rule.targetEpisodeZero !== undefined && typeof rule.targetEpisodeZero !== "boolean")) return null;
     // Old records may contain decimal digit strings. Blank fields must never
     // become an explicit episode zero via Number(null) or Number("").
     const integer = (field: unknown) => {

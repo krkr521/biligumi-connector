@@ -155,7 +155,8 @@ for (const [platform, file] of [["userscript", USERSCRIPT_PATH], ["extension", E
     ["bindings", updateBindings, 123],
     ["bindingSubjects", "updateStoredBindingSubjects", { names: ["已保存"] }],
     ["collectionMappings", "updateStoredCollectionMappings",
-      [{ seasonKey: "default", sourceStart: 1, sourceEnd: 2, targetStart: 1, subjectId: 123 }]],
+      [{ id: "default:1-2", seasonKey: "default", sourceStart: 1, sourceEnd: 2, targetStart: 1, subjectId: 123,
+        segmentCount: 1, targetEpisodeZero: false, autoProgress: true, createdAt: 123 }]],
     ["collectionSegmentProgress", "updateStoredCollectionSegmentProgress", { completed: [1], updatedAt: Date.now() }],
   ];
 
@@ -188,6 +189,45 @@ for (const [platform, file] of [["userscript", USERSCRIPT_PATH], ["extension", E
       assert.deepEqual(structuredClone(api.state[field]), saved);
     });
   }
+
+  test(platform + ": mapping edits preserve unrelated raw records and untouched ranges on the same BV", async () => {
+    const api = fixture(file);
+    const key = api.STORAGE.collectionMappings;
+    const rule = { seasonKey: "default", sourceStart: "1", sourceEnd: 3, targetStart: 1, subjectId: "123", extra: { revision: 1 } };
+    const second = { ...rule, sourceStart: 4, sourceEnd: 5, subjectId: 456 };
+    const original = {
+      bvCurrent: [rule, second], bvMixed: [null, rule], BVINVALID: "damaged", legacy: { unknown: true },
+      bvDuplicate: [rule], BVDUPLICATE: [second],
+    };
+    api.store[key] = JSON.stringify(original);
+    await api.updateStoredCollectionMappings(draft => { draft.BVCURRENT.splice(0, 1); });
+    assert.deepEqual(JSON.parse(api.store[key]), { ...original, bvCurrent: [second] });
+    assert.equal(api.state.collectionMappings.BVCURRENT[0].subjectId, 456);
+    assert.equal(api.state.collectionMappings.BVMIXED[0].subjectId, 123);
+    assert.equal(api.state.collectionMappings.BVINVALID, undefined);
+    assert.equal(api.state.collectionMappings.BVDUPLICATE, undefined);
+    await api.updateStoredCollectionMappings(draft => { draft.BVCURRENT[0].subjectId = 789; });
+    const saved = JSON.parse(api.store[key]);
+    assert.equal(saved.bvCurrent[0].subjectId, 789);
+    assert.deepEqual(saved.bvCurrent[0].extra, rule.extra);
+    await api.updateStoredCollectionMappings(draft => { delete draft.BVCURRENT; });
+    const { bvCurrent, ...others } = original;
+    assert.deepEqual(JSON.parse(api.store[key]), others);
+  });
+
+  test(platform + ": a damaged or ambiguous BV cannot be overwritten by a normalized mapping edit", async () => {
+    const api = fixture(file);
+    const key = api.STORAGE.collectionMappings;
+    const row = { seasonKey: "default", sourceStart: 1, sourceEnd: 2, subjectId: 123 };
+    for (const stored of [{ bvA: "bad" }, { bvA: [null, row] }, { bvA: [row], BVA: [{ ...row, subjectId: 789 }] }]) {
+      const before = api.store[key] = JSON.stringify(stored);
+      await assert.rejects(api.updateStoredCollectionMappings(draft => {
+        draft.BVA = [{ ...row, subjectId: 456 }];
+      }), /格式异常|冲突/);
+      assert.equal(api.store[key], before);
+      assert.deepEqual(api.writes, []);
+    }
+  });
 
   test(platform + ": malformed values cannot be treated as a missing binding map", async () => {
     const api = fixture(file);

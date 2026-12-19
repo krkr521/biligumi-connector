@@ -117,6 +117,14 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     const isolated = api.normalizeCollectionMappingRule({ ...rule, sourceStart: "0", sourceEnd: "0", targetStart: null });
     assert.equal(isolated.autoProgress, false);
     assert.equal(isolated.sourceStart, 0);
+    for (const field of ["autoProgress", "targetEpisodeZero"]) {
+      for (const value of ["false", 0, null, []]) {
+        assert.equal(api.normalizeCollectionMappingRule({ ...rule, [field]: value }), null, field);
+      }
+    }
+    assert.equal(api.normalizeCollectionMappingRule({ ...rule, seasonKey: ["default"] }), null);
+    assert.equal(api.normalizeCollectionMappingRule({ ...rule, id: ["bad"] }), null);
+    assert.equal(api.normalizeCollectionMappingRule({ ...rule, autoProgress: false }).autoProgress, false);
   });
 
   test(`${label}: mapping hints distinguish the full range from the current episode`, () => {

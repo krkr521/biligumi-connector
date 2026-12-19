@@ -13968,9 +13968,16 @@
   function normalizeCollectionMappings(value) {
     const source = value && typeof value === "object" && !Array.isArray(value) ? value : {};
     const result = {};
+    const seen = new Set();
     for (const [rawBvid, rawRules] of Object.entries(source)) {
       const bvid = String(rawBvid || "").toUpperCase();
-      if (!/^BV[\w]+$/i.test(bvid) || !Array.isArray(rawRules)) continue;
+      if (!/^BV[\w]+$/i.test(bvid)) continue;
+      if (seen.has(bvid)) {
+        delete result[bvid];
+        continue;
+      }
+      seen.add(bvid);
+      if (!Array.isArray(rawRules)) continue;
       const rules = rawRules.map(normalizeCollectionMappingRule).filter((item) => item !== null);
       if (rules.length) result[bvid] = rules;
     }
@@ -13979,7 +13986,12 @@
 
   function normalizeCollectionMappingRule(value) {
     const rule = value && typeof value === "object" ? value : {};
-    const seasonKey = String(rule.seasonKey || "").trim();
+    const seasonKey = typeof rule.seasonKey === "string" ? rule.seasonKey.trim() : "";
+    // A malformed flag (for example the string "false") must not opt a
+    // mapping into automatic progress. Older records can omit the flags.
+    if ((rule.id !== undefined && typeof rule.id !== "string")
+      || (rule.autoProgress !== undefined && typeof rule.autoProgress !== "boolean")
+      || (rule.targetEpisodeZero !== undefined && typeof rule.targetEpisodeZero !== "boolean")) return null;
     // Old records may contain decimal digit strings. Blank fields must never
     // become an explicit episode zero via Number(null) or Number("").
     const integer = (field) => {
@@ -16554,11 +16566,37 @@
   async function updateStoredCollectionMappings(update) {
     return withBindingsLock(async () => {
       const stored = await readJsonValueFresh(STORAGE.collectionMappings, {});
-      const next = normalizeCollectionMappings(stored);
+      const latest = normalizeCollectionMappings(stored);
+      const next = JSON.parse(JSON.stringify(latest));
       const bindings = normalizeBindings(await readJsonValueFresh(STORAGE.bindings, {}));
       const changed = update(next, bindings) !== false;
-      if (changed) await writeJsonValueAsync(STORAGE.collectionMappings, next);
-      state.collectionMappings = changed ? next : normalizeCollectionMappings(stored);
+      if (changed) {
+        // Normalization is a read filter. Keep raw records (including unknown
+        // fields and older key casing) for every range that was not edited.
+        const saved = { ...stored };
+        for (const bvid of new Set([...Object.keys(latest), ...Object.keys(next)])) {
+          const before = latest[bvid] || [];
+          if (JSON.stringify(before) === JSON.stringify(next[bvid])) continue;
+          const aliases = Object.keys(stored).filter(key => key.toUpperCase() === bvid);
+          const key = aliases[0] || bvid;
+          const raw = aliases.length ? stored[key] : [];
+          const indices = new Map(before.map((rule, index) => [rule.id, index]));
+          if (aliases.length > 1 || !Array.isArray(raw) || raw.length !== before.length || indices.size !== before.length) {
+            throw new Error("本地合集映射格式异常或存在冲突，已取消操作以保留原有数据。");
+          }
+          if (!next[bvid]) {
+            delete saved[key];
+            continue;
+          }
+          saved[key] = next[bvid].map(rule => {
+            const index = indices.get(rule.id);
+            if (index == null) return rule;
+            return JSON.stringify(before[index]) === JSON.stringify(rule) ? raw[index] : { ...raw[index], ...rule };
+          });
+        }
+        await writeJsonValueAsync(STORAGE.collectionMappings, saved);
+      }
+      state.collectionMappings = changed ? next : latest;
       return state.collectionMappings;
     });
   }

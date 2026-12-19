@@ -90,12 +90,38 @@ declare const normalizeBindings: typeof import("./initial-state").normalizeBindi
 
   async function updateStoredCollectionMappings(update: UpdateMappings): Promise<MappingTable> {
     return withBindingsLock(async () => {
-      const stored = await readJsonValueFresh(STORAGE.collectionMappings, {});
-      const next = normalizeCollectionMappings(stored);
+      const stored = await readJsonValueFresh(STORAGE.collectionMappings, {}) as Record<string, unknown>;
+      const latest = normalizeCollectionMappings(stored);
+      const next = JSON.parse(JSON.stringify(latest)) as MappingTable;
       const bindings = normalizeBindings(await readJsonValueFresh(STORAGE.bindings, {}));
       const changed = update(next, bindings) !== false;
-      if (changed) await writeJsonValueAsync(STORAGE.collectionMappings, next);
-      state.collectionMappings = changed ? next : normalizeCollectionMappings(stored);
+      if (changed) {
+        // Normalization is a read filter. Keep raw records (including unknown
+        // fields and older key casing) for every range that was not edited.
+        const saved = { ...stored };
+        for (const bvid of new Set([...Object.keys(latest), ...Object.keys(next)])) {
+          const before = latest[bvid] || [];
+          if (JSON.stringify(before) === JSON.stringify(next[bvid])) continue;
+          const aliases = Object.keys(stored).filter(key => key.toUpperCase() === bvid);
+          const key = aliases[0] || bvid;
+          const raw = aliases.length ? stored[key] : [];
+          const indices = new Map(before.map((rule, index) => [rule.id, index]));
+          if (aliases.length > 1 || !Array.isArray(raw) || raw.length !== before.length || indices.size !== before.length) {
+            throw new Error("本地合集映射格式异常或存在冲突，已取消操作以保留原有数据。");
+          }
+          if (!next[bvid]) {
+            delete saved[key];
+            continue;
+          }
+          saved[key] = next[bvid].map(rule => {
+            const index = indices.get(rule.id);
+            if (index == null) return rule;
+            return JSON.stringify(before[index]) === JSON.stringify(rule) ? raw[index] : { ...raw[index], ...rule };
+          });
+        }
+        await writeJsonValueAsync(STORAGE.collectionMappings, saved);
+      }
+      state.collectionMappings = changed ? next : latest;
       return state.collectionMappings;
     });
   }
