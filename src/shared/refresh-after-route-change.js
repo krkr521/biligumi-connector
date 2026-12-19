@@ -16,7 +16,9 @@
     // which can be the same old heading with the Bilibili suffix attached.
     const oldHeading = videoChanged && normalizeBindingToken(normalizeTitleText(previousRawTitle));
     const newHeading = videoChanged && normalizeBindingToken(normalizeTitleText(currentRawTitle));
-    const waitingForHeading = oldHeading && (!newHeading || oldHeading === newHeading);
+    const waitingForHeading = videoChanged && (newHeading
+      ? newHeading === oldHeading || newHeading === state.unconfirmedVideoTitle
+      : oldHeading || state.unconfirmedVideoTitle);
     const sameVideoPartChanged = bothVideoRoutes && previousArchiveKey === currentArchiveKey && routeSelectionChanged;
     // On SS links the URL alone changes the page key. The title and the
     // canonical media link can each lag behind it, in either order.
@@ -38,7 +40,7 @@
     // A timeout lets us display a direct BV/AV binding. It does not make
     // the previous archive's H1 safe to use as an alias for the new one.
     if (videoChanged || !bothVideoRoutes) {
-      state.unconfirmedVideoTitle = waitingForHeading ? oldHeading : "";
+      state.unconfirmedVideoTitle = waitingForHeading ? newHeading || state.unconfirmedVideoTitle || oldHeading : "";
     }
     const previousSubjectId = Number(state.subjectId);
     refreshPageContext();

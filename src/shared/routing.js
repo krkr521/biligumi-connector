@@ -3,6 +3,7 @@
   function observeRouteChanges() {
     let lastHref = location.href;
     let lastPageKey = getPageKey();
+    let lastSelectionKey = state.routeSelectionKey;
     const checkRoute = (mutations) => {
       const hrefChanged = lastHref !== location.href;
       if (!hrefChanged && state.unconfirmedVideoTitle && !state.routeRefreshPending
@@ -18,6 +19,17 @@
       if (!hrefChanged && lastPageKey === currentPageKey) return;
       const previousRawTitle = state.rawTitle;
       const previousPageKey = state.pageKey || lastPageKey;
+      const selectionKey = getCurrentRouteSelectionKey();
+      // The intermediate archive can have rendered its H1 before its first
+      // route timer. Going back then changes the URL but not the committed key.
+      if (state.routeRefreshPending && /:p\d+$/.test(lastSelectionKey) && /:p\d+$/.test(selectionKey)
+        && lastSelectionKey.replace(/:p\d+$/, "") !== selectionKey.replace(/:p\d+$/, "")) {
+        const heading = normalizeBindingToken(normalizeTitleText(getPageTitle()));
+        if (heading && heading !== normalizeBindingToken(normalizeTitleText(previousRawTitle))) {
+          state.unconfirmedVideoTitle = heading;
+        }
+      }
+      lastSelectionKey = selectionKey;
       lastHref = location.href;
       lastPageKey = currentPageKey;
       scheduleRouteRefresh(previousRawTitle, previousPageKey);

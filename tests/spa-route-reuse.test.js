@@ -120,6 +120,42 @@ function beginRoute(scope) {
   return scope.routeRefreshSeq;
 }
 
+function videoHistoryHarness(source, extension, bindings) {
+  const scope = routeHarness(source, extension, [
+    "observeRouteChanges", "hookHistoryNavigation", "getCurrentRouteKey", "getCurrentRouteSelectionKey",
+    "getCurrentPartNoFromUrl", "getBvIdFromUrl", "getCurrentBinding", "getBindingKeysForCurrentPage",
+    "getDirectBindingKeysForCurrentPage", "migrateCurrentBindingKeys", "mergeBindingKeys",
+  ]);
+  const events = {};
+  const listen = (name, callback) => { events[name] = callback; };
+  Object.assign(scope.window, { addEventListener: listen, navigation: { addEventListener: listen } });
+  Object.assign(scope, {
+    URL, location: new URL("https://www.bilibili.com/video/BVOLD"), history: {},
+    MutationObserver: class { constructor(callback) { events.mutate = callback; } observe() {} },
+    STORAGE: { bindings: "bindings" },
+    readJsonValue: key => key === "bindings" ? { ...bindings } : {},
+    normalizeBindings: value => value, normalizeBindingSubjects: value => value,
+    normalizeCollectionMappings: value => value, updateBindings: async update => update(bindings),
+    getPageInitialState: () => scope.snapshot || {}, getStableBiliSubjectKey: () => "",
+    getTitleBindingKey: () => "title:123|" + scope.normalizeTitleText(scope.getPageTitle()),
+    getCurrentCollectionPartContext: () => null, getCurrentCollectionLayoutContext: () => null,
+    getCurrentLongVideoPartBindingKey: () => "", getOfficialBangumiSectionBindingKeys: () => [],
+    getOfficialBangumiBaseBindingKeys: () => [], isOfficialBangumiPage: () => false,
+    canReuseOfficialDirectBinding: () => true, canReuseTitleBinding: () => true,
+    getCrossOwnerTitleBinding: () => null, getNonMainTitleBinding: () => null, getTitleBindingInfo: () => ({}),
+  });
+  scope.next.rawTitle = scope.state.rawTitle;
+  scope.next.pageKey = scope.state.pageKey = scope.getCurrentRouteKey();
+  scope.state.routeSelectionKey = scope.getCurrentRouteSelectionKey();
+  scope.observeRouteChanges();
+  const visit = path => {
+    scope.location.href = new URL(path, scope.location).href;
+    scope.next.pageKey = scope.getCurrentRouteKey();
+    events.currententrychange();
+  };
+  return { scope, visit, events };
+}
+
 function completeRoute(scope, seq = scope.routeRefreshSeq) {
   scope.refreshAfterRouteChange(seq, "Series episode 1", "video:A", true);
 }
@@ -347,6 +383,7 @@ for (const [label, file, extension] of [["userscript", USERSCRIPT_PATH, false], 
       const add = (type, listener) => { events[type] = listener; };
       const scope = {
         location, window: { addEventListener: add, navigation: native ? { addEventListener: add } : undefined },
+        getCurrentRouteSelectionKey: () => location.pathname,
         state: { pageKey: "old", rawTitle: "title" }, document: { documentElement: {} },
         MutationObserver: class {
           constructor(callback) { this.notify = callback; }
@@ -630,38 +667,51 @@ for (const [label, file, extension] of [["userscript", USERSCRIPT_PATH, false], 
     assert.deepEqual(scope.renders, [true]);
   });
 
+  for (const destination of ["BVOLD", "av0003003", "BVNEXT"]) {
+    test(label + ": interrupted navigation cannot propagate an intermediate title to " + destination, async () => {
+      const returning = destination === "BVOLD";
+      const alias = "title:123|Intermediate series";
+      const bindings = { BVOLD: 101, "title:123|Series episode 1": 101 };
+      if (!returning) bindings[alias] = 202;
+      const { scope, visit } = videoHistoryHarness(source, extension, bindings);
+      visit("/video/BVMIDDLE");
+      scope.next.rawTitle = "Intermediate series";
+      visit("/video/" + destination);
+      visit("?spm_id_from=tracking");
+      await fireTimers(scope);
+      assert.equal(scope.state.subjectId, returning ? 101 : null);
+      assert.equal(bindings[alias], returning ? undefined : 202);
+      assert.equal(bindings["/video/" + destination], returning ? 101 : undefined);
+      assert.equal(bindings.BVMIDDLE, undefined);
+
+      scope.next.rawTitle = returning ? "Series episode 1" : "Next series";
+      assert.equal(scope.getCurrentBinding(), returning ? 101 : null);
+      assert.equal(scope.state.unconfirmedVideoTitle, "");
+      if (returning) {
+        visit("/video/BVMIDDLE");
+        scope.next.rawTitle = "Intermediate series";
+        scope.snapshot = { videoData: { bvid: "BVMIDDLE", title: scope.next.rawTitle } };
+        await fireTimers(scope);
+        assert.equal(scope.state.subjectId, null);
+        assert.equal(bindings.BVMIDDLE, undefined);
+      }
+    });
+  }
+
   test(label + ": the forced route pass must not migrate the previous archive's title to a new BV", async () => {
     for (const mode of ["stale", "missing", "fallback-title", "direct", "new-metadata-first", "same-title", "late-same-title"]) {
-      const scope = routeHarness(source, extension, [
-        "getCurrentBinding", "getBindingKeysForCurrentPage", "getDirectBindingKeysForCurrentPage",
-        "migrateCurrentBindingKeys", "mergeBindingKeys",
-      ]);
+      const bindings = mode === "direct" ? { BVNEW: 202 } : {};
+      const { scope, visit } = videoHistoryHarness(source, extension, bindings);
       const title = scope.state.rawTitle;
       const oldTitleKey = "title:123|" + title;
       const newTitleKey = "title:123|Another series";
-      const bindings = mode === "direct" ? { BVNEW: 202 } : { [oldTitleKey]: 101, [newTitleKey]: 303 };
+      if (mode !== "direct") Object.assign(bindings, { [oldTitleKey]: 101, [newTitleKey]: 303 });
       const metadata = { bvid: "BVNEW", title };
-      let current = mode === "missing" || mode === "late-same-title" ? {}
+      scope.snapshot = mode === "missing" || mode === "late-same-title" ? {}
         : { videoData: mode === "same-title" ? metadata : mode === "new-metadata-first"
           ? { bvid: "BVNEW", title: "Another series" } : { bvid: "BVOLD", title } };
-      Object.assign(scope, {
-        location: new URL("https://www.bilibili.com/video/BVNEW/"),
-        STORAGE: { bindings: "bindings" },
-        readJsonValue: key => key === "bindings" ? { ...bindings } : {},
-        normalizeBindings: value => value, normalizeBindingSubjects: value => value,
-        normalizeCollectionMappings: value => value, updateBindings: async update => update(bindings),
-        getPageInitialState: () => current, getBvIdFromUrl: () => "BVNEW", getStableBiliSubjectKey: () => "",
-        getTitleBindingKey: () => "title:123|" + scope.normalizeTitleText(scope.getPageTitle()),
-        getCurrentCollectionPartContext: () => null, getCurrentCollectionLayoutContext: () => null,
-        getCurrentLongVideoPartBindingKey: () => "", getOfficialBangumiSectionBindingKeys: () => [],
-        getOfficialBangumiBaseBindingKeys: () => [], isOfficialBangumiPage: () => false,
-        canReuseOfficialDirectBinding: () => true, canReuseTitleBinding: () => true,
-        getCrossOwnerTitleBinding: () => null, getNonMainTitleBinding: () => null, getTitleBindingInfo: () => ({}),
-      });
-      scope.state.routeSelectionKey = "/VIDEO/BVOLD:p1";
-      scope.next = { pageKey: "/video/BVNEW", routeSelectionKey: "/VIDEO/BVNEW:p1", rawTitle: title };
       if (mode === "fallback-title") scope.next.rawTitle += "_哔哩哔哩_bilibili";
-      beginRoute(scope);
+      visit("/video/BVNEW/");
       await fireTimers(scope);
       if (mode === "same-title") {
         assert.equal(scope.state.subjectId, 101, "current metadata confirms the identical H1");
@@ -676,12 +726,11 @@ for (const [label, file, extension] of [["userscript", USERSCRIPT_PATH, false], 
       assert.equal(scope.state.subjectId, null, mode);
       assert.equal(bindings.BVNEW, undefined, mode);
       assert.equal(bindings["/video/BVNEW"], undefined, mode);
-      scope.location.search = "?spm_id_from=tracking";
-      beginRoute(scope);
+      visit("?spm_id_from=tracking");
       await fireTimers(scope);
       assert.equal(scope.getCurrentBinding(), null, "tracking cleanup cannot validate a stale title");
       if (mode === "late-same-title") {
-        current = { videoData: metadata };
+        scope.snapshot = { videoData: metadata };
         assert.equal(scope.getCurrentBinding(), 101, "late metadata can confirm a real identical title");
       } else {
         scope.next.rawTitle = "Another series";
