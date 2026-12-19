@@ -823,6 +823,6 @@
     event.stopPropagation();
     if (event.stopImmediatePropagation) event.stopImmediatePropagation();
     if (event.currentTarget && event.currentTarget.getAttribute("aria-disabled") === "true") return;
-    skipOpedForActiveVideo();
+    if (canUsePlaybackSettings()) skipOpedForActiveVideo();
     releaseOpedSkipButtonFocus(event.currentTarget);
   }

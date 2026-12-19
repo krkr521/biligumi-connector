@@ -1,3 +1,10 @@
+  function canUsePlaybackSettings() {
+    // DOM handlers can survive a reload after storage notifications have stopped.
+    if (isExtensionRuntimeAvailable()) return true;
+    showExtensionReloadRequired();
+    return false;
+  }
+
   function bindOpedSkipButtonEvents() {
     if (window.__biligumiOpedSkipEventsBound) return;
     window.__biligumiOpedSkipEventsBound = true;

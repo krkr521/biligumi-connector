@@ -10209,6 +10209,10 @@
       .sort((a, b) => (b.clientWidth * b.clientHeight) - (a.clientWidth * a.clientHeight))[0] || null;
   }
 
+  function canUsePlaybackSettings() {
+    return true;
+  }
+
   function bindOpedSkipButtonEvents() {
     if (window.__biligumiOpedSkipEventsBound) return;
     window.__biligumiOpedSkipEventsBound = true;
@@ -11113,7 +11117,7 @@
     event.stopPropagation();
     if (event.stopImmediatePropagation) event.stopImmediatePropagation();
     if (event.currentTarget && event.currentTarget.getAttribute("aria-disabled") === "true") return;
-    skipOpedForActiveVideo();
+    if (canUsePlaybackSettings()) skipOpedForActiveVideo();
     releaseOpedSkipButtonFocus(event.currentTarget);
   }
 

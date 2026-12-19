@@ -182,6 +182,7 @@
   }
 
   function openSettings() {
+    if (!canUsePlaybackSettings()) return;
     state.settingsOpen = true;
     state.collectionEditorOpen = false;
     state.error = "";

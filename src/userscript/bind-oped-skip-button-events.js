@@ -1,3 +1,7 @@
+  function canUsePlaybackSettings() {
+    return true;
+  }
+
   function bindOpedSkipButtonEvents() {
     if (window.__biligumiOpedSkipEventsBound) return;
     window.__biligumiOpedSkipEventsBound = true;

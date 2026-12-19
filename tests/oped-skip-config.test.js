@@ -298,7 +298,9 @@ for (const [label, source] of [["userscript", userscriptSource], ["extension", e
 for (const [label, source] of [["userscript", userscriptSource], ["extension", extensionSource]]) {
   test(label + ": the skip button and playback tracker ignore a larger hidden player", () => {
     const { sandbox, state } = buildApi(source);
-    const names = ["getActiveVideoElement", "skipOpedForActiveVideo", "handleOpedSkipButtonClick", "releaseOpedSkipButtonFocus"];
+    const names = ["getActiveVideoElement", "skipOpedForActiveVideo", "handleOpedSkipButtonClick", "releaseOpedSkipButtonFocus",
+      "canUsePlaybackSettings"];
+    sandbox.isExtensionRuntimeAvailable = () => true;
     runInSandbox(names.map(name => extractFunction(source, name)).join("\n"), sandbox);
     const visible = makeVideo(10, 720);
     const hidden = { ...makeVideo(20, 1280), paused: true, style: {} };
@@ -359,6 +361,29 @@ for (const [label, source] of [["userscript", userscriptSource], ["extension", e
     }
   });
 }
+
+test("extension: stale controls cannot use playback settings after extension reload", () => {
+  let skips = 0, dialogs = 0, warnings = 0;
+  const names = ["isExtensionRuntimeAvailable", "canUsePlaybackSettings", "handleOpedSkipButtonClick",
+    "handleOpedSkipButtonKeydown", "openSettings"];
+  const page = runInSandbox(names.map(name => extractFunction(extensionSource, name)).join("\n"), {
+    chrome: { runtime: { id: "loaded" } }, state: {},
+    skipOpedForActiveVideo() { skips++; }, releaseOpedSkipButtonFocus() {},
+    mountModal() { dialogs++; }, renderSettingsDialog() {}, syncSettingsExtensionUpdateUi() {},
+    checkExtensionUpdate: async () => {}, render() {}, showExtensionReloadRequired() { warnings++; },
+  });
+  const event = { preventDefault() {}, stopPropagation() {}, currentTarget: { getAttribute: () => null } };
+  page.handleOpedSkipButtonClick(event);
+  assert.equal(skips, 1);
+  assert.equal(warnings, 0);
+  delete page.chrome.runtime.id;
+  page.handleOpedSkipButtonClick(event);
+  page.handleOpedSkipButtonKeydown({ ...event, key: "Enter" });
+  page.openSettings();
+  assert.equal(skips, 1, "the invalidated tab can no longer trust cached skip preferences");
+  assert.equal(dialogs, 0);
+  assert.equal(warnings, 3);
+});
 
 test("extension: a video at the end, ignoring seeks or rejecting them consumes the command", () => {
   for (const reason of ["ended", "ignored", "rejected"]) {
