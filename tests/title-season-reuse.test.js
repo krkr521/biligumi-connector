@@ -40,6 +40,7 @@ function setup(source) {
     getPageTitle: () => sandbox.rawTitle,
     getSeriesTitle: () => sandbox.seriesTitle,
     getOfficialBangumiContextTitle: () => sandbox.officialContextTitle,
+    getOfficialBangumiDistinctSectionTitle: () => "",
     shouldUseRawTitleForPreview: () => false,
     getPageOwnerInfo: () => ({ mid: "42" }),
     readJsonValue: (key, fallback) => sandbox.state[key] || fallback,
@@ -62,6 +63,45 @@ function setup(source) {
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
   const source = readSource(file);
+  test(label + ": an official extra cannot read or replace its parent through a cleaned section label", () => {
+    const api = setup(source);
+    loadParsingFixture(source, [
+      "getOfficialBangumiSectionTitle", "getOfficialBangumiContextTitle", "stripOfficialBangumiProgressSuffix",
+      "normalizeOfficialBangumiSectionTitle", "getOfficialBangumiDistinctSectionTitle", "isOfficialBangumiSectionContainedInSeries",
+      "getOfficialBangumiSectionBindingKeys", "getDirectBindingKeysForCurrentPage", "getBindingKeysForCurrentPage",
+    ], api, []);
+    const parent = "bili:md123";
+    Object.assign(api, {
+      official: true, rawTitle: "工作细胞 第1集", seriesTitle: "工作细胞",
+      getOfficialBangumiPlayingSectionTitle: () => api.section, getOfficialBangumiBaseBindingKeys: () => [parent],
+    });
+    api.state.bindingSubjects[111] = { names: ["工作细胞"] };
+    api.state.bindings = { [parent]: 111, "title:42|工作细胞": 111 };
+    for (const [section, token] of [
+      ["OVA (1/2)", "ova"], ["OVA2", "ova2"], ["OAD", "oad"], ["SP", "sp"],
+      ["【特别篇】", "特别篇"], ["【剧场版】", "剧场版"], ["剧场版 1", "剧场版1"], ["剧场版 2（1/1）", "剧场版2"],
+      ["『86』", "86"], ["22/7", "227"],
+    ]) {
+      api.section = section;
+      assert.equal(api.getCurrentBinding(), null, section);
+      const keys = Array.from(api.getBindingKeysForCurrentPage());
+      assert.deepEqual(keys, [parent + "|section:" + token, "title:42|工作细胞" + token], section);
+      for (const key of keys) api.state.bindings[key] = 222;
+      assert.equal(api.getCurrentBinding(), 222, "the explicit section binding remains readable");
+    }
+    for (const section of ["正片 (1/12)", "【工作细胞】", "第1集"]) {
+      api.section = section;
+      assert.equal(api.getCurrentBinding(), 111, section);
+      assert.equal(api.state.bindings["title:42|工作细胞"], 111);
+    }
+    loadParsingFixture(source, ["shouldUseRawTitleForPreview"], api, []);
+    api.state.nonMainPreviewEnabled = true;
+    api.section = "OVA";
+    api.rawTitle = "工作细胞 OVA 第1集";
+    assert.equal(api.resolveCurrentPageTitle(), "工作细胞", "the preview still searches the base title");
+    assert.equal(api.getTitleBindingKey(), "title:42|工作细胞ova", "a preview cannot replace the parent's binding");
+  });
+
   test(label + ": damaged metadata leaves exact bindings readable without authorizing title migration", () => {
     for (const raw of ["{", "[]", "null", "", null, 42, {}, [], '{"111":"bad"}', '{"111":null}',
       '{"111":{"names":"bad"}}', '{"111":{"names":[3]}}', '{"111":{"totalEpisodes":"?"}}', new Error("unavailable")]) {

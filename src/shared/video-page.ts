@@ -176,6 +176,11 @@ declare const getNonMainPreviewTitleToken: typeof import("./titles").getNonMainP
   }
 
   function getTitleBindingTitleToken(): string {
+    // The section and series are already cleaned separately. A search preview
+    // or a second cleaning pass can drop the section (e.g. OVA or 86).
+    if (isOfficialBangumiPage() && getOfficialBangumiDistinctSectionTitle()) {
+      return normalizeBindingToken(getOfficialBangumiContextTitle());
+    }
     return getTitleBindingInfo().token;
   }
 

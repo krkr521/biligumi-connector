@@ -56,7 +56,13 @@ declare const getActiveEpisodeText: typeof import("./timeline").getActiveEpisode
 declare const refreshEpisodeContextIfChanged: typeof import("./episode-recognition").refreshEpisodeContextIfChanged;
 
   function normalizeOfficialBangumiSectionTitle(value: string): string {
-    return cleanTitle(stripOfficialBangumiProgressSuffix(value)).replace(/\s*(?:动画|動畫)\s*$/i, "").trim();
+    const label = stripOfficialBangumiProgressSuffix(value);
+    // A standalone section label names the attached work. The ordinary title
+    // cleaner drops OVA/SP tags and treats a trailing movie number as an episode.
+    const wrapper = label.match(/^【([^】]+)】$|^\[([^\]]+)\]$/);
+    const marker = (wrapper?.[1] || wrapper?.[2] || label).trim();
+    if (/^(?:OVA|OAD|SP|剧场版|劇場版|特别篇|特別篇)(?:\s*\d+)?$/i.test(marker)) return marker;
+    return cleanTitle(label).replace(/\s*(?:动画|動畫)\s*$/i, "").trim();
   }
 
   function isOfficialBangumiSectionContainedInSeries(sectionTitle: string, seriesTitle: string = getSeriesTitle()): boolean {

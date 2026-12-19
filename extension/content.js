@@ -13803,6 +13803,11 @@
   }
 
   function getTitleBindingTitleToken() {
+    // The section and series are already cleaned separately. A search preview
+    // or a second cleaning pass can drop the section (e.g. OVA or 86).
+    if (isOfficialBangumiPage() && getOfficialBangumiDistinctSectionTitle()) {
+      return normalizeBindingToken(getOfficialBangumiContextTitle());
+    }
     return getTitleBindingInfo().token;
   }
 
@@ -14697,7 +14702,13 @@
   }
 
   function normalizeOfficialBangumiSectionTitle(value) {
-    return cleanTitle(stripOfficialBangumiProgressSuffix(value)).replace(/\s*(?:动画|動畫)\s*$/i, "").trim();
+    const label = stripOfficialBangumiProgressSuffix(value);
+    // A standalone section label names the attached work. The ordinary title
+    // cleaner drops OVA/SP tags and treats a trailing movie number as an episode.
+    const wrapper = label.match(/^【([^】]+)】$|^\[([^\]]+)\]$/);
+    const marker = (wrapper?.[1] || wrapper?.[2] || label).trim();
+    if (/^(?:OVA|OAD|SP|剧场版|劇場版|特别篇|特別篇)(?:\s*\d+)?$/i.test(marker)) return marker;
+    return cleanTitle(label).replace(/\s*(?:动画|動畫)\s*$/i, "").trim();
   }
 
   function isOfficialBangumiSectionContainedInSeries(sectionTitle, seriesTitle = getSeriesTitle()) {
