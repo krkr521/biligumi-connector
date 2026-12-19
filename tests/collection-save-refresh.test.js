@@ -94,6 +94,24 @@ function assertSaved(harness) {
   assert.equal(harness.counts.modalRemovals, 1);
 }
 
+function openRenderedEditor(sourcePath, { scope, state, controls }) {
+  const source = readSource(sourcePath);
+  const names = ["renderCollectionEditorDialog", "getRate", "formatRatePreview", "getRateLevel",
+    "getCommonTags", "escapeHtml", "parseTags", "addEditorTag"];
+  vm.runInContext(names.map(name => extractFunction(source, name)).join("\n"), scope);
+  scope.SUBJECT_TYPES = { 3: "在看" };
+  scope.mountModal = (_action, html) => {
+    controls.type.value = String(state.collection.type);
+    controls.private.checked = Boolean(state.collection.private);
+    controls.rate.value = /data-role="edit-rate" value="(\d+)"/.exec(html)[1];
+    controls.tags.value = /data-role="edit-tags" value="([^"]*)"/.exec(html)[1];
+    const comment = /data-role="edit-comment"[^>]*>([^<]*)</.exec(html)[1];
+    // HTML normalizes newlines and consumes a single LF after the textarea start tag.
+    controls.comment.value = comment.replace(/\r\n?/g, "\n").replace(/^\n/, "");
+  };
+  scope.api.openCollectionEditor();
+}
+
 function assertReadOptions(harness) {
   const reads = harness.calls.filter(({ options }) => !options.method);
   const relayScope = reads[0]?.options.relayScope;
@@ -129,6 +147,22 @@ function replaceContext(harness, kind) {
 }
 
 for (const [label, sourcePath] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
+  test(label + ": rendering a leading blank line never turns an untouched comment into a PATCH", async () => {
+    for (const prefix of ["\n", "\r\n", "\r", "\n\n"]) {
+      const fresh = { ...oldFields, comment: "后台已更新", rate: 9 };
+      const harness = createHarness(sourcePath, { collection: () => fresh });
+      const { scope, state, controls, calls } = harness;
+      state.collection = { ...oldFields, comment: prefix + "保留第一行" };
+      openRenderedEditor(sourcePath, harness);
+      state.collection = fresh;
+      controls.rate.value = "9";
+      await scope.api.saveCollectionEditor();
+      assert.deepEqual(plain(calls[0].options.body), { rate: 9 });
+      assert.equal(controls.comment.value, prefix.replace(/\r\n?/g, "\n") + "保留第一行");
+      assert.equal(state.collection.comment, fresh.comment);
+    }
+  });
+
   test(`${label}: a comment edit never sends stale untouched fields from an open dialog`, async () => {
     for (const mode of ["stable", "refreshed", "explicit rating"]) {
       const before = { ...plain(oldFields), rate: 9 };

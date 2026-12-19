@@ -5503,6 +5503,9 @@
     const tags = currentTags.join(" ");
     const commonTags = getCommonTags();
     const comment = state.collection && state.collection.comment ? state.collection.comment : "";
+    // HTML drops the first newline immediately after a textarea start tag.
+    // Preserve the original so a rating-only edit cannot overwrite the comment.
+    const textareaComment = /^[\r\n]/.test(comment) ? "\n" + comment : comment;
     const isPrivate = Boolean(state.collection && state.collection.private);
     return `
       <div class="biligumi-settings-dialog biligumi-collection-dialog" data-action="noop">
@@ -5547,7 +5550,7 @@
               <span>吐槽</span>
               <span class="biligumi-comment-count" data-role="edit-comment-count"></span>
             </label>
-            <textarea id="biligumi-edit-comment" data-role="edit-comment" maxlength="${COLLECTION_COMMENT_MAX_LENGTH}">${escapeHtml(comment)}</textarea>
+            <textarea id="biligumi-edit-comment" data-role="edit-comment" maxlength="${COLLECTION_COMMENT_MAX_LENGTH}">${escapeHtml(textareaComment)}</textarea>
             <div class="biligumi-settings-help">最多 ${COLLECTION_COMMENT_MAX_LENGTH} 字。</div>
           </div>
         </div>
