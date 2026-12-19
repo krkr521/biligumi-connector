@@ -57,8 +57,9 @@
     lastPiPAt?: number;
   };
   type SkipReply = { ok: boolean; handled?: boolean; reason?: string };
+  type SkipSelection = { path: string; part?: number };
   type TabMessage =
-    | { type: typeof MSG_EXECUTE_SKIP; source: "command" }
+    | { type: typeof MSG_EXECUTE_SKIP; source: "command"; selection: SkipSelection }
     | { type: "biligumi-delete-bridge-closed"; tabId: number };
 
   type PageOwner = Partial<Record<"mid" | "uid" | "name" | "username", unknown>>;
@@ -926,9 +927,9 @@
     }
   });
 
-  chrome.commands.onCommand.addListener((command) => {
+  chrome.commands.onCommand.addListener((command, tab) => {
     if (command === COMMAND_SKIP_OPED) {
-      executeSkipCommand().catch((error) => {
+      executeSkipCommand(tab).catch((error) => {
         console.warn("[Biligumi OP/ED] command failed:", error);
       });
     }
@@ -974,10 +975,31 @@
     }).catch(() => {});
   });
 
-  async function executeSkipCommand() {
+  function getSkipSelection(url: string): SkipSelection {
+    const { pathname, searchParams } = new URL(url);
+    const path = pathname.replace(/\/+$/, "");
+    if (!pathname.startsWith("/video/")) return { path };
+    const raw = searchParams.get("p") || "";
+    const part = /^\d+$/.test(raw) ? Number(raw) : 0;
+    return { path, part: Number.isSafeInteger(part) && part > 0 ? part : 1 };
+  }
+
+  async function executeSkipCommand(origin?: Tab) {
+    // Chrome supplies the tab at keydown. A later focus change or navigation
+    // must not redirect that command to another player.
+    if (origin && isBilibiliVideoUrl(origin.url)) {
+      const switching = { ok: false, handled: true, reason: "switching" };
+      if (origin.id == null || origin.discarded || origin.pendingUrl) return switching;
+      const selection = getSkipSelection(origin.url);
+      const tab = await tabsGet(origin.id);
+      if (!tab || tab.discarded || tab.pendingUrl || !isBilibiliVideoUrl(tab.url)) return switching;
+      const current = getSkipSelection(tab.url);
+      if (current.path !== selection.path || current.part !== selection.part) return switching;
+      return sendSkipMessage(origin.id, selection);
+    }
     const candidates = await getCandidateTabs();
-    for (const tab of candidates) {
-      const response = await sendSkipMessage(tab.id!);
+    for (const { id, selection } of candidates) {
+      const response = await sendSkipMessage(id, selection);
       // Older open tabs can identify a player without setting handled.
       // A rejected seek must not advance an unrelated video in another tab.
       if (response.ok || response.handled || response.reason === "unchanged"
@@ -1010,14 +1032,14 @@
     const tabs = [];
     for (const id of uniqueIds) {
       const tab = await tabsGet(id);
-      if (tab && isBilibiliVideoUrl(tab.url)) tabs.push(tab);
+      if (tab && isBilibiliVideoUrl(tab.url)) tabs.push({ id, selection: getSkipSelection(tab.url) });
     }
     return tabs;
   }
 
-  async function sendSkipMessage(tabId: number): Promise<SkipReply & { delivered: boolean; error?: string }> {
+  async function sendSkipMessage(tabId: number, selection: SkipSelection): Promise<SkipReply & { delivered: boolean; error?: string }> {
     try {
-      const response = await tabsSendMessage(tabId, { type: MSG_EXECUTE_SKIP, source: "command" });
+      const response = await tabsSendMessage(tabId, { type: MSG_EXECUTE_SKIP, source: "command", selection });
       return response && typeof response === "object" ? { delivered: true, ...response } : { delivered: true, ok: false, reason: "empty-response" };
     } catch (error) {
       return { delivered: false, ok: false, reason: "message-failed", error: String(error && typeof error === "object" && "message" in error && error.message || error) };

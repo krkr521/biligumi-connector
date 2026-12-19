@@ -5,7 +5,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
-const { repoRoot } = require("./_source");
+const { repoRoot, EXTENSION_PATH, extractFunction, readSource, runInSandbox } = require("./_source");
 
 const backgroundSource = fs.readFileSync(path.join(repoRoot, "extension", "background.js"), "utf8");
 const pipTab = { id: 1, url: "https://www.bilibili.com/video/BV1234567890", active: false, lastAccessed: 20 };
@@ -15,6 +15,8 @@ function createBackground(initialState = { lastActiveBilibiliTabId: recentTab.id
   let storedState = { ...initialState };
   let failNextRead = false;
   const sentTargets = [];
+  const tabs = [{ ...pipTab }, { ...recentTab }];
+  let onCommand;
   const event = () => ({ addListener() {} });
   const clone = (value) => JSON.parse(JSON.stringify(value));
   const storage = {
@@ -38,7 +40,7 @@ function createBackground(initialState = { lastActiveBilibiliTabId: recentTab.id
     URL,
     chrome: {
       runtime: { onMessage: event(), onInstalled: event(), onStartup: event() },
-      commands: { onCommand: event() },
+      commands: { onCommand: { addListener(listener) { onCommand = listener; } } },
       storage: { session: storage, local: storage },
       tabs: {
         onActivated: event(),
@@ -46,15 +48,15 @@ function createBackground(initialState = { lastActiveBilibiliTabId: recentTab.id
         onRemoved: event(),
         query(query, callback) {
           queueMicrotask(() => callback(query.active
-            ? [{ id: 3, url: "https://example.org/", active: true }]
-            : [pipTab, recentTab]));
+            ? [tabs.find(tab => tab.active) || { id: 3, url: "https://example.org/", active: true }]
+            : tabs.slice()));
         },
         get(id, callback) {
-          queueMicrotask(() => callback([pipTab, recentTab].find((tab) => tab.id === id)));
+          queueMicrotask(() => callback(tabs.find(tab => tab.id === id)));
         },
-        sendMessage(id, _message, callback) {
+        sendMessage(id, message, callback) {
           sentTargets.push(id);
-          queueMicrotask(() => callback(respond(id)));
+          queueMicrotask(() => callback(respond(id, message)));
         },
       },
       windows: { WINDOW_ID_NONE: -1, onFocusChanged: event() },
@@ -70,10 +72,77 @@ function createBackground(initialState = { lastActiveBilibiliTabId: recentTab.id
   return {
     ...sandbox.api,
     sentTargets,
+    tabs,
+    command(tab) {
+      onCommand("skip-oped", { ...tab });
+      return new Promise(setImmediate);
+    },
     getState: () => storedState,
     failNextRead: () => { failNextRead = true; },
   };
 }
+
+test("a shortcut from a video stays on its source tab after focus moves", async () => {
+  const worker = createBackground();
+  const pending = worker.command({ ...pipTab, active: true, url: pipTab.url + "/?p=1&spm_id_from=a" });
+  worker.tabs[0].url += "?vd_source=b";
+  worker.tabs[1].active = true;
+  await pending;
+  assert.deepEqual(worker.sentTargets, [pipTab.id]);
+
+  await worker.command({ id: 3, url: "https://example.org/" });
+  assert.deepEqual(worker.sentTargets, [pipTab.id, recentTab.id]);
+});
+
+test("a shortcut cannot follow a changed or closed source tab to another video", async () => {
+  for (const change of [
+    { url: pipTab.url + "?p=2" }, { url: recentTab.url }, { url: "https://example.org/" },
+    { pendingUrl: recentTab.url }, { discarded: true }, null,
+  ]) {
+    const worker = createBackground();
+    const pending = worker.command({ ...pipTab, active: true });
+    if (change) Object.assign(worker.tabs[0], change);
+    else worker.tabs.shift();
+    await pending;
+    assert.deepEqual(worker.sentTargets, [], JSON.stringify(change));
+  }
+});
+
+test("the receiving page rechecks the playback selection when a shortcut arrives", async () => {
+  const source = readSource(EXTENSION_PATH);
+  const functions = ["bindExtensionBridge", "executeExtensionOpedSkipCommand", "getCurrentPartNoFromUrl"]
+    .map(name => extractFunction(source, name)).join("\n");
+  const episode = "https://www.bilibili.com/bangumi/play/ep123";
+  for (const [from, to, shouldSkip] of [
+    [pipTab.url, pipTab.url + "?p=2", false],
+    [pipTab.url, recentTab.url, false],
+    [episode, episode + "4", false],
+    [episode, episode + "/?spm_id_from=test", true],
+    [pipTab.url + "?p=2", pipTab.url + "/?p=2&vd_source=test", true],
+  ]) {
+    let receive, reply;
+    const video = { currentTime: 10, duration: 300 };
+    const page = runInSandbox(functions, {
+      URL, location: new URL(to), state: {}, isExtensionRuntimeAvailable: () => true,
+      chrome: { runtime: { onMessage: { addListener(listener) { receive = listener; } } } },
+      window: { addEventListener() {} }, document: { addEventListener() {}, querySelectorAll: () => [] },
+      MutationObserver: class { observe() {} }, notifyExtensionPageState() {},
+      shouldShowOpedSkipButton: () => true, getOpedSkipConfig: () => ({ seconds: 85 }),
+      getActiveVideoElement: () => video, skipOpedForActiveVideo(target) { target.currentTime += 85; },
+    });
+    page.bindExtensionBridge();
+    const worker = createBackground({}, (_id, message) => {
+      receive(message, {}, response => { reply = response; });
+      return reply;
+    });
+    worker.tabs[0].url = from;
+    await worker.command(worker.tabs[0]);
+    assert.deepEqual(worker.sentTargets, [pipTab.id]);
+    assert.equal(reply.reason, shouldSkip ? "skipped" : "switching", to);
+    assert.equal(reply.handled, true);
+    assert.equal(video.currentTime, shouldSkip ? 95 : 10, to);
+  }
+});
 
 test("concurrent tab updates preserve PiP and an immediate command waits for them", async () => {
   const worker = createBackground();
@@ -142,11 +211,13 @@ test("an explicit refusal stops skip-command delivery to other videos", async ()
   }
 });
 
-test("another video can handle the command if no player or receiver is available", async () => {
+test("only a command without a video source can fall back if a player or receiver is missing", async () => {
   for (const response of [undefined, { ok: false, reason: "no-video" }]) {
     const worker = createBackground({ lastActiveBilibiliTabId: recentTab.id }, (id) =>
       id === recentTab.id ? response : { ok: true });
     assert.equal((await worker.executeSkipCommand()).ok, true);
     assert.deepEqual(worker.sentTargets, [recentTab.id, pipTab.id]);
+    await worker.command(recentTab);
+    assert.deepEqual(worker.sentTargets, [recentTab.id, pipTab.id, recentTab.id]);
   }
 });

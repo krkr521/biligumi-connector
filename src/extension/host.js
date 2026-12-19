@@ -119,7 +119,7 @@
     chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       if (!message || message.type !== "biligumi-oped-execute-skip") return false;
       try {
-        sendResponse(executeExtensionOpedSkipCommand());
+        sendResponse(executeExtensionOpedSkipCommand(message.selection));
       } catch (error) {
         sendResponse({ ok: false, handled: true, reason: "error", error: String(error && error.message || error) });
       }
@@ -147,8 +147,13 @@
     notify("bridge-bound");
   }
 
-  function executeExtensionOpedSkipCommand() {
-    if (state.routeRefreshPending) return { ok: false, handled: true, reason: "switching" };
+  function executeExtensionOpedSkipCommand(selection) {
+    // The page can move to a new episode or part while the message is in transit.
+    const changed = selection && (
+      selection.path !== location.pathname.replace(/\/+$/, "")
+      || (selection.part != null && selection.part !== (getCurrentPartNoFromUrl() || 1))
+    );
+    if (state.routeRefreshPending || changed) return { ok: false, handled: true, reason: "switching" };
     if (!shouldShowOpedSkipButton()) return { ok: false, handled: true, reason: "disabled" };
     const config = getOpedSkipConfig();
     const video = getActiveVideoElement(true);
