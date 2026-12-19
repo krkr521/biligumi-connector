@@ -1522,8 +1522,29 @@ test("userscript: a previously stored Tab shortcut cannot trap focus or skip pla
   }
 });
 
+test("userscript: Enter and Space activate the focused control even when bound to skip", async () => {
+  for (const key of ["Enter", " "]) {
+    const { api, skips } = shortcutFixture(key === " " ? "Space" : key);
+    await api.closeSettings();
+    const button = { closest: selector => selector.includes("button") ? button : null };
+    const host = { closest: () => null };
+    for (const event of [
+      shortcutEvent(key, { target: button }),
+      shortcutEvent(key, { target: host, composedPath: () => [button, host, {}] }),
+    ]) {
+      api.handleOpedSkipHotkey(event);
+      assert.equal(event.defaultPrevented || event.stopped, false);
+      assert.equal(skips(), 0);
+    }
+    api.handleOpedSkipHotkey(shortcutEvent(key, { target: host }));
+    assert.equal(skips(), 1);
+  }
+});
+
 test("userscript: typing inside a shadow editor or composing text does not trigger a shortcut", async () => {
   const { api, input, store, key, skips } = shortcutFixture("Ctrl+Shift+L");
+  input.keydown(shortcutEvent("Process", { keyCode: 229, currentTarget: input, target: input }));
+  assert.equal(input.dataset.hotkey, "Ctrl+Shift+L");
   input.keydown(shortcutEvent("k", { currentTarget: input, target: input }));
   await api.closeSettings();
   assert.equal(store.get(key), "K");
@@ -1534,6 +1555,7 @@ test("userscript: typing inside a shadow editor or composing text does not trigg
     shortcutEvent("k", { target: editor }),
     shortcutEvent("k", { target: host, composedPath: () => [editor, {}, host] }),
     shortcutEvent("k", { isComposing: true }),
+    shortcutEvent("k", { keyCode: 229 }),
   ]) {
     api.handleOpedSkipHotkey(event);
     assert.equal(event.defaultPrevented || event.stopped, false);
