@@ -36,6 +36,7 @@ const MIRRORED_FUNCTIONS = [
   "mutationTouchesOfficialBangumiEpisodeList",
   "hookHistoryNavigation",
   "scheduleRouteRefresh",
+  "refreshAfterRouteChange",
   "refreshPageContext",
   "getBindingKeysForCurrentPage",
   "getDirectBindingKeysForCurrentPage",
@@ -54,17 +55,6 @@ for (const name of MIRRORED_FUNCTIONS) {
     `${name} must stay identical between userscript and extension`,
   );
 }
-
-const canonicalizeExtensionRouteRefresh = (value) => value
-  .replace("    state.settingsOpen = false;\n", "")
-  .replace("    state.collectionEditorOpen = false;\n", "")
-  .replace("    state.collectionEditorContext = null;\n", "")
-  .replace("    removeModal();\n", "");
-assert.equal(
-  extractFunction(extensionSource, "refreshAfterRouteChange"),
-  canonicalizeExtensionRouteRefresh(extractFunction(userscriptSource, "refreshAfterRouteChange")),
-  "refreshAfterRouteChange must differ only by the established extension modal lifecycle",
-);
 
 let activeSectionTitle = "元祖迷你动画";
 let listTitleText = "";
