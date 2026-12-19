@@ -373,21 +373,22 @@ declare const withBindingsLock: Platform["withBindingsLock"];
     // repairs the labels, old indexes could otherwise stand for different parts.
     const initialSequenceValid = context.fragmentSequenceValid;
     if (initialSequenceValid === false) return false;
-    if (isCurrentOrdinaryEpisodeCollection(context)) return true;
     const rule = getCollectionMappingRule(context);
-    if (!rule) return false;
-    if (!rule.autoProgress) return false;
+    if (!rule && !isCurrentOrdinaryEpisodeCollection(context)) return false;
+    if (rule && !rule.autoProgress) return false;
     // A different tab can change the mapping without navigating this player.
     // Check it under the binding lock before using either a whole or split P.
     const stillMapped = async () => {
       const latest = normalizeCollectionMappings(await readJsonValueFresh(STORAGE.collectionMappings, {}));
-      const stored = getCollectionMappingResolution(context, latest).rule;
+      const { rule: stored, ambiguous } = getCollectionMappingResolution(context, latest);
+      // A whole-archive binding loses precedence when a new range covers this P.
+      if (!rule) return !stored && !ambiguous;
       // A pure extension preserves the identity of every earlier episode.
       return !!stored && stored.sourceEnd >= rule.sourceEnd
         && sameCollectionMappingRule({ ...rule, sourceEnd: stored.sourceEnd }, stored);
     };
-    const segmentCount = getCollectionSegmentCount(context, rule);
-    if (segmentCount <= 1) return withBindingsLock(stillMapped);
+    const segmentCount = rule ? getCollectionSegmentCount(context, rule) : 1;
+    if (!rule || segmentCount <= 1) return withBindingsLock(stillMapped);
     const fragmentIndex = Math.max(1, Number(context.fragmentIndex) || 1);
     const key = getCollectionSegmentProgressKey(context, rule);
     if (!key) return false;

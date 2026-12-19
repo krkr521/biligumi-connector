@@ -135,6 +135,26 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     });
   }
 
+  test(label + ": a new range supersedes an open tab's ordinary archive only on covered parts", async () => {
+    const { api } = setup(source);
+    const nodes = Array.from({ length: 15 }, (_, index) => ({ title: String(index + 1) }));
+    api.getVideoPartListNodes = () => nodes;
+    api.getCurrentVideoPartContext = () => ({ bvid: "BVTEST", partCount: 15, partNo: 7, title: "7" });
+    api.getStoredSubjectDeclaredTotalEpisodeCount = () => 15;
+    api.state.subjectId = 300;
+    runInSandbox(["isOrdinaryEpisodeCollectionForTotal", "isCurrentOrdinaryEpisodeCollection"]
+      .map(name => extractFunction(source, name)).join("\n"), api);
+    const storage = { mappings: {}, progress: {} };
+    shareProgress(source, storage, api);
+    assert.equal(api.isCurrentOrdinaryEpisodeCollection(), true);
+    const rule = { bvid: "BVTEST", seasonKey: "default", subjectId: 200, targetStart: 1 };
+    api.putCollectionMappingRule(storage.mappings, { ...rule, sourceStart: 8, sourceEnd: 15 });
+    assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), true, "part 7 is still in the original archive");
+    api.putCollectionMappingRule(storage.mappings, { ...rule, sourceStart: 6, sourceEnd: 13 });
+    assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), false, "part 7 now belongs to another subject");
+    assert.deepEqual(storage.progress, {});
+  });
+
   test(label + ": extending a mapping's end keeps earlier fragments in open and reloaded tabs", async () => {
     const format = (episode, part) => "第" + episode + "集" + (part === 1 ? "上" : "下");
     const first = setup(source, format);
