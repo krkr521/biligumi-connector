@@ -40,6 +40,10 @@
             </div>
           </div>
           <div class="biligumi-settings-section">
+            <h3 class="biligumi-settings-section-title">AI 番名与集数识别</h3>
+            <div data-role="ai-options" data-action="noop"></div>
+          </div>
+          <div class="biligumi-settings-section">
             <h3 class="biligumi-settings-section-title">名单</h3>
             <div class="biligumi-settings-field">
               <label for="biligumi-whitelist-input">Bilibili 白名单</label>

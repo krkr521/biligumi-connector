@@ -1,5 +1,39 @@
+import type { AiConfig } from "../shared/ai-client";
+declare const mountAiForm: typeof import("../shared/ai-form").mountAiForm;
+declare const aiSettings: typeof import("../shared/ai-client").aiSettings;
+declare const aiHostPermission: typeof import("./ai-fetch").aiHostPermission;
+declare const fetchAiCompletion: typeof import("./ai-fetch").fetchAiCompletion;
+
 (() => {
   "use strict";
+
+  // @shared ai-client.ts
+
+  // @worker ai-fetch.ts
+
+  // @shared ai-form.ts
+
+  async function loadAiOptions(): Promise<AiConfig | null> {
+    const data = await chrome.storage.local.get("biligumi.ai");
+    return data["biligumi.ai"] ? aiSettings(data["biligumi.ai"]) : null;
+  }
+
+  function initAiOptions(host: HTMLElement) {
+    return mountAiForm(host, {
+      load: loadAiOptions,
+      allow: endpoint => chrome.permissions.request({ origins: [aiHostPermission(endpoint)] }).catch(() => false),
+      transport: fetchAiCompletion,
+      async save(config, previous) {
+        await navigator.locks.request("biligumi-ai-config", async () => {
+          if (JSON.stringify(await loadAiOptions()) !== JSON.stringify(previous)) {
+            throw new Error("另一页已修改 AI 配置，请刷新后再编辑。");
+          }
+          if (config) await chrome.storage.local.set({ "biligumi.ai": config });
+          else await chrome.storage.local.remove("biligumi.ai");
+        });
+      },
+    });
+  }
 
   type UpdateReply = {
     ok: boolean;
@@ -23,6 +57,8 @@
   document.addEventListener("DOMContentLoaded", () => {
     loadShortcut();
     checkExtensionUpdate(false);
+    const ai = document.getElementById("ai-settings");
+    if (ai) void initAiOptions(ai);
   });
   checkUpdateButton.addEventListener("click", () => checkExtensionUpdate(true));
   openUpdateButton.addEventListener("click", openExtensionUpdatePage);

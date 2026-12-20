@@ -942,6 +942,38 @@
       min-height: 30px;
       padding: 4px 10px;
     }
+    #${PANEL_ID} .biligumi-ai {
+      margin: 8px 0;
+      font-size: 12px;
+      line-height: 1.5;
+      overflow-wrap: anywhere;
+    }
+    #${PANEL_ID} .biligumi-ai.expanded {
+      display: grid;
+      gap: 7px;
+      padding: 10px;
+      border-radius: 8px;
+      background: var(--bgm-soft);
+    }
+    #${PANEL_ID} .biligumi-ai-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+    #${PANEL_ID} .biligumi-ai strong { font-size: 14px; }
+    #${PANEL_ID} .biligumi-ai-error { color: #b4385b; }
+    #${PANEL_ID} .biligumi-ai .biligumi-button {
+      min-height: 26px;
+      max-width: 100%;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      padding: 3px 8px;
+      font: inherit;
+    }
+    #${PANEL_ID} .biligumi-ai [data-action="ai-recognize"] { color: #a83256; }
+    #${PANEL_ID} .biligumi-ai [data-action="ai-dismiss"] { margin-left: auto; }
+    #${PANEL_ID} .biligumi-episode:focus { outline: 2px solid var(--bgm-blue); outline-offset: 1px; }
     .biligumi-button.primary {
       border-color: var(--bgm-pink);
       background: var(--bgm-pink);
@@ -3326,6 +3358,7 @@
   bindExtensionBridge();
 
   function init() {
+    state.aiTitles = createAiTitles();
     refreshBangumiStatus();
     bindAccessTokenChanges();
     episodeStorageChangeHandler = bindEpisodeProgressChanges();
@@ -4301,10 +4334,10 @@
     const inputDrafts = capturePanelInputDrafts(panel);
     // A replacement input can restore text, but not the IME's composition range.
     if (inputDrafts.some(draft => draft.focused && draft.role === "search-keyword")) preserveContent = true;
-    // Taking a lock or finishing a previous save can render between a press
-    // and its release. Keep the pressed button only for a current draft.
-    if (inputDrafts.some(draft => draft.edited && draft.role === "progress")
-      && panel.querySelector('[data-action="save-progress"]:active')) preserveContent = true;
+    // The previous save can take its lock or finish while the user is
+    // targeting the next save. Keep the controls mounted for a current edit,
+    // including the interval before the button starts matching :active.
+    if (inputDrafts.some(draft => draft.edited && draft.role === "progress")) preserveContent = true;
     updateCurrentWhitelistLabel();
     syncSettingsDialog();
 
@@ -5480,6 +5513,7 @@
   }
 
   function renderSearchOrSubject() {
+    const ai = state.aiTitles?.view();
     if (!state.subjectId || !state.subject || state.subjectSearchOpen) {
       if (state.subjectId && !state.subjectSearchOpen && !state.error && !state.longVideoBindingPrompt) {
         return `${renderPanelNoticeSlot()}${renderSubjectLoadingSkeleton()}`;
@@ -5490,11 +5524,13 @@
           <div class="biligumi-row">
             ${renderSearchForm({
               label: "绑定 Bangumi 条目",
+              value: ai?.keyword,
               help: "也可以直接粘贴 Bangumi 链接，例如 bgm.tv/subject/576351。",
               showWebButton: true,
             })}
           </div>
-          ${renderInlineAutoPreview()}
+          ${ai?.html || ""}
+          ${ai?.title ? "" : renderInlineAutoPreview()}
           ${renderLongVideoBindingPrompt()}
           ${renderInlineConfirm()}
           ${renderSearchResults()}
@@ -5509,6 +5545,7 @@
         ${renderPanelNoticeSlot()}
         ${renderLongVideoBindingPrompt()}
         ${renderInlineConfirm()}
+        ${ai?.html || ""}
         ${renderCollectionSection()}
         <div class="biligumi-row biligumi-score-row ${scoreMode}">
           ${renderScoreBox()}
@@ -5571,7 +5608,8 @@
   }
 
   function renderStandaloneSearchPanel(nonMainKeyword = "") {
-    const title = nonMainKeyword || "Bangumi";
+    const ai = state.aiTitles?.view();
+    const title = ai?.title || nonMainKeyword || "Bangumi";
     const searchForm = state.standaloneSearchExpanded
       ? `
         <div class="biligumi-row">
@@ -5579,7 +5617,7 @@
             label: "Bangumi 搜索",
             help: "点击搜索会直接打开 Bangumi 站内搜索。",
             placeholder: "请输入想在 Bangumi 搜索的内容",
-            value: "",
+            value: ai?.keyword || "",
             searchAction: "open-bangumi-search",
           })}
         </div>
@@ -5590,7 +5628,8 @@
         <div class="biligumi-search-pane">
           ${renderPanelNoticeSlot()}
           ${searchForm}
-          ${nonMainKeyword ? renderInlineAutoPreview(nonMainKeyword) : ""}
+          ${ai?.html || ""}
+          ${nonMainKeyword && !ai?.title ? renderInlineAutoPreview(nonMainKeyword) : ""}
           ${renderLongVideoBindingPrompt()}
           ${renderInlineConfirm()}
         </div>
@@ -5815,6 +5854,10 @@
               <div class="biligumi-settings-help">始终先快速尝试官方 api.bgm.tv；启用后官方探测约 2 秒且不额外重试，仅在连接失败或超时后自动回退。该选择保存在当前浏览器中，可随时关闭。</div>
               <div class="biligumi-settings-help warning"><strong>危险：</strong>启用后，Bangumi Access Token、Authorization 请求头、收藏、评分和进度等 API 内容可能自动发送给第三方 api.bgmapi.com。它不是 Bangumi 官方服务，可能读取或记录这些信息。</div>
             </div>
+          </div>
+          <div class="biligumi-settings-section">
+            <h3 class="biligumi-settings-section-title">AI 番名与集数识别</h3>
+            <div data-role="ai-options" data-action="noop"></div>
           </div>
           <div class="biligumi-settings-section">
             <h3 class="biligumi-settings-section-title">名单</h3>
@@ -6278,6 +6321,209 @@
       + '</div></div>';
   }
 
+  function sendAiMessage(message) {
+    return new Promise((resolve, reject) => {
+      const fail = () => reject(new Error("无法连接扩展后台，请刷新页面。"));
+      try {
+        chrome.runtime.sendMessage(message, reply => {
+          if (chrome.runtime.lastError || !reply) return fail();
+          if (!reply.ok) return reject(new Error(reply.error || "AI 识别失败，请检查扩展设置。"));
+          resolve(reply.recognition);
+        });
+      } catch {
+        fail();
+      }
+    });
+  }
+
+  function bindAiOptions(host) {
+    host.innerHTML = `
+      <div class="biligumi-settings-help">在扩展选项中填写接口地址和 API Key，选择模型与推理强度。只有点击「AI 识别」才会发送标题和选集信息。</div>
+      <button type="button" class="biligumi-button" data-action="noop">配置 AI 识别 ↗</button>
+      <div class="biligumi-settings-help warning" role="status"></div>`;
+    host.querySelector("button").addEventListener("click", event => {
+      if (event.isTrusted) sendAiMessage({ type: "biligumi-ai-settings" })
+        .catch(error => { host.querySelector("[role=status]").textContent = error.message; });
+    });
+  }
+
+  function watchAiSettings(reset) {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area === "local" && changes["biligumi.ai"]) reset();
+    });
+  }
+
+  function requestAiTitle(fields) {
+    return sendAiMessage({ type: "biligumi-ai-title", fields });
+  }
+
+  function collectAiTitleFields() {
+    const official = isOfficialBangumiPage();
+    const part = official ? null : getCurrentVideoPartContext() || getCurrentAvEpisodePart();
+    const initial = getPageInitialState();
+    const video = initial.videoData || initial.videoInfo || {};
+    const current = part?.bvid && String(video.bvid || initial.bvid || "").toUpperCase() === part.bvid;
+    const videoTitle = getPageTitle();
+    if (official) {
+      const collectionTitle = getOfficialBangumiPlayingSectionTitle();
+      const playing = state.officialBangumiPlayingSection;
+      return {
+        pageTitle: document.title, videoTitle, seriesTitle: getSeriesTitle(), collectionTitle,
+        selectedVideo: playing?.episodeText || "", partTitle: "", partNumber: null,
+        episodeLabel: getActiveEpisodeText(),
+      };
+    }
+    const header = document.querySelector(".video-pod__header a[href*='/channel/collectiondetail'], #multi_page a[href*='/channel/collectiondetail']");
+    const text = value => typeof value === "string" ? value.trim() : "";
+    const partTitle = part?.title || (current && text(video.pages?.[part.partNo - 1]?.part || video.selectedPartTitle))
+      || (part?.partCount === 1 ? videoTitle : "");
+    return {
+      pageTitle: document.title, videoTitle, seriesTitle: getSeriesTitle(),
+      collectionTitle: (header && getElementTitleText(header)) || (current && text(video.ugc_season?.title)) || getBilibiliCollectionTitle(),
+      selectedVideo: getAiSelectedVideo(part?.bvid), partTitle, partNumber: part?.partNo || null, episodeLabel: "",
+    };
+  }
+
+  function getAiSelectedVideo(bvid) {
+    const selectors = [
+      ".video-pod__item .simple-base-item.active:is(.head,.normal)",
+      ".video-pod__item:is(.active,.on), .video-pod__item [class*='base-item']:is(.active,.on)",
+      ".video-episode-card__info-playing, .video-episode-card__info-title--active",
+    ];
+    for (const selector of selectors) {
+      for (const node of document.querySelectorAll(selector)) {
+        const owner = getVideoPartNodeBvid(node.closest(".video-pod__item, [data-bvid]") || node);
+        if (owner === null || (owner && owner !== bvid)) continue;
+        const title = getVideoPartNodeTitle(node.querySelector(".title") || node);
+        if (title) return title;
+      }
+    }
+    return "";
+  }
+
+  function aiSearchTerms(result) {
+    const short = result.kind === "short" && /[「『]([^」』]+)[」』]/.exec(result.title)?.[1]?.trim();
+    return [...new Set([short, result.title, result.seriesTitle].filter(Boolean))];
+  }
+
+  function createAiTitles() {
+    let active = null;
+    const kinds = { main: "正片", short: "短篇", special: "特别篇", preview: "预告", clip: "片段",
+      compilation: "多集合集", other: "其他", unknown: "类型未知" };
+
+    function reset() {
+      if (!active) return;
+      active = null;
+      render(true);
+    }
+    watchAiSettings(reset);
+
+    function settled() {
+      if (state.routeRefreshPending || state.unconfirmedVideoTitle || state.routeSelectionKey !== getCurrentRouteSelectionKey()) return false;
+      if (!isOfficialBangumiPage()) return !isVideoCollectionSelectionAheadOfRoute();
+      getOfficialBangumiPlayingSectionTitle();
+      return !state.officialBangumiPlayingSection?.episodeConflict;
+    }
+
+    function current() {
+      return active && active.seq === routeRefreshSeq && active.page === state.pageKey
+        && active.account === state.accountVersion && active.route === getCurrentRouteSelectionKey()
+        && (!active.fields || (settled() && active.episodeKey === state.officialBangumiPlayingSection?.episodeId
+          && JSON.stringify(active.fields) === JSON.stringify(collectAiTitleFields())));
+    }
+
+    async function recognize() {
+      if (active?.pending && current()) return;
+      const request = { page: state.pageKey, seq: routeRefreshSeq, route: getCurrentRouteSelectionKey(),
+        account: state.accountVersion, pending: true };
+      active = request;
+      try {
+        if (!settled()) throw new Error("正在切换视频，请等标题和选集更新后再试。");
+        request.fields = collectAiTitleFields();
+        request.episodeKey = state.officialBangumiPlayingSection?.episodeId;
+        render(true);
+        if (active !== request) return;
+        request.result = await requestAiTitle(request.fields);
+      } catch (error) {
+        request.error = error.message || "AI 识别失败，请重试。";
+      }
+      if (active !== request) return;
+      request.pending = false;
+      if (!current()) active = null;
+      render(true);
+    }
+
+    // Locate a single matching button without changing the current episode,
+    // any binding, the auto-watch target or the user's collection.
+    function matchingEpisode(result) {
+      if (!state.subjectId || !state.token || !hasCollection() || state.subjectSearchOpen || result.episode == null
+        || !["main", "short", "special"].includes(result.kind)) return null;
+      const episodes = getNormalEpisodes();
+      const matches = episodes.filter((ep, i) => getEpisodeDisplayNo(ep, i + 1, episodes) === result.episode);
+      return matches.length === 1 ? Number(matches[0].id) : null;
+    }
+
+    function markup() {
+      if (active && !current()) active = null;
+      const result = active?.result;
+      const label = active?.pending ? "识别中…" : active ? "重新识别" : "AI 识别";
+      const button = `<button class="biligumi-button" data-action="ai-recognize" title="将当前标题和选集发送到配置的 AI 服务，可能产生费用"${active?.pending ? " disabled" : ""}>${label}</button>`;
+      if (!active) return `<div class="biligumi-ai">${button}</div>`;
+      const meta = result && [kinds[result.kind], result.season && `第 ${result.season} 季`,
+        result.episode == null ? "集数未知" : `第 ${result.episode} 集`, result.episodeTitle].filter(Boolean).join(" · ");
+      return `<div class="biligumi-ai expanded" role="status">
+        <div class="biligumi-ai-row">
+          ${button}
+          ${active.error ? '<button class="biligumi-button" data-action="settings">设置</button>' : ""}
+          <button class="biligumi-button" data-action="ai-dismiss">收起</button>
+        </div>
+        ${active.error ? `<span class="biligumi-ai-error">${escapeHtml(active.error)}</span>` : ""}
+        ${result ? `<strong>${escapeHtml(result.title)}</strong>
+          <div class="biligumi-ai-row">${escapeHtml(meta)}
+            ${matchingEpisode(result) ? '<button class="biligumi-button" data-action="ai-locate" title="只定位集数，不标记已看">定位集数</button>' : ""}
+          </div>
+          <div class="biligumi-ai-row">搜索
+            ${aiSearchTerms(result).map((term, i) => `<button class="biligumi-button" data-action="ai-search" data-index="${i}">${escapeHtml(term)}</button>`).join("")}
+          </div>` : ""}
+      </div>`;
+    }
+
+    function handle(action, target) {
+      if (action === "ai-recognize") return void recognize();
+      if (action === "ai-dismiss" || !current()) return reset();
+      const result = active.result;
+      if (!result) return;
+      const panel = document.getElementById(PANEL_ID);
+      if (action === "ai-locate") {
+        const id = matchingEpisode(result);
+        const button = id && panel.querySelector(`[data-action="toggle-episode"][data-episode-id="${id}"]`);
+        if (button) {
+          button.focus({ preventScroll: true });
+          button.scrollIntoView({ block: "nearest" });
+        }
+      }
+      if (action !== "ai-search") return;
+      const keyword = aiSearchTerms(result)[Number(target.dataset.index)];
+      if (!keyword) return;
+      if (shouldRenderFullPanel() && (!state.subjectId || state.subjectSearchOpen)) {
+        const input = panel.querySelector("[data-role='search-keyword']");
+        if (input && !parseBangumiSubjectId(keyword)) input.value = keyword;
+        searchSubjects({ keyword, literal: true }).catch(showError);
+      } else {
+        window.open(`${BGM_WEB_BASE}/subject_search/${encodeURIComponent(keyword)}?cat=all`, "_blank", "noopener,noreferrer");
+      }
+    }
+    function view() {
+      const html = markup();
+      if (!active?.result) return { html };
+      const keyword = aiSearchTerms(active.result)[0];
+      // A numeric title works via its query button. Never put a binding
+      // command into an untouched input, where Enter would execute it.
+      return { html, keyword: parseBangumiSubjectId(keyword) ? "" : keyword, title: active.result.title };
+    }
+    return { view, handle, reset };
+  }
+
   function renderScoreBox() {
     const rating = state.subject && state.subject.rating ? state.subject.rating : {};
     const mode = normalizeScoreDetailMode(state.scoreDetailMode);
@@ -6631,6 +6877,7 @@
         .catch(showError);
     }
     if (action === "settings") openSettings();
+    if (inPanel && action.startsWith("ai-")) state.aiTitles?.handle(action, target);
     if (action === "settings-cancel") closeSettings();
     if (action === "settings-discard" && inSettings) closeSettings({ discard: true });
     handlePlatformAction(action);
@@ -6955,7 +7202,8 @@
     if (state.apiRelayRetryNotice?.mode === "subject") state.apiRelayRetryNotice = null;
     if (options.openWeb) openBangumiSearch(keyword);
 
-    const directSubjectId = parseBangumiSubjectId(keyword);
+    // An AI title such as "86" is a literal query, never a binding command.
+    const directSubjectId = options.literal ? null : parseBangumiSubjectId(keyword);
     if (directSubjectId) {
       try {
         await bindSubjectFromDirectInput(directSubjectId, isRequestActive, options.relayScope);
@@ -13370,6 +13618,8 @@
 
     bindPlatformHotkeyInput(wrapper);
     bindSettingsAutoSave(wrapper);
+    const aiHost = wrapper.querySelector("[data-role='ai-options']");
+    if (aiHost) bindAiOptions(aiHost);
   }
 
   function isSettingsDialogOpen(root = document.getElementById(SETTINGS_ID)) {
@@ -13879,7 +14129,7 @@
     if (notice.mode === "preview") {
       retryNonMainPreviewSearch(relayScope, notice.keyword);
     } else if (notice.mode === "search") {
-      await searchSubjects({ relayScope, keyword: notice.keyword });
+      await searchSubjects({ relayScope, keyword: notice.keyword, literal: notice.literal });
     } else {
       await loadSubjectBundle(relayScope);
     }
@@ -13924,7 +14174,8 @@
           if (consumer.reserved || !isBgmApiRelayConsumerCurrent(consumer)) continue;
           const mode = consumer.mode || "subject";
           if (mode === "subject" && (!state.subjectId || state.subjectSearchOpen)) continue;
-          notices.set(mode, { mode, authenticated: pending.authenticated, keyword: consumer.keyword, context: consumer.context });
+          notices.set(mode, { mode, authenticated: pending.authenticated, keyword: consumer.keyword,
+            literal: consumer.literal, context: consumer.context });
         }
       }
       for (const mode of ["subject", "preview", "search"]) {
@@ -14038,6 +14289,8 @@
     const consumer = {
       context: retryContext, relayScope: retryScope,
       mode: options.relayMode, keyword: options.relayKeyword,
+      // Retrying a title query must not turn numeric titles into direct IDs.
+      literal: options.relayMode === "search" && path.startsWith("/v0/search/"),
     };
     const shared = !isWrite && shouldDedup && pendingRequests.get(dedupKey);
     if (shared && !shared.cancelled) {
@@ -20692,7 +20945,7 @@
             return finish(false);
           }
           // Removed keys are omitted from the refreshed snapshot.
-          if (requested) for (const key of requested) delete storageCache[key];
+          for (const key of requested) delete storageCache[key];
           Object.assign(storageCache, items || {});
           if (!changed.size) return finish(true);
           const refresh = [...changed];
@@ -20704,7 +20957,8 @@
       }
     };
     chrome.storage.onChanged?.addListener(observe);
-    read(keys);
+    // Preload only connector settings. AI credentials stay in the worker/options page.
+    read([...watched]);
   }
 
   async function preloadBridgedInitialState(maxWaitMs = 2500) {
@@ -20902,6 +21156,8 @@
     const videoData = {
       bvid: String(identity.bvid || ""),
       title: String(titles.videoTitle || ""),
+      ...(titles.selectedPartTitle ? { selectedPartTitle: String(titles.selectedPartTitle) } : {}),
+      ...(titles.collectionTitle ? { ugc_season: { title: String(titles.collectionTitle) } } : {}),
       ...(aid ? { aid } : {}),
       duration: Number(snapshot.durationSeconds) || 0,
       videos: Number.isInteger(snapshot.pageCount) && snapshot.pageCount > 0 && snapshot.pageCount <= 500 ? snapshot.pageCount : 0,
@@ -20930,6 +21186,7 @@
     chrome.storage.onChanged.addListener((changes, areaName) => {
       if (areaName !== "local") return;
       Object.entries(changes).forEach(([key, change]) => {
+        if (key === "biligumi.ai") return;
         if (location.hostname === "bgm.tv" && key !== STORAGE.deleteBridge) return;
         // An invalidation does not carry data to mirror. Do not collapse
         // consecutive changes belonging to different subjects.

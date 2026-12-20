@@ -65,14 +65,15 @@ test("extension: startup reconciles concurrent account, relay and pause changes 
   const { keys, requests, starts, listeners, notify, reply } = bootstrapFixture();
   const { token, apiRelayAutoFallback: relay, disabledAutoProgressVideos: paused } = keys;
   const initial = { [token]: "A", [relay]: "1", [paused]: "{}", [keys.panelCollapsed]: "1" };
-  assert.deepEqual(requests, [null]);
+  assert.deepEqual(requests, [Object.values(keys)]);
+  assert.ok(!requests[0].includes("biligumi.ai"));
   notify({
     [token]: { oldValue: "A", newValue: "B" }, [relay]: { oldValue: "1", newValue: "0" },
     [paused]: { oldValue: "{}", newValue: '{"BV1TEST":true}' },
   });
   await reply(initial);
   assert.equal(starts.length, 0, "the old snapshot must not initialize the panel");
-  assert.deepEqual(requests, [null, [token, relay, paused]]);
+  assert.deepEqual(requests, [Object.values(keys), [token, relay, paused]]);
   notify({ [token]: { oldValue: "B" } });
   await reply({ [token]: "B", [relay]: "0", [paused]: '{"BV1TEST":true}' });
   assert.equal(starts.length, 0);
@@ -104,7 +105,7 @@ test("extension: unrelated writes do not delay startup or trigger an extra read"
   notify({ [keys.token]: { newValue: "session-only" } }, "session");
   notify({ unrelated: { newValue: 123 } });
   await reply({ [keys.token]: "saved" });
-  assert.deepEqual(requests, [null]);
+  assert.deepEqual(requests, [Object.values(keys)]);
   assert.equal(starts[0].token, "saved");
 });
 

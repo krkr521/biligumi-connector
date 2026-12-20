@@ -34,6 +34,7 @@ interface RelayRetryNotice {
   authenticated: boolean;
   mode: RelayMode;
   keyword?: string;
+  literal?: boolean;
   context: RetryContext;
   next?: RelayRetryNotice | null;
 }
@@ -217,7 +218,7 @@ declare const trackCollectionWrite: typeof import("./api").trackCollectionWrite;
     if (notice.mode === "preview") {
       retryNonMainPreviewSearch(relayScope, notice.keyword);
     } else if (notice.mode === "search") {
-      await searchSubjects({ relayScope, keyword: notice.keyword });
+      await searchSubjects({ relayScope, keyword: notice.keyword, literal: notice.literal });
     } else {
       await loadSubjectBundle(relayScope);
     }
@@ -262,7 +263,8 @@ declare const trackCollectionWrite: typeof import("./api").trackCollectionWrite;
           if (consumer.reserved || !isBgmApiRelayConsumerCurrent(consumer)) continue;
           const mode = consumer.mode || "subject";
           if (mode === "subject" && (!state.subjectId || state.subjectSearchOpen)) continue;
-          notices.set(mode, { mode, authenticated: pending.authenticated, keyword: consumer.keyword, context: consumer.context });
+          notices.set(mode, { mode, authenticated: pending.authenticated, keyword: consumer.keyword,
+            literal: consumer.literal, context: consumer.context });
         }
       }
       for (const mode of ["subject", "preview", "search"] as const) {
@@ -376,6 +378,8 @@ declare const trackCollectionWrite: typeof import("./api").trackCollectionWrite;
     const consumer: RelayConsumer = {
       context: retryContext, relayScope: retryScope,
       mode: options.relayMode, keyword: options.relayKeyword,
+      // Retrying a title query must not turn numeric titles into direct IDs.
+      literal: options.relayMode === "search" && path.startsWith("/v0/search/"),
     };
     const shared = !isWrite && shouldDedup && pendingRequests.get(dedupKey);
     if (shared && !shared.cancelled) {

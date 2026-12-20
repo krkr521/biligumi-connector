@@ -573,6 +573,19 @@ for (const [label, source] of sources) {
     assert.equal(api.getCurrentBgmApiRelayRetryNotice(), null);
   });
 
+  test(`${label}: retrying an AI search for 86 stays a literal search across panel collapse`, async () => {
+    const api = setupRelayPanel(source);
+    api.state.subjectId = null;
+    api.state.panelCollapsed = true;
+    await api.searchSubjects({ keyword: "86", literal: true }).catch(() => {});
+    assert.equal(api.getCurrentBgmApiRelayRetryNotice().keyword, "86");
+    api.state.panelCollapsed = false;
+    api.respond = async () => ({ data: [] });
+    await api.retryBgmApiRelayNotice("official");
+    assert.equal(JSON.parse(api.calls.at(-1).data).keyword, "86");
+    assert.equal(api.state.subjectId, null);
+  });
+
   test(`${label}: header refresh recovers a subject load waiting for a relay decision`, async () => {
     const api = setupRelayPanel(source);
     api.loadSubjectBundle().catch(api.showError);

@@ -13,13 +13,13 @@ type PageSnapshot = {
   schemaVersion?: number;
   href?: string;
   identity?: { bvid?: string; avMatched?: boolean; episodeId?: string; seasonId?: string; mediaId?: string };
-  titles?: { videoTitle?: string; mediaTitle?: string; seasonTitle?: string; episodeTitle?: string; episodeLongTitle?: string; shareCopy?: string };
+  titles?: { videoTitle?: string; mediaTitle?: string; seasonTitle?: string; episodeTitle?: string; episodeLongTitle?: string; shareCopy?: string; collectionTitle?: string; selectedPartTitle?: string };
   owner?: Partial<PageOwner>;
   durationSeconds?: number;
   pageCount?: number;
   pageCountInferred?: boolean;
 };
-type BridgedVideo = { bvid: string; aid?: string; title: string; duration: number; videos: number; owner: PageOwner };
+type BridgedVideo = { bvid: string; aid?: string; title: string; duration: number; videos: number; owner: PageOwner; selectedPartTitle?: string; ugc_season?: { title: string } };
 type BridgedPageState = BilibiliPageState & {
   bvid?: string;
   duration?: number;
@@ -109,7 +109,7 @@ declare let cancelBridgedInitialState: (() => void) | null;
         chrome.storage.onChanged?.removeListener(observe);
       }
     };
-    const read = (requested: string[] | null) => {
+    const read = (requested: string[]) => {
       try {
         chrome.storage.local.get(requested, (items) => {
           if (chrome.runtime.lastError) {
@@ -117,7 +117,7 @@ declare let cancelBridgedInitialState: (() => void) | null;
             return finish(false);
           }
           // Removed keys are omitted from the refreshed snapshot.
-          if (requested) for (const key of requested) delete storageCache[key];
+          for (const key of requested) delete storageCache[key];
           Object.assign(storageCache, items || {});
           if (!changed.size) return finish(true);
           const refresh = [...changed];
@@ -129,7 +129,8 @@ declare let cancelBridgedInitialState: (() => void) | null;
       }
     };
     chrome.storage.onChanged?.addListener(observe);
-    read(keys);
+    // Preload only connector settings. AI credentials stay in the worker/options page.
+    read([...watched]);
   }
 
   async function preloadBridgedInitialState(maxWaitMs = 2500): Promise<void> {
@@ -327,6 +328,8 @@ declare let cancelBridgedInitialState: (() => void) | null;
     const videoData = {
       bvid: String(identity.bvid || ""),
       title: String(titles.videoTitle || ""),
+      ...(titles.selectedPartTitle ? { selectedPartTitle: String(titles.selectedPartTitle) } : {}),
+      ...(titles.collectionTitle ? { ugc_season: { title: String(titles.collectionTitle) } } : {}),
       ...(aid ? { aid } : {}),
       duration: Number(snapshot.durationSeconds) || 0,
       videos: Number.isInteger(snapshot.pageCount) && snapshot.pageCount! > 0 && snapshot.pageCount! <= 500 ? snapshot.pageCount! : 0,
@@ -355,6 +358,7 @@ declare let cancelBridgedInitialState: (() => void) | null;
     chrome.storage.onChanged.addListener((changes, areaName) => {
       if (areaName !== "local") return;
       Object.entries(changes).forEach(([key, change]) => {
+        if (key === "biligumi.ai") return;
         if (location.hostname === "bgm.tv" && key !== STORAGE.deleteBridge) return;
         // An invalidation does not carry data to mirror. Do not collapse
         // consecutive changes belonging to different subjects.

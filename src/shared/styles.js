@@ -480,6 +480,38 @@
       min-height: 30px;
       padding: 4px 10px;
     }
+    #${PANEL_ID} .biligumi-ai {
+      margin: 8px 0;
+      font-size: 12px;
+      line-height: 1.5;
+      overflow-wrap: anywhere;
+    }
+    #${PANEL_ID} .biligumi-ai.expanded {
+      display: grid;
+      gap: 7px;
+      padding: 10px;
+      border-radius: 8px;
+      background: var(--bgm-soft);
+    }
+    #${PANEL_ID} .biligumi-ai-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+    #${PANEL_ID} .biligumi-ai strong { font-size: 14px; }
+    #${PANEL_ID} .biligumi-ai-error { color: #b4385b; }
+    #${PANEL_ID} .biligumi-ai .biligumi-button {
+      min-height: 26px;
+      max-width: 100%;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      padding: 3px 8px;
+      font: inherit;
+    }
+    #${PANEL_ID} .biligumi-ai [data-action="ai-recognize"] { color: #a83256; }
+    #${PANEL_ID} .biligumi-ai [data-action="ai-dismiss"] { margin-left: auto; }
+    #${PANEL_ID} .biligumi-episode:focus { outline: 2px solid var(--bgm-blue); outline-offset: 1px; }
     .biligumi-button.primary {
       border-color: var(--bgm-pink);
       background: var(--bgm-pink);

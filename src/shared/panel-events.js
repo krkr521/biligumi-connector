@@ -67,6 +67,7 @@
         .catch(showError);
     }
     if (action === "settings") openSettings();
+    if (inPanel && action.startsWith("ai-")) state.aiTitles?.handle(action, target);
     if (action === "settings-cancel") closeSettings();
     if (action === "settings-discard" && inSettings) closeSettings({ discard: true });
     handlePlatformAction(action);
@@ -376,7 +377,8 @@
     if (state.apiRelayRetryNotice?.mode === "subject") state.apiRelayRetryNotice = null;
     if (options.openWeb) openBangumiSearch(keyword);
 
-    const directSubjectId = parseBangumiSubjectId(keyword);
+    // An AI title such as "86" is a literal query, never a binding command.
+    const directSubjectId = options.literal ? null : parseBangumiSubjectId(keyword);
     if (directSubjectId) {
       try {
         await bindSubjectFromDirectInput(directSubjectId, isRequestActive, options.relayScope);

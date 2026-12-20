@@ -129,7 +129,7 @@ declare global {
   function resolveLongVideoBindingSubject(subjectId: number | null): InferenceSubject | null;
   function retryNonMainPreviewSearch(relayScope: RelayScope, keyword?: string): void;
   function reviseCollectionRangeBindingProposal(proposal: RangeProposal, sourceStart: number): RangeProposal;
-  function searchSubjects(options: { relayScope: RelayScope; keyword?: string }): Promise<void>;
+  function searchSubjects(options: { relayScope: RelayScope; keyword?: string; literal?: boolean }): Promise<void>;
   function setBusy(message: string, owner?: object): void;
   function setCollectionEditorSaving(context: CollectionEditorContext, saving: boolean): void;
   function settleInlineConfirm(choice: boolean | "secondary"): void;

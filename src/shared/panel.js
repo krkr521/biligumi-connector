@@ -47,6 +47,7 @@
   // @extension update-notice.js
 
   function renderSearchOrSubject() {
+    const ai = state.aiTitles?.view();
     if (!state.subjectId || !state.subject || state.subjectSearchOpen) {
       if (state.subjectId && !state.subjectSearchOpen && !state.error && !state.longVideoBindingPrompt) {
         return `${renderPanelNoticeSlot()}${renderSubjectLoadingSkeleton()}`;
@@ -57,11 +58,13 @@
           <div class="biligumi-row">
             ${renderSearchForm({
               label: "绑定 Bangumi 条目",
+              value: ai?.keyword,
               help: "也可以直接粘贴 Bangumi 链接，例如 bgm.tv/subject/576351。",
               showWebButton: true,
             })}
           </div>
-          ${renderInlineAutoPreview()}
+          ${ai?.html || ""}
+          ${ai?.title ? "" : renderInlineAutoPreview()}
           ${renderLongVideoBindingPrompt()}
           ${renderInlineConfirm()}
           ${renderSearchResults()}
@@ -76,6 +79,7 @@
         ${renderPanelNoticeSlot()}
         ${renderLongVideoBindingPrompt()}
         ${renderInlineConfirm()}
+        ${ai?.html || ""}
         ${renderCollectionSection()}
         <div class="biligumi-row biligumi-score-row ${scoreMode}">
           ${renderScoreBox()}
@@ -140,7 +144,8 @@
   // @userscript update-notice.js
 
   function renderStandaloneSearchPanel(nonMainKeyword = "") {
-    const title = nonMainKeyword || "Bangumi";
+    const ai = state.aiTitles?.view();
+    const title = ai?.title || nonMainKeyword || "Bangumi";
     const searchForm = state.standaloneSearchExpanded
       ? `
         <div class="biligumi-row">
@@ -148,7 +153,7 @@
             label: "Bangumi 搜索",
             help: "点击搜索会直接打开 Bangumi 站内搜索。",
             placeholder: "请输入想在 Bangumi 搜索的内容",
-            value: "",
+            value: ai?.keyword || "",
             searchAction: "open-bangumi-search",
           })}
         </div>
@@ -159,7 +164,8 @@
         <div class="biligumi-search-pane">
           ${renderPanelNoticeSlot()}
           ${searchForm}
-          ${nonMainKeyword ? renderInlineAutoPreview(nonMainKeyword) : ""}
+          ${ai?.html || ""}
+          ${nonMainKeyword && !ai?.title ? renderInlineAutoPreview(nonMainKeyword) : ""}
           ${renderLongVideoBindingPrompt()}
           ${renderInlineConfirm()}
         </div>

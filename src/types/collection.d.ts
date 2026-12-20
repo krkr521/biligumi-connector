@@ -146,6 +146,7 @@ export interface RelayConsumer {
   relayScope: RelayScope | null;
   mode?: RelayMode;
   keyword?: string;
+  literal?: boolean;
   reserved?: boolean;
 }
 

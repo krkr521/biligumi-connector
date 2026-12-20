@@ -14,6 +14,8 @@
 // @connect      raw.githubusercontent.com
 // @connect      api.gitcode.com
 // @connect      raw.gitcode.com
+// @connect      api.openai.com
+// @connect      *
 // @grant        GM_xmlhttpRequest
 // @grant        GM_addStyle
 // @grant        GM_getValue

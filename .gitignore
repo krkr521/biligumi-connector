@@ -6,4 +6,6 @@ dist/
 build/
 .env
 .env.*
+/API
+/api
 output/playwright/

@@ -127,13 +127,15 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
 }
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
-  for (const standalone of [false, true]) {
-    test(label + ": a late render leaves the focused " + (standalone ? "standalone " : "") + "search input composing", () => {
+  for (const mode of ["search", "standalone", "progress"]) {
+    const standalone = mode === "standalone";
+    test(label + ": a late render keeps current " + mode + " controls mounted during an edit", () => {
       const api = load(file);
-      const search = input("新作donghua", "新作");
-      const panel = api.panel({ "search-keyword": search });
+      const progress = mode === "progress";
+      const field = progress ? input("2", "0") : input("新作donghua", "新作");
+      const panel = api.panel({ [progress ? "progress" : "search-keyword"]: field });
       api.state.standaloneSearchExpanded = true;
-      api.document.activeElement = search;
+      api.document.activeElement = progress ? null : field;
       api.document.getElementById = () => panel;
       const preserve = [];
       Object.assign(api, {
@@ -150,13 +152,13 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       ]) api[name] = () => "";
       runInSandbox(extractFunction(readSource(file), "render"), api);
       api.render();
-      assert.deepEqual(preserve, [true], "replacing the input commits unfinished pinyin");
-      assert.equal(search.focusCalls, 0);
-      assert.deepEqual(search.selectionCalls, []);
+      assert.deepEqual(preserve, [true], "a rebuild can lose a save click or commit unfinished pinyin");
+      assert.equal(field.focusCalls, 0);
+      assert.deepEqual(field.selectionCalls, []);
       api.routeRefreshSeq++;
       api.render();
       assert.deepEqual(preserve, [true, false], "a new route may replace the input");
-      assert.equal(search.value, "新作");
+      assert.equal(field.value, progress ? "0" : "新作");
     });
   }
 

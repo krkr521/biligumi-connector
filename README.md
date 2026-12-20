@@ -46,7 +46,23 @@ Access Token 可以在 Bangumi 官方页面生成：
    - `https://www.bilibili.com/bangumi/play/*`
    - `https://www.bilibili.com/video/*`
 
-插件版的核心设置仍在 Bilibili 页面内的 Biligumi 面板里。扩展详情页的“扩展程序选项”主要用于说明安装状态和浏览器快捷键入口。默认 OP/ED 跳过命令快捷键为 `Alt+Shift+Right`；可在 Chrome 的 `chrome://extensions/shortcuts` 或 Edge 的 `edge://extensions/shortcuts` 修改。Chrome/Edge 扩展默认快捷键不接受 `Ctrl+Alt` 组合；油猴版页面内快捷键仍可使用 `Ctrl+Alt+→`。
+插件版的播放与同步设置在 Bilibili 页面内的 Biligumi 面板里。扩展详情页的“扩展程序选项”提供 AI 设置、快捷键状态和更新检查。默认 OP/ED 跳过命令快捷键为 `Alt+Shift+Right`，可在 Chrome 的 `chrome://extensions/shortcuts` 或 Edge 的 `edge://extensions/shortcuts` 修改。Chrome/Edge 扩展默认快捷键不接受 `Ctrl+Alt` 组合，油猴版页面内快捷键仍可使用 `Ctrl+Alt+→`。
+
+## AI 番名与集数识别
+
+默认关闭。常规识别仍在本地运行。遇到字幕组标记、短篇、联动或分 P 标题难以解析的情况，可以手动请求一次 Chat Completions。
+
+1. 打开播放页面板的齿轮，找到「AI 番名与集数识别」。油猴版直接填写，插件版点「配置 AI 识别」进入扩展选项。
+2. 填写 API 地址和 API Key。可用 `https://api.openai.com/v1` 或完整的 `/chat/completions` 地址。只填域名会补上 `/v1/chat/completions`。自建接口支持 HTTPS 和本机 HTTP，免密服务可留空密钥。
+3. 选择模型或输入模型 ID。示例使用 `gpt-6-luna`、`low` 和「严格结构」。推理强度选「模型默认」会省略 `reasoning_effort`。服务不支持 JSON Schema 时，可改用「JSON 对象」或「兼容模式」。「测试识别」只发送内置示例，不保存设置。
+4. 点「保存 AI 设置」，返回播放页点「AI 识别」。结果包含作品名、主系列、类型、季号、集数和单集标题，未知字段可以为空。识别成功后，面板会更新默认搜索词，保留手动输入的草稿。点击候选词搜索，绑定仍由你确认。纯数字番名请点候选词，直接在输入框提交数字会按条目 ID 处理。
+5. 已绑定且有唯一匹配时，「定位集数」只聚焦对应按钮，自动追踪和已看进度不变。点击「收起」可恢复本地识别建议。
+
+例如，[药屋短篇](https://www.bilibili.com/video/BV1XqUFzoEVb/)识别为短篇第 59 集，可以单独搜索「猫猫的自言自语」。[尼古喵喵联动](https://www.bilibili.com/video/BV1RSCRzzEJt/)识别为特别篇第 1 集。短篇和主线可能分属不同条目，请核对后再绑定。
+
+**隐私与费用**　点击识别才会把网页与视频标题、系列和合集名、侧栏当前选项、分 P 标题与序号、当前话标签发给所配置的服务。请求不包含播放链接、Bangumi Token、进度或完整播放列表。识别和测试都可能计费，不自动重试。切换视频或收起结果后，已发出的请求仍可能计费。
+
+密钥保存在脚本管理器或扩展本地存储中，浏览器端无法保证密钥保密。建议使用受限密钥或自有代理，只授权可信服务。油猴版通过 `@connect *` 支持自定义站点，扩展版在保存或测试时按站点申请权限。更换地址不会沿用旧密钥。「清除配置」可删除保存的密钥，站点授权可在浏览器或脚本管理器中撤销。
 
 ## 当前能力
 

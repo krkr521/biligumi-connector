@@ -20,5 +20,9 @@
   let autoWatchTimeupdateLastRunAt = 0;
   let longVideoAutoAcceptInFlight = false;
 
+  // @shared ai-client.ts
+
+  // @shared ai-form.ts
+
   state.opedSkipHotkey = normalizeHotkey(readValue(STORAGE.opedSkipHotkey, DEFAULT_OPED_SKIP_HOTKEY));
   init();

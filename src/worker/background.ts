@@ -1,5 +1,15 @@
+import type { AiFields, AiResult } from "../shared/ai-client";
+declare const aiSettings: typeof import("../shared/ai-client").aiSettings;
+declare const runAiRecognition: typeof import("../shared/ai-client").runAiRecognition;
+declare const aiHostPermission: typeof import("./ai-fetch").aiHostPermission;
+declare const fetchAiCompletion: typeof import("./ai-fetch").fetchAiCompletion;
+
 (() => {
   "use strict";
+
+  // @shared ai-client.ts
+
+  // @worker ai-fetch.ts
 
   const COMMAND_SKIP_OPED = "skip-oped";
   const MSG_PAGE_STATE = "biligumi-oped-page-state";
@@ -64,7 +74,7 @@
     | { type: "biligumi-delete-bridge-closed"; tabId: number };
 
   type PageOwner = Partial<Record<"mid" | "uid" | "name" | "username", unknown>>;
-  type PageVideo = { owner?: PageOwner; bvid?: unknown; aid?: unknown; title?: unknown; duration?: unknown; videos?: unknown; pages?: unknown };
+  type PageVideo = { owner?: PageOwner; bvid?: unknown; aid?: unknown; title?: unknown; duration?: unknown; videos?: unknown; pages?: unknown; ugc_season?: { title?: unknown } };
   type MediaInfo = Partial<Record<
     "season_id" | "seasonId" | "season_id_str" | "media_id" | "mediaId" | "media_id_str"
     | "title" | "name" | "season_title" | "seasonTitle", unknown
@@ -91,7 +101,7 @@
     schemaVersion: 1;
     href: string;
     identity?: Partial<Record<"bvid" | "seasonId" | "mediaId" | "episodeId", unknown>> & { avMatched?: boolean };
-    titles?: Partial<Record<"videoTitle" | "mediaTitle" | "seasonTitle" | "episodeTitle" | "episodeLongTitle" | "shareCopy", unknown>>;
+    titles?: Partial<Record<"videoTitle" | "mediaTitle" | "seasonTitle" | "episodeTitle" | "episodeLongTitle" | "shareCopy" | "selectedPartTitle" | "collectionTitle", unknown>>;
     owner?: PageOwner;
     durationSeconds?: unknown;
     pageCount?: number;
@@ -136,6 +146,8 @@
   type HttpError = Error & { errorKind?: HttpErrorKind };
 
   type WorkerMessage =
+    | { type: "biligumi-ai-settings" }
+    | { type: "biligumi-ai-title"; fields: AiFields }
     | { type: typeof MSG_OPEN_DELETE_BRIDGE; url: string; active?: boolean }
     | { type: typeof MSG_FOCUS_DELETE_BRIDGE; tabId: number }
     | { type: typeof MSG_CLOSE_DELETE_BRIDGE; tabId?: number }
@@ -150,11 +162,26 @@
       ok: true;
       tabId?: number | null;
       state?: ReturnType<typeof normalizeBilibiliPublicPageState>;
+      recognition?: AiResult;
       update?: UpdateResult;
       response?: Awaited<ReturnType<typeof handleHttpRequest>>;
     };
 
   chrome.runtime.onMessage.addListener((message: WorkerMessage, sender, sendResponse: (reply: WorkerReply) => void) => {
+    if (message?.type === "biligumi-ai-settings" || message?.type === "biligumi-ai-title") {
+      if (sender.id !== chrome.runtime.id || sender.frameId !== 0 || !sender.tab?.id
+        || !isBilibiliVideoUrl(sender.url) || (sender.tab.url && !isBilibiliVideoUrl(sender.tab.url))) {
+        sendResponse({ ok: false, error: "不支持此页面。" });
+        return false;
+      }
+      // The tab can only submit title fields. Never accept a URL, headers, model
+      // or raw messages from it, or pass this traffic to the Bangumi transport.
+      const task = message.type === "biligumi-ai-settings"
+        ? chrome.runtime.openOptionsPage() : recognizeAiTitle(message.fields);
+      task.then(recognition => sendResponse({ ok: true, recognition: recognition || undefined }),
+        (error: Error) => sendResponse({ ok: false, error: error.message }));
+      return true;
+    }
     if (message && message.type === MSG_OPEN_DELETE_BRIDGE) {
       openDeleteBridgeTab(message.url, message.active, sender).then(
         (tab) => sendResponse({ ok: true, tabId: tab && tab.id }),
@@ -338,6 +365,10 @@
     const pages = Array.isArray(videoData.pages) ? videoData.pages.length : 0;
     const declaredCount = Number.isInteger(declared) && declared > 0 && declared <= 500 ? declared : 0;
     const pageCount = Math.max(pages <= 500 ? pages : 0, declaredCount);
+    // Only the selected P label and the collection name cross the bridge.
+    const partNo = Number(/[?&]p=(\d+)(?:&|#|$)/.exec(location.href)?.[1] || 1);
+    const selectedPartTitle = Array.isArray(videoData.pages) && videoData.pages[partNo - 1]?.part;
+    const collectionTitle = videoData.ugc_season?.title;
     // Merging IDs and counts below would hide conflicting AV part metadata.
     // A partial pages array is fine when the declared total is larger.
     const avMatched = pathAid && pathAid === aid
@@ -369,6 +400,8 @@
       },
       titles: {
         videoTitle: videoData.title || "",
+        ...(typeof selectedPartTitle === "string" ? { selectedPartTitle: selectedPartTitle.slice(0, 500) } : {}),
+        ...(typeof collectionTitle === "string" ? { collectionTitle: collectionTitle.slice(0, 500) } : {}),
         mediaTitle: mediaInfo.title || mediaInfo.name || "",
         seasonTitle: mediaInfo.season_title || mediaInfo.seasonTitle || initial.season_title || initial.seasonTitle || epInfo.season_title || epInfo.seasonTitle || "",
         episodeTitle: epInfo.title || "",
@@ -409,6 +442,8 @@
       },
       titles: {
         videoTitle: normalizePublicText(titles.videoTitle, 500),
+        ...(typeof titles.selectedPartTitle === "string" ? { selectedPartTitle: normalizePublicText(titles.selectedPartTitle, 500) } : {}),
+        ...(typeof titles.collectionTitle === "string" ? { collectionTitle: normalizePublicText(titles.collectionTitle, 500) } : {}),
         mediaTitle: normalizePublicText(titles.mediaTitle, 500),
         seasonTitle: normalizePublicText(titles.seasonTitle, 500),
         episodeTitle: normalizePublicText(titles.episodeTitle, 500),
@@ -458,6 +493,14 @@
     } catch (_error) {
       return false;
     }
+  }
+
+  async function recognizeAiTitle(fields: AiFields): Promise<AiResult> {
+    const saved = await chrome.storage.local.get("biligumi.ai");
+    const config = aiSettings(saved["biligumi.ai"]);
+    const origins = [aiHostPermission(config.endpoint)];
+    if (!await chrome.permissions.contains({ origins })) throw new Error("请在扩展选项中重新授权 AI 接口站点。");
+    return runAiRecognition(config, fields, fetchAiCompletion);
   }
 
   function isAllowedExtensionUpdateSender(sender: Sender) {

@@ -9,6 +9,12 @@
     "scripting"
   ],
   "minimum_chrome_version": "95",
+  "optional_host_permissions": [
+    "https://*/*",
+    "http://localhost/*",
+    "http://127.0.0.1/*",
+    "http://[::1]/*"
+  ],
   "host_permissions": [
     "https://www.bilibili.com/video/*",
     "https://www.bilibili.com/bangumi/play/*",

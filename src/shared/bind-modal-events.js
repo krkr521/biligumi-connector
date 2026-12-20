@@ -75,6 +75,8 @@
 
     bindPlatformHotkeyInput(wrapper);
     bindSettingsAutoSave(wrapper);
+    const aiHost = wrapper.querySelector("[data-role='ai-options']");
+    if (aiHost) bindAiOptions(aiHost);
   }
 
   function isSettingsDialogOpen(root = document.getElementById(SETTINGS_ID)) {

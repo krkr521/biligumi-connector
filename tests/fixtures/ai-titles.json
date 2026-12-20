@@ -1,0 +1,44 @@
+[
+  {
+    "bvid": "BV1XqUFzoEVb",
+    "fields": {
+      "pageTitle": "【10月/SP】药屋少女的呢喃「猫猫的自言自语」迷你动画59【MCE汉化组】_哔哩哔哩_bilibili",
+      "videoTitle": "【10月/SP】药屋少女的呢喃「猫猫的自言自语」迷你动画59【MCE汉化组】",
+      "seriesTitle": "",
+      "collectionTitle": "",
+      "selectedVideo": "",
+      "partTitle": "【10月/SP】药屋少女的呢喃「猫猫的自言自语」迷你动画59【MCE汉化组】",
+      "partNumber": 1,
+      "episodeLabel": ""
+    },
+    "expected": {
+      "title": "药屋少女的呢喃「猫猫的自言自语」迷你动画",
+      "seriesTitle": "药屋少女的呢喃",
+      "season": null,
+      "episode": 59,
+      "episodeTitle": null,
+      "kind": "short"
+    }
+  },
+  {
+    "bvid": "BV1RSCRzzEJt",
+    "fields": {
+      "pageTitle": "【12月/特别联动】《尼古喵喵》×《m HOLD’EM》迷你动画 01【MCE汉化组】_哔哩哔哩_bilibili",
+      "videoTitle": "【12月/特别联动】《尼古喵喵》×《m HOLD’EM》迷你动画 01【MCE汉化组】",
+      "seriesTitle": "",
+      "collectionTitle": "尼古喵喵",
+      "selectedVideo": "【12月/特别联动】《尼古喵喵》×《m HOLD’EM》迷你动画 01【MCE汉化组】",
+      "partTitle": "【12月/特别联动】《尼古喵喵》×《m HOLD’EM》迷你动画 01【MCE汉化组】",
+      "partNumber": 1,
+      "episodeLabel": ""
+    },
+    "expected": {
+      "title": "尼古喵喵×m HOLD’EM 迷你动画",
+      "seriesTitle": "尼古喵喵",
+      "season": null,
+      "episode": 1,
+      "episodeTitle": null,
+      "kind": "special"
+    }
+  }
+]

@@ -1,4 +1,5 @@
   function init() {
+    state.aiTitles = createAiTitles();
     refreshBangumiStatus();
     bindAccessTokenChanges();
     episodeStorageChangeHandler = bindEpisodeProgressChanges();

@@ -24,7 +24,7 @@ function source(path) {
 // The installed scripts are classic scripts. Keep the connector in one private
 // scope and preserve initialization order, including the early bgm.tv return.
 const sections = [
-  "routing.js", "subject-info.js", "panel.js", "settings.js",
+  "routing.js", "subject-info.js", "panel.js", "settings.js", "ai-titles.js",
   "score-and-grid.js", "panel-events.js", "bindings.js", "subject-data.ts",
   "collection.ts", "deletion.ts", "auto-watch.ts", "player.js",
   "danmaku.js", "skip-controls.ts", "preferences.js", "editor.js",
@@ -111,11 +111,16 @@ function connector(target) {
   return insert(host, "  // @connector", body.trimEnd()) + "\n";
 }
 
+function workerScript(name) {
+  return source("worker/" + name + ".ts").replace(/^  \/\/ @(shared|worker) ([\w-]+\.ts)$/gm,
+    (_, folder, file) => source(folder + "/" + file)) + "\n";
+}
+
 const outputs = {
   "userscript/biligumi-connector.user.js": connector("userscript"),
   "extension/content.js": connector("extension"),
-  "extension/options.js": source("worker/options.ts") + "\n",
-  "extension/background.js": source("worker/background.ts") + "\n",
+  "extension/options.js": workerScript("options"),
+  "extension/background.js": workerScript("background"),
 };
 for (const file of readdirSync(resolve(root, "src"), { recursive: true, withFileTypes: true })) {
   if (!file.isFile()) continue;
