@@ -1,6 +1,7 @@
 import type { Platform } from "../types/platform";
 import type { CollectionOperationContext, CollectionState, ManualProgressQueue } from "../types/collection";
 import type { AutoWatchObservation, AutoWatchSample, LongVideoGuess, PlayingEpisode } from "../types/episodes";
+import type { BilibiliPageState } from "../types/inference";
 import type { AutoWatchMapping } from "./mapping";
 
 export type {
@@ -33,6 +34,7 @@ declare const state: AutoWatchObservation & AutoWatchSync & Pick<CollectionState
   rawTitle: string;
   currentEpisodePartKey?: string;
   autoWatchEpisodeCheck?: { generation: number; syncKey: string };
+  autoWatchEpisodeSrc?: string;
   autoWatchAuthBlocked: boolean;
   autoWatchRateLimitRetryAt: number;
   autoWatchFailures: Record<string, AutoWatchFailure>;
@@ -263,10 +265,10 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     }
     // The official sidebar can keep the main series' ordinal visible on a
     // trailer or opening. Keep the display stable but never track the extra.
+    const directId = /^\/bangumi\/play\/ep(\d+)$/i.exec(state.routeSelectionKey)?.[1];
     const isOfficialExtra = () => {
       if (!/^\/bangumi\/play\//i.test(state.routeSelectionKey)) return false;
       if (isOfficialBangumiExtraTitle(getPageTitle() || state.rawTitle)) return true;
-      const directId = /^\/bangumi\/play\/ep(\d+)$/i.exec(state.routeSelectionKey)?.[1];
       return isOfficialBangumiEpisodeExtra(directId || "");
     };
     if (isOfficialExtra()) {
@@ -274,10 +276,12 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
       return;
     }
     const video = getActiveVideoElement();
+    const src = directId && video?.currentSrc;
     // The episode key alone cannot prove continuity when a preloaded
-    // player takes over. Its first sample must pass the usual jump guard.
+    // player takes over or the same EP player swaps its media source.
     const previousVideo = state.autoWatchLastVideo;
-    if (previousVideo && (previousVideo.isConnected === false || (video && video !== previousVideo))) {
+    const sourceChanged = directId && video && state.autoWatchLastVideoKey && state.autoWatchEpisodeSrc !== src;
+    if (previousVideo && (previousVideo.isConnected === false || (video && video !== previousVideo) || sourceChanged)) {
       resetAutoWatchObservationState();
     }
     // A connected player can temporarily lose its layout in a hidden tab.
@@ -291,6 +295,7 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     // outstanding write suppresses per-episode threshold observations.
     if (video && !video.seeking && Number.isFinite(video.currentTime)) {
       state.autoWatchLastVideo = video;
+      state.autoWatchEpisodeSrc = src;
       state.autoWatchLastPlaybackTime = video.currentTime;
     }
     // A pending decision must not let a whole-video percentage mark the
@@ -348,9 +353,12 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     };
     if (state.autoEpisodeSyncing || manualProgressPending()) return;
     const generation = state.autoWatchGeneration;
+    let episodeReadFailed = false;
     // A reused player can change its selected P or title before the URL
     // changes, including while a fragment write or network retry is waiting.
     const canAutoMark = () => generation === state.autoWatchGeneration && !isCurrentVideoAutoProgressDisabled()
+      && (!directId || (!episodeReadFailed && state.routeSelectionKey === getCurrentRouteSelectionKey()
+        && video.isConnected !== false && video.currentSrc === src && getActiveVideoElement() === video && !video.seeking))
       && !state.routeRefreshPending && !state.unconfirmedVideoTitle && !isVideoCollectionSelectionAheadOfRoute() && !isOfficialExtra()
       && isCollectionOperationContextCurrent(context) && hasCollection() && !state.collectionEditContext?.deleting
       && getAutoWatchThreshold() === threshold && getAutoWatchScopeKey() === scopeKey
@@ -381,32 +389,48 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     const readyToSend = () => canAutoMark() && !state.autoEpisodeSyncing && !manualProgressPending()
       && getEpisodeCollectionType(currentEpisode.id) !== 2 && !syncBlocked();
     if (!readyToSend()) return;
+    const writes = getCollectionWriteState(context.subjectId, context.accountVersion);
     // A direct EP can acquire its trailer subtitle long after the extension
-    // preloaded the episode number. Read once per eligible mark, outside the
-    // storage lock, and never transfer the crossing to a replacement player.
-    const directId = /^\/bangumi\/play\/ep(\d+)$/i.exec(state.routeSelectionKey)?.[1];
+    // preloaded the episode number. Keep bridge reads outside the storage lock.
     if (directId) {
       const pending = state.autoWatchEpisodeCheck;
       if (pending && pending.generation === generation && pending.syncKey === syncKey) return;
       const check = state.autoWatchEpisodeCheck = { generation, syncKey };
-      const src = video.currentSrc;
+      const isMainEpisode = (snapshot: BilibiliPageState | null) => {
+        // A failed bridge can recover on the next sample. It must not trip
+        // the API circuit breaker or discard an otherwise valid crossing.
+        if (!snapshot) {
+          episodeReadFailed = true;
+          return false;
+        }
+        if (!isOfficialBangumiEpisodeExtra(directId, snapshot)) return true;
+        resetAutoWatchObservationState();
+        return false;
+      };
       try {
         const snapshot = await getPageInitialState({ fresh: true });
-        if (!snapshot || state.autoWatchEpisodeCheck !== check || !readyToSend()
-          || state.routeSelectionKey !== getCurrentRouteSelectionKey() || video.isConnected === false
-          || video.currentSrc !== src || getActiveVideoElement() !== video || video.seeking) return;
-        if (isOfficialBangumiEpisodeExtra(directId, snapshot)) {
-          resetAutoWatchObservationState();
-          return;
-        }
+        if (state.autoWatchEpisodeCheck !== check || !readyToSend() || !isMainEpisode(snapshot)) return;
       } finally {
         if (state.autoWatchEpisodeCheck === check) delete state.autoWatchEpisodeCheck;
       }
+      // Only an immediate first PATCH can reuse the threshold read. A
+      // previous write or a verification GET can delay even that attempt.
+      let immediate = !writes.count && !writes.unverifiedEpisodes?.has(currentEpisode.id);
+      const binding = context.revalidateBinding;
+      const current = () => state.autoEpisodeSyncing === context && canAutoMark();
+      context.revalidateBinding = async () => {
+        if (!current()) return false;
+        if (immediate) immediate = false;
+        else {
+          const snapshot = await getPageInitialState({ fresh: true });
+          if (!current() || !isMainEpisode(snapshot)) return false;
+        }
+        return !binding || binding();
+      };
     }
 
     // One delayed GET can cover several consecutive marks. Carry forward
     // only the confirmed IDs from an uninterrupted series on this page.
-    const writes = getCollectionWriteState(context.subjectId, context.accountVersion);
     const previousRefresh = state.collectionRefreshContext?.progressRefresh;
     const previousRead = writes.readSeq;
     const manual = state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`);

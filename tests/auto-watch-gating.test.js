@@ -852,6 +852,74 @@ for (const [label, source] of [["userscript", userscriptSource], ["extension", e
     assert.equal(sandbox.patchCalls, 1);
   });
 
+  test(label + ": direct EP retries recheck the player and metadata after a delayed verification GET", async () => {
+    for (const previous of [false, true]) {
+      for (const change of ["trailer", "normal", "undo", "route", "player", "src", "unavailable", "binding"]) {
+        const sandbox = ordinaryPlaybackWithControls(source);
+        const { state } = sandbox;
+        const calls = [], marked = [];
+        const route = "/bangumi/play/ep222";
+        let verified = false, metadata = {}, reads = 0;
+        Object.assign(state, { routeSelectionKey: route, accountVersion: 1, collectionWriteScopes: new Map() });
+        const verify = () => {
+          calls.push("GET");
+          if (verified) return [{ episode: { id: 11 }, type: 0 }];
+          verified = true;
+          if (change === "undo") sandbox.cancelPendingAutoWatch([11]);
+          if (change === "route") sandbox.location.pathname = "/bangumi/play/ep223";
+          if (change === "player") sandbox.video = { ...sandbox.video };
+          if (change === "src") sandbox.video.currentSrc = "blob:next";
+          if (change === "trailer") metadata = { epInfo: { id: 222, long_title: "第1集 预告片" } };
+          if (change === "unavailable") metadata = null;
+          return [{ episode: { id: 11 }, type: 0 }];
+        };
+        Object.assign(sandbox, {
+          location: new URL(route, sandbox.location), getCurrentRouteSelectionKey: () => sandbox.location.pathname,
+          getPageTitle: () => "第1集", isOfficialBangumiExtraTitle: () => false,
+          isOfficialBangumiEpisodeExtra: (id, snapshot) => id === "222" && !!snapshot?.epInfo?.long_title,
+          getPageInitialState: options => { if (!options?.fresh) return {}; reads++; return metadata; },
+          recordCurrentCollectionSegmentProgressIfNeeded: async (_, context) => {
+            context.revalidateBinding = async () => !verified || change !== "binding";
+            return true;
+          },
+          API_BASE: "https://example.invalid", BGM_API_RELAYS: {}, REQUEST_MAX_RETRIES: 1, REQUEST_RETRY_BASE_MS: 1,
+          STORAGE: { token: "token" }, readValueFresh: async () => state.token, subjectSearchSeq: 1,
+          bgmApiRetryRequests: new Map(), sleep: async () => {}, recordEpisodeSync: ids => marked.push(...ids),
+          readEpisodeWriteResult: async () => verify(),
+          bgmRequestOnce: async method => {
+            if (method === "GET") return { data: verify(), total: 1 };
+            calls.push(method);
+            if (!verified) throw Object.assign(new Error("retry"), { status: 503 });
+          },
+        });
+        runInSandbox(["patchEpisodes", "bgmRequest", "beginCollectionWrite", "captureBgmApiRetryContext",
+          "isBgmApiRetryContextCurrent", "isBgmApiRelayScopeActive", "applyBgmApiRequestScope", "trackCollectionWrite",
+          "bgmRequestWithRetry", "assertBgmReplayAllowed", "verifyTimedOutCollectionWrite", "isEpisodePage",
+          "readEpisodePages", "buildBgmApiUrl", "isRelayEligibleTransportError"]
+          .map(name => extractFunction(source, name, { async: source.includes("  async function " + name + "(") })).join("\n"), sandbox);
+        // A timed-out mark can be checked in the original request or the next round.
+        if (previous) sandbox.getCollectionWriteState(7).unverifiedEpisodes = new Map([[11, 2]]);
+        await playTo(sandbox, [79, 81]);
+        const expected = previous ? ["GET"] : ["PATCH", "GET"];
+        if (change === "normal") expected.push("PATCH");
+        assert.deepEqual(calls, expected, change);
+        assert.deepEqual(marked, change === "normal" ? [11] : [], change);
+        if (change === "normal") assert.ok(reads >= 2);
+        if (["player", "src", "undo"].includes(change)) {
+          await playTo(sandbox, [82]);
+          assert.deepEqual(calls, expected, "do not move an old crossing to the next observation: " + change);
+          await playTo(sandbox, [79, 81]);
+          assert.deepEqual(marked, [11], "a new crossing can earn a mark: " + change);
+        }
+        if (change === "unavailable") {
+          metadata = {};
+          await playTo(sandbox, [82]);
+          assert.deepEqual(marked, [11], "a bridge failure does not trip the episode circuit breaker");
+        }
+      }
+    }
+  });
+
   test(label + ": a new URL cannot earn a watch before the panel observes the selection", async () => {
     for (const [from, to] of [
       ["/video/BV1TEST", "/video/BV1NEXT"], ["/video/BV1TEST", "/video/BV1TEST?p=2"],
