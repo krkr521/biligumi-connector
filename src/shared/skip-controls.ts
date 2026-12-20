@@ -13,6 +13,7 @@ type EpisodeInference = { episodeId: number };
 type SkipButtonPlacement = { host: HTMLElement; after: Element };
 
 declare const state: EpisodeListState & AutoWatchObservation & {
+  aiTitles?: { episode(): number | null | undefined };
   routeSelectionKey: string;
   longVideoEpisodeGuess?: LongVideoGuess | null;
   standaloneEpisodeInference: { result: EpisodeInference | null } | null;
@@ -27,6 +28,7 @@ declare const getLongVideoEpisodeModeDecision: typeof import("./long-video").get
 declare const getAutoWatchProgressSample: typeof import("./auto-watch").getAutoWatchProgressSample;
 declare const getNormalEpisodes: typeof import("./episodes").getNormalEpisodes;
 declare const getEpisodeSortValue: typeof import("./episodes").getEpisodeSortValue;
+declare const getEpisodeDisplayNo: typeof import("./episodes").getEpisodeDisplayNo;
 declare const getEpisodeLabelLocalNo: typeof import("./parts").getEpisodeLabelLocalNo;
 declare const getStandaloneEpisodeInferenceResult: typeof import("./inference").getStandaloneEpisodeInferenceResult;
 declare const isCurrentEpisodeNumber: typeof import("./episodes").isCurrentEpisodeNumber;
@@ -232,7 +234,21 @@ declare const isCurrentEpisodeNumber: typeof import("./episodes").isCurrentEpiso
     state.autoWatchRecordedFragment = "";
   }
 
-  function getCurrentNormalEpisode(episodes = getNormalEpisodes()): Episode | null {
+  function getCurrentNormalEpisode(episodes = getNormalEpisodes(), forDisplay = false): Episode | null {
+    // Explicit collection mappings, official list positions and timelines
+    // already identify an episode independently of title cleaning.
+    if (state.currentEpisodeNumberSource !== "ordinal" || state.currentEpisodeNo == null) {
+      const label = state.aiTitles?.episode();
+      if (label !== undefined) {
+        if (label == null || isCurrentVideoAutoProgressDisabled()) return null;
+        if (forDisplay) {
+          const matches = episodes.filter((ep, i) => getEpisodeDisplayNo(ep, i + 1, episodes) === label);
+          return matches.length === 1 ? matches[0] : null;
+        }
+        // A model-only suggestion cannot authorize a different progress write.
+        if (label !== state.currentEpisodeNo) return null;
+      }
+    }
     if (state.currentEpisodeNo == null) return null;
     const currentNo = Number(state.currentEpisodeNo);
     if (!Number.isFinite(currentNo)) return null;

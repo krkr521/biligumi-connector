@@ -128,6 +128,8 @@
   }
 
   function getOfficialBangumiCharacterKeyword() {
+    const aiKeyword = state.aiTitles?.keyword();
+    if (aiKeyword !== undefined) return aiKeyword;
     const mediaInfo = findOfficialBangumiMediaInfoNode();
     const titleEl = mediaInfo && (
       mediaInfo.querySelector("h1, h2, [class*='title'], [class*='Title'], [class*='mediaTitle']")

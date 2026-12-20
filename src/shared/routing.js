@@ -21,6 +21,7 @@
       }
     }, true);
     const checkRoute = (mutations) => {
+      state.aiTitles?.observe(mutations);
       const hrefChanged = lastHref !== location.href;
       if (!hrefChanged && state.unconfirmedVideoTitle && !state.routeRefreshPending
         && mutations.some(mutation => mutation.type !== "attributes")) {
@@ -43,6 +44,7 @@
         // SS/MD playback can advance without a URL or section change long
         // after the initial episode observer stopped. Drop the old sample.
         if (previousEpisode !== state.observedSeasonEpisodeKey && !state.routeRefreshPending) {
+          state.aiTitles?.sync();
           state.rawTitle = getPageTitle();
           refreshVideoAutoProgressMode();
           scheduleEpisodeContextRefresh();
@@ -758,6 +760,7 @@
     const panel = document.getElementById(PANEL_ID);
     if (!panel) return;
     panel.inert = Boolean(state.routeRefreshPending);
+    state.aiTitles?.sync();
     const inputDrafts = capturePanelInputDrafts(panel);
     // A replacement input can restore text, but not the IME's composition range.
     if (inputDrafts.some(draft => draft.focused && draft.role === "search-keyword")) preserveContent = true;
@@ -833,7 +836,8 @@
     syncSubjectInfoPanel();
     syncCharacterStrip();
     refreshOpedSkipButton();
-    const inlineAutoKeyword = getInlineAutoPreviewKeyword();
+    const inlineAutoKeyword = !state.subjectId && !state.subject
+      ? state.aiTitles?.keyword() ?? getInlineAutoPreviewKeyword() : "";
     if (inlineAutoKeyword) ensureNonMainPreviewSearch(inlineAutoKeyword);
   }
 

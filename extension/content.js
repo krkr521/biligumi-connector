@@ -3394,6 +3394,7 @@
       }
     }, true);
     const checkRoute = (mutations) => {
+      state.aiTitles?.observe(mutations);
       const hrefChanged = lastHref !== location.href;
       if (!hrefChanged && state.unconfirmedVideoTitle && !state.routeRefreshPending
         && mutations.some(mutation => mutation.type !== "attributes")) {
@@ -3416,6 +3417,7 @@
         // SS/MD playback can advance without a URL or section change long
         // after the initial episode observer stopped. Drop the old sample.
         if (previousEpisode !== state.observedSeasonEpisodeKey && !state.routeRefreshPending) {
+          state.aiTitles?.sync();
           state.rawTitle = getPageTitle();
           refreshVideoAutoProgressMode();
           scheduleEpisodeContextRefresh();
@@ -4331,6 +4333,7 @@
     const panel = document.getElementById(PANEL_ID);
     if (!panel) return;
     panel.inert = Boolean(state.routeRefreshPending);
+    state.aiTitles?.sync();
     const inputDrafts = capturePanelInputDrafts(panel);
     // A replacement input can restore text, but not the IME's composition range.
     if (inputDrafts.some(draft => draft.focused && draft.role === "search-keyword")) preserveContent = true;
@@ -4406,7 +4409,8 @@
     syncSubjectInfoPanel();
     syncCharacterStrip();
     refreshOpedSkipButton();
-    const inlineAutoKeyword = getInlineAutoPreviewKeyword();
+    const inlineAutoKeyword = !state.subjectId && !state.subject
+      ? state.aiTitles?.keyword() ?? getInlineAutoPreviewKeyword() : "";
     if (inlineAutoKeyword) ensureNonMainPreviewSearch(inlineAutoKeyword);
   }
 
@@ -4852,6 +4856,8 @@
   }
 
   function getOfficialBangumiCharacterKeyword() {
+    const aiKeyword = state.aiTitles?.keyword();
+    if (aiKeyword !== undefined) return aiKeyword;
     const mediaInfo = findOfficialBangumiMediaInfoNode();
     const titleEl = mediaInfo && (
       mediaInfo.querySelector("h1, h2, [class*='title'], [class*='Title'], [class*='mediaTitle']")
@@ -5530,7 +5536,7 @@
             })}
           </div>
           ${ai?.html || ""}
-          ${ai?.title ? "" : renderInlineAutoPreview()}
+          ${renderInlineAutoPreview()}
           ${renderLongVideoBindingPrompt()}
           ${renderInlineConfirm()}
           ${renderSearchResults()}
@@ -5608,8 +5614,7 @@
   }
 
   function renderStandaloneSearchPanel(nonMainKeyword = "") {
-    const ai = state.aiTitles?.view();
-    const title = ai?.title || nonMainKeyword || "Bangumi";
+    const title = nonMainKeyword || "Bangumi";
     const searchForm = state.standaloneSearchExpanded
       ? `
         <div class="biligumi-row">
@@ -5617,7 +5622,7 @@
             label: "Bangumi 搜索",
             help: "点击搜索会直接打开 Bangumi 站内搜索。",
             placeholder: "请输入想在 Bangumi 搜索的内容",
-            value: ai?.keyword || "",
+            value: "",
             searchAction: "open-bangumi-search",
           })}
         </div>
@@ -5628,8 +5633,7 @@
         <div class="biligumi-search-pane">
           ${renderPanelNoticeSlot()}
           ${searchForm}
-          ${ai?.html || ""}
-          ${nonMainKeyword && !ai?.title ? renderInlineAutoPreview(nonMainKeyword) : ""}
+          ${nonMainKeyword ? renderInlineAutoPreview(nonMainKeyword) : ""}
           ${renderLongVideoBindingPrompt()}
           ${renderInlineConfirm()}
         </div>
@@ -5744,6 +5748,17 @@
   }
 
   function renderInlineAutoPreview(keywordOverride = "") {
+    const aiKeyword = state.aiTitles?.keyword();
+    if (aiKeyword === "") return "";
+    if (aiKeyword) {
+      if (state.subjectId || state.subject || state.nonMainKeyword !== aiKeyword) return "";
+      const rows = state.nonMainResults.slice(0, 2)
+        .map(subject => renderNonMainCandidate(subject, { canBind: true, canOpen: true })).join("");
+      return `<div class="biligumi-row">
+        <div class="biligumi-lite-note">按 AI 识别的「${escapeHtml(aiKeyword)}」匹配的候选</div>
+        ${renderNonMainPreviewStatus(rows, aiKeyword)}
+      </div>`;
+    }
     const keyword = String(keywordOverride || "").trim() || getInlineAutoPreviewKeyword();
     if (!keyword) {
       return `
@@ -6328,7 +6343,7 @@
         chrome.runtime.sendMessage(message, reply => {
           if (chrome.runtime.lastError || !reply) return fail();
           if (!reply.ok) return reject(new Error(reply.error || "AI 识别失败，请检查扩展设置。"));
-          resolve(reply.recognition);
+          resolve(reply.enabled ?? reply.recognition);
         });
       } catch {
         fail();
@@ -6338,7 +6353,7 @@
 
   function bindAiOptions(host) {
     host.innerHTML = `
-      <div class="biligumi-settings-help">在扩展选项中填写接口地址和 API Key，选择模型与推理强度。只有点击「AI 识别」才会发送标题和选集信息。</div>
+      <div class="biligumi-settings-help">默认关闭。在扩展选项中勾选「启用 AI 识别」并保存后，仅在白名单内自动识别视频和选集。识别失败会使用本地规则。调用 AI 可能产生费用。</div>
       <button type="button" class="biligumi-button" data-action="noop">配置 AI 识别 ↗</button>
       <div class="biligumi-settings-help warning" role="status"></div>`;
     host.querySelector("button").addEventListener("click", event => {
@@ -6347,14 +6362,20 @@
     });
   }
 
-  function watchAiSettings(reset) {
+  function watchAiSettings(reset, refreshWhitelist) {
     chrome.storage.onChanged.addListener((changes, area) => {
-      if (area === "local" && changes["biligumi.ai"]) reset();
+      if (area !== "local") return;
+      if (changes[STORAGE.whitelist]) refreshWhitelist();
+      if (changes["biligumi.ai"]) reset();
     });
   }
 
-  function requestAiTitle(fields) {
-    return sendAiMessage({ type: "biligumi-ai-title", fields });
+  function readAiEnabled() {
+    return sendAiMessage({ type: "biligumi-ai-status" });
+  }
+
+  function requestAiTitle(fields, whitelist) {
+    return sendAiMessage({ type: "biligumi-ai-title", fields, whitelist });
   }
 
   function collectAiTitleFields() {
@@ -6408,15 +6429,67 @@
 
   function createAiTitles() {
     let active = null;
+    let enabled = null;
+    let revision = 0;
+    let whitelistRevision = 0;
+    let whitelistReadable = true;
+    let timer = 0;
+    let lastAttempt = "";
     const kinds = { main: "正片", short: "短篇", special: "特别篇", preview: "预告", clip: "片段",
       compilation: "多集合集", other: "其他", unknown: "类型未知" };
 
     function reset() {
-      if (!active) return;
+      window.clearTimeout(timer);
+      timer = 0;
       active = null;
-      render(true);
+      lastAttempt = "";
     }
-    watchAiSettings(reset);
+    async function refreshSettings() {
+      const seq = ++revision;
+      reset();
+      enabled = null;
+      let next = false;
+      try {
+        next = await readAiEnabled();
+      } catch {
+        // A failed settings read cannot grant permission to send titles.
+      }
+      if (seq !== revision) return;
+      enabled = next === true;
+      render(true);
+      sync();
+    }
+    async function refreshWhitelist() {
+      const seq = ++whitelistRevision;
+      let loadBoundSubject = false;
+      // Read the latest value even when a delayed storage event arrives out of order.
+      try {
+        const raw = await readValueFresh(STORAGE.whitelist, "[]");
+        if (seq !== whitelistRevision) return;
+        const whitelist = parseList(storedWhitelistText(raw));
+        if (whitelistReadable && JSON.stringify(state.whitelist) === JSON.stringify(whitelist)) return;
+        // An existing binding on a previously collapsed page has no bundle.
+        loadBoundSubject = state.subjectId && !state.subject && !state.routeRefreshPending
+          && !shouldRenderFullPanel() && shouldRenderFullPanel(whitelist);
+        state.whitelist = whitelist;
+        whitelistReadable = true;
+      } catch {
+        if (seq !== whitelistRevision) return;
+        whitelistReadable = false;
+      }
+      if (!allowed()) reset();
+      render(true);
+      if (loadBoundSubject) loadSubjectBundle().catch(showError);
+    }
+    watchAiSettings(refreshSettings, refreshWhitelist);
+    document.addEventListener("visibilitychange", () => sync());
+    refreshSettings();
+
+    // Official shows and some bound previews also have full panels. Only an
+    // explicit whitelist match permits sharing the current video's titles.
+    function allowed(whitelist = state.whitelist) {
+      return whitelistReadable && isSupportedWatchPage() && isWhitelistedPage(whitelist, true);
+    }
 
     function settled() {
       if (state.routeRefreshPending || state.unconfirmedVideoTitle || state.routeSelectionKey !== getCurrentRouteSelectionKey()) return false;
@@ -6425,32 +6498,100 @@
       return !state.officialBangumiPlayingSection?.episodeConflict;
     }
 
-    function current() {
-      return active && active.seq === routeRefreshSeq && active.page === state.pageKey
-        && active.account === state.accountVersion && active.route === getCurrentRouteSelectionKey()
-        && (!active.fields || (settled() && active.episodeKey === state.officialBangumiPlayingSection?.episodeId
-          && JSON.stringify(active.fields) === JSON.stringify(collectAiTitleFields())));
+    // Use playback identity, never the full URL or a render counter. A
+    // tracking rewrite or a delayed list redraw must not incur a second fee.
+    function selection() {
+      if (enabled === false || !allowed()) return null;
+      if (!enabled || !settled()) return "";
+      const route = state.routeSelectionKey;
+      if (/^\/bangumi\/play\/(?:ss|md)/i.test(route)) {
+        const episode = getCurrentVideoProgressKey();
+        return episode ? route + ":" + episode : null;
+      }
+      if (/^\/video\/BV/i.test(route)) return route + ":" + (getCurrentVideoPartContext()?.partNo || 1);
+      return route;
+    }
+
+    function current(key = selection()) {
+      return active && active.account === state.accountVersion && active.key === key;
+    }
+
+    function sync() {
+      if (!enabled || state.routeRefreshPending) return;
+      if (!allowed()) return reset();
+      if (timer || document.hidden) return;
+      timer = window.setTimeout(() => {
+        timer = 0;
+        if (document.hidden) return;
+        const key = selection();
+        if (!key || key === lastAttempt) return;
+        const fields = collectAiTitleFields();
+        // Let the sidebar and P title settle before sending a single request.
+        timer = window.setTimeout(() => {
+          timer = 0;
+          if (!enabled || document.hidden || state.routeRefreshPending || lastAttempt === key) return;
+          if (key !== selection() || JSON.stringify(fields) !== JSON.stringify(collectAiTitleFields())) {
+            sync();
+            return;
+          }
+          recognize();
+        }, 350);
+      }, 450);
+    }
+
+    function observe(mutations) {
+      if (!enabled || timer || state.routeRefreshPending) return;
+      if (mutations.some(change => {
+        const el = change.target.nodeType === 1 ? change.target : change.target.parentElement;
+        return el?.closest?.("h1, title, .video-pod, .multi-p, #multi_page, .bpx-player-ctrl-eplist-episodes-content, .up-name, .up-info-container, .up-panel-container, .membersinfo-container");
+      })) sync();
     }
 
     async function recognize() {
-      if (active?.pending && current()) return;
-      const request = { page: state.pageKey, seq: routeRefreshSeq, route: getCurrentRouteSelectionKey(),
-        account: state.accountVersion, pending: true };
+      const key = selection();
+      if (!key || document.hidden || (active?.pending && current(key))) return;
+      lastAttempt = key;
+      const request = { key, account: state.accountVersion, pending: true };
       active = request;
       try {
-        if (!settled()) throw new Error("正在切换视频，请等标题和选集更新后再试。");
-        request.fields = collectAiTitleFields();
-        request.episodeKey = state.officialBangumiPlayingSection?.episodeId;
         render(true);
+        // A different tab may have removed this entry before its notification
+        // reached us. Recheck both the persisted list and the live selection.
+        const raw = await readValueFresh(STORAGE.whitelist, "[]");
         if (active !== request) return;
-        request.result = await requestAiTitle(request.fields);
+        const whitelist = parseList(storedWhitelistText(raw));
+        const permitted = allowed(whitelist);
+        if (!permitted || document.hidden || !current()) {
+          if (!permitted) state.whitelist = whitelist;
+          reset();
+          render(true);
+          return;
+        }
+        request.result = await requestAiTitle(collectAiTitleFields(), raw);
       } catch (error) {
-        request.error = error.message || "AI 识别失败，请重试。";
+        request.error = error?.message || "AI 识别失败，请重试。";
       }
       if (active !== request) return;
       request.pending = false;
-      if (!current()) active = null;
+      if (!state.routeRefreshPending && !current()) active = null;
       render(true);
+    }
+
+    // undefined selects the legacy rules. An empty string deliberately holds
+    // the local search until AI settles, including while reading the switch.
+    function keyword(key = selection()) {
+      if (key === null) return undefined;
+      if (!key) return "";
+      if (!current(key)) return lastAttempt === key ? undefined : "";
+      if (active.error) return undefined;
+      return active.result ? aiSearchTerms(active.result)[0] : "";
+    }
+
+    function episode() {
+      const term = keyword();
+      if (term === undefined) return undefined;
+      if (!term || active.result.kind !== "main") return null;
+      return active.result.episode ?? undefined;
     }
 
     // Locate a single matching button without changing the current episode,
@@ -6464,11 +6605,11 @@
     }
 
     function markup() {
-      if (active && !current()) active = null;
       const result = active?.result;
       const label = active?.pending ? "识别中…" : active ? "重新识别" : "AI 识别";
       const button = `<button class="biligumi-button" data-action="ai-recognize" title="将当前标题和选集发送到配置的 AI 服务，可能产生费用"${active?.pending ? " disabled" : ""}>${label}</button>`;
-      if (!active) return `<div class="biligumi-ai">${button}</div>`;
+      if (!active || active.collapsed) return `<div class="biligumi-ai">${button}
+        ${active ? '<button class="biligumi-button" data-action="ai-expand">展开结果</button>' : ""}</div>`;
       const meta = result && [kinds[result.kind], result.season && `第 ${result.season} 季`,
         result.episode == null ? "集数未知" : `第 ${result.episode} 集`, result.episodeTitle].filter(Boolean).join(" · ");
       return `<div class="biligumi-ai expanded" role="status">
@@ -6477,7 +6618,7 @@
           ${active.error ? '<button class="biligumi-button" data-action="settings">设置</button>' : ""}
           <button class="biligumi-button" data-action="ai-dismiss">收起</button>
         </div>
-        ${active.error ? `<span class="biligumi-ai-error">${escapeHtml(active.error)}</span>` : ""}
+        ${active.error ? `<span class="biligumi-ai-error">${escapeHtml(active.error)} 已使用本地识别规则。</span>` : ""}
         ${result ? `<strong>${escapeHtml(result.title)}</strong>
           <div class="biligumi-ai-row">${escapeHtml(meta)}
             ${matchingEpisode(result) ? '<button class="biligumi-button" data-action="ai-locate" title="只定位集数，不标记已看">定位集数</button>' : ""}
@@ -6489,8 +6630,14 @@
     }
 
     function handle(action, target) {
+      if (!enabled || !allowed()) return;
       if (action === "ai-recognize") return void recognize();
-      if (action === "ai-dismiss" || !current()) return reset();
+      if (!current()) return;
+      if (action === "ai-dismiss" || action === "ai-expand") {
+        active.collapsed = action === "ai-dismiss";
+        render(true);
+        return;
+      }
       const result = active.result;
       if (!result) return;
       const panel = document.getElementById(PANEL_ID);
@@ -6514,14 +6661,18 @@
       }
     }
     function view() {
+      const key = selection();
+      if (key === null) return null;
+      if (!key) return { html: "", keyword: "" };
+      if (active && !current(key)) active = null;
       const html = markup();
-      if (!active?.result) return { html };
-      const keyword = aiSearchTerms(active.result)[0];
+      const term = keyword(key);
+      if (!active?.result) return { html, keyword: term };
       // A numeric title works via its query button. Never put a binding
       // command into an untouched input, where Enter would execute it.
-      return { html, keyword: parseBangumiSubjectId(keyword) ? "" : keyword, title: active.result.title };
+      return { html, keyword: parseBangumiSubjectId(term) ? "" : term };
     }
-    return { view, handle, reset };
+    return { view, handle, sync, observe, keyword, episode, refreshSettings };
   }
 
   function renderScoreBox() {
@@ -6687,7 +6838,7 @@
     const episodes = getNormalEpisodes();
     const collectionTypes = getEpisodeCollectionTypes();
     const progress = getProgressInfo(episodes, collectionTypes);
-    const currentEpisode = getCurrentNormalEpisode(episodes);
+    const currentEpisode = getCurrentNormalEpisode(episodes, true);
     const longVideoHint = renderLongVideoEpisodeHint();
     const autoProgressToggle = renderAutoProgressModeToggle();
     if (!episodes.length) {
@@ -7253,7 +7404,7 @@
     const input = document.querySelector(`#${PANEL_ID} [data-role='search-keyword']`);
     const typed = input && input.value.trim();
     if (typed) return typed;
-    return options.allowFallback === false ? "" : suggestSearchKeyword();
+    return options.allowFallback === false ? "" : state.aiTitles?.view()?.keyword ?? suggestSearchKeyword();
   }
 
   function openBangumiSearchFromInput() {
@@ -12289,7 +12440,21 @@
     state.autoWatchRecordedFragment = "";
   }
 
-  function getCurrentNormalEpisode(episodes = getNormalEpisodes()) {
+  function getCurrentNormalEpisode(episodes = getNormalEpisodes(), forDisplay = false) {
+    // Explicit collection mappings, official list positions and timelines
+    // already identify an episode independently of title cleaning.
+    if (state.currentEpisodeNumberSource !== "ordinal" || state.currentEpisodeNo == null) {
+      const label = state.aiTitles?.episode();
+      if (label !== undefined) {
+        if (label == null || isCurrentVideoAutoProgressDisabled()) return null;
+        if (forDisplay) {
+          const matches = episodes.filter((ep, i) => getEpisodeDisplayNo(ep, i + 1, episodes) === label);
+          return matches.length === 1 ? matches[0] : null;
+        }
+        // A model-only suggestion cannot authorize a different progress write.
+        if (label !== state.currentEpisodeNo) return null;
+      }
+    }
     if (state.currentEpisodeNo == null) return null;
     const currentNo = Number(state.currentEpisodeNo);
     if (!Number.isFinite(currentNo)) return null;
@@ -15360,14 +15525,22 @@
     // Compare IDs as strings, ignoring leading zeros and the trailing slash.
     const av = /^\/video\/av(\d+)\/?$/.exec(normalized);
     if (av) return matchPage && av[1].replace(/^0+/, "") === /^\/video\/av0*([1-9]\d*)\/?$/i.exec(location.pathname)?.[1];
+    if (matchPage === "explicit") {
+      // A legacy substring in a tracking query or in a longer season ID
+      // may open the panel, but must never authorize sending page titles.
+      if ([owner.name, owner.username].some(name => name && normalizeWhitelistToken(name).includes(normalized))) return true;
+      const token = normalized.replace(/\/$/, "");
+      return Boolean(token) && [state.pageKey, state.pageKey.split("|section:")[0], location.pathname, location.href]
+        .some(value => normalizeWhitelistToken(value).replace(/\/$/, "") === token);
+    }
     return candidates.some(candidate => candidate.includes(normalized));
   }
 
-  function isWhitelistedPage(whitelist = state.whitelist) {
+  function isWhitelistedPage(whitelist = state.whitelist, explicit = false) {
     if (!whitelist.length) return false;
     const owner = getPageOwnerInfo();
     const candidates = getWhitelistCandidates(owner).map(normalizeWhitelistToken).filter(Boolean);
-    return whitelist.some(entry => matchesWhitelistEntry(entry, owner, candidates, true));
+    return whitelist.some(entry => matchesWhitelistEntry(entry, owner, candidates, explicit ? "explicit" : true));
   }
 
   function isWhitelistedOwner() {

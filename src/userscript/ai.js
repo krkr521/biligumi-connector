@@ -42,20 +42,26 @@
           if (config) await writeValueAsync("biligumi.ai", JSON.stringify(config));
           else await deleteValueAsync("biligumi.ai");
         });
-        state.aiTitles.reset();
+        if (JSON.stringify(config) !== JSON.stringify(previous)) state.aiTitles.refreshSettings();
       },
     });
   }
 
-  function watchAiSettings(reset) {
+  function watchAiSettings(reset, refreshWhitelist) {
     if (typeof GM_addValueChangeListener === "function") {
       GM_addValueChangeListener("biligumi.ai", (_key, _old, _new, remote) => { if (remote) reset(); });
+      GM_addValueChangeListener(STORAGE.whitelist, (_key, _old, _new, remote) => { if (remote) refreshWhitelist(); });
     }
   }
 
-  async function requestAiTitle(fields) {
+  function readAiEnabled() {
+    return loadAiOptions()?.enabled === true;
+  }
+
+  async function requestAiTitle(fields, whitelist) {
     const config = loadAiOptions();
-    if (!config) throw new Error("请先在设置中配置 AI 番名与集数识别。");
+    if (!config?.enabled) throw new Error("AI 识别已关闭。");
+    if (!whitelist || GM_getValue(STORAGE.whitelist, "") !== whitelist) throw new Error("白名单已更改。");
     const result = await runAiRecognition(config, fields, sendAiRequest);
     if (JSON.stringify(loadAiOptions()) !== JSON.stringify(config)) throw new Error("AI 配置已改变，请重新识别。");
     return result;

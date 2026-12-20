@@ -146,8 +146,9 @@ declare const fetchAiCompletion: typeof import("./ai-fetch").fetchAiCompletion;
   type HttpError = Error & { errorKind?: HttpErrorKind };
 
   type WorkerMessage =
+    | { type: "biligumi-ai-status" }
     | { type: "biligumi-ai-settings" }
-    | { type: "biligumi-ai-title"; fields: AiFields }
+    | { type: "biligumi-ai-title"; fields: AiFields; whitelist: string }
     | { type: typeof MSG_OPEN_DELETE_BRIDGE; url: string; active?: boolean }
     | { type: typeof MSG_FOCUS_DELETE_BRIDGE; tabId: number }
     | { type: typeof MSG_CLOSE_DELETE_BRIDGE; tabId?: number }
@@ -163,21 +164,29 @@ declare const fetchAiCompletion: typeof import("./ai-fetch").fetchAiCompletion;
       tabId?: number | null;
       state?: ReturnType<typeof normalizeBilibiliPublicPageState>;
       recognition?: AiResult;
+      enabled?: boolean;
       update?: UpdateResult;
       response?: Awaited<ReturnType<typeof handleHttpRequest>>;
     };
 
   chrome.runtime.onMessage.addListener((message: WorkerMessage, sender, sendResponse: (reply: WorkerReply) => void) => {
-    if (message?.type === "biligumi-ai-settings" || message?.type === "biligumi-ai-title") {
+    if (message?.type === "biligumi-ai-settings" || message?.type === "biligumi-ai-title" || message?.type === "biligumi-ai-status") {
       if (sender.id !== chrome.runtime.id || sender.frameId !== 0 || !sender.tab?.id
         || !isBilibiliVideoUrl(sender.url) || (sender.tab.url && !isBilibiliVideoUrl(sender.tab.url))) {
         sendResponse({ ok: false, error: "不支持此页面。" });
         return false;
       }
-      // The tab can only submit title fields. Never accept a URL, headers, model
-      // or raw messages from it, or pass this traffic to the Bangumi transport.
+      if (message.type === "biligumi-ai-status") {
+        chrome.storage.local.get("biligumi.ai").then(data => {
+          const saved = data["biligumi.ai"] as { enabled?: unknown } | undefined;
+          sendResponse({ ok: true, enabled: saved?.enabled === true });
+        }, () => sendResponse({ ok: true, enabled: false }));
+        return true;
+      }
+      // The whitelist snapshot stays inside the extension. Only title fields
+      // may reach the configured service, never tab-supplied URLs or headers.
       const task = message.type === "biligumi-ai-settings"
-        ? chrome.runtime.openOptionsPage() : recognizeAiTitle(message.fields);
+        ? chrome.runtime.openOptionsPage() : recognizeAiTitle(message.fields, message.whitelist);
       task.then(recognition => sendResponse({ ok: true, recognition: recognition || undefined }),
         (error: Error) => sendResponse({ ok: false, error: error.message }));
       return true;
@@ -495,11 +504,15 @@ declare const fetchAiCompletion: typeof import("./ai-fetch").fetchAiCompletion;
     }
   }
 
-  async function recognizeAiTitle(fields: AiFields): Promise<AiResult> {
+  async function recognizeAiTitle(fields: AiFields, whitelist: string): Promise<AiResult> {
     const saved = await chrome.storage.local.get("biligumi.ai");
     const config = aiSettings(saved["biligumi.ai"]);
+    if (!config.enabled) throw new Error("AI 识别已关闭。");
     const origins = [aiHostPermission(config.endpoint)];
     if (!await chrome.permissions.contains({ origins })) throw new Error("请在扩展选项中重新授权 AI 接口站点。");
+    const current = await chrome.storage.local.get(["biligumi.ai", "biligumi.whitelist"]);
+    if (!whitelist || current["biligumi.whitelist"] !== whitelist) throw new Error("白名单已更改。");
+    if (JSON.stringify(current["biligumi.ai"]) !== JSON.stringify(saved["biligumi.ai"])) throw new Error("AI 配置已改变，请重新识别。");
     return runAiRecognition(config, fields, fetchAiCompletion);
   }
 

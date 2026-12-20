@@ -40,7 +40,8 @@
     }
     if (key.length > 2048 || /[^\x21-\x7e]/.test(key)) throw new Error("API Key 格式不正确。");
     if (!key && new URL(endpoint).hostname === "api.openai.com") throw new Error("请填写 OpenAI API Key。");
-    return { endpoint, model, key, effort, format };
+    // Missing flags (including earlier, manual-only configurations) are off.
+    return { enabled: value.enabled === true, endpoint, model, key, effort, format };
   }
 
   function aiTitleKinds() {
@@ -220,16 +221,23 @@
   const openingDeleteBridges = new Map();
 
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-    if (message?.type === "biligumi-ai-settings" || message?.type === "biligumi-ai-title") {
+    if (message?.type === "biligumi-ai-settings" || message?.type === "biligumi-ai-title" || message?.type === "biligumi-ai-status") {
       if (sender.id !== chrome.runtime.id || sender.frameId !== 0 || !sender.tab?.id
         || !isBilibiliVideoUrl(sender.url) || (sender.tab.url && !isBilibiliVideoUrl(sender.tab.url))) {
         sendResponse({ ok: false, error: "不支持此页面。" });
         return false;
       }
-      // The tab can only submit title fields. Never accept a URL, headers, model
-      // or raw messages from it, or pass this traffic to the Bangumi transport.
+      if (message.type === "biligumi-ai-status") {
+        chrome.storage.local.get("biligumi.ai").then(data => {
+          const saved = data["biligumi.ai"];
+          sendResponse({ ok: true, enabled: saved?.enabled === true });
+        }, () => sendResponse({ ok: true, enabled: false }));
+        return true;
+      }
+      // The whitelist snapshot stays inside the extension. Only title fields
+      // may reach the configured service, never tab-supplied URLs or headers.
       const task = message.type === "biligumi-ai-settings"
-        ? chrome.runtime.openOptionsPage() : recognizeAiTitle(message.fields);
+        ? chrome.runtime.openOptionsPage() : recognizeAiTitle(message.fields, message.whitelist);
       task.then(recognition => sendResponse({ ok: true, recognition: recognition || undefined }),
         (error) => sendResponse({ ok: false, error: error.message }));
       return true;
@@ -547,11 +555,15 @@
     }
   }
 
-  async function recognizeAiTitle(fields) {
+  async function recognizeAiTitle(fields, whitelist) {
     const saved = await chrome.storage.local.get("biligumi.ai");
     const config = aiSettings(saved["biligumi.ai"]);
+    if (!config.enabled) throw new Error("AI 识别已关闭。");
     const origins = [aiHostPermission(config.endpoint)];
     if (!await chrome.permissions.contains({ origins })) throw new Error("请在扩展选项中重新授权 AI 接口站点。");
+    const current = await chrome.storage.local.get(["biligumi.ai", "biligumi.whitelist"]);
+    if (!whitelist || current["biligumi.whitelist"] !== whitelist) throw new Error("白名单已更改。");
+    if (JSON.stringify(current["biligumi.ai"]) !== JSON.stringify(saved["biligumi.ai"])) throw new Error("AI 配置已改变，请重新识别。");
     return runAiRecognition(config, fields, fetchAiCompletion);
   }
 

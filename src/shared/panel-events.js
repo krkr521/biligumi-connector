@@ -428,7 +428,7 @@
     const input = document.querySelector(`#${PANEL_ID} [data-role='search-keyword']`);
     const typed = input && input.value.trim();
     if (typed) return typed;
-    return options.allowFallback === false ? "" : suggestSearchKeyword();
+    return options.allowFallback === false ? "" : state.aiTitles?.view()?.keyword ?? suggestSearchKeyword();
   }
 
   function openBangumiSearchFromInput() {

@@ -23,6 +23,8 @@ type AiFormAdapter = {
         label {display:grid; min-width:0; gap:4px; font-weight:600}
         input,select,button {font:inherit; font-weight:400; color:inherit; background:white; border:1px solid #ccd4df; border-radius:7px; min-width:0; min-height:34px; padding:5px 9px}
         input,select {width:100%}
+        .enable {display:flex; align-items:center; gap:8px; font-size:14px}
+        #enabled {width:16px; height:16px; min-height:0; margin:0; accent-color:#b4385b}
         button {cursor:pointer; font-weight:550}
         button:hover {border-color:#bd4568}
         button:disabled {opacity:.58; cursor:default}
@@ -37,7 +39,8 @@ type AiFormAdapter = {
         #status.bad {color:#aa2645}
       </style>
       <fieldset disabled>
-        <p>点击面板的「AI 识别」时，标题、合集名、当前选集和分 P 信息会发给以下服务。仅使用你信任的接口。识别和测试可能按次计费。</p>
+        <label class="enable"><input id="enabled" type="checkbox">启用 AI 识别</label>
+        <p>默认关闭。勾选并保存后，仅对白名单内的播放页生效。进入视频、切换选集或分 P 时会自动发送标题、合集名和当前选集信息。识别失败时使用本地规则。测试只发送内置示例。自动识别、手动重试和测试都可能计费。</p>
         <label>API 地址<input id="endpoint" type="url" maxlength="1024" spellcheck="false" autocomplete="off" placeholder="https://api.openai.com/v1"></label>
         <p>支持 API 基址或完整的 /chat/completions 地址，HTTP 仅限本机。</p>
         <label>API Key<input id="key" type="password" maxlength="2048" autocomplete="new-password" spellcheck="false"></label>
@@ -73,6 +76,7 @@ type AiFormAdapter = {
         <p role="status" id="status">读取配置中…</p>
       </fieldset>`;
     const fieldset = root.querySelector("fieldset")!;
+    const enabled = root.querySelector<HTMLInputElement>("#enabled")!;
     const field = (name: string) => root.querySelector<HTMLInputElement | HTMLSelectElement>("#" + name)!;
     const status = (message: string, bad = false) => {
       const label = root.querySelector("#status")!;
@@ -96,6 +100,7 @@ type AiFormAdapter = {
     }
     model.addEventListener("change", syncModel);
     function restore() {
+      enabled.checked = saved?.enabled === true;
       field("endpoint").value = saved?.endpoint ?? "https://api.openai.com/v1";
       const id = saved?.model ?? "gpt-6-luna";
       model.value = Array.from(model.options).some(option => option.value === id) ? id : "";
@@ -111,7 +116,7 @@ type AiFormAdapter = {
       saved = await adapter.load();
       restore();
       fieldset.disabled = false;
-      status(saved ? "已配置。仅在点击识别时调用。" : "尚未启用。请单独保存 AI 设置。");
+      status(saved?.enabled ? "已开启，仅自动识别白名单内的视频。" : "已关闭。勾选启用并保存后生效。");
     } catch {
       status("无法读取 AI 设置，请刷新重试。", true);
       return;
@@ -140,10 +145,13 @@ type AiFormAdapter = {
         let next = null;
         if (action !== "confirm-clear") {
           next = aiSettings({
+            enabled: enabled.checked,
             endpoint: field("endpoint").value, key: field("key").value,
             model: model.value || field("model-id").value, effort: effort.value, format: field("format").value,
           }, saved ?? undefined);
-          if (!await adapter.allow(next.endpoint)) throw new Error("未获得接口的站点访问权限，未保存或发送。");
+          if ((action === "test" || next.enabled) && !await adapter.allow(next.endpoint)) {
+            throw new Error("未获得接口的站点访问权限，未保存或发送。");
+          }
         }
         if (!host.isConnected) return;
         if (action === "test" && next) {
@@ -159,7 +167,7 @@ type AiFormAdapter = {
         await adapter.save(next, saved);
         saved = next;
         restore();
-        status(next ? "已保存。回到播放页，点击「AI 识别」。" : "已清除 AI 配置和密钥。");
+        status(!next ? "已清除 AI 配置和密钥。" : next.enabled ? "已保存并开启，仅自动识别白名单内的视频。" : "设置已保存，AI 识别已关闭。");
       } catch (error) {
         status(error instanceof Error ? error.message : "操作失败，请重试。", true);
       } finally {

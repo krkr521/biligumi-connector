@@ -5,7 +5,7 @@
         chrome.runtime.sendMessage(message, reply => {
           if (chrome.runtime.lastError || !reply) return fail();
           if (!reply.ok) return reject(new Error(reply.error || "AI 识别失败，请检查扩展设置。"));
-          resolve(reply.recognition);
+          resolve(reply.enabled ?? reply.recognition);
         });
       } catch {
         fail();
@@ -15,7 +15,7 @@
 
   function bindAiOptions(host) {
     host.innerHTML = `
-      <div class="biligumi-settings-help">在扩展选项中填写接口地址和 API Key，选择模型与推理强度。只有点击「AI 识别」才会发送标题和选集信息。</div>
+      <div class="biligumi-settings-help">默认关闭。在扩展选项中勾选「启用 AI 识别」并保存后，仅在白名单内自动识别视频和选集。识别失败会使用本地规则。调用 AI 可能产生费用。</div>
       <button type="button" class="biligumi-button" data-action="noop">配置 AI 识别 ↗</button>
       <div class="biligumi-settings-help warning" role="status"></div>`;
     host.querySelector("button").addEventListener("click", event => {
@@ -24,12 +24,18 @@
     });
   }
 
-  function watchAiSettings(reset) {
+  function watchAiSettings(reset, refreshWhitelist) {
     chrome.storage.onChanged.addListener((changes, area) => {
-      if (area === "local" && changes["biligumi.ai"]) reset();
+      if (area !== "local") return;
+      if (changes[STORAGE.whitelist]) refreshWhitelist();
+      if (changes["biligumi.ai"]) reset();
     });
   }
 
-  function requestAiTitle(fields) {
-    return sendAiMessage({ type: "biligumi-ai-title", fields });
+  function readAiEnabled() {
+    return sendAiMessage({ type: "biligumi-ai-status" });
+  }
+
+  function requestAiTitle(fields, whitelist) {
+    return sendAiMessage({ type: "biligumi-ai-title", fields, whitelist });
   }

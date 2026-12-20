@@ -11,7 +11,7 @@ const examples = require("./fixtures/ai-titles.json");
 const worker = readSource(path.join(repoRoot, "extension/background.js"));
 const user = readSource(USERSCRIPT_PATH);
 const content = readSource(EXTENSION_PATH);
-const config = { endpoint: "https://fixture.invalid/v1/chat/completions", key: "fixture-value",
+const config = { enabled: true, endpoint: "https://fixture.invalid/v1/chat/completions", key: "fixture-value",
   model: "gpt-6-luna", effort: "low", format: "json_schema" };
 const clone = value => JSON.parse(JSON.stringify(value));
 const reply = result => JSON.stringify({ choices: [{ finish_reason: "stop", message: { content: JSON.stringify(result) } }] });
@@ -51,6 +51,8 @@ for (const [platform, source] of [["userscript", user], ["worker", worker]]) {
   });
 
   test(platform + ": normalize URLs and bind saved credentials to their exact endpoint", () => {
+    for (const enabled of [undefined, false, 1, "true"]) assert.equal(api.aiSettings({ ...config, enabled }).enabled, false);
+    assert.equal(api.aiSettings(config).enabled, true);
     assert.equal(api.aiEndpoint("https://fixture.invalid"), config.endpoint);
     assert.equal(api.aiEndpoint("http://localhost:8100/proxy/v1/"), "http://localhost:8100/proxy/v1/chat/completions");
     assert.equal(api.aiEndpoint("http://[::1]:3000/chat/completions"), "http://[::1]:3000/chat/completions");
@@ -123,12 +125,13 @@ test("userscript transport is anonymous, disallows redirects and does not pass e
 test("extension workers ignore tab-supplied endpoints and messages, require permission and never send cookies", async () => {
   const event = { addListener() {} };
   const requests = [];
-  let listener, allowed = false;
+  const whitelist = JSON.stringify([examples[0].bvid]);
+  let listener, allowed = false, enabled = false, savedList = whitelist;
   const chrome = {
     runtime: { id: "fixture", onMessage: { addListener(fn) { listener = fn; } }, onInstalled: event, onStartup: event },
     commands: { onCommand: event }, windows: { onFocusChanged: event },
     tabs: { onActivated: event, onUpdated: event, onRemoved: event },
-    storage: { local: { get: async key => ({ [key]: config }) } },
+    storage: { local: { get: async () => ({ "biligumi.ai": { ...config, enabled }, "biligumi.whitelist": savedList }) } },
     permissions: { contains: async ({ origins }) => allowed && origins.join() === "https://fixture.invalid/*" },
   };
   runInSandbox(worker, { chrome, URL, setTimeout, clearTimeout, AbortController, TextDecoder,
@@ -140,10 +143,15 @@ test("extension workers ignore tab-supplied endpoints and messages, require perm
   const url = "https://www.bilibili.com/video/" + examples[0].bvid;
   const send = (sender = {}) => new Promise(resolve => listener({
     type: "biligumi-ai-title", url: "https://other.invalid", messages: ["private"], model: "different",
-    fields: { ...examples[0].fields, cookie: "private" },
+    fields: { ...examples[0].fields, cookie: "private" }, whitelist,
   }, { id: "fixture", tab: { id: 1, url }, url, frameId: 0, ...sender }, resolve));
   assert.equal((await send()).ok, false);
   allowed = true;
+  assert.equal((await send()).ok, false);
+  enabled = true;
+  savedList = "[]";
+  assert.equal((await send()).ok, false);
+  savedList = whitelist;
   for (const sender of [{ frameId: 1 }, { id: "foreign" }, { url: "https://bgm.tv/subject/101" }, { tab: null }]) {
     assert.equal((await send(sender)).ok, false);
   }
@@ -159,6 +167,7 @@ test("extension workers ignore tab-supplied endpoints and messages, require perm
   assert.equal(init.headers.Authorization, "Bearer " + config.key);
   assert.equal(JSON.parse(init.body).model, config.model);
   assert.ok(!init.body.includes("private"));
+  assert.ok(!init.body.includes(examples[0].bvid));
 });
 
 test("extension preload and storage mirror keep the AI key out of the page cache", () => {
@@ -178,17 +187,149 @@ test("extension preload and storage mirror keep the AI key out of the page cache
 });
 
 for (const [platform, source] of [["userscript", user], ["extension", content]]) {
+  test(platform + ": only explicit video, uploader or series matches can authorize AI", () => {
+    const location = new URL("https://www.bilibili.com/video/" + examples[0].bvid + "/?from=channel");
+    const state = { pageKey: location.pathname };
+    const api = from(source, ["matchesWhitelistEntry", "isWhitelistedPage", "getWhitelistCandidates",
+      "normalizeWhitelistToken", "getBvIdFromUrl", "sanitizeWhitelistToken", "isSuspiciousWhitelistToken"], {
+      location, state, getPageOwnerInfo: () => ({ mid: "123456", name: "测试频道" }),
+    });
+    const permitted = value => api.isWhitelistedPage([value], true);
+    assert.equal(api.isWhitelistedPage(["channel"]), true);
+    assert.equal(permitted("channel"), false);
+    assert.equal(permitted("123"), false);
+    assert.equal(permitted("123456"), true);
+    assert.equal(permitted("测试频道"), true);
+    assert.equal(permitted(examples[0].bvid), true);
+    assert.equal(permitted(examples[1].bvid), false);
+    location.href = "https://www.bilibili.com/bangumi/play/ss421";
+    state.pageKey = "bili:ss421|section:SP";
+    assert.equal(permitted("bili:ss42"), false);
+    assert.equal(permitted("bili:ss421"), true);
+    assert.equal(permitted("/bangumi/play/ss421"), true);
+  });
+
+  test(platform + ": auto recognition respects whitelist removal, tab visibility, SS episode changes and disabling", async () => {
+    const state = { whitelist: [], routeSelectionKey: "/bangumi/play/ss42", accountVersion: 1 };
+    const document = { hidden: false, addEventListener(event, fn) { this[event] = fn; } };
+    const timers = new Map();
+    let id = 0, enabled = true, raw = "[]", episode = "ep31", panel, changed, recheck, readFailed = false;
+    const calls = [];
+    const response = Promise.withResolvers();
+    const api = from(source, ["aiSearchTerms", "createAiTitles", "escapeHtml", "parseBangumiSubjectId"], {
+      state, document, STORAGE: { whitelist: "list" },
+      window: { setTimeout(callback) { timers.set(++id, callback); return id; }, clearTimeout(key) { timers.delete(key); } },
+      watchAiSettings(reset, refresh) { changed = reset; recheck = refresh; },
+      readAiEnabled: () => enabled, render() { panel?.sync(); },
+      isWhitelistedPage: (list, explicit) => explicit && list.includes("bili:ss42"),
+      isSupportedWatchPage: () => true, isOfficialBangumiPage: () => true,
+      getCurrentRouteSelectionKey: () => state.routeSelectionKey,
+      getOfficialBangumiPlayingSectionTitle() {}, getCurrentVideoProgressKey: () => episode,
+      readValueFresh: async () => { if (readFailed) throw new Error("read failed"); return raw; },
+      parseList: JSON.parse, storedWhitelistText: value => value,
+      collectAiTitleFields: () => ({ videoTitle: "动画", selectedVideo: episode }),
+      async requestAiTitle(fields, confirmed) {
+        assert.equal(confirmed, JSON.stringify(["bili:ss42"]));
+        calls.push(fields.selectedVideo);
+        if (episode === "ep32") return response.promise;
+        return examples[0].expected;
+      },
+    });
+    const flush = async () => {
+      await new Promise(setImmediate);
+      for (let i = 0; i < 8 && timers.size; i++) {
+        const [key, fn] = timers.entries().next().value;
+        timers.delete(key);
+        fn();
+        await new Promise(setImmediate);
+      }
+      assert.equal(timers.size, 0);
+    };
+    panel = api.createAiTitles();
+    await flush();
+    panel.handle("ai-recognize");
+    assert.equal(panel.view(), null);
+    assert.equal(panel.keyword(), undefined);
+    assert.deepEqual(calls, []);
+    document.hidden = true;
+    raw = JSON.stringify(["bili:ss42"]);
+    await recheck();
+    await flush();
+    assert.deepEqual(calls, []);
+    document.hidden = false;
+    document.visibilitychange();
+    assert.equal(panel.keyword(), "");
+    await flush();
+    assert.deepEqual(calls, ["ep31"]);
+    assert.equal(panel.keyword(), "猫猫的自言自语");
+    assert.equal(panel.episode(), null);
+    panel.sync();
+    await flush();
+    assert.deepEqual(calls, ["ep31"]);
+    episode = "ep32";
+    panel.sync();
+    await flush();
+    assert.deepEqual(calls, ["ep31", "ep32"]);
+    enabled = false;
+    await changed();
+    response.resolve(examples[0].expected);
+    await flush();
+    assert.equal(panel.view(), null);
+    assert.equal(panel.keyword(), undefined);
+    enabled = true;
+    await changed();
+    // The cached whitelist still matches. Storage changed before its event.
+    raw = "[]";
+    await flush();
+    panel.handle("ai-recognize");
+    assert.equal(panel.view(), null);
+    assert.deepEqual(calls, ["ep31", "ep32"]);
+    raw = JSON.stringify(["bili:ss42"]);
+    await recheck();
+    readFailed = true;
+    await flush();
+    assert.equal(panel.keyword(), undefined);
+    assert.deepEqual(calls, ["ep31", "ep32"]);
+  });
+
+  test(platform + ": AI can highlight an episode but cannot switch the progress write to it", () => {
+    let suggested = 2;
+    const state = { currentEpisodeNo: 1, currentEpisodeNumberSource: "label", aiTitles: { episode: () => suggested } };
+    const episodes = [{ id: 31, sort: 1 }, { id: 32, sort: 2 }];
+    const api = from(source, ["getCurrentNormalEpisode", "getEpisodeDisplayNo", "getEpisodeSortValue"], {
+      state, isCurrentVideoAutoProgressDisabled: () => false, getEpisodeLabelLocalNo: n => n,
+    });
+    assert.equal(api.getCurrentNormalEpisode(episodes, true).id, 32);
+    assert.equal(api.getCurrentNormalEpisode(episodes), null);
+    assert.equal(api.getCurrentNormalEpisode([...episodes, { id: 33, sort: 2 }], true), null);
+    suggested = null;
+    assert.equal(api.getCurrentNormalEpisode(episodes, true), null);
+    assert.equal(api.getCurrentNormalEpisode(episodes), null);
+    suggested = undefined;
+    assert.equal(api.getCurrentNormalEpisode(episodes, true).id, 31);
+    assert.equal(api.getCurrentNormalEpisode(episodes).id, 31);
+    suggested = 2;
+    state.currentEpisodeNumberSource = "ordinal";
+    assert.equal(api.getCurrentNormalEpisode(episodes, true).id, 31);
+    assert.equal(api.getCurrentNormalEpisode(episodes).id, 31);
+  });
+
   test(platform + ": only the current official episode may render a response, even with an identical title", async () => {
     const request = Promise.withResolvers();
-    const state = { pageKey: "series", accountVersion: 1, routeSelectionKey: "/bangumi/play/ss42",
+    const state = { pageKey: "series", accountVersion: 1, whitelist: ["bili:ss42"], routeSelectionKey: "/bangumi/play/ss42",
       officialBangumiPlayingSection: { episodeText: "特别篇", episodeId: "31" } };
     let calls = 0;
     const api = from(source, ["collectAiTitleFields", "aiSearchTerms", "createAiTitles", "escapeHtml", "parseBangumiSubjectId"], {
       state, routeRefreshSeq: 1, watchAiSettings() {}, render() {},
+      isSupportedWatchPage: () => true, isWhitelistedPage: list => list.includes("bili:ss42"),
+      STORAGE: { whitelist: "list" }, readValueFresh: async () => JSON.stringify(state.whitelist),
+      parseList: JSON.parse, storedWhitelistText: raw => raw,
       getCurrentRouteSelectionKey: () => state.routeSelectionKey, isOfficialBangumiPage: () => true,
       getOfficialBangumiPlayingSectionTitle: () => "番外", getSeriesTitle: () => "动画",
       getActiveEpisodeText: () => "第1话", getPageTitle: () => "特别篇", getPageInitialState: () => ({}),
-      document: { title: "动画_哔哩哔哩" },
+      document: { title: "动画_哔哩哔哩", addEventListener() {} },
+      window: { setTimeout: () => 1, clearTimeout() {} }, readAiEnabled: () => true,
+      getCurrentVideoProgressKey: () => state.officialBangumiPlayingSection.episodeId,
       requestAiTitle(fields) {
         calls++;
         assert.equal(fields.selectedVideo, "特别篇");
@@ -200,8 +341,10 @@ for (const [platform, source] of [["userscript", user], ["extension", content]])
       },
     });
     const panel = api.createAiTitles();
+    await new Promise(setImmediate);
     panel.handle("ai-recognize");
     panel.handle("ai-recognize");
+    await new Promise(setImmediate);
     assert.equal(calls, 1);
     assert.match(panel.view().html, /识别中/);
     state.officialBangumiPlayingSection.episodeId = "32";

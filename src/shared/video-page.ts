@@ -29,6 +29,7 @@ type TitleBindingInfo = {
 type SubdivisionInfo = { explicit: boolean; number: number; ambiguous: boolean };
 
 declare const state: Pick<import("../types/initial-state").ConnectorState, "routeSelectionKey" | "officialBangumiSeasonMedia"> & {
+  pageKey: string;
   pageTitle: string;
   bindings: Record<string, SubjectId>;
   bindingSubjects: BindingSubjects;
@@ -547,7 +548,7 @@ declare const getNonMainPreviewTitleToken: typeof import("./titles").getNonMainP
     return Number(match?.[1]) || null;
   }
 
-  function matchesWhitelistEntry(entry: string, owner: VideoOwner, candidates: string[], matchPage = false): boolean {
+  function matchesWhitelistEntry(entry: string, owner: VideoOwner, candidates: string[], matchPage: boolean | "explicit" = false): boolean {
     const normalized = normalizeWhitelistToken(entry);
     if (!normalized) return false;
     // A numeric UID must be the current uploader's ID. Names, query strings
@@ -561,12 +562,20 @@ declare const getNonMainPreviewTitleToken: typeof import("./titles").getNonMainP
     // Compare IDs as strings, ignoring leading zeros and the trailing slash.
     const av = /^\/video\/av(\d+)\/?$/.exec(normalized);
     if (av) return matchPage && av[1].replace(/^0+/, "") === /^\/video\/av0*([1-9]\d*)\/?$/i.exec(location.pathname)?.[1];
+    if (matchPage === "explicit") {
+      // A legacy substring in a tracking query or in a longer season ID
+      // may open the panel, but must never authorize sending page titles.
+      if ([owner.name, owner.username].some(name => name && normalizeWhitelistToken(name).includes(normalized))) return true;
+      const token = normalized.replace(/\/$/, "");
+      return Boolean(token) && [state.pageKey, state.pageKey.split("|section:")[0], location.pathname, location.href]
+        .some(value => normalizeWhitelistToken(value).replace(/\/$/, "") === token);
+    }
     return candidates.some(candidate => candidate.includes(normalized));
   }
 
-  function isWhitelistedPage(whitelist = state.whitelist): boolean {
+  function isWhitelistedPage(whitelist = state.whitelist, explicit = false): boolean {
     if (!whitelist.length) return false;
     const owner = getPageOwnerInfo();
     const candidates = getWhitelistCandidates(owner).map(normalizeWhitelistToken).filter(Boolean);
-    return whitelist.some(entry => matchesWhitelistEntry(entry, owner, candidates, true));
+    return whitelist.some(entry => matchesWhitelistEntry(entry, owner, candidates, explicit ? "explicit" : true));
   }

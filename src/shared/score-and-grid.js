@@ -161,7 +161,7 @@
     const episodes = getNormalEpisodes();
     const collectionTypes = getEpisodeCollectionTypes();
     const progress = getProgressInfo(episodes, collectionTypes);
-    const currentEpisode = getCurrentNormalEpisode(episodes);
+    const currentEpisode = getCurrentNormalEpisode(episodes, true);
     const longVideoHint = renderLongVideoEpisodeHint();
     const autoProgressToggle = renderAutoProgressModeToggle();
     if (!episodes.length) {

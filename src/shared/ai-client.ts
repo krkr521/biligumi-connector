@@ -11,6 +11,7 @@ type AiFields = {
   episodeLabel: string;
 };
 type AiConfig = {
+  enabled: boolean;
   endpoint: string;
   key: string;
   model: string;
@@ -67,7 +68,8 @@ type AiResult = {
     }
     if (key.length > 2048 || /[^\x21-\x7e]/.test(key)) throw new Error("API Key 格式不正确。");
     if (!key && new URL(endpoint).hostname === "api.openai.com") throw new Error("请填写 OpenAI API Key。");
-    return { endpoint, model, key, effort, format };
+    // Missing flags (including earlier, manual-only configurations) are off.
+    return { enabled: value.enabled === true, endpoint, model, key, effort, format };
   }
 
   function aiTitleKinds(): string[] {

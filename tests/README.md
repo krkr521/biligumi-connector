@@ -16,7 +16,7 @@ npm run check
 
 ## 隔离浏览器
 
-运行 `node scripts/browser-smoke.cjs ai` 可单独检查 AI 识别流程。两端使用[公开标题和结构化回复](fixtures/ai-titles.json)回放 `gpt-6-luna` 的两次实测，并模拟多分 P、跨页回复、数字番名和设置变更。测试只使用虚构密钥和离线请求。[接口测试](ai-titles.test.js)另覆盖域名授权、请求字段、异常响应和存储隔离。
+运行 `node scripts/browser-smoke.cjs ai` 可单独检查 AI 识别流程。两端使用[公开标题和结构化回复](fixtures/ai-titles.json)回放 `gpt-6-luna` 的两次实测，覆盖默认关闭、启用后仅识别白名单、切换视频和分 P、移除白名单、迟到回复、数字番名、失败后本地清洗及手动重试。测试只使用虚构密钥和离线请求。[接口测试](ai-titles.test.js)另覆盖域名授权、请求字段、异常响应、存储隔离、后台标签页、同一番剧页切集和进度保护。
 
 ```sh
 npx playwright-core install chromium

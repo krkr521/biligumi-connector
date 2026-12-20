@@ -64,7 +64,7 @@
             })}
           </div>
           ${ai?.html || ""}
-          ${ai?.title ? "" : renderInlineAutoPreview()}
+          ${renderInlineAutoPreview()}
           ${renderLongVideoBindingPrompt()}
           ${renderInlineConfirm()}
           ${renderSearchResults()}
@@ -144,8 +144,7 @@
   // @userscript update-notice.js
 
   function renderStandaloneSearchPanel(nonMainKeyword = "") {
-    const ai = state.aiTitles?.view();
-    const title = ai?.title || nonMainKeyword || "Bangumi";
+    const title = nonMainKeyword || "Bangumi";
     const searchForm = state.standaloneSearchExpanded
       ? `
         <div class="biligumi-row">
@@ -153,7 +152,7 @@
             label: "Bangumi 搜索",
             help: "点击搜索会直接打开 Bangumi 站内搜索。",
             placeholder: "请输入想在 Bangumi 搜索的内容",
-            value: ai?.keyword || "",
+            value: "",
             searchAction: "open-bangumi-search",
           })}
         </div>
@@ -164,8 +163,7 @@
         <div class="biligumi-search-pane">
           ${renderPanelNoticeSlot()}
           ${searchForm}
-          ${ai?.html || ""}
-          ${nonMainKeyword && !ai?.title ? renderInlineAutoPreview(nonMainKeyword) : ""}
+          ${nonMainKeyword ? renderInlineAutoPreview(nonMainKeyword) : ""}
           ${renderLongVideoBindingPrompt()}
           ${renderInlineConfirm()}
         </div>
@@ -280,6 +278,17 @@
   }
 
   function renderInlineAutoPreview(keywordOverride = "") {
+    const aiKeyword = state.aiTitles?.keyword();
+    if (aiKeyword === "") return "";
+    if (aiKeyword) {
+      if (state.subjectId || state.subject || state.nonMainKeyword !== aiKeyword) return "";
+      const rows = state.nonMainResults.slice(0, 2)
+        .map(subject => renderNonMainCandidate(subject, { canBind: true, canOpen: true })).join("");
+      return `<div class="biligumi-row">
+        <div class="biligumi-lite-note">按 AI 识别的「${escapeHtml(aiKeyword)}」匹配的候选</div>
+        ${renderNonMainPreviewStatus(rows, aiKeyword)}
+      </div>`;
+    }
     const keyword = String(keywordOverride || "").trim() || getInlineAutoPreviewKeyword();
     if (!keyword) {
       return `
