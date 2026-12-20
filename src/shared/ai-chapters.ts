@@ -68,31 +68,25 @@ type ChapterDecision = { reason: string; chapter?: IndexedChapter; candidates?: 
       const titles = [row.titleCn, row.title].map(normalize).filter(name => name.length >= 2
         && !works.includes(name) && !/^(?:(?:第|ep|episode|e)?\d+(?:集|话|話)?|正片|全集|未定|待定|未知)$/.test(name));
       const subtitle = titles.some(name => subtitles.some(text => text === name || (name.length >= 4 && text.endsWith(name))));
-      const delta = duration && row.durationSeconds ? Math.abs(duration - row.durationSeconds) : null;
-      const close = delta != null && delta <= Math.max(10, row.durationSeconds! * 0.03);
-      const mismatch = delta != null && delta > Math.max(90, row.durationSeconds! * 0.35);
-      // Weak signals only order the shortlist. Neither duration nor P
-      // position can identify an episode on its own.
+      // Uploads can be cut or padded. Runtime may help shortlist candidates
+      // but must never veto a label or break a tie between chapters.
+      const close = duration && row.durationSeconds
+        && Math.abs(duration - row.durationSeconds) <= Math.max(10, row.durationSeconds * 0.03);
       const distance = labels.size && numbers.length
         ? Math.min(...[...labels].flatMap(n => numbers.map(other => Math.abs(n - other))))
         : Math.abs(i + 1 - (fields.partNumber || 1));
       const partial = titles.some(name => subtitles.some(text => text.length >= 3 && (name.includes(text) || text.includes(name))));
       const score = (subtitle ? 100 : 0) + (number ? 60 : 0) + (partial ? 15 : 0)
-        + (close ? 4 : mismatch ? -4 : 0) + 1 / (1 + distance);
-      return { row, i, number, subtitle, close, mismatch, score };
+        + (close ? 0.1 : 0) + 1 / (1 + distance);
+      return { row, i, number, subtitle, score };
     });
-    const numbered = scored.filter(entry => entry.number);
-    const named = scored.filter(entry => entry.subtitle);
-    const consistent = scored.filter(entry => (!labels.size || entry.number) && (!named.length || entry.subtitle));
-    if (labels.size <= 1 && (numbered.length || named.length)) {
-      const supported = consistent.filter(entry => entry.close);
-      const unique = consistent.length === 1 ? consistent[0]
-        : supported.length === 1 && consistent.every(entry => entry.close || entry.mismatch) ? supported[0] : null;
-      if (unique && !unique.mismatch) {
-        const reason = [unique.subtitle && "章节标题", unique.number && (partHint != null ? "连续分 P 标题" : "集号"),
-          unique.close && "时长"].filter(Boolean).join("、");
-        return { chapter: unique.row, reason };
-      }
+    const named = scored.some(entry => entry.subtitle);
+    const consistent = scored.filter(entry => (!labels.size || entry.number) && (!named || entry.subtitle));
+    if (labels.size <= 1 && (labels.size || named) && consistent.length === 1) {
+      const [unique] = consistent;
+      const reason = [unique.subtitle && "章节标题", unique.number && (partHint != null ? "连续分 P 标题" : "集号")]
+        .filter(Boolean).join("、");
+      return { chapter: unique.row, reason };
     }
     // Keep request indices stable in chronological order. IDs stay local.
     const candidates = scored.sort((a, b) => b.score - a.score).slice(0, 24)

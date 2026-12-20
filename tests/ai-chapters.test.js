@@ -4,6 +4,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { USERSCRIPT_PATH, EXTENSION_PATH, readSource } = require("./_source");
 const { loadParsingFixture } = require("./_parsing-fixture");
+const archive = require("./fixtures/ai-numbered-parts.json");
 
 const constants = [
   "EPISODE_PATTERNS", "EPISODE_NUMBER_SOURCE", "EPISODE_MARKER_SOURCE", "EPISODE_RANGE_MARKER_SOURCE",
@@ -46,30 +47,41 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       const nearbyParts = [1, 2, 3].filter(n => n !== p).map(n => ({ partNumber: n, partTitle: "(" + n + ")" }));
       assert.equal(match("合集", episodes, null, { partNumber: p, partTitle: "(" + p + ")", nearbyParts }).chapter.id, episodes[p - 1].id);
     }
-    const season = Array.from({ length: 12 }, (_, i) => row(i + 1, "章节" + (i + 1)));
-    const partsOfUpload = season.map(item => ({ partNumber: item.sort, partTitle: "(" + item.sort + ")" }));
-    partsOfUpload.push({ partNumber: 13, partTitle: "(周更)" });
-    for (const part of partsOfUpload) {
-      const nearbyParts = partsOfUpload.filter(other => other !== part && Math.abs(other.partNumber - part.partNumber) <= 2);
-      const decision = match(part.partTitle, season, 1440, { ...part, nearbyParts });
-      assert.equal(decision.chapter?.id, season[part.partNumber - 1]?.id, part.partTitle);
-      assert.equal(decision.candidates, undefined, "no model request for " + part.partTitle);
+  });
+
+  test(label + ": BV1wnUizLE8M matches Bangumi 536270 even for 32:42 uploads of 23:40 episodes", () => {
+    const index = api.indexAiChapters(archive.subject, archive.episodes);
+    const part = item => ({ partNumber: item.page, partTitle: item.part });
+    for (const item of archive.pages) {
+      const nearbyParts = archive.pages.filter(other => other !== item && Math.abs(item.page - other.page) <= 2).map(part);
+      const fields = { videoTitle: archive.title, selectedVideo: item.part, ...part(item), nearbyParts };
+      const decision = api.matchAiChapter(index, fields, api.getAiPartEpisodeHint(fields, true), item.duration);
+      // The final placeholder must stay unmatched even though Bangumi lists a real episode 13.
+      const expected = item.page === 13 ? undefined : archive.episodes.find(row => row.sort === item.page);
+      assert.equal(decision.chapter?.id, expected?.id, item.part);
+      assert.equal(decision.candidates, undefined, "no model request for " + item.part);
     }
   });
 
-  test(label + ": duration can break a tie, but runtime, a P index or conflicting labels cannot decide alone", () => {
+  test(label + ": runtime cannot veto an unambiguous label or resolve a tie, a P index or conflicting labels", () => {
     const tied = [row(1, "起点", "24:00"), row(2, "起点", "45:00")];
-    assert.equal(match("起点", tied, 2698).chapter.id, 120);
+    assert.equal(match("起点", tied, 2698).chapter, undefined);
     assert.equal(match("测试动画", tied, 2698).chapter, undefined);
     assert.equal(match("起点", tied, null).chapter, undefined);
-    assert.equal(match("第1话", tied, 2698).chapter, undefined);
-    assert.equal(match("第1集 重逢").chapter, undefined);
+    for (const seconds of [180, 1440, 2698, 4000, null]) {
+      assert.equal(match("第1话", tied, seconds).chapter.id, 110);
+      assert.equal(match("重逢", episodes, seconds).chapter.id, 120);
+      assert.equal(match("第1集 重逢", episodes, seconds).chapter, undefined);
+    }
+    assert.equal(match("第1集 起点", [row(1, "别处", "24:00"), tied[1]], 2700).chapter, undefined);
     assert.equal(match("动画", episodes, 1440, { partNumber: 2, partTitle: "" }).chapter, undefined);
     assert.equal(match("第2话", [row(2, "初遇"), { ...row(2, "重逢"), id: 42 }]).chapter, undefined);
     assert.equal(match("第1话", [{ ...row(1, "初遇"), sort: null }]).chapter, undefined);
     const long = Array.from({ length: 120 }, (_, i) => row(i + 1, "第" + (i + 1) + "集"));
-    const shortlist = match("第98集", long, 400).candidates;
+    long[0].name_cn = "起点";
+    const shortlist = match("第98集 起点", long, 400).candidates;
     assert.equal(shortlist.length, 24);
+    assert.ok(shortlist.some(item => item.sort === 1));
     assert.ok(shortlist.some(item => item.sort === 98));
     assert.ok(shortlist.every((item, i) => !i || item.sort > shortlist[i - 1].sort));
   });
@@ -167,11 +179,22 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     panel.sync();
     await flush();
     assert.equal(calls.length, 2, "late duration and a fresh bundle cannot add a paid retry");
-    outcome = { choice: 3 };
+    const waitingForModel = Promise.withResolvers();
+    outcome = waitingForModel.promise;
     panel.handle("ai-recognize");
+    await flush();
+    duration = 1962;
+    panel.sync();
+    await flush();
+    waitingForModel.resolve({ choice: 3 });
     await flush();
     assert.equal(calls.length, 3);
     assert.equal(panel.episodeId(), 130);
+    duration = 1420;
+    panel.sync();
+    await flush();
+    assert.equal(panel.episodeId(), 130, "late media metadata cannot clear an existing choice");
+    assert.equal(calls.length, 3);
     assert.ok(calls.every(call => call.chapterMatch));
     state.currentEpisodeNumberSource = "ordinal";
     state.currentEpisodeNo = 2;

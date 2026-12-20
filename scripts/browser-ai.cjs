@@ -1,6 +1,7 @@
 "use strict";
 
 const measured = require("../tests/fixtures/ai-titles.json");
+const archive = require("../tests/fixtures/ai-numbered-parts.json");
 // Replay the reported language mismatch even if the new prompt would prevent it.
 const workTitle = "弱气MAX的大小姐 极致软弱 居然不小心接受了精明铁腕未婚夫的赌约";
 const videoTitle = `『第12话 ${workTitle}』`;
@@ -11,7 +12,7 @@ const languageCase = {
 };
 // Replay the reported P3 selection with a missing episode in the model reply.
 const numberCase = {
-  bvid: "BV1wnUizLE8M",
+  bvid: archive.bvid,
   fields: { ...measured[0].fields, videoTitle: "(3)", pageTitle: "(3)_哔哩哔哩_bilibili", partTitle: "(3)", partNumber: 3,
     nearbyParts: [1, 2, 4, 5].map(n => ({ partNumber: n, partTitle: "(" + n + ")" })) },
   expected: { title: "测试番名", seriesTitle: null, season: null, episode: null, episodeTitle: null, kind: "main" },
@@ -36,16 +37,14 @@ function mockAi(results) {
     chrome.permissions.contains = async ({ origins }) => origins.join() === "https://fixture.invalid/*";
   }
   globalThis.fetch = async (url, init) => {
-    if (fixture.numberedParts && String(url).startsWith("https://api.bgm.tv/")) {
+    if (fixture.numberedParts && String(url).startsWith("https://api.bgm.tv/") && (!init?.method || init.method === "GET")) {
       const { pathname, searchParams } = new URL(url);
-      if (pathname === "/v0/subjects/202") return Response.json({
-        id: 202, type: 2, name: "测试番名", name_cn: "测试番名", total_episodes: 12, eps: 12,
-      });
-      if (pathname === "/v0/episodes" && searchParams.get("subject_id") === "202") {
-        const data = [1, 1.5, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((sort, i) =>
-          ({ type: 0, id: 2001 + i, sort, duration: "00:24:00", name_cn: "章节 " + sort }));
-        return Response.json({ data, total: data.length, limit: 200, offset: 0 });
-      }
+      const { subject, episodes } = fixture.numberedParts;
+      const list = data => Response.json({ data, total: data.length, limit: 200, offset: 0 });
+      if (pathname === "/v0/subjects/" + subject.id) return Response.json(subject);
+      if (pathname === "/v0/episodes" && searchParams.get("subject_id") === String(subject.id)) return list(episodes);
+      if (pathname.endsWith("/collections/" + subject.id)) return Response.json({ type: 1, tags: [], private: false });
+      if (pathname.endsWith("/collections/" + subject.id + "/episodes")) return list([]);
     }
     if (url !== target) return send(url, init);
     const body = JSON.parse(init.body);
@@ -302,7 +301,13 @@ module.exports = async function ai({ ctx, page, io, isExt, log, panel, action, r
     log("手动搜索词不会触发直接绑定 " + term, [term, "{}"], [searches.at(-1)?.body.keyword, await bindings()]);
     if (item === numberCase) {
       await page.locator("video").evaluate(loadMedia, { seconds: 1440, start: 10 });
-      await io.evaluate(() => { fixture.numberedParts = true; });
+      await io.evaluate(() => {
+        fixture.numberedParts = {
+          subject: { id: 202, type: 2, name: "测试番名", name_cn: "测试番名", total_episodes: 12, eps: 12 },
+          episodes: [1, 1.5, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((sort, i) =>
+            ({ type: 0, id: 2001 + i, sort, duration: "00:24:00", name_cn: "章节 " + sort })),
+        };
+      });
       await page.evaluate(() => {
         const rows = window.__INITIAL_STATE__.videoData.pages.map(({ page, part }) =>
           '<div class="page-item' + (page === 3 ? ' active' : '') + '">' + part + '</div>').join("");
@@ -344,4 +349,49 @@ module.exports = async function ai({ ctx, page, io, isExt, log, panel, action, r
     await result.waitFor({ state: "detached" });
     await recognize.waitFor({ state: "detached" });
   }
+
+  // Open an already bound upload using the public H1, P titles, runtimes
+  // and Bangumi chapters. The tab title differs from the archive heading.
+  const { bvid, title, pages, subject, episodes } = archive;
+  const data = {
+    [key]: enabled, [listKey]: JSON.stringify([bvid]),
+    "biligumi.bindings": JSON.stringify({ [bvid]: subject.id }),
+    "biligumi.bindingSubjects": JSON.stringify({
+      [subject.id]: { names: [subject.name_cn, subject.name], totalEpisodes: subject.total_episodes },
+    }),
+  };
+  const rows = pages.map(({ page, part, duration }) =>
+    '<div data-key="' + page + '" class="simple-base-item video-pod__item normal' + (page === 3 ? " active" : "") + '">' +
+    '<div class="title" title="' + part + '"><div class="title-txt">' + part + '</div></div>' +
+    '<div class="stats"><div class="stat-item duration">' + Math.floor(duration / 60) + ":" +
+    String(duration % 60).padStart(2, "0") + '</div></div></div>').join("");
+  let body = html(isExt, bvid).replace("<title>测试动画 第1集", "<title>(3)")
+    .replace('<div class="video-pod">测试动画 第1集</div>',
+      '<div class="video-pod"><div class="video-pod__list multip list">' + rows + '</div></div>')
+    .replaceAll("测试动画 第1集", title)
+    .replace('"videos":1,"duration":1440', '"videos":13,"duration":21431,"pages":' + JSON.stringify(pages));
+  if (isExt) {
+    await io.evaluate(async ({ data, subject, episodes }) => {
+      fixture.ai = [];
+      fixture.requests = [];
+      fixture.numberedParts = { subject, episodes };
+      await chrome.storage.local.set(data);
+    }, { data, subject, episodes });
+  } else {
+    body = body.replace("<script>", "<script>Object.assign(fixture.store," + JSON.stringify(data) +
+      ");fixture.numberedParts=" + JSON.stringify({ subject, episodes }) + ";(" + mockAi + ")([]);");
+  }
+  const target = url.replace(video, bvid) + "?spm_id_from=333.788.videopod.episodes&p=3";
+  await page.route(target, route => route.fulfill({ contentType: "text/html; charset=utf-8", body }), { times: 1 });
+  await page.goto(target);
+  await page.locator("video").evaluate(loadMedia, { seconds: pages[2].duration });
+  await result.waitFor();
+  const card = panel.locator(".biligumi-ai");
+  log("已绑定 BV1wnUizLE8M，32:42 的 P3 直接匹配 23:40 的第 3 集《艾尔玛》", [subject.name_cn, true, ["03"], 0],
+    [await result.textContent(), (await card.textContent()).includes("第 3 集 · 艾尔玛"), await current(), (await calls()).length]);
+  await recognize.click();
+  await result.waitFor();
+  log("重新匹配 P3 保留章节 1717776，不调用模型或写入进度", ["1717776", 0, []], [
+    await panel.locator(".biligumi-episode.current").getAttribute("data-episode-id"), (await calls()).length,
+    (await requests()).filter(row => row.method === "PATCH")]);
 };

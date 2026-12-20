@@ -1,0 +1,35 @@
+{
+  "bvid": "BV1wnUizLE8M",
+  "title": "『全13话 一觉醒来就坐拥有了最强神装备和太空飞船 我决定以买一套自家独门独栋独户房子建筑为目标当作为佣兵自由地过活下去』周更",
+  "pages": [
+    {"page": 1, "part": "(1)", "duration": 1664},
+    {"page": 2, "part": "(2)", "duration": 1664},
+    {"page": 3, "part": "(3)", "duration": 1962},
+    {"page": 4, "part": "(4)", "duration": 1962},
+    {"page": 5, "part": "(5)", "duration": 1962},
+    {"page": 6, "part": "(6)", "duration": 1668},
+    {"page": 7, "part": "(7)", "duration": 1668},
+    {"page": 8, "part": "(8)", "duration": 1668},
+    {"page": 9, "part": "(9)", "duration": 1668},
+    {"page": 10, "part": "(10)", "duration": 1668},
+    {"page": 11, "part": "(11)", "duration": 1668},
+    {"page": 12, "part": "(12)", "duration": 1668},
+    {"page": 13, "part": "(周更)", "duration": 541}
+  ],
+  "subject": {"id": 536270, "name": "目覚めたら最強装備と宇宙船持ちだったので 、一戸建て目指して傭兵として自由に生きたい", "name_cn": "一觉醒来就有了最强装备跟太空船 决定以自家独栋建筑为目标当佣兵自由过活", "type": 2, "eps": 13, "total_episodes": 13},
+  "episodes": [
+    {"id": 1717774, "type": 0, "sort": 1, "ep": 1, "name": "はじめてのスペースコロニー", "name_cn": "初次踏上太空殖民地", "duration": "00:23:40"},
+    {"id": 1717775, "type": 0, "sort": 2, "ep": 2, "name": "少女・ミミ", "name_cn": "少女米米", "duration": "00:23:40"},
+    {"id": 1717776, "type": 0, "sort": 3, "ep": 3, "name": "エルマ", "name_cn": "艾尔玛", "duration": "00:23:40"},
+    {"id": 1717777, "type": 0, "sort": 4, "ep": 4, "name": "新しい日常", "name_cn": "新日常", "duration": "00:23:40"},
+    {"id": 1717778, "type": 0, "sort": 5, "ep": 5, "name": "歌う水晶", "name_cn": "歌唱水晶", "duration": "00:23:40"},
+    {"id": 1717779, "type": 0, "sort": 6, "ep": 6, "name": "アレイン星系にて", "name_cn": "抵达亚雷恩星系", "duration": "00:23:40"},
+    {"id": 1717780, "type": 0, "sort": 7, "ep": 7, "name": "対宙賊独立艦隊", "name_cn": "清剿太空盗贼独立舰队", "duration": "00:23:40"},
+    {"id": 1717781, "type": 0, "sort": 8, "ep": 8, "name": "眠り姫", "name_cn": "睡美人", "duration": "00:23:40"},
+    {"id": 1717782, "type": 0, "sort": 9, "ep": 9, "name": "海洋リゾート惑星シエラⅢ", "name_cn": "海洋度假行星 席艾拉III", "duration": "00:23:40"},
+    {"id": 1717783, "type": 0, "sort": 10, "ep": 10, "name": "ぼくのかんがえたさいきょうのメイドロボ", "name_cn": "我想出来的最强女仆机器人", "duration": "00:23:40"},
+    {"id": 1717784, "type": 0, "sort": 11, "ep": 11, "name": "襲撃", "name_cn": "袭击", "duration": "00:23:40"},
+    {"id": 1717785, "type": 0, "sort": 12, "ep": 12, "name": "二度あることは三度ある", "name_cn": "一而再 再而三", "duration": "00:23:40"},
+    {"id": 1749350, "type": 0, "sort": 13, "ep": 13, "name": "決着", "name_cn": "", "duration": "00:23:40"}
+  ]
+}
