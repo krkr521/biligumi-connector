@@ -1371,7 +1371,7 @@
       font-size: 12px;
       line-height: 1.45;
     }
-    .biligumi-lite-bind:hover {
+    .biligumi-lite-bind:not(:disabled):hover {
       border-color: var(--bgm-blue);
       color: var(--bgm-blue);
     }
@@ -2215,6 +2215,13 @@
       border-color: #c86986;
       background: linear-gradient(#e890a9, #d96f8d);
       color: #fff;
+    }
+    #${PANEL_ID} .biligumi-lite-bind[data-action="bind"]:disabled,
+    #${PANEL_ID} .biligumi-search-button[data-action="search"]:disabled {
+      border-color: #dce0e5;
+      background: #eceff2;
+      color: #818995;
+      cursor: wait;
     }
     #${PANEL_ID} .biligumi-search-actions {
       display: flex;
@@ -5121,6 +5128,7 @@
 
     bindPanelEvents();
     restorePanelInputDrafts(panel, inputDrafts);
+    if (!state.subjectId && state.aiTitles) syncAiBindingSearch(panel);
     layoutPanelWithoutOwningBiliDom();
     syncSubjectInfoPanel();
     syncCharacterStrip();
@@ -6479,7 +6487,6 @@
     if (aiKeyword) {
       if (state.subjectId || state.subject || state.nonMainKeyword !== aiKeyword) return "";
       const preview = state.aiTitles.preview?.();
-      if (preview?.pending) return '<div class="biligumi-row biligumi-lite-note">正在轻量匹配 Bangumi...</div>';
       const preferred = preview?.preferred;
       const ordered = preferred ? [preferred, ...state.nonMainResults.filter(row => row !== preferred)] : state.nonMainResults;
       const rows = ordered.slice(0, 2).map(subject => {
@@ -6487,7 +6494,7 @@
         const current = ranges?.length && aiPlaylistRangeAt(ranges, preview.source.partNo);
         const range = current ? "当前 · " + aiPlaylistPartLabel(current)
           : ranges?.length === 1 ? aiPlaylistPartLabel(ranges[0]) : "";
-        return renderNonMainCandidate(subject, { canBind: true, canOpen: true, range });
+        return renderNonMainCandidate(subject, { canBind: true, canOpen: true, range, bindingPending: preview?.pending });
       }).join("");
       return `<div class="biligumi-row">
         <div class="biligumi-lite-note">下面是按「${escapeHtml(aiKeyword)}」自动匹配的候选。</div>
@@ -6548,7 +6555,8 @@
     const cover = image
       ? `<img class="biligumi-lite-cover" src="${escapeHtml(image)}" alt="${escapeHtml(name)}" loading="lazy">`
       : '<div class="biligumi-lite-cover biligumi-lite-cover-placeholder">?</div>';
-    const bindButton = canBind ? `<button class="biligumi-lite-bind" data-action="bind" data-subject-id="${subjectId}">绑定</button>` : "";
+    const waiting = options.bindingPending ? ' disabled title="AI 正在识别，完成后可绑定"' : "";
+    const bindButton = canBind ? `<button class="biligumi-lite-bind" data-action="bind" data-subject-id="${subjectId}"${waiting}>绑定</button>` : "";
     const openLink = canOpen ? `<a class="biligumi-lite-open" href="${BGM_WEB_BASE}/subject/${subjectId}" target="_blank" rel="noreferrer">打开</a>` : "";
     return `
       <div class="biligumi-lite-result">
@@ -6836,12 +6844,13 @@
 
   function renderSearchResults() {
     if (!state.searchResults.length) return "";
+    const bindingPending = state.aiTitles?.bindingPending?.();
     return `
       <div class="biligumi-row biligumi-search-results">
         <div class="biligumi-search-results-head">
           <span>搜索结果</span>
         </div>
-        ${state.searchResults.map(renderSearchResult).join("")}
+        ${state.searchResults.map(subject => renderSearchResult(subject, bindingPending)).join("")}
         <div class="biligumi-search-results-actions">
           <button class="biligumi-button" data-action="clear-search">取消</button>
         </div>
@@ -6849,8 +6858,8 @@
     `;
   }
 
-  function renderSearchResult(subject) {
-    return renderNonMainCandidate(subject, { canBind: true, canOpen: true });
+  function renderSearchResult(subject, bindingPending = false) {
+    return renderNonMainCandidate(subject, { canBind: true, canOpen: true, bindingPending });
   }
 
   function renderLongVideoBindingPrompt() {
@@ -8017,6 +8026,13 @@
       return item;
     }
 
+    // A chapter match for a bound subject only affects the highlight.
+    // A stale request must never block the next selection's controls.
+    function bindingPending() {
+      if (state.subjectId) return false;
+      return active?.pending ? Boolean(current()) : Boolean(active?.preview?.pending && preview());
+    }
+
     // Use the same search response for ranking and mapping. The model sees
     // only public labels; candidate positions resolve against this snapshot.
     async function preparePreview(manual = false) {
@@ -8055,6 +8071,8 @@
         let choice = matched?.choice || null;
         let videoKind = null;
         if (!previous || parts.length !== oldLength || long || (!matched && !aiPlaylistExtra(parts[playing - 1]))) {
+          // A late sidebar update can start a second pass without a panel render.
+          render(true);
           const raw = await readValueFresh(STORAGE.whitelist, "[]");
           if (!live()) {
             item.stale = true;
@@ -8171,11 +8189,10 @@
       if (!item) return recognize(true);
       if (item.error || item.issue) {
         preparePreview(true);
-        render(true);
       }
     }
     return { footer, inputKeyword, retry, sync, observe, keyword, episodeId, refreshSettings,
-      preparePreview, preview, longVideoKind, longVideoPending };
+      preparePreview, preview, bindingPending, longVideoKind, longVideoPending };
   }
 
   function renderScoreBox() {
@@ -8494,6 +8511,7 @@
 
     blockPanelEvent(event);
 
+    if (action === "bind" && (target.disabled || state.aiTitles?.bindingPending?.())) return;
     if (state.collectionEditContext?.deleting && (action === "refresh" || action === "unbind")) return;
     if (state.collectionDeleteConfirmContext !== null && action !== "confirm-delete-collection" && action !== "cancel-delete-collection") {
       state.collectionDeleteConfirmContext = null;
@@ -8837,8 +8855,35 @@
     return searchId;
   }
 
+  // A typed work name can be searched immediately. An ID or a subject URL
+  // uses the same button to bind directly, including when submitted by Enter.
+  function syncAiBindingSearch(panel) {
+    const button = panel.querySelector('[data-action="search"]');
+    if (!button || (button.disabled && !button.hasAttribute("data-ai-waiting"))) return;
+    const input = panel.querySelector('[data-role="search-keyword"]');
+    if (!input) return;
+    const pending = state.aiTitles?.bindingPending?.();
+    if (pending && !panelEventNodes.has(input)) {
+      panelEventNodes.add(input);
+      input.addEventListener("input", () => syncAiBindingSearch(panel));
+    }
+    const keyword = pending && getSearchKeywordFromInput();
+    if (pending && (!keyword || parseBangumiSubjectId(keyword))) {
+      button.disabled = true;
+      button.dataset.aiWaiting = "";
+      button.title = keyword ? "AI 正在识别，完成后可绑定" : "AI 正在识别，可输入番名手动搜索";
+    } else if (button.hasAttribute("data-ai-waiting")) {
+      button.disabled = false;
+      delete button.dataset.aiWaiting;
+      button.removeAttribute("title");
+    }
+  }
+
   async function searchSubjects(options = {}) {
     const keyword = options.keyword ?? getSearchKeywordFromInput({ allowFallback: options.allowFallback !== false });
+    // An AI title such as "86" is a literal query, never a binding command.
+    const directSubjectId = options.literal ? null : parseBangumiSubjectId(keyword);
+    if ((!keyword || directSubjectId) && state.aiTitles?.bindingPending?.()) return;
     const searchId = supersedeSubjectSearch();
     const origin = {
       pageKey: state.pageKey,
@@ -8864,8 +8909,6 @@
     if (state.apiRelayRetryNotice?.mode === "subject") state.apiRelayRetryNotice = null;
     if (options.openWeb) openBangumiSearch(keyword);
 
-    // An AI title such as "86" is a literal query, never a binding command.
-    const directSubjectId = options.literal ? null : parseBangumiSubjectId(keyword);
     if (directSubjectId) {
       try {
         await bindSubjectFromDirectInput(directSubjectId, isRequestActive, options.relayScope);

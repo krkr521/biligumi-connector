@@ -57,8 +57,20 @@ module.exports = async function playlist({ page, io, isExt, log, panel, action, 
   };
   if (isExt) await io.evaluate(mockAi, []);
   const title = "测试动画 第三季到第五季 合集";
-  await open(title, parts, initial, saved);
+  await open(title, parts, { ...initial, aiWait: true }, saved);
   const buttons = panel.locator(".biligumi-lite-results [data-action=bind]");
+  const enabled = panel.locator(".biligumi-lite-results [data-action=bind]:enabled").first();
+  const search = action("search");
+  const input = panel.locator('[data-role="search-keyword"]');
+  const release = (holdNext = false, status = 0) => io.evaluate(async ({ holdNext, status }) => {
+    for (let i = 0; !fixture.aiRelease && i < 250; i++) await new Promise(resolve => setTimeout(resolve, 20));
+    if (!fixture.aiRelease) throw new Error("missing held AI request");
+    const finish = fixture.aiRelease;
+    fixture.aiRelease = null;
+    fixture.aiWait = holdNext;
+    fixture.aiFail = status;
+    finish();
+  }, { holdNext, status });
   const mappings = async () => JSON.parse(await readStorage(key))[video.toUpperCase()] || [];
   const count = () => io.evaluate(() => fixture.ai.length);
   const change = async p => page.evaluate(p => {
@@ -66,7 +78,38 @@ module.exports = async function playlist({ page, io, isExt, log, panel, action, 
     history.pushState({}, "", "?p=" + p);
   }, p);
   const selected = id => panel.locator('[data-episode-id="' + id + '"].current').waitFor();
-  await buttons.first().waitFor();
+  await panel.locator('[data-action="search"]:disabled').waitFor();
+  log("识别番名时保留输入、设置和刷新", [true, true, true, true], [
+    await input.isEditable(), await search.isDisabled(), await action("settings").first().isEnabled(), await action("refresh").isEnabled(),
+  ]);
+  await input.fill("bgm.tv/subject/301");
+  await input.press("Enter");
+  log("识别中用条目链接回车不直接绑定，站外打开仍可用", [true, true, "{}"], [
+    await search.isDisabled(), await action("open-bangumi-search").isEnabled(), await readStorage("biligumi.bindings"),
+  ]);
+  await input.fill("手动番名");
+  await search.click();
+  const manual = panel.locator(".biligumi-search-results [data-action=bind]");
+  await manual.first().waitFor();
+  log("普通番名可以手动搜索，仅停用结果中的绑定", [true, [true, true, true], true], [
+    await search.isEnabled(), await manual.evaluateAll(els => els.map(el => el.disabled)), await action("clear-search").isEnabled(),
+  ]);
+  await action("clear-search").click();
+  await input.fill("");
+  await io.evaluate(() => { fixture.searches = []; });
+  await release(true);
+  await panel.locator(".biligumi-lite-results [data-action=bind]:disabled").first().waitFor();
+  const appearance = () => buttons.first().evaluate(el => {
+    const style = getComputedStyle(el);
+    return [el.disabled, style.backgroundColor, style.cursor, el.title.includes("识别")];
+  });
+  const openLinks = panel.locator(".biligumi-lite-results .biligumi-lite-open");
+  log("等待列表分析时保留候选、打开链接和普通搜索，绑定显示为灰色", [
+    [true, "rgb(236, 239, 242)", "wait", true], [true, true], 2, true,
+  ], [await appearance(), await buttons.evaluateAll(els => els.map(el => el.disabled)), await openLinks.count(), await search.isEnabled()]);
+  await release();
+  await enabled.waitFor();
+  log("排序完成恢复正常绑定样式", [false, "rgb(255, 255, 255)", "pointer", false], await appearance());
   log("只用主关键词搜索一次，第三名可提到首位，发送整份列表但不绑定", [
     [["测试动画", 8]], parts, ["301", "303"], [], "{}",
   ], [
@@ -134,8 +177,21 @@ module.exports = async function playlist({ page, io, isExt, log, panel, action, 
       analyzed[0]?.fields.playlistMatch?.chapters?.map(row => row.sort), JSON.stringify(analyzed).includes("30401"),
       await mappings(), await io.evaluate(() => fixture.searches)]);
   const reordered = { ...initial, playlistReply: { choice: null, videoKind: null, ranges: [] } };
-  await open("测试动画 第一季", [], reordered, saved);
-  await buttons.first().waitFor();
+  await open("测试动画 第一季", [], { ...reordered, aiWait: true }, saved);
+  await release(true);
+  await panel.locator(".biligumi-lite-results [data-action=bind]:disabled").first().waitFor();
+  await input.fill("301");
+  await release(false, 504);
+  await enabled.waitFor();
+  log("AI 超时后恢复候选和条目 ID 绑定，保留草稿", [true, "301", true], [
+    await search.isEnabled(), await input.inputValue(), (await panel.innerText()).includes("AI 超时"),
+  ]);
+  await io.evaluate(() => { fixture.aiFail = 0; fixture.aiWait = true; });
+  await action("ai-recognize").click();
+  await panel.locator(".biligumi-lite-results [data-action=bind]:disabled").first().waitFor();
+  log("重试期间条目 ID 和绑定同步置灰", [true, true], [await search.isDisabled(), await buttons.last().isDisabled()]);
+  await release();
+  await enabled.waitFor();
   log("模型拿不准时保留搜索原顺序", ["303", "302"], await buttons.evaluateAll(els => els.map(el => el.dataset.subjectId)));
 
   const empty = { ...initial, splitSeason: { subjects: [] } };

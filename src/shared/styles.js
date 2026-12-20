@@ -895,7 +895,7 @@
       font-size: 12px;
       line-height: 1.45;
     }
-    .biligumi-lite-bind:hover {
+    .biligumi-lite-bind:not(:disabled):hover {
       border-color: var(--bgm-blue);
       color: var(--bgm-blue);
     }
@@ -1739,6 +1739,13 @@
       border-color: #c86986;
       background: linear-gradient(#e890a9, #d96f8d);
       color: #fff;
+    }
+    #${PANEL_ID} .biligumi-lite-bind[data-action="bind"]:disabled,
+    #${PANEL_ID} .biligumi-search-button[data-action="search"]:disabled {
+      border-color: #dce0e5;
+      background: #eceff2;
+      color: #818995;
+      cursor: wait;
     }
     #${PANEL_ID} .biligumi-search-actions {
       display: flex;

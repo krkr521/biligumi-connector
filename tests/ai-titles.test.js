@@ -450,7 +450,9 @@ for (const [platform, source] of [["userscript", user], ["extension", content]])
     await panel.refreshSettings();
     await flush();
     const seasonCalls = submitted.length;
+    assert.equal(panel.bindingPending(), true);
     context.sourceEpisodes[18].title = "预告";
+    assert.equal(panel.bindingPending(), false, "a changed menu invalidates the pending recommendation");
     stale.resolve(1);
     await flush();
     assert.equal(panel.preview(), null);
@@ -547,8 +549,13 @@ for (const [platform, source] of [["userscript", user], ["extension", content]])
     panel.sync();
     await flush();
     assert.deepEqual(calls, ["ep31", "ep32"]);
+    assert.equal(panel.bindingPending(), true);
+    episode = "ep33";
+    assert.equal(panel.bindingPending(), false, "the old episode must not hold controls on the new episode");
+    episode = "ep32";
     enabled = false;
     await changed();
+    assert.equal(panel.bindingPending(), false, "disabling recognition releases controls before the old response arrives");
     response.resolve(examples[0].expected);
     await flush();
     assert.equal(panel.footer(), "");

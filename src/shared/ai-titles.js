@@ -496,6 +496,13 @@
       return item;
     }
 
+    // A chapter match for a bound subject only affects the highlight.
+    // A stale request must never block the next selection's controls.
+    function bindingPending() {
+      if (state.subjectId) return false;
+      return active?.pending ? Boolean(current()) : Boolean(active?.preview?.pending && preview());
+    }
+
     // Use the same search response for ranking and mapping. The model sees
     // only public labels; candidate positions resolve against this snapshot.
     async function preparePreview(manual = false) {
@@ -534,6 +541,8 @@
         let choice = matched?.choice || null;
         let videoKind = null;
         if (!previous || parts.length !== oldLength || long || (!matched && !aiPlaylistExtra(parts[playing - 1]))) {
+          // A late sidebar update can start a second pass without a panel render.
+          render(true);
           const raw = await readValueFresh(STORAGE.whitelist, "[]");
           if (!live()) {
             item.stale = true;
@@ -650,9 +659,8 @@
       if (!item) return recognize(true);
       if (item.error || item.issue) {
         preparePreview(true);
-        render(true);
       }
     }
     return { footer, inputKeyword, retry, sync, observe, keyword, episodeId, refreshSettings,
-      preparePreview, preview, longVideoKind, longVideoPending };
+      preparePreview, preview, bindingPending, longVideoKind, longVideoPending };
   }

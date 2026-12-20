@@ -244,12 +244,13 @@
 
   function renderSearchResults() {
     if (!state.searchResults.length) return "";
+    const bindingPending = state.aiTitles?.bindingPending?.();
     return `
       <div class="biligumi-row biligumi-search-results">
         <div class="biligumi-search-results-head">
           <span>搜索结果</span>
         </div>
-        ${state.searchResults.map(renderSearchResult).join("")}
+        ${state.searchResults.map(subject => renderSearchResult(subject, bindingPending)).join("")}
         <div class="biligumi-search-results-actions">
           <button class="biligumi-button" data-action="clear-search">取消</button>
         </div>
@@ -257,8 +258,8 @@
     `;
   }
 
-  function renderSearchResult(subject) {
-    return renderNonMainCandidate(subject, { canBind: true, canOpen: true });
+  function renderSearchResult(subject, bindingPending = false) {
+    return renderNonMainCandidate(subject, { canBind: true, canOpen: true, bindingPending });
   }
 
   function renderLongVideoBindingPrompt() {

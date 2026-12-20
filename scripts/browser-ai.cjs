@@ -306,6 +306,10 @@ module.exports = async function ai({ ctx, page, io, isExt, log, panel, action, r
     }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["class"] });
   }));
   log("等待模型时不显示提示或重试按钮", 0, await aiUi());
+  log("已绑定时识别章节不影响手动进度、选集或解绑", [true, true, true, true], [
+    await progress.isEditable(), await action("save-progress").isEnabled(), await action("toggle-episode").first().isEnabled(),
+    await action("unbind").first().isEnabled(),
+  ]);
   await switchBV(other, "另一部动画 待确认");
   await releaseRequest();
   await panel.locator('[data-episode-id="2002"].current').waitFor();

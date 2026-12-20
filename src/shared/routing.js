@@ -833,6 +833,7 @@
 
     bindPanelEvents();
     restorePanelInputDrafts(panel, inputDrafts);
+    if (!state.subjectId && state.aiTitles) syncAiBindingSearch(panel);
     layoutPanelWithoutOwningBiliDom();
     syncSubjectInfoPanel();
     syncCharacterStrip();

@@ -30,6 +30,7 @@
 
     blockPanelEvent(event);
 
+    if (action === "bind" && (target.disabled || state.aiTitles?.bindingPending?.())) return;
     if (state.collectionEditContext?.deleting && (action === "refresh" || action === "unbind")) return;
     if (state.collectionDeleteConfirmContext !== null && action !== "confirm-delete-collection" && action !== "cancel-delete-collection") {
       state.collectionDeleteConfirmContext = null;
@@ -351,8 +352,35 @@
     return searchId;
   }
 
+  // A typed work name can be searched immediately. An ID or a subject URL
+  // uses the same button to bind directly, including when submitted by Enter.
+  function syncAiBindingSearch(panel) {
+    const button = panel.querySelector('[data-action="search"]');
+    if (!button || (button.disabled && !button.hasAttribute("data-ai-waiting"))) return;
+    const input = panel.querySelector('[data-role="search-keyword"]');
+    if (!input) return;
+    const pending = state.aiTitles?.bindingPending?.();
+    if (pending && !panelEventNodes.has(input)) {
+      panelEventNodes.add(input);
+      input.addEventListener("input", () => syncAiBindingSearch(panel));
+    }
+    const keyword = pending && getSearchKeywordFromInput();
+    if (pending && (!keyword || parseBangumiSubjectId(keyword))) {
+      button.disabled = true;
+      button.dataset.aiWaiting = "";
+      button.title = keyword ? "AI 正在识别，完成后可绑定" : "AI 正在识别，可输入番名手动搜索";
+    } else if (button.hasAttribute("data-ai-waiting")) {
+      button.disabled = false;
+      delete button.dataset.aiWaiting;
+      button.removeAttribute("title");
+    }
+  }
+
   async function searchSubjects(options = {}) {
     const keyword = options.keyword ?? getSearchKeywordFromInput({ allowFallback: options.allowFallback !== false });
+    // An AI title such as "86" is a literal query, never a binding command.
+    const directSubjectId = options.literal ? null : parseBangumiSubjectId(keyword);
+    if ((!keyword || directSubjectId) && state.aiTitles?.bindingPending?.()) return;
     const searchId = supersedeSubjectSearch();
     const origin = {
       pageKey: state.pageKey,
@@ -378,8 +406,6 @@
     if (state.apiRelayRetryNotice?.mode === "subject") state.apiRelayRetryNotice = null;
     if (options.openWeb) openBangumiSearch(keyword);
 
-    // An AI title such as "86" is a literal query, never a binding command.
-    const directSubjectId = options.literal ? null : parseBangumiSubjectId(keyword);
     if (directSubjectId) {
       try {
         await bindSubjectFromDirectInput(directSubjectId, isRequestActive, options.relayScope);

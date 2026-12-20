@@ -292,7 +292,6 @@
     if (aiKeyword) {
       if (state.subjectId || state.subject || state.nonMainKeyword !== aiKeyword) return "";
       const preview = state.aiTitles.preview?.();
-      if (preview?.pending) return '<div class="biligumi-row biligumi-lite-note">正在轻量匹配 Bangumi...</div>';
       const preferred = preview?.preferred;
       const ordered = preferred ? [preferred, ...state.nonMainResults.filter(row => row !== preferred)] : state.nonMainResults;
       const rows = ordered.slice(0, 2).map(subject => {
@@ -300,7 +299,7 @@
         const current = ranges?.length && aiPlaylistRangeAt(ranges, preview.source.partNo);
         const range = current ? "当前 · " + aiPlaylistPartLabel(current)
           : ranges?.length === 1 ? aiPlaylistPartLabel(ranges[0]) : "";
-        return renderNonMainCandidate(subject, { canBind: true, canOpen: true, range });
+        return renderNonMainCandidate(subject, { canBind: true, canOpen: true, range, bindingPending: preview?.pending });
       }).join("");
       return `<div class="biligumi-row">
         <div class="biligumi-lite-note">下面是按「${escapeHtml(aiKeyword)}」自动匹配的候选。</div>
@@ -361,7 +360,8 @@
     const cover = image
       ? `<img class="biligumi-lite-cover" src="${escapeHtml(image)}" alt="${escapeHtml(name)}" loading="lazy">`
       : '<div class="biligumi-lite-cover biligumi-lite-cover-placeholder">?</div>';
-    const bindButton = canBind ? `<button class="biligumi-lite-bind" data-action="bind" data-subject-id="${subjectId}">绑定</button>` : "";
+    const waiting = options.bindingPending ? ' disabled title="AI 正在识别，完成后可绑定"' : "";
+    const bindButton = canBind ? `<button class="biligumi-lite-bind" data-action="bind" data-subject-id="${subjectId}"${waiting}>绑定</button>` : "";
     const openLink = canOpen ? `<a class="biligumi-lite-open" href="${BGM_WEB_BASE}/subject/${subjectId}" target="_blank" rel="noreferrer">打开</a>` : "";
     return `
       <div class="biligumi-lite-result">
