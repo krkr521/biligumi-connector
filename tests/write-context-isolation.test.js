@@ -351,6 +351,30 @@ function settingsSandbox(source, extension, store, tokenInput) {
   return scope;
 }
 
+function observeAccount(b, extension) {
+  const key = b.STORAGE.token;
+  let listener;
+  if (extension) {
+    b.storageCache = { [key]: b.state.token };
+    b.storageCacheRevisions = new Map();
+    b.isChromeStorageAvailable = () => true;
+    b.GM_getValueFresh = async name => {
+      const publish = b.api.beginStorageCacheUpdate(name);
+      const stored = b.GM_getValue(name);
+      await Promise.resolve();
+      await publish(stored);
+      return b.storageCache[name];
+    };
+    b.chrome = { storage: { onChanged: { addListener: callback => { listener = callback; } } } };
+    b.api.bindAccessTokenChanges();
+    b.api.bindStorageMirrorUpdates();
+    return (oldValue, newValue, area = "local") => listener({ [key]: { oldValue, newValue } }, area);
+  }
+  b.GM_addValueChangeListener = (name, callback) => { if (name === key) listener = callback; };
+  b.api.bindAccessTokenChanges();
+  return (oldValue, newValue, area = "local") => listener(key, oldValue, newValue, area === "local");
+}
+
 async function testTokenPersistence(source, extension) {
   const key = "biligumi.token";
   const store = { [key]: "A".repeat(40) };
@@ -373,43 +397,30 @@ async function testTokenPersistence(source, extension) {
   assert.equal(store[key], "B".repeat(40));
   assert.equal(b.state.token, store[key]);
   assert.equal(inputB.value, "");
-  let remoteToken;
-  if (extension) {
-    let listener;
-    b.tokenStorageChangeHandler = null;
-    b.storageCache = {};
-    b.storageCacheRevisions = new Map();
-    b.isChromeStorageAvailable = () => true;
-    b.chrome = { storage: { onChanged: { addListener: (callback) => { listener = callback; } } } };
-    b.api.bindAccessTokenChanges();
-    b.api.bindStorageMirrorUpdates();
-    assert.equal(typeof b.tokenStorageChangeHandler, "function");
-    listener({ [key]: { newValue: "ignored" } }, "sync");
-    assert.equal(b.state.token, "B".repeat(40), "events from other storage areas cannot replace the account");
-    remoteToken = (value) => listener({ [key]: { oldValue: b.storageCache[key], newValue: value } }, "local");
-    listener({ [key]: { newValue: "" } }, "local");
-    assert.equal(b.storageCache[key], "");
-  } else {
-    let listener;
-    b.GM_addValueChangeListener = (_key, callback) => { listener = callback; };
-    b.api.bindAccessTokenChanges();
-    remoteToken = (value) => listener(key, b.state.token, value, true);
-    listener(key, store[key], "", true);
-  }
+  const notify = observeAccount(b, extension);
+  notify(b.state.token, "ignored", "sync");
+  assert.equal(b.state.token, "B".repeat(40), "events from other storage areas cannot replace the account");
+  const remoteToken = async value => {
+    const previous = store[key];
+    store[key] = value;
+    notify(previous, value);
+    await new Promise(setImmediate);
+  };
+  await remoteToken("");
+  if (extension) assert.equal(b.storageCache[key], "");
   assert.equal(b.state.token, "");
   const replacement = "R".repeat(40);
-  store[key] = replacement;
-  remoteToken(replacement);
+  await remoteToken(replacement);
   assert.equal(b.state.token, replacement, "a replacement credential propagates through the actual storage listener");
   await b.api.applySettingsFromDialog();
   assert.equal(store[key], replacement, "saving unrelated settings cannot overwrite another tab's replacement token");
   const savedCollection = { type: 3, comment: "current account" };
   const editor = { subjectId: 101 };
   Object.assign(b.state, { collection: savedCollection, collectionEditorOpen: true, collectionEditorContext: editor });
-  remoteToken(replacement);
+  await remoteToken(replacement);
   assert.equal(b.state.collection, savedCollection);
   assert.equal(b.state.collectionEditorContext, editor, "an unchanged-token event preserves the current editor");
-  remoteToken("N".repeat(40));
+  await remoteToken("N".repeat(40));
   assert.equal(b.state.collection, null);
   assert.equal(b.state.collectionEditorOpen, false);
   assert.equal(b.state.collectionEditorContext, null, "a different account discards the old editor context");
@@ -467,6 +478,29 @@ test("write, account and editor context isolation", { timeout: 15000 }, async ()
 for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
   const source = readSource(path);
   const extension = label === "extension";
+
+  test(label + ": delayed account events cannot restore an earlier selection after a quick return", async () => {
+    for (const middle of ["B", ""]) {
+      for (const next of ["A", "C"]) {
+        const store = {};
+        const b = settingsSandbox(source, extension, store, { value: "" });
+        Object.assign(b.state, { token: "A", accountVersion: 1, accountId: 77 });
+        store[b.STORAGE.token] = next;
+        const notify = observeAccount(b, extension);
+        const seen = [];
+        b.render = () => seen.push(b.state.token);
+        notify(middle, next);
+        await new Promise(setImmediate);
+        notify("A", middle);
+        await new Promise(setImmediate);
+        assert.deepEqual(seen, [next], "an obsolete selection must not replace the confirmed account");
+        assert.equal(b.state.token, next);
+        assert.equal(b.state.accountVersion, 2);
+        assert.equal(b.state.accountId, null);
+        assert.equal(b.state.collection, null);
+      }
+    }
+  });
 
   test(label + ": ending a foreground operation releases its owner on every path", () => {
     assert.doesNotMatch(source, /state\.busy = false;(?!\s*state\.busyOwner = null;)/);

@@ -12465,8 +12465,12 @@
     GM_addValueChangeListener(STORAGE.apiRelayAutoFallback, (_key, _previous, value, remote) => {
       if (remote) syncApiRelayAutoFallbackFromStorage(value);
     });
-    GM_addValueChangeListener(STORAGE.token, (_key, _previous, nextToken, remote) => {
-      if (remote) syncAccessTokenFromStorage(nextToken);
+    GM_addValueChangeListener(STORAGE.token, (key, previous, nextToken, remote) => {
+      if (!remote) return;
+      // An old replacement can arrive after the user switched back. Keep
+      // the current selection, but retire work from before the interruption.
+      const token = readValue(key, "");
+      syncAccessTokenFromStorage(token, !!token && token === previous && previous !== nextToken);
     });
   }
 

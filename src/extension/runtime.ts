@@ -381,11 +381,11 @@ declare let cancelBridgedInitialState: (() => void) | null;
           current.tokenEvent = { revision: current.issued + 1, departed };
           storageCacheRevisions.set(key, current);
         }
-        // A delayed pause or higher threshold can stop playback checks
-        // before they reach their normal storage guard. Confirm even an
-        // apparently consecutive event after a rapid change and reversal.
+        // A delayed account, pause or threshold event can stop playback
+        // checks before they reach their normal storage guard. Confirm even
+        // an apparently consecutive event after a rapid change and reversal.
         if (key === STORAGE.disabledAutoProgressVideos) videoProgressStorageChangeHandler?.invalidate(change.oldValue, change.newValue);
-        if (key === STORAGE.disabledAutoProgressVideos || key === STORAGE.autoWatchThresholds
+        if (key === STORAGE.token || key === STORAGE.disabledAutoProgressVideos || key === STORAGE.autoWatchThresholds
           || current.issued !== current.committed
           || (change.oldValue !== storageCache[key] && change.newValue !== storageCache[key])) {
           const task = GM_getValueFresh(key, undefined);
