@@ -462,6 +462,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       const page = await bgmRequestPagedData(`/v0/users/-/collections/${context.subjectId}/episodes?episode_type=0`, {
         auth: true, authToken: context.token, dedup: false, pageSize: 200, relayScope: scope, maxRetries: 0,
       });
+      if (page.notFound) throw new Error("无法确认当前的观看进度。");
       return page.data;
     } finally {
       finishBgmApiRelayScope(scope);
@@ -575,6 +576,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         if (writes.count || version !== writes.version || publishedRead !== writes.publishedRead
           || state.collectionRefreshContext !== context) return false;
         state.episodeCollections = rows;
+        writes.progressMissing = false;
         writes.progressReadBarrier = writes.readSeq;
         expireEpisodeAcknowledgements(progress);
         const verifiedEarlier = new Map<number, WatchedStatus>();
@@ -599,10 +601,10 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         queue.verifying = false;
       }
     };
-    if (writes.unverifiedEpisodes?.size) {
+    if (writes.unverifiedEpisodes?.size || writes.progressMissing) {
       state.collectionRefreshContext = context;
       queue.refreshOwner = context;
-      const checking = "正在核对上次提交的章节进度...";
+      const checking = "正在核对章节进度...";
       setBusy(checking, context);
       const verified = await readBack(true);
       if (state.busyOwner === context) {
@@ -612,7 +614,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       }
       if (!verified || state.collectionRefreshContext !== context || queue.latest !== context || !active()) {
         if (queue.latest === context && active()) {
-          handleCollectionOperationFailure(context, checking, new Error("上次章节进度提交结果无法确认，请刷新后重试。"));
+          handleCollectionOperationFailure(context, checking, new Error("当前章节进度无法确认，请刷新后重试。"));
         }
         return;
       }

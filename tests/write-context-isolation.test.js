@@ -657,6 +657,74 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(scope.state.error, "");
   });
 
+  test(label + ": a batch after a progress-only 404 requires a complete read before writing or clearing fragments", async () => {
+    for (const mode of ["reset", "prefix", "empty", "404", "offline", "partial", "refresh", "editor",
+      "single", "single-refresh", "batch-refresh", "batch-offline", "batch-offline-first", "batch-independent"]) {
+      const patches = [];
+      const input = { value: mode === "prefix" ? "1" : "0" };
+      const missingRead = mode === "single-refresh" || mode === "batch-offline-first" ? 2 : 1;
+      let reads = 0, cleared = 0;
+      const scope = progressSandbox(source, extension, {
+        document: { querySelector: () => input },
+        clearCollectionSegmentProgressForSubject: async () => { cleared++; },
+        bgmRequest: async (path, options) => {
+          if (options.method === "PATCH") {
+            patches.push([Array.from(options.body.episode_id), options.body.type]);
+            return scope.api.trackCollectionWrite(Promise.resolve(), 101, scope.state.accountVersion);
+          }
+          if (path.startsWith("/v0/subjects/")) return { id: 101 };
+          if (path.startsWith("/v0/episodes?")) return { data: scope.state.episodes, total: 2 };
+          if (!path.includes("/episodes?")) return { type: 3, subject_id: 101 };
+          reads++;
+          if (reads === missingRead || mode === "404") return null;
+          if (mode === "offline" || (mode === "batch-offline" && reads === 2)
+            || (mode === "batch-offline-first" && reads === 1)) throw new Error("offline");
+          if (mode === "empty") return { data: [], total: 0 };
+          const offset = Number(new URL(path, "https://api.bgm.tv").searchParams.get("offset"));
+          // The replica can lag a just-confirmed click on the first episode.
+          const data = offset ? [] : [{ episode: { id: 1002, type: 0 }, type: 2 }];
+          return { data, total: mode === "partial" ? 2 : 1, offset };
+        },
+      }, ["appendQuery", "bgmRequestPagedData", "readEpisodePages", "isEpisodePage", "refreshCollectionAfterSave"], true);
+      scope.state.accountId = 77;
+      if (mode === "single" || mode === "single-refresh") await scope.api.toggleEpisode(1001, false);
+      if (mode.startsWith("batch-")) {
+        input.value = "1";
+        await scope.api.saveProgressFromInput();
+        input.value = "0";
+      }
+      if (mode === "batch-offline-first") await assert.rejects(scope.api.loadSubjectBundle(), /offline/);
+      if (mode === "editor") {
+        const edit = scope.api.captureCollectionOperationContext();
+        scope.state.collectionRefreshContext = scope.state.collectionEditContext = edit;
+        await scope.api.refreshCollectionAfterSave(edit);
+      } else if (mode !== "single") await scope.api.loadSubjectBundle();
+      assert.equal(reads, missingRead, mode);
+      if (mode === "refresh" || mode === "batch-independent") await scope.api.loadSubjectBundle();
+      if (mode === "batch-offline") await assert.rejects(scope.api.loadSubjectBundle(), /offline/);
+      const save = scope.api.saveProgressFromInput();
+      if (["404", "offline", "partial"].includes(mode)) {
+        await assert.rejects(save, /无法确认/, mode);
+        assert.deepEqual(patches, []);
+        assert.equal(cleared, 0);
+        assert.doesNotMatch(scope.state.message, /已提交|已经是/);
+      } else {
+        await save;
+        let expected = [[[1002], 0]];
+        if (mode === "empty") expected = [];
+        if (mode === "prefix") expected = [[[1001], 2], [[1002], 0]];
+        if (mode.startsWith("single") || mode.startsWith("batch-")) expected = [[[1001], 2], [[1001, 1002], 0]];
+        if (mode === "batch-independent") expected = [[[1001], 2], [[1002], 0]];
+        assert.deepEqual(patches, expected, mode);
+        assert.equal(cleared, mode === "prefix" ? 0 : 1);
+        assert.equal(scope.api.getEpisodeCollectionType(1002), 0);
+      }
+      assert.equal(reads, missingRead + (mode === "partial" || mode === "batch-offline" ? 2 : 1), mode);
+      assert.equal(scope.state.busy, false);
+      assert.equal(scope.state.manualProgressWrites.size, 0);
+    }
+  });
+
   test(label + ": A to B to A starts three independent bundles even when /v0/me is delayed", async () => {
     for (const staleFirst of [true, false]) {
       const accounts = [];

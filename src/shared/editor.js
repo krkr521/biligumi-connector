@@ -83,9 +83,11 @@
             state.collection = mergePendingCollection(parseCollectionResponse(collection, context.subjectId));
             const currentProgress = episodeCollections && (!writes.progressReadBarrier || readSeq > writes.progressReadBarrier);
             if (!alreadyRechecked) progressUnavailable = Boolean(currentProgress && collection && episodeCollections?.notFound);
+            if (currentProgress && collection && initialProgress?.notFound) writes.progressMissing = true;
             if (episodeCollections && currentProgress && !progressUnavailable
               && (collection || !state.collection || episodeCollections.data?.length)) {
               state.episodeCollections = episodeCollections.data || [];
+              writes.progressMissing = false;
               const queue = state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`);
               // Confirm lost episode replies from the complete server read
               // before applying any locally acknowledged progress.

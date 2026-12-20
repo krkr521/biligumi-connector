@@ -56,6 +56,7 @@ export interface CollectionWriteState {
   version: number;
   idle: Promise<void> | null;
   unverifiedEpisodes?: Map<number, 0 | 2>;
+  progressMissing?: boolean;
   progressReadBarrier?: number;
   deletionVersion?: number;
 }

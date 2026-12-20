@@ -150,14 +150,13 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
       // after request selection, so subsequent manual refreshes stay independent.
       const manual = snapshot && state.manualProgressWrites?.get(`${accountVersion}:${subjectId}`);
       const toggleRead = manual && manual.refreshOwner === collectionRefreshContext && manual.progress?.confirmed === snapshot?.confirmed;
-      const confirmed = uiContext.confirmedEpisodes ?? (snapshot && (preserveLocal || toggleRead) ? getPendingEpisodeProgress(writes) : undefined);
+      const pending = snapshot && getPendingEpisodeProgress(writes);
+      const confirmed = uiContext.confirmedEpisodes ?? (preserveLocal || toggleRead ? pending : undefined);
       const subjectRead = ++writes.readSeq;
       readSeq = subjectRead;
-      // A second write can start while its predecessor's own delayed GET
-      // is in flight. Only that GET keeps the snapshot eligible for reuse.
-      if (snapshot && snapshot.confirmed === confirmed && snapshot.readSeq === subjectRead - 1) {
-        snapshot.readSeq = subjectRead;
-      }
+      // A failed request cannot retire a mark. A successful independent
+      // refresh still supersedes it below when publishedRead advances.
+      if (snapshot && pending) snapshot.readSeq = subjectRead;
       const [subject, episodes, charactersResult, initialCollection, initialProgress] = await Promise.all([
         trackProgress(bgmRequest(`/v0/subjects/${subjectId}`, { relayScope }) as Promise<InferenceSubject>, "已读取条目信息"),
         trackProgress(bgmRequestPagedData(`/v0/episodes?subject_id=${subjectId}&type=0`, { pageSize: 200, relayScope }), "已读取章节列表"),
@@ -247,13 +246,19 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
         // A dedicated verification can finish while this bundle is still
         // loading. Its progress wins, but the collection read is still useful.
         const currentProgress = !alreadyRechecked && (!writes.progressReadBarrier || readSeq > writes.progressReadBarrier);
-        progressUnavailable = Boolean(currentProgress && collection && (episodeCollections?.notFound || conflictingProgress));
+        const progressMissing = Boolean(currentProgress && collection && episodeCollections?.notFound);
+        progressUnavailable = progressMissing || Boolean(currentProgress && collection && conflictingProgress);
         const editRead = snapshot && snapshot.confirmed === confirmed && collectionRefreshContext === state.collectionEditContext
           && snapshot.readSeq === subjectRead && snapshot.publishedRead === writes.publishedRead;
         const canCarry = reusableWriteVersion === readVersion || editRead;
-        const scheduled = state.collection && canCarry ? confirmed : undefined;
+        // An independent read normally supersedes earlier marks. A missing
+        // page cannot do so: the next batch needs both a complete read and
+        // any acknowledged changes that the replica may still lack.
+        const scheduled = state.collection && canCarry ? (progressMissing ? pending : confirmed) : undefined;
+        if (progressMissing) writes.progressMissing = true;
         if (currentProgress && !progressUnavailable && (collection || !state.collection || episodeCollections?.data.length)) {
           state.episodeCollections = episodeCollections?.data ?? [];
+          writes.progressMissing = false;
           const queue = collection ? state.manualProgressWrites?.get(`${accountVersion}:${subjectId}`) : undefined;
           if (collection && episodeCollections && writes.unverifiedEpisodes?.size) acknowledgeEpisodeWrites(writes, queue);
           if (scheduled?.size || queue?.progress?.confirmed.size) {
