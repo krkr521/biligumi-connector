@@ -17,6 +17,7 @@
     panelCollapsed: "biligumi.panelCollapsed",
     scoreDetailMode: "biligumi.scoreDetailMode",
     syncHistory: "biligumi.syncHistory",
+    episodeChange: "biligumi.episodeChange",
     nonMainPreview: "biligumi.nonMainPreview",
     autoWatchThresholds: "biligumi.autoWatchThresholds",
     opedSkips: "biligumi.opedSkips",
@@ -37,6 +38,7 @@
 
   const storageCache = Object.create(null);
   let tokenStorageChangeHandler = null;
+  let episodeStorageChangeHandler = null;
   let relayStorageChangeHandler = null;
   let videoProgressStorageChangeHandler = null;
   let thresholdStorageChangeHandler = null;
@@ -3325,6 +3327,7 @@
   function init() {
     refreshBangumiStatus();
     bindAccessTokenChanges();
+    episodeStorageChangeHandler = bindEpisodeProgressChanges();
     normalizeStoredWhitelist();
     refreshPageContext();
     state.subjectId = getCurrentBinding();
@@ -9467,6 +9470,29 @@
     window.close();
   }
 
+  // Notify other players that their snapshot may be old. Never copy account
+  // information or progress between pages; only the issuing page knows the
+  // outcome. Read the current account's own data before its next batch diff.
+  function bindEpisodeProgressChanges() {
+    const source = Math.random().toString(36).slice(2);
+    let sequence = 0;
+    const invalidate = () => {
+      if (state.subjectId && state.token) getCollectionWriteState(state.subjectId).progressStale = {};
+    };
+    // Covers a suspended tab or an adapter without change listeners.
+    window.addEventListener("focus", invalidate);
+    state.notifyEpisodeChange = (subjectId) => {
+      const signal = [subjectId, source, ++sequence].join("|");
+      // A storage failure cannot turn a successful PATCH into a retry.
+      writeValueAsync(STORAGE.episodeChange, signal).catch(() => {});
+    };
+    return value => {
+      if (typeof value !== "string") return;
+      const [subject, sender] = value.split("|");
+      if (sender && sender !== source && subject === String(state.subjectId)) invalidate();
+    };
+  }
+
   async function saveProgressFromInput() {
     ensureToken();
     ensureCollectionForEpisodeSync();
@@ -9677,21 +9703,24 @@
     const deletionVersion = writes.deletionVersion;
     const active = () => isCollectionOperationContextCurrent(context) && hasCollection()
       && deletionVersion === writes.deletionVersion && !state.collectionEditContext?.deleting;
+    const conflicting = new Set();
     // A lost reply can leave either batch committed. Never use the old snapshot
     // for a queued target, even if the previous queue has already drained.
     const readBack = async (manual = false) => {
       const version = writes.version;
       const publishedRead = writes.publishedRead;
+      const stale = writes.progressStale;
       // An immediate check after a failed write never prompts again. A new
       // manual save may use the normal, explicitly authorized fallback.
       queue.verifying = true;
       try {
         const rows = await readEpisodeWriteResult(context, manual);
         if (!active() || queue.latest !== context) return false;
-        if (writes.count || version !== writes.version || publishedRead !== writes.publishedRead
+        if (writes.count || version !== writes.version || publishedRead !== writes.publishedRead || stale !== writes.progressStale
           || state.collectionRefreshContext !== context) return false;
         state.episodeCollections = rows;
         writes.progressMissing = false;
+        delete writes.progressStale;
         writes.progressReadBarrier = writes.readSeq;
         expireEpisodeAcknowledgements(progress);
         const verifiedEarlier = new Map();
@@ -9699,7 +9728,15 @@
         // Retire reflected older writes before adding newly verified ones.
         // A later GET can then show another tab's edits to those episodes.
         progress.confirmed.forEach((type, id, confirmed) => {
-          if (getEpisodeCollectionType(id) !== type) return;
+          if (getEpisodeCollectionType(id) !== type) {
+            // Another page may have undone our recent mark, or this replica
+            // may still be behind. The explicit target must cover either case.
+            if (manual && stale) {
+              conflicting.add(id);
+              confirmed.delete(id);
+            }
+            return;
+          }
           if (!manual) verifiedEarlier.set(id, type);
           confirmed.delete(id);
         });
@@ -9716,7 +9753,7 @@
         queue.verifying = false;
       }
     };
-    if (writes.unverifiedEpisodes?.size || writes.progressMissing) {
+    if (writes.unverifiedEpisodes?.size || writes.progressMissing || writes.progressStale) {
       state.collectionRefreshContext = context;
       queue.refreshOwner = context;
       const checking = "正在核对章节进度...";
@@ -9746,7 +9783,7 @@
     for (const ep of episodes) {
       const episodeId = Number(ep.id);
       const isDone = getEpisodeCollectionType(episodeId) === 2;
-      const uncertain = writes.unverifiedEpisodes?.has(episodeId);
+      const uncertain = writes.unverifiedEpisodes?.has(episodeId) || conflicting.has(episodeId);
       if (wantedDone.has(episodeId) && (!isDone || uncertain)) toDone.push(episodeId);
       if (!wantedDone.has(episodeId) && (isDone || uncertain)) toUndone.push(episodeId);
     }
@@ -9935,11 +9972,13 @@
       // Validate the refreshed identity before accepting success or failure.
       if (automatic) await Promise.resolve(request).finally(() => automatic.trackingReady);
       else await request;
+      state.notifyEpisodeChange?.(context.subjectId);
       if (reply.superseded) return false;
       retireEarlier();
     } catch (error) {
       if (reply.superseded || deletionVersion !== writes.deletionVersion) return false;
       if (isEpisodeWriteUncertain(error)) {
+        state.notifyEpisodeChange?.(context.subjectId);
         retireEarlier();
         const pending = writes.unverifiedEpisodes ??= new Map();
         const queue = state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`);
@@ -20579,6 +20618,12 @@
       if (areaName !== "local") return;
       Object.entries(changes).forEach(([key, change]) => {
         if (location.hostname === "bgm.tv" && key !== STORAGE.deleteBridge) return;
+        // An invalidation does not carry data to mirror. Do not collapse
+        // consecutive changes belonging to different subjects.
+        if (key === STORAGE.episodeChange) {
+          episodeStorageChangeHandler?.(change.newValue);
+          return;
+        }
         const notify = (value) => {
           if (key === STORAGE.apiRelayAutoFallback) relayStorageChangeHandler?.(value);
           if (key === STORAGE.disabledAutoProgressVideos) videoProgressStorageChangeHandler?.(value);

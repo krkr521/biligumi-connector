@@ -209,6 +209,19 @@ function mock({ isExt, store, scenario }) {
       if (p.endsWith("/collections/202") && method === "GET")
         return answer({ type: 3, rate: log.rate, tags: ["tag-B"], comment: "B 的原评论", private: false });
       if (method === "GET" && p === "/v0/users/-/collections/202/episodes") return answer(list([]));
+      if (scenario === "tabs" && p === "/v0/users/-/collections/101/episodes") {
+        // Both players see the same simulated API. In GM each page has
+        // its own fetch stub, whereas the extension shares a single worker.
+        log.progress = (isExt ? log.progress : JSON.parse(localStorage.getItem("mockProgress"))) ?? [1001, 1002];
+        if (method === "PATCH") {
+          const done = new Set(log.progress);
+          for (const id of body.episode_id) body.type === 2 ? done.add(id) : done.delete(id);
+          log.progress = [...done].sort();
+          if (!isExt) localStorage.setItem("mockProgress", JSON.stringify(log.progress));
+          return answer(null, 204);
+        }
+        return answer(list(episodes.filter(ep => log.progress.includes(ep.id)).map(episode => ({ episode, type: 2 }))));
+      }
       if (method === "PATCH") {
         if (log.scenario === "edit-offline") throw new TypeError("fixture offline");
         if (body.rate === 6 && !log.rejectedOnce) {
@@ -319,7 +332,7 @@ async function run(isExt, regression) {
     args,
     viewport: { width: 1280, height: 940 },
   });
-  const opts = { isExt, store: storage(!regression && phase === "all"), scenario: "initial" };
+  const opts = { isExt, store: storage(!regression && phase === "all"), scenario: phase === "tabs" ? "tabs" : "initial" };
   let io, page;
   const label = isExt ? "extension" : "userscript",
     errors = [];
@@ -804,6 +817,20 @@ async function tabs({ ctx, io, page, isExt, log }) {
   const auto = '[data-action="set-auto-progress-mode"][data-mode="auto"]';
   await second.goto(url + "?case=tabs");
   await second.locator(auto + ".active").waitFor();
+  const save = async (tab, value) => {
+    await tab.bringToFront();
+    const panel = tab.locator("#biligumi-connector-panel");
+    await panel.locator("[data-role=progress]").fill(String(value));
+    await panel.locator("[data-action=save-progress]").click();
+    await panel.getByText(/章节进度(?:已提交为|已经是)/).first().waitFor();
+    const remote = await io.evaluate(ext => ext ? fixture.progress : JSON.parse(localStorage.getItem("mockProgress")), isExt);
+    if (await panel.getByText(/章节进度已提交为/).count()) await panel.getByText("已同步 Bangumi 数据。").waitFor();
+    return [remote, await panel.locator(".biligumi-episode.done").count()];
+  };
+  for (const tab of [page, second]) await tab.locator(".biligumi-foot").filter({ hasText: "2/2 已看" }).waitFor();
+  log("首页清空两集", [[], 0], await save(page, 0));
+  log("另一页按原先显示的两集保存，补回已撤销的集数", [[1001, 1002], 2], await save(second, 2));
+  log("首页再次清零，撤销另一页刚标记的两集", [[], 0], await save(page, 0));
   await page.bringToFront();
   await page.locator(pause).click();
   await second.locator(pause + ".active").waitFor();

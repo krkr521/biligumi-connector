@@ -28,7 +28,7 @@ type SyncHistory = Record<string, {
 type WatchedStatus = 0 | 2;
 
 declare const state: Pick<CollectionState,
-  "token" | "subjectId" | "accountId" | "busy" | "busyOwner" | "message" | "error" | "episodeCollections" | "collectionEditContext" | "collectionRefreshContext" | "manualProgressWrites"
+  "token" | "subjectId" | "accountId" | "busy" | "busyOwner" | "message" | "error" | "episodeCollections" | "collectionEditContext" | "collectionRefreshContext" | "manualProgressWrites" | "notifyEpisodeChange"
 > & Pick<import("./auto-watch").AutoWatchSync, "autoEpisodeSyncing"> & { subject: SubjectName | null; syncHistory: SyncHistory };
 declare const GM_closeTab: (() => void) | undefined;
 declare const DELETE_BRIDGE_GRACE_MS: number;
@@ -38,6 +38,7 @@ declare function GM_openInTab(
 declare const readJsonValue: typeof import("./episodes").readJsonValue;
 declare const readJsonValueFresh: Platform["readJsonValueFresh"];
 declare const readValueFresh: Platform["readValueFresh"];
+declare const writeValueAsync: Platform["writeValueAsync"];
 declare const writeJsonValueAsync: Platform["writeJsonValueAsync"];
 declare const deleteValueAsync: Platform["deleteValueAsync"];
 declare const getEpisodeSortValue: typeof import("./episodes").getEpisodeSortValue;
@@ -352,6 +353,29 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     window.close();
   }
 
+  // Notify other players that their snapshot may be old. Never copy account
+  // information or progress between pages; only the issuing page knows the
+  // outcome. Read the current account's own data before its next batch diff.
+  function bindEpisodeProgressChanges(): (value: unknown) => void {
+    const source = Math.random().toString(36).slice(2);
+    let sequence = 0;
+    const invalidate = () => {
+      if (state.subjectId && state.token) getCollectionWriteState(state.subjectId).progressStale = {};
+    };
+    // Covers a suspended tab or an adapter without change listeners.
+    window.addEventListener("focus", invalidate);
+    state.notifyEpisodeChange = (subjectId) => {
+      const signal = [subjectId, source, ++sequence].join("|");
+      // A storage failure cannot turn a successful PATCH into a retry.
+      writeValueAsync(STORAGE.episodeChange, signal).catch(() => {});
+    };
+    return value => {
+      if (typeof value !== "string") return;
+      const [subject, sender] = value.split("|");
+      if (sender && sender !== source && subject === String(state.subjectId)) invalidate();
+    };
+  }
+
   async function saveProgressFromInput(): Promise<void> {
     ensureToken();
     ensureCollectionForEpisodeSync();
@@ -562,21 +586,24 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     const deletionVersion = writes.deletionVersion;
     const active = () => isCollectionOperationContextCurrent(context) && hasCollection()
       && deletionVersion === writes.deletionVersion && !state.collectionEditContext?.deleting;
+    const conflicting = new Set<number>();
     // A lost reply can leave either batch committed. Never use the old snapshot
     // for a queued target, even if the previous queue has already drained.
     const readBack = async (manual = false) => {
       const version = writes.version;
       const publishedRead = writes.publishedRead;
+      const stale = writes.progressStale;
       // An immediate check after a failed write never prompts again. A new
       // manual save may use the normal, explicitly authorized fallback.
       queue.verifying = true;
       try {
         const rows = await readEpisodeWriteResult(context, manual);
         if (!active() || queue.latest !== context) return false;
-        if (writes.count || version !== writes.version || publishedRead !== writes.publishedRead
+        if (writes.count || version !== writes.version || publishedRead !== writes.publishedRead || stale !== writes.progressStale
           || state.collectionRefreshContext !== context) return false;
         state.episodeCollections = rows;
         writes.progressMissing = false;
+        delete writes.progressStale;
         writes.progressReadBarrier = writes.readSeq;
         expireEpisodeAcknowledgements(progress);
         const verifiedEarlier = new Map<number, WatchedStatus>();
@@ -584,7 +611,15 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         // Retire reflected older writes before adding newly verified ones.
         // A later GET can then show another tab's edits to those episodes.
         progress.confirmed.forEach((type, id, confirmed) => {
-          if (getEpisodeCollectionType(id) !== type) return;
+          if (getEpisodeCollectionType(id) !== type) {
+            // Another page may have undone our recent mark, or this replica
+            // may still be behind. The explicit target must cover either case.
+            if (manual && stale) {
+              conflicting.add(id);
+              confirmed.delete(id);
+            }
+            return;
+          }
           if (!manual) verifiedEarlier.set(id, type);
           confirmed.delete(id);
         });
@@ -601,7 +636,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         queue.verifying = false;
       }
     };
-    if (writes.unverifiedEpisodes?.size || writes.progressMissing) {
+    if (writes.unverifiedEpisodes?.size || writes.progressMissing || writes.progressStale) {
       state.collectionRefreshContext = context;
       queue.refreshOwner = context;
       const checking = "正在核对章节进度...";
@@ -631,7 +666,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     for (const ep of episodes) {
       const episodeId = Number(ep.id);
       const isDone = getEpisodeCollectionType(episodeId) === 2;
-      const uncertain = writes.unverifiedEpisodes?.has(episodeId);
+      const uncertain = writes.unverifiedEpisodes?.has(episodeId) || conflicting.has(episodeId);
       if (wantedDone.has(episodeId) && (!isDone || uncertain)) toDone.push(episodeId);
       if (!wantedDone.has(episodeId) && (isDone || uncertain)) toUndone.push(episodeId);
     }
@@ -820,11 +855,13 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       // Validate the refreshed identity before accepting success or failure.
       if (automatic) await Promise.resolve(request).finally(() => automatic.trackingReady);
       else await request;
+      state.notifyEpisodeChange?.(context.subjectId);
       if (reply.superseded) return false;
       retireEarlier();
     } catch (error) {
       if (reply.superseded || deletionVersion !== writes.deletionVersion) return false;
       if (isEpisodeWriteUncertain(error)) {
+        state.notifyEpisodeChange?.(context.subjectId);
         retireEarlier();
         const pending = writes.unverifiedEpisodes ??= new Map();
         const queue = state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`);

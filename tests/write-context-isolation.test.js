@@ -1330,6 +1330,77 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(scope.state.busy, false);
   });
 
+  test(label + ": alternating targets in two tabs do not reuse an earlier count before the delayed refresh", async () => {
+    const remote = new Set(), writes = [], listeners = [];
+    function tab(value) {
+      const scope = progressSandbox(source, extension, {
+        window: { addEventListener: noop, setTimeout: noop },
+        document: { querySelector: () => ({ value }) },
+        createBgmApiRelayScope: () => ({}), finishBgmApiRelayScope: noop,
+        writeValueAsync: async (key, signal) => {
+          assert.equal(key, scope.STORAGE.episodeChange);
+          for (const listener of listeners) listener(signal);
+        },
+        bgmRequestPagedData: async () => ({ data: [...remote].map(id => ({ episode: { id }, type: 2 })) }),
+        bgmRequest: async (_path, { body }) => {
+          writes.push([Array.from(body.episode_id), body.type]);
+          for (const id of body.episode_id) body.type === 2 ? remote.add(id) : remote.delete(id);
+        },
+      }, ["bindEpisodeProgressChanges"]);
+      listeners.push(scope.api.bindEpisodeProgressChanges());
+      return scope.api.saveProgressFromInput;
+    }
+    const mark = tab("2"), reset = tab("0");
+    for (const save of [mark, reset, mark, reset]) {
+      await save();
+      assert.deepEqual([...remote], save === mark ? [1001, 1002] : []);
+    }
+    assert.deepEqual(writes, [2, 0, 2, 0].map(type => [[1001, 1002], type]));
+  });
+
+  test(label + ": a second tab's edit while checking a stale count prevents a false reset", async () => {
+    for (const mode of ["success", "missing", "offline", "newer", "account", "route", "focus"]) {
+      let focused, cleaned = 0, reads = 0;
+      const read = deferred(), patches = [], published = [];
+      const scope = progressSandbox(source, extension, {
+        window: { addEventListener: (name, fn) => { if (name === "focus") focused = fn; }, setTimeout: noop },
+        document: { querySelector: () => ({ value: "0" }) },
+        createBgmApiRelayScope: () => ({}), finishBgmApiRelayScope: noop,
+        clearCollectionSegmentProgressForSubject: async () => { cleaned++; },
+        bgmRequestPagedData: () => { reads++; return read.promise; },
+        bgmRequest: async (_path, { body }) => { patches.push([Array.from(body.episode_id), body.type]); },
+        writeValueAsync: async (_key, value) => { published.push(value); throw new Error("storage full"); },
+      }, ["bindEpisodeProgressChanges"]);
+      scope.state.accountId = 77;
+      const notify = scope.api.bindEpisodeProgressChanges();
+      const writes = scope.api.getCollectionWriteState(101);
+      notify("202|other|1");
+      notify(null);
+      assert.equal(writes.progressStale, undefined);
+      if (mode === "focus") focused();
+      else notify("101|other|2");
+      const save = scope.api.saveProgressFromInput();
+      assert.equal(reads, 1);
+      if (mode === "newer") notify("101|other|3");
+      if (mode === "account" || mode === "route") changeContext(scope, mode === "account" ? "token" : mode);
+      if (mode === "offline") read.reject(new Error("offline"));
+      else if (mode === "missing") read.resolve({ data: [], notFound: true });
+      else read.resolve({ data: [{ episode: { id: 1002 }, type: 2 }] });
+      if (["offline", "missing", "newer"].includes(mode)) {
+        await assert.rejects(save, /无法确认/);
+        assert.ok(writes.progressStale);
+      } else await save;
+      const saved = mode === "success" || mode === "focus";
+      assert.deepEqual(patches, saved ? [[[1002], 0]] : [], mode);
+      assert.equal(cleaned, Number(saved));
+      assert.equal(published.length, Number(saved));
+      if (saved) {
+        notify(published[0]);
+        assert.equal(writes.progressStale, undefined, "ignore own notification");
+      } else assert.doesNotMatch(scope.state.message, /已经是|已提交/);
+    }
+  });
+
   test(label + ": an explicit zero resets only the signed-in user's fragments for this subject", async () => {
     for (const mode of ["empty", "completed", "rejected", "storage failure", "changed page", "missing account", "nonzero"]) {
       const record = { completed: [1], updatedAt: Date.now() };

@@ -17,6 +17,7 @@
     panelCollapsed: "biligumi.panelCollapsed",
     scoreDetailMode: "biligumi.scoreDetailMode",
     syncHistory: "biligumi.syncHistory",
+    episodeChange: "biligumi.episodeChange",
     nonMainPreview: "biligumi.nonMainPreview",
     autoWatchThresholds: "biligumi.autoWatchThresholds",
     opedSkips: "biligumi.opedSkips",
@@ -37,6 +38,7 @@
 
   const storageCache = Object.create(null);
   let tokenStorageChangeHandler = null;
+  let episodeStorageChangeHandler = null;
   let relayStorageChangeHandler = null;
   let videoProgressStorageChangeHandler = null;
   let thresholdStorageChangeHandler = null;

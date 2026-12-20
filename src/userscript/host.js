@@ -84,6 +84,7 @@
     panelCollapsed: "biligumi.panelCollapsed",
     scoreDetailMode: "biligumi.scoreDetailMode",
     syncHistory: "biligumi.syncHistory",
+    episodeChange: "biligumi.episodeChange",
     nonMainPreview: "biligumi.nonMainPreview",
     autoWatchThresholds: "biligumi.autoWatchThresholds",
     opedSkips: "biligumi.opedSkips",

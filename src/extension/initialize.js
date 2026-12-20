@@ -1,6 +1,7 @@
   function init() {
     refreshBangumiStatus();
     bindAccessTokenChanges();
+    episodeStorageChangeHandler = bindEpisodeProgressChanges();
     normalizeStoredWhitelist();
     refreshPageContext();
     state.subjectId = getCurrentBinding();

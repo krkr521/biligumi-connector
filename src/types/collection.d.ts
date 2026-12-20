@@ -58,11 +58,13 @@ export interface CollectionWriteState {
   pendingEpisodeReplies?: Set<{ id: number; superseded: boolean }>;
   unverifiedEpisodes?: Map<number, 0 | 2>;
   progressMissing?: boolean;
+  progressStale?: object;
   progressReadBarrier?: number;
   deletionVersion?: number;
 }
 
 export interface CollectionState {
+  notifyEpisodeChange?: (subjectId: number) => void;
   subjectId: number | null;
   username: string;
   accountId: number | null;

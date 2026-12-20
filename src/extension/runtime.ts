@@ -72,6 +72,7 @@ type StorageRevision = {
   tokenEvent?: { revision: number; departed?: string };
 };
 declare const storageCacheRevisions: Map<string, StorageRevision>;
+declare let episodeStorageChangeHandler: ((value: unknown) => void) | null;
 declare let tokenStorageChangeHandler: ((value: unknown, interrupted?: boolean) => void) | null;
 declare let relayStorageChangeHandler: ((value: unknown) => void) | null;
 declare let videoProgressStorageChangeHandler: ((value: unknown) => void) | null;
@@ -352,6 +353,12 @@ declare let cancelBridgedInitialState: (() => void) | null;
       if (areaName !== "local") return;
       Object.entries(changes).forEach(([key, change]) => {
         if (location.hostname === "bgm.tv" && key !== STORAGE.deleteBridge) return;
+        // An invalidation does not carry data to mirror. Do not collapse
+        // consecutive changes belonging to different subjects.
+        if (key === STORAGE.episodeChange) {
+          episodeStorageChangeHandler?.(change.newValue);
+          return;
+        }
         const notify = (value: unknown) => {
           if (key === STORAGE.apiRelayAutoFallback) relayStorageChangeHandler?.(value);
           if (key === STORAGE.disabledAutoProgressVideos) videoProgressStorageChangeHandler?.(value);
