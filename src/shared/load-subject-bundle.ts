@@ -246,22 +246,22 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
         // A null collection permits creation only after a private GET
         // confirmed its absence. Public subject reads also yield null.
         state.collectionStatusKnown = Boolean(collectionPath);
-        // A progress-only 404 cannot confirm an undo. Only an actual empty
-        // page or a missing collection can clear the last known episodes.
+        // A recent edit can preserve the collection through a temporary
+        // 404. Its missing progress page still cannot confirm an undo.
         // A dedicated verification can finish while this bundle is still
         // loading. Its progress wins, but the collection read is still useful.
         const currentProgress = !alreadyRechecked && (!writes.progressReadBarrier || readSeq > writes.progressReadBarrier);
-        const progressMissing = Boolean(currentProgress && collection && episodeCollections?.notFound);
+        const progressMissing = Boolean(currentProgress && state.collection && episodeCollections?.notFound);
         progressUnavailable = progressMissing || Boolean(currentProgress && collection && conflictingProgress);
         // A refresh begun during a PATCH predates the acknowledgement.
         // An automatic mark may publish it after the private GET starts.
         const currentSnapshot = collectionRefreshContext?.progressRefresh;
-        const settled = reusableWriteVersion !== readVersion && currentSnapshot ? getPendingEpisodeProgress(writes) : undefined;
-        const canCarry = reusableWriteVersion === readVersion || !!settled;
+        const overlappedWrite = reusableWriteVersion !== readVersion;
         // An independent read normally supersedes earlier marks. A missing
         // page cannot do so: the next batch needs both a complete read and
         // any acknowledged changes that the replica may still lack.
-        const scheduled = state.collection && canCarry ? settled ?? (progressMissing ? pending : confirmed) : undefined;
+        const scheduled = state.collection && currentSnapshot && (overlappedWrite || progressMissing || confirmed)
+          ? getPendingEpisodeProgress(writes) : undefined;
         if (progressMissing) writes.progressMissing = true;
         if (currentProgress && !progressUnavailable && (collection || !state.collection || episodeCollections?.data.length)) {
           state.episodeCollections = episodeCollections?.data ?? [];
@@ -269,11 +269,11 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
           const queue = collection ? state.manualProgressWrites?.get(`${accountVersion}:${subjectId}`) : undefined;
           if (collection && episodeCollections && writes.unverifiedEpisodes?.size) acknowledgeEpisodeWrites(writes, queue);
           if (scheduled?.size || queue?.progress?.confirmed.size) {
-            reconcileEpisodeProgress(writes, canCarry ? readSeq : null, scheduled, queue, progressRechecked);
+            reconcileEpisodeProgress(writes, !overlappedWrite || scheduled ? readSeq : null, scheduled, queue, progressRechecked);
           }
-        } else if ((currentProgress || alreadyRechecked) && currentSnapshot && scheduled === currentSnapshot.confirmed && writes.readSeq === readSeq) {
-          // An unavailable progress page cannot confirm a watch or undo.
-          currentSnapshot.readSeq = readSeq;
+        } else if ((currentProgress || alreadyRechecked) && currentSnapshot && scheduled) {
+          // A newer request can still fail. Record this publication without
+          // moving the snapshot back to an earlier request sequence.
           currentSnapshot.publishedRead = readSeq;
         }
         writes.publishedRead = readSeq;

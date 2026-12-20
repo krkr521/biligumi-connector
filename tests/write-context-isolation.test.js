@@ -657,6 +657,45 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(scope.state.error, "");
   });
 
+  test(label + ": a temporary collection and progress 404 preserves a pending rating and its episode changes", async () => {
+    for (const action of ["editor", "rating"]) {
+      const input = { value: "1" }, patches = [];
+      let unavailable = true;
+      const scope = progressSandbox(source, extension, {
+        document: { querySelector: () => input }, getRateLevel: () => "", getCurrentNormalEpisode: () => null, sleep: async () => {},
+        bgmRequest: (path, { method, body }) => {
+          if (method !== "PATCH") return path.startsWith("/v0/subjects/") ? { id: 101 } : unavailable ? null : { type: 3, rate: 8 };
+          if (body.episode_id) patches.push([Array.from(body.episode_id), body.type]);
+          return scope.api.trackCollectionWrite(Promise.resolve(), 101, scope.state.accountVersion);
+        },
+        bgmRequestPagedData: async path => path.startsWith("/v0/episodes?") ? { data: scope.state.episodes }
+          : unavailable ? { data: [], notFound: true } : { data: [] },
+      }, ["rateSubject", "refreshCollectionAfterSave"], true);
+      await scope.api.saveProgressFromInput();
+      if (action === "rating") {
+        await scope.api.rateSubject(8);
+        await scope.api.loadSubjectBundle();
+      } else {
+        const context = scope.api.captureCollectionOperationContext();
+        await scope.api.writeCollectionEdit(context, { rate: 8 }, "saving");
+        await scope.api.refreshCollectionAfterSave(context);
+      }
+      assert.equal(scope.state.collection.rate, 8);
+      assert.equal(scope.api.getEpisodeCollectionType(1001), 2);
+      input.value = "0";
+      if (action === "editor") {
+        await assert.rejects(scope.api.saveProgressFromInput(), /无法确认/);
+        assert.equal(patches.length, 1);
+      }
+      unavailable = false;
+      for (const timer of scope.timers.splice(0)) timer();
+      await new Promise(setImmediate);
+      assert.equal(scope.api.getEpisodeCollectionType(1001), 2);
+      await scope.api.saveProgressFromInput();
+      assert.deepEqual(patches, [[[1001], 2], [[1001], 0]]);
+    }
+  });
+
   test(label + ": a batch after a progress-only 404 requires a complete read before writing or clearing fragments", async () => {
     for (const mode of ["reset", "prefix", "empty", "404", "offline", "partial", "refresh", "editor",
       "single", "single-refresh", "batch-refresh", "batch-offline", "batch-offline-first", "batch-independent"]) {
@@ -2129,6 +2168,72 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       }
     });
   }
+
+  test(label + ": a failed manual refresh during editor or rating readback cannot retire episode changes", async () => {
+    for (const action of ["rating", "editor"]) {
+      for (const mode of ["404", "lagging", "matched", "manual 404", "manual success"]) {
+        const first = deferred(), second = deferred(), input = { value: "1" }, patches = [];
+        let reads = 0;
+        const scope = progressSandbox(source, extension, {
+          document: { querySelector: () => input }, getRateLevel: () => "", getCurrentNormalEpisode: () => null,
+          bgmRequest: (path, { method, body }) => {
+            if (method !== "PATCH") return path.startsWith("/v0/subjects/") ? { id: 101 } : { type: 3, rate: 8 };
+            if (body.episode_id) patches.push([Array.from(body.episode_id), body.type]);
+            return scope.api.trackCollectionWrite(Promise.resolve(), 101, scope.state.accountVersion);
+          },
+          bgmRequestPagedData: async path => {
+            if (path.startsWith("/v0/episodes?")) return { data: scope.state.episodes };
+            const n = ++reads;
+            if (n === 1) {
+              await first.promise;
+              if (mode === "404") return { data: [], notFound: true };
+              if (mode === "matched") return { data: [{ episode: { id: 1001 }, type: 2 }] };
+            }
+            if (n === 2) {
+              await second.promise;
+              if (mode === "manual 404") return { data: [], notFound: true };
+              if (mode !== "manual success") throw new Error("offline");
+            }
+            return { data: [] };
+          },
+        }, ["rateSubject", "refreshCollectionAfterSave"], true);
+        const edit = async () => {
+          if (action === "rating") return scope.api.rateSubject(8);
+          const context = scope.api.captureCollectionOperationContext();
+          await scope.api.writeCollectionEdit(context, { rate: 8 }, "saving");
+          await scope.api.refreshCollectionAfterSave(context);
+        };
+        await scope.api.saveProgressFromInput();
+        const save = edit();
+        await new Promise(setImmediate);
+        assert.equal(reads, 1);
+        const manual = scope.api.loadSubjectBundle().catch(scope.api.showError);
+        await new Promise(setImmediate);
+        assert.equal(reads, 2);
+        if (mode === "404" || mode === "manual success") {
+          second.resolve();
+          await manual;
+        }
+        first.resolve();
+        await save;
+        second.resolve();
+        await manual;
+        if (action === "editor") await edit();
+        else {
+          for (const timer of scope.timers.splice(0)) timer();
+          await new Promise(setImmediate);
+        }
+        // A matching read retires the acknowledgement. An independent
+        // successful read is authoritative even if the edit returns last.
+        const keep = mode !== "matched" && mode !== "manual success";
+        assert.equal(scope.api.getEpisodeCollectionType(1001), keep ? 2 : 0, action + " " + mode);
+        input.value = "0";
+        await scope.api.saveProgressFromInput();
+        assert.deepEqual(patches, keep ? [[[1001], 2], [[1001], 0]] : [[[1001], 2]], action + " " + mode);
+        assert.equal(scope.state.busy, false);
+      }
+    }
+  });
 
   test(label + ": an automatic refresh retains each acknowledged episode until an independent read", async () => {
     for (const action of ["one", "two", "manual", "between"]) {

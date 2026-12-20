@@ -568,9 +568,11 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       pending.delete(id);
       queue?.progress?.confirmed.delete(id);
     }
-    if (owner && writes.readSeq === readSeq) {
+    // Only a published read supersedes a previous acknowledgement. A
+    // newer request sharing this snapshot may yet fail or return a 404.
+    if (owner && readSeq !== null && (writes.readSeq === readSeq || scheduled)) {
       owner.progressRefresh = pending.size || verifiedEarlier?.size ? {
-        version: writes.version, readSeq, publishedRead: readSeq, confirmed: pending, verifiedEarlier,
+        version: writes.version, readSeq: writes.readSeq, publishedRead: readSeq, confirmed: pending, verifiedEarlier,
         createdAt: scheduled && owner.progressRefresh ? owner.progressRefresh.createdAt : queue?.progress?.createdAt ?? Date.now(),
       } : undefined;
     }

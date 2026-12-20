@@ -82,8 +82,9 @@
           if (readSeq > writes.publishedRead) {
             state.collection = mergePendingCollection(parseCollectionResponse(collection, context.subjectId));
             const currentProgress = episodeCollections && (!writes.progressReadBarrier || readSeq > writes.progressReadBarrier);
-            if (!alreadyRechecked) progressUnavailable = Boolean(currentProgress && collection && episodeCollections?.notFound);
-            if (currentProgress && collection && initialProgress?.notFound) writes.progressMissing = true;
+            const pending = context.progressRefresh && getPendingEpisodeProgress(writes);
+            if (!alreadyRechecked) progressUnavailable = Boolean(currentProgress && state.collection && episodeCollections?.notFound);
+            if (currentProgress && state.collection && initialProgress?.notFound) writes.progressMissing = true;
             if (episodeCollections && currentProgress && !progressUnavailable
               && (collection || !state.collection || episodeCollections.data?.length)) {
               state.episodeCollections = episodeCollections.data || [];
@@ -92,10 +93,10 @@
               // Confirm lost episode replies from the complete server read
               // before applying any locally acknowledged progress.
               if (collection && writes.unverifiedEpisodes?.size) acknowledgeEpisodeWrites(writes, queue);
-              if (state.collection && (scheduled?.size || queue?.progress?.confirmed.size)) {
-                reconcileEpisodeProgress(writes, readSeq, scheduled, queue, context.progressRechecked);
+              if (state.collection && (pending?.size || queue?.progress?.confirmed.size)) {
+                reconcileEpisodeProgress(writes, readSeq, pending, queue, context.progressRechecked);
               }
-            } else if ((currentProgress || alreadyRechecked) && scheduled && scheduled === context.progressRefresh?.confirmed && writes.readSeq === readSeq) {
+            } else if ((currentProgress || alreadyRechecked) && pending) {
               context.progressRefresh.publishedRead = readSeq;
             }
             writes.publishedRead = readSeq;
