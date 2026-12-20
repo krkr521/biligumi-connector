@@ -1462,6 +1462,59 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(scope.state.busy, false);
   });
 
+  test(label + ": a batch queued behind another tab rechecks its owner, list and target before writing", async () => {
+    for (const mode of ["complete", "account", "page", "chapters", "newer", "failed read", "lock failure"]) {
+      const gate = deferred(), waiting = deferred(), locks = [], patches = [];
+      let reads = 0, input = "2", occupied = true;
+      const scope = progressSandbox(source, extension, {
+        navigator: { locks: {
+          async request(name, options, run) {
+            locks.push(name);
+            if (run) {
+              assert.equal(options.ifAvailable, true);
+              return run(occupied ? null : {});
+            }
+            waiting.resolve();
+            await gate.promise;
+            if (mode === "lock failure") throw new Error("lock unavailable");
+            occupied = false;
+            return options({});
+          },
+        } },
+        document: { querySelector: () => ({ value: input }) },
+        createBgmApiRelayScope: () => ({}), finishBgmApiRelayScope: noop,
+        bgmRequestPagedData: async () => {
+          reads++;
+          if (mode === "failed read") throw new Error("offline");
+          return { data: [] };
+        },
+        bgmRequest: async (_path, { body }) => { patches.push([Array.from(body.episode_id), body.type]); },
+      });
+      scope.state.episodeCollections = [{ episode: scope.state.episodes[1], type: 2 }];
+      const first = scope.api.saveProgressFromInput();
+      await waiting.promise;
+      assert.deepEqual(patches, []);
+      assert.equal(reads, 0);
+      assert.match(scope.state.message, /等待其他标签页/);
+      if (mode === "account") changeContext(scope, "token");
+      if (mode === "page") changeContext(scope, "route");
+      if (mode === "chapters") scope.state.episodes[1].id = 1003;
+      input = "1";
+      const next = mode === "newer" ? scope.api.saveProgressFromInput() : null;
+      gate.resolve();
+      if (mode === "failed read") await assert.rejects(first, /无法确认/);
+      else if (mode === "chapters") await assert.rejects(first, /章节列表已变化/);
+      else if (mode === "lock failure") await assert.rejects(first, /lock unavailable/);
+      else await first;
+      if (next) await next;
+      assert.equal(new Set(locks).size, 1);
+      assert.equal(scope.state.busy, false, mode);
+      assert.equal(scope.state.manualProgressWrites.size, 0);
+      assert.equal(reads, ["page", "account", "lock failure"].includes(mode) ? 0 : 1, mode);
+      assert.deepEqual(patches, mode === "complete" ? [[[1001, 1002], 2]] : mode === "newer" ? [[[1001], 2]] : [], mode);
+    }
+  });
+
   test(label + ": alternating targets in two tabs do not reuse an earlier count before the delayed refresh", async () => {
     const remote = new Set(), writes = [], listeners = [];
     function tab(value) {

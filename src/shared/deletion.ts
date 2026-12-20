@@ -399,8 +399,10 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     // The target also clears watched episodes after the cutoff. Snapshot
     // both sides so a pending refresh cannot silently retarget the write.
     const episodeIds = episodes.map(ep => ep.id);
+    const currentTarget = () => queues.get(key) === queue && queue.latest === context
+      && isCollectionOperationContextCurrent(context) && !state.collectionEditContext?.deleting;
     const run = async () => {
-      if (queues.get(key) !== queue || queue.latest !== context) return;
+      if (!currentTarget()) return;
       // An automatic mark can finish checking its binding and send a PATCH
       // while we wait for an earlier click. Include it before taking the diff.
       const automatic = state.autoEpisodeSyncing;
@@ -409,11 +411,41 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       }
       if (queues.get(key) === queue) return applyProgressTarget(count, context, queue, episodeIds);
     };
+    // Two tabs can otherwise compute disjoint PATCHes from the same stale
+    // count, leaving a result neither asked for. Keep this lock independent
+    // of the short storage lock needed for settings and fragment cleanup.
+    const serialize = async (): Promise<void> => {
+      const locks = typeof navigator === "undefined" ? undefined : navigator.locks;
+      if (!currentTarget()) return;
+      if (!locks?.request) return run();
+      const name = "biligumi-connector-progress-v1:" + context.subjectId;
+      await locks.request(name, { ifAvailable: true }, async lock => {
+        if (lock) return run();
+        // A newer local target may supersede this one while waiting. It
+        // must also recheck, even if the storage event hasn't arrived yet.
+        if (isCollectionOperationContextCurrent(context)) {
+          getCollectionWriteState(context.subjectId, context.accountVersion).progressStale = {};
+        }
+        if (!currentTarget()) return;
+        const waiting = "正在等待其他标签页保存章节进度...";
+        setBusy(waiting, context);
+        try {
+          await locks.request(name, run);
+        } finally {
+          if (state.busyOwner === context) {
+            state.busy = false;
+            state.busyOwner = null;
+            if (state.message === waiting) state.message = "";
+            render();
+          }
+        }
+      });
+    };
     // A batch depends on every earlier toggle. Snapshot the set now so later
     // clicks can wait for this batch without creating a circular dependency.
     const earlier: Promise<unknown>[] = [...(queue.singles || [])];
     if (queue.tail) earlier.push(queue.tail);
-    const current = earlier.length ? Promise.allSettled(earlier).then(run) : run();
+    const current = earlier.length ? Promise.allSettled(earlier).then(serialize) : serialize();
     queue.tail = current;
     try {
       await current;
