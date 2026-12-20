@@ -1,0 +1,175 @@
+"use strict";
+
+const { mockAi } = require("./browser-ai.cjs");
+
+module.exports = async function playlist({ page, io, isExt, log, panel, action, requests, readStorage, url, video, html, loadMedia }) {
+  const key = "biligumi.collectionMappings";
+  const config = { enabled: true, endpoint: "https://fixture.invalid/v1/chat/completions", key: "fixture-only",
+    model: "gpt-6-luna", effort: "low", format: "json_schema" };
+  const saved = { "biligumi.ai": isExt ? config : JSON.stringify(config), "biligumi.bindings": "{}",
+    "biligumi.whitelist": JSON.stringify([video]), [key]: "{}" };
+  const subject = (id, season, count, from) => ({
+    id, type: 2, name: "Example S" + season, name_cn: "测试动画 第" + season + "季",
+    date: (2020 + season) + "-01-01", platform: "TV", eps: count, total_episodes: count,
+    relations: [], episodes: Array.from({ length: count }, (_, i) => ({
+      type: 0, id: id * 100 + i + 1, subject_id: id, sort: from + i, ep: i + 1, duration: "00:24:00", name_cn: "章节 " + (i + 1),
+    })),
+  });
+  const subjects = [subject(301, 3, 3, 38), subject(302, 4, 2, 41), subject(303, 5, 2, 43)];
+  for (let i = 1; i < subjects.length; i++) {
+    subjects[i - 1].relations.push({ id: subjects[i].id, type: 2, relation: "续集" });
+    subjects[i].relations.push({ id: subjects[i - 1].id, type: 2, relation: "前传" });
+  }
+  const parts = ["第三季 第38话 上", "第三季 第38话 下", "39", "幕后花絮", "40（补档）", "S4E1", "S4E2", "第五话预告", "S5E1", "S5E2"];
+  const ranges = [
+    { first: 1, last: 2, choice: 3, episode: 1, segments: 2 },
+    { first: 3, last: 3, choice: 3, episode: 2, segments: 1 },
+    { first: 5, last: 5, choice: 3, episode: 3, segments: 1 },
+    { first: 6, last: 7, choice: 2, episode: 1, segments: 1 },
+    { first: 9, last: 10, choice: 1, episode: 1, segments: 1 },
+  ];
+  const initial = {
+    splitSeason: { subjects }, searches: [], ai: [], requests: [],
+    titleReply: { title: "测试动画", seriesTitle: null, season: null, episode: null, episodeTitle: null, kind: "compilation" },
+    playlistReply: { choice: 3, videoKind: "single", ranges },
+  };
+  const target = url + "?p=1";
+  const open = async (title, labels, values, storage, seconds = 1440) => {
+    const pages = labels.map((part, i) => ({ page: i + 1, part, duration: seconds }));
+    const menu = pages.map(({ page, part }) => '<div class="page-item' + (page === 1 ? " active" : "") + '">' + part + '</div>').join("");
+    let body = html(isExt, video).replaceAll("测试动画 第1集", title)
+      .replace('"videos":1,"duration":1440', '"videos":' + (pages.length || 1) + ',"duration":' + seconds
+        + (pages.length ? ',"pages":' + JSON.stringify(pages) : ""))
+      .replace("<aside", '<div class="multi-p"><div class="page-list">' + menu + '</div></div><aside');
+    if (isExt) {
+      await page.goto("about:blank");
+      await io.evaluate(async ({ storage, values }) => {
+        Object.assign(fixture, values);
+        await chrome.storage.local.set(storage);
+      }, { storage, values });
+    } else {
+      body = body.replace("<script>", "<script>Object.assign(fixture.store," + JSON.stringify(storage) +
+        ");Object.assign(fixture," + JSON.stringify(values) + ");(" + mockAi + ")([]);");
+    }
+    await page.route(target, route => route.fulfill({ contentType: "text/html; charset=utf-8", body }), { times: 1 });
+    await page.goto(target);
+    await page.locator("video").evaluate(loadMedia, { seconds, start: 10 });
+  };
+  if (isExt) await io.evaluate(mockAi, []);
+  const title = "测试动画 第三季到第五季 合集";
+  await open(title, parts, initial, saved);
+  const buttons = panel.locator(".biligumi-lite-results [data-action=bind]");
+  const mappings = async () => JSON.parse(await readStorage(key))[video.toUpperCase()] || [];
+  const count = () => io.evaluate(() => fixture.ai.length);
+  const change = async p => page.evaluate(p => {
+    document.querySelectorAll(".multi-p .page-item").forEach((row, i) => row.classList.toggle("active", p === i + 1));
+    history.pushState({}, "", "?p=" + p);
+  }, p);
+  const selected = id => panel.locator('[data-episode-id="' + id + '"].current').waitFor();
+  await buttons.first().waitFor();
+  log("只用主关键词搜索一次，第三名可提到首位，发送整份列表但不绑定", [
+    [["测试动画", 8]], parts, ["301", "303"], [], "{}",
+  ], [
+    await io.evaluate(() => fixture.searches), await io.evaluate(() => fixture.ai[1]?.fields.playlistMatch.parts),
+    await buttons.evaluateAll(els => els.map(el => el.dataset.subjectId)), await mappings(), await readStorage("biligumi.bindings"),
+  ]);
+  await change(6);
+  await panel.getByText(/当前 · P6–P7/).waitFor();
+  log("未绑定切到下一季，复用已分析列表", [2, "302"], [await count(), await buttons.first().getAttribute("data-subject-id")]);
+  await buttons.first().click();
+  const confirm = panel.getByRole("button", { name: "绑定播放列表" });
+  await confirm.waitFor();
+  const message = await panel.locator(".biligumi-inline-confirm-text").innerText();
+  log("同一份确认列出切片、跳过的分 P 和跨季范围", [true, true, true, true, []], [
+    /P1–P2.*每集 2 段/.test(message), /P6–P7.*第4季/.test(message), /P9–P10.*第5季/.test(message),
+    /其余 2 个分 P/.test(message), await mappings(),
+  ]);
+  await action("inline-confirm-cancel").click();
+  log("取消后本地未绑定", [[], "{}"], [await mappings(), await readStorage("biligumi.bindings")]);
+  await buttons.first().click();
+  await confirm.click();
+  await selected(30201);
+  log("确认后同时保存五段范围，38 话映射到第三季第一集", [
+    [301, 1, 1, 2], [301, 3, 2, 1], [301, 5, 3, 1], [302, 6, 1, 1], [303, 9, 1, 1],
+  ], (await mappings()).map(rule => [rule.subjectId, rule.sourceStart, rule.targetStart, rule.segmentCount]));
+  for (const [p, ep] of [[2, 30101], [3, 30102], [5, 30103], [10, 30302]]) {
+    await change(p);
+    await selected(ep);
+  }
+  await page.waitForTimeout(970);
+  log("上下集、补档和跨季切换直接定位，无额外请求或进度写入", [2, []],
+    [await count(), (await requests()).filter(row => row.method === "PATCH")]);
+  await open(title, parts, initial, { ...saved, [key]: await readStorage(key),
+    "biligumi.ai": isExt ? { ...config, enabled: false } : JSON.stringify({ ...config, enabled: false }) });
+  await selected(30101);
+  await change(4);
+  await buttons.first().waitFor();
+  log("禁用 AI 后保留已确认映射，花絮没有继承前一集", [0, 0],
+    [await count(), await panel.locator(".biligumi-episode.current").count()]);
+
+  const long = { ...initial, splitSeason: { subjects: [subject(305, 1, 6, 1)] },
+    playlistReply: { choice: 1, videoKind: "multi", ranges: [] } };
+  await open("测试动画 第一季 01–06话 一口气看完", [], long, { ...saved,
+    "biligumi.longVideoEpisodeOffsets": JSON.stringify({ "mid:123456": 0 }) }, 8800);
+  await buttons.first().click();
+  await panel.locator(".biligumi-episode").first().waitFor();
+  await page.waitForTimeout(1100);
+  log("明确的长视频范围免去多集询问，保留用户选择绑定，不新增模型请求", [0, 2],
+    [await panel.locator(".biligumi-long-video-bind-prompt").count(), await count()]);
+  const existing = subject(304, 1, 3, 1);
+  const labels = ["第一夜", "第二夜", "第三夜"];
+  const bound = { ...initial, splitSeason: { subjects: [existing] },
+    playlistReply: { choice: 1, videoKind: "single", ranges: [
+      { first: 1, last: 3, choice: 1, episode: 1, segments: 1 },
+    ] } };
+  await open("测试动画 第一季", labels, bound, { ...saved, "biligumi.bindings": JSON.stringify({ [video]: 304 }),
+    "biligumi.bindingSubjects": JSON.stringify({ 304: { names: [existing.name, existing.name_cn], totalEpisodes: 3 } }) });
+  await selected(30401);
+  await change(3);
+  await selected(30403);
+  const analyzed = await io.evaluate(() => fixture.ai);
+  log("已绑定的模糊标题只发送一次分 P 和正片章节，切换后沿用且不保存映射",
+    [1, labels, [1, 2, 3], false, [], []],
+    [analyzed.length, analyzed[0]?.fields.playlistMatch?.parts,
+      analyzed[0]?.fields.playlistMatch?.chapters?.map(row => row.sort), JSON.stringify(analyzed).includes("30401"),
+      await mappings(), await io.evaluate(() => fixture.searches)]);
+  const reordered = { ...initial, playlistReply: { choice: null, videoKind: null, ranges: [] } };
+  await open("测试动画 第一季", [], reordered, saved);
+  await buttons.first().waitFor();
+  log("模型拿不准时保留搜索原顺序", ["303", "302"], await buttons.evaluateAll(els => els.map(el => el.dataset.subjectId)));
+
+  const empty = { ...initial, splitSeason: { subjects: [] } };
+  await open(title, parts, empty, saved);
+  await panel.getByText(/没有找到自动候选/).waitFor();
+  log("主关键词无搜索结果时停止，不更换别名重搜", [[["测试动画", 8]], 1],
+    [await io.evaluate(() => fixture.searches), await count()]);
+
+  const incomplete = structuredClone(initial);
+  incomplete.splitSeason.subjects[1].relations = [{ id: 303, type: 2, relation: "续集" }];
+  await open(title, parts, incomplete, saved);
+  await buttons.first().click();
+  await panel.getByText(/无法核对所有条目/).waitFor();
+  log("缺少反向前传关系时不能整表保存", [0, [], "{}"], [
+    await confirm.count(), await mappings(), await readStorage("biligumi.bindings"),
+  ]);
+  await action("inline-confirm-cancel").click();
+  await buttons.first().waitFor();
+  log("取消常规绑定不写入任何条目", [[], "{}"], [await mappings(), await readStorage("biligumi.bindings")]);
+
+  const season = { ...initial, splitSeason: { subjects: [subject(306, 3, 4, 1)] },
+    playlistReply: { choice: 1, videoKind: "single", ranges: [
+      { first: 1, last: 4, choice: 1, episode: 1, segments: 1 },
+    ] } };
+  await open("测试动画 第三季", ["S3E1", "S3E2", "S3E3", "S3E4"], season, saved);
+  await buttons.first().click();
+  await confirm.waitFor();
+  log("显式季号从第一集开始也可直接核对整段", [true, 0, []], [
+    /P1–P4.*第3季.*第 1–4 集/.test(await panel.locator(".biligumi-inline-confirm-text").innerText()),
+    await panel.locator("[data-role=collection-binding-start]").count(), await mappings(),
+  ]);
+  await confirm.click();
+  await selected(30601);
+  await change(4);
+  await selected(30604);
+  log("显式季号保存后切到末尾不重复分析", [1, 2], [(await mappings()).length, await count()]);
+};

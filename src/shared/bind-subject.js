@@ -5,7 +5,19 @@
     if (!Number.isSafeInteger(subjectId) || subjectId <= 0) throw new Error("无效的 Bangumi 条目 ID。");
     const isCurrent = () => isRouteContextCurrent(routeContext) && isCurrentRequest();
     const pageBindingKeys = getBindingKeysForCurrentPage(state.bindings);
-    const collectionProposal = await buildCollectionRangeBindingProposal(subjectId, { isCurrent });
+    const preview = state.aiTitles?.preview?.();
+    const playlistBound = preview?.ranges?.length ? await confirmAiPlaylistBinding(preview, subjectId, isCurrent) : undefined;
+    if (!isCurrent()) return;
+    if (playlistBound === false) {
+      if (state.busyOwner) return;
+      state.busy = false;
+      state.busyOwner = null;
+      state.message = "已取消绑定，播放列表未修改。";
+      state.error = "";
+      render();
+      return;
+    }
+    const collectionProposal = playlistBound ? null : await buildCollectionRangeBindingProposal(subjectId, { isCurrent });
     if (!isCurrent()) return;
     const collectionContext = getCurrentCollectionPartContext();
     const getIsolatedPartKey = (context) => {
@@ -18,7 +30,7 @@
     };
     const isolatedCollectionPartKey = getIsolatedPartKey(collectionContext);
     const directBindingKeys = isolatedCollectionPartKey ? [isolatedCollectionPartKey] : pageBindingKeys;
-    const longVideoRangeProposal = collectionProposal
+    const longVideoRangeProposal = playlistBound || collectionProposal
       ? null
       : await buildLongVideoRangeGroupBindingProposal(subjectId);
     if (!isCurrent()) return;
@@ -48,7 +60,7 @@
       }
     }
     if (!isCurrent()) return;
-    let applied = false;
+    let applied = playlistBound === true;
     let rangeGroupWriteOutcome = "";
     if (collectionProposal) {
       ensureCollectionBindingSourceCurrent(collectionProposal);
@@ -71,7 +83,7 @@
         applied = true;
         return true;
       });
-    } else {
+    } else if (!playlistBound) {
       const checkLongVideoRange = () => {
         if (!longVideoRangeProposal) return;
         const live = getCurrentLongVideoRangeGroupContext();

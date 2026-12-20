@@ -83,7 +83,7 @@
               </div>
               <div class="biligumi-settings-help">${longVideoContext.ownerKey ? `当前 UP：${escapeHtml(longVideoContext.ownerLabel)}。首集开始时间按 UP 单独保存，可填 02:00:00、120:00 或 120 分钟。` : "暂未识别当前 UP，无法保存专属首集开始时间。"}</div>
               <div class="biligumi-settings-help" data-role="settings-video-offset-help">${escapeHtml(formatVideoOffsetHelp(longVideoContext.videoOffsetSeconds))}</div>
-              <div class="biligumi-settings-help">默认关闭。关闭时，普通 B站视频超过 2 小时会弹出确认，询问是否为“一个视频内包含多集正片”。勾选后遇到超长视频将不再询问，直接按多集长视频处理并启用分集推测。<span data-role="settings-long-video-status">${escapeHtml(longVideoContext.statusText)}</span></div>
+              <div class="biligumi-settings-help">普通 B站视频超过 2 小时，默认询问是否包含多集正片。勾选后，默认按多集处理。已开启 AI 识别的白名单视频会先核对标题和章节，能确定类型时跳过询问。此开关关闭时，AI 识别的多集视频只显示分集推测。<span data-role="settings-long-video-status">${escapeHtml(longVideoContext.statusText)}</span></div>
               <div class="biligumi-settings-help warning">这是基于 Bangumi 分集时长和人工偏移的估算；视频中插入额外片段时可能发生偏移。</div>
             </div>
             <div class="biligumi-settings-field">

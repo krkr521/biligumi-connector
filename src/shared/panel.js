@@ -100,10 +100,10 @@
         const sourceRange = numbered ? `P${rule.sourceStart}–P${rule.sourceEnd}` : formatCollectionSourceRange(rule);
         return `<div class="biligumi-notice biligumi-collection-mapping-hint">
           <div class="biligumi-collection-mapping-heading"><span>合集映射</span>
-            <button type="button" class="biligumi-button biligumi-collection-mapping-edit" data-action="edit-collection-mapping"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m10.5 2.5 3 3M3 10l8-8a1.4 1.4 0 0 1 3 3l-8 8-4 1 1-4Z"/></svg><span>调整映射</span></button>
+            ${rule.partTitles ? "" : `<button type="button" class="biligumi-button biligumi-collection-mapping-edit" data-action="edit-collection-mapping"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m10.5 2.5 3 3M3 10l8-8a1.4 1.4 0 0 1 3 3l-8 8-4 1 1-4Z"/></svg><span>调整映射</span></button>`}
           </div>
           <div class="biligumi-collection-mapping-detail">${escapeHtml(sourceRange)} → ${escapeHtml(formatCollectionTargetRange(rule))}</div>
-          <div class="biligumi-collection-mapping-detail">当前：来源第${escapeHtml(context.episodeNo)}集 → ${escapeHtml(targetLabel)}</div>
+          <div class="biligumi-collection-mapping-detail">当前：${rule.partTitles ? "P" + escapeHtml(context.partNo) : "来源第" + escapeHtml(context.episodeNo) + "集"} → ${escapeHtml(targetLabel)}</div>
           <div class="biligumi-collection-mapping-help">解绑仅移除这段映射</div>
         </div>`;
       }
@@ -127,6 +127,14 @@
         <div class="biligumi-collection-mapping-detail">本季第${escapeHtml(inferred.sourceEpisodeNo)}集 → Bangumi 第${escapeHtml(formatEpisodeSort(inferred.episodeNo))}集</div>
         <div class="biligumi-collection-mapping-help">已核对同季前篇共${escapeHtml(inferred.previousCount)}集</div>
       </div>` : "";
+    }
+    if (layout.currentKind !== "episode" && state.collectionMappings?.[layout.part.bvid]?.some(row => row.partTitles)) {
+      const outdated = getPlaylistRangeAt(state.collectionMappings[layout.part.bvid], layout.part.partNo);
+      if (outdated) {
+        const label = formatCollectionSourceRange(outdated);
+        return `<div class="biligumi-notice">${escapeHtml(label)} 的标题已变更或尚未加载，暂停使用这段映射。
+          <button class="biligumi-lite-bind" data-action="remove-playlist-range">移除这段映射</button></div>`;
+      }
     }
     if (layout.currentKind === "long-range") {
       const range = layout.currentLongVideo && layout.currentLongVideo.rangeLabel || layout.part.title;
@@ -283,11 +291,17 @@
     if (aiKeyword === "") return "";
     if (aiKeyword) {
       if (state.subjectId || state.subject || state.nonMainKeyword !== aiKeyword) return "";
-      const ranges = state.aiTitles.seasonPreview?.()?.ranges;
-      const rows = state.nonMainResults.slice(0, 2)
-        .map(subject => renderNonMainCandidate(subject, {
-          canBind: true, canOpen: true, range: ranges?.find(row => row.id === subject.id)?.label,
-        })).join("");
+      const preview = state.aiTitles.preview?.();
+      if (preview?.pending) return '<div class="biligumi-row biligumi-lite-note">正在轻量匹配 Bangumi...</div>';
+      const preferred = preview?.preferred;
+      const ordered = preferred ? [preferred, ...state.nonMainResults.filter(row => row !== preferred)] : state.nonMainResults;
+      const rows = ordered.slice(0, 2).map(subject => {
+        const ranges = preview?.ranges?.filter(row => preview.results[row.choice - 1] === subject);
+        const current = ranges?.length && aiPlaylistRangeAt(ranges, preview.source.partNo);
+        const range = current ? "当前 · " + aiPlaylistPartLabel(current)
+          : ranges?.length === 1 ? aiPlaylistPartLabel(ranges[0]) : "";
+        return renderNonMainCandidate(subject, { canBind: true, canOpen: true, range });
+      }).join("");
       return `<div class="biligumi-row">
         <div class="biligumi-lite-note">下面是按「${escapeHtml(aiKeyword)}」自动匹配的候选。</div>
         ${renderNonMainPreviewStatus(rows, aiKeyword)}

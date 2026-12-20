@@ -133,6 +133,7 @@
     if (action === "decline-long-video-bind") resolveLongVideoBindingPrompt(false).catch(showError);
     if (action === "retry-long-video-bind-wait") retryLongVideoBindingWait();
     if (action === "cancel-long-video-bind") cancelLongVideoBindingPrompt();
+    if (inPanel && action === "remove-playlist-range") removeStalePlaylistRange().catch(showError);
     if (action === "unbind") unbindSubject().catch(showError);
     if (action === "edit-collection") openCollectionEditor();
     if (action === "collection-cancel") closeCollectionEditor();
@@ -491,7 +492,8 @@
   }
 
   async function loadNonMainPreviewCandidates(keyword, seq, relayScope = null) {
-    const response = await bgmRequest("/v0/search/subjects?limit=2", {
+    const limit = state.aiTitles?.keyword() === keyword ? 8 : 2;
+    const response = await bgmRequest("/v0/search/subjects?limit=" + limit, {
       relayMode: "preview",
       relayKeyword: keyword,
       relayScope,
@@ -500,7 +502,8 @@
       dedup: true,
     });
     if (seq !== state.nonMainSearchSeq) return;
-    state.nonMainResults = parseSubjectSearchResults(response).slice(0, 2);
+    state.nonMainResults = parseSubjectSearchResults(response).slice(0, limit);
+    if (limit > 2) state.aiTitles?.preparePreview?.();
     state.nonMainBusy = false;
     state.nonMainError = "";
     state.nonMainSearched = true;

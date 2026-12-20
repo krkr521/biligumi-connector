@@ -1085,6 +1085,9 @@
       border-top: 1px solid #e8a3b2;
     }
     #${PANEL_ID} .biligumi-inline-confirm-text {
+      max-height: 42vh;
+      overflow: auto;
+      overflow-wrap: anywhere;
       color: var(--bgm-ink);
       font-size: 13px;
       line-height: 1.5;

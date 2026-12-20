@@ -26,7 +26,7 @@ export type AutoWatchSync = {
 };
 
 declare const window: Window & { __biligumiAutoWatchEventsBound?: boolean };
-declare const state: AutoWatchObservation & AutoWatchSync & Pick<CollectionState,
+declare const state: AutoWatchObservation & AutoWatchSync & Pick<import("./long-video").LongVideoState, "aiTitles"> & Pick<CollectionState,
   "token" | "busy" | "collectionRefreshContext" | "collectionEditContext" | "accountVersion" | "manualProgressWrites"> & {
   routeSelectionKey: string;
   routePlayback?: object | null;
@@ -302,9 +302,12 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
       state.autoWatchEpisodeSrc = src;
       state.autoWatchLastPlaybackTime = video.currentTime;
     }
-    // A pending decision must not let a whole-video percentage mark the
-    // episode named in the title. Confirmation samples the current player again.
-    if (maybeOfferLongVideoAutoIdentify(video)) {
+    // Neither a pending compilation decision nor a recap naming the exact
+    // episode can earn credit for watching the original. Recheck the same
+    // classification after every asynchronous step until the write.
+    const videoKind = () => state.subjectId ? state.aiTitles?.longVideoKind?.(state.subjectId) : null;
+    const sampledKind = videoKind();
+    if (maybeOfferLongVideoAutoIdentify(video) || sampledKind === "commentary") {
       state.autoWatchBoundary = null;
       return;
     }
@@ -360,7 +363,7 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     let episodeReadFailed = false;
     // A reused player can change its selected P or title before the URL
     // changes, including while a fragment write or network retry is waiting.
-    const canAutoMark = () => generation === state.autoWatchGeneration && !isCurrentVideoAutoProgressDisabled()
+    const canAutoMark = () => generation === state.autoWatchGeneration && !isCurrentVideoAutoProgressDisabled() && videoKind() === sampledKind
       && (!directId || (!episodeReadFailed && state.routeSelectionKey === getCurrentRouteSelectionKey()
         && video.isConnected !== false && video.currentSrc === src && getActiveVideoElement() === video && !video.seeking))
       && !state.routeRefreshPending && !state.unconfirmedVideoTitle && !isVideoCollectionSelectionAheadOfRoute() && !isOfficialExtra()

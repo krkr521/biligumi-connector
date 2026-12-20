@@ -81,6 +81,7 @@ declare const withBindingsLock: Platform["withBindingsLock"];
     const isCurrent = typeof options.isCurrent === 'function' ? options.isCurrent : () => true;
     const context = getCurrentCollectionPartContext();
     if (!context || !isCurrent()) return null;
+    if (context.seasonKey === "playlist") throw new Error("请先解除当前播放列表映射，再重新绑定。");
     const existingResolution = getCollectionMappingResolution(context);
     const declaredTotalEpisodes = await getSubjectDeclaredTotalEpisodeCountForMapping(subjectId);
     if (!isCurrent()) return null;
@@ -319,7 +320,11 @@ declare const withBindingsLock: Platform["withBindingsLock"];
     return `第${proposal.seasonNo}季第 ${proposal.groupStart}–${proposal.groupEnd} 集分布在连续 ${proposal.partCount} 个长视频分 P 中。\n\n“${subjectName}”有 ${proposal.episodeCount} 集正片。绑定整组后，各分 P 仍单独保存首集起点和自动识别设置。`;
   }
 
-  function formatCollectionSourceRange(rule: Pick<MappingRule, "seasonKey" | "sourceStart" | "sourceEnd">): string {
+  function formatCollectionSourceRange(rule: Pick<MappingRule, "seasonKey" | "sourceStart" | "sourceEnd" | "partTitles">): string {
+    if (rule.seasonKey === "playlist" && rule.partTitles) {
+      const last = rule.sourceStart + rule.partTitles.length - 1;
+      return last === rule.sourceStart ? `P${last}` : `P${rule.sourceStart}–P${last}`;
+    }
     const season = rule.seasonKey === "default" ? "未标季" : `第${String(rule.seasonKey).replace(/^season:/, "")}季`;
     return `${season} 第${rule.sourceStart}-${rule.sourceEnd}集`;
   }
@@ -364,6 +369,12 @@ declare const withBindingsLock: Platform["withBindingsLock"];
     const target = getCollectionMappedEpisodeNo(context, rule);
     // The live rows can change before the panel has recognized their new
     // ordinal. Never pair the updated mapping with a stale episode label.
+    if (rule.seasonKey === "playlist") {
+      if (target == null || state.currentEpisodeNumberSource !== "ordinal" || state.currentEpisodeNo !== target) return false;
+      // A saved long-video preference can outlive a previous binding.
+      const guess = longVideoGuess === undefined ? state.longVideoEpisodeGuess : longVideoGuess;
+      return !guess?.active || (!!guess.episode && guess.episode.id === getNormalEpisodes()[target - 1]?.id);
+    }
     return target != null && (state.currentEpisodeNo == null
       || (state.currentEpisodeNumberSource === "ordinal" && state.currentEpisodeNo === target));
   }

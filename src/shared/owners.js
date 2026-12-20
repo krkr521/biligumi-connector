@@ -363,7 +363,7 @@
       .replace(/\s+/g, "");
   }
 
-  function getPageTitle() {
+  function getPageTitle(preservePunctuation = false) {
     const titleSelectors = [
       "h1.video-title",
       ".video-title",
@@ -373,7 +373,7 @@
     ];
     for (const selector of titleSelectors) {
       const el = document.querySelector(selector);
-      const text = el && getElementTitleText(el);
+      const text = el && getElementTitleText(el, preservePunctuation);
       if (text) return text;
     }
     return document.title;
@@ -410,13 +410,15 @@
       || /^(?:0?[1-9]|1[0-2])月(?:\d{2}|\d{4})年$/.test(compact);
   }
 
-  function getElementTitleText(element) {
+  function getElementTitleText(element, preservePunctuation = false) {
     const attrTitleRaw = String(element && element.getAttribute("title") || "").replace(/\s+/g, " ").trim();
     const visibleTitleRaw = String(element && element.textContent || "").replace(/\s+/g, " ").trim();
     const attrTitle = normalizeTitleText(attrTitleRaw);
     const visibleTitle = normalizeTitleText(visibleTitleRaw);
-    if (!visibleTitle) return attrTitle;
-    if (!attrTitle) return visibleTitle;
+    // Range punctuation (01–06, 1～12) is evidence for long-video
+    // detection. Keep ordinary search and routing normalization unchanged.
+    if (!visibleTitle) return preservePunctuation && attrTitle ? attrTitleRaw : attrTitle;
+    if (!attrTitle) return preservePunctuation ? visibleTitleRaw : visibleTitle;
     if (isTitleMetaTag(attrTitle) && !isTitleMetaTag(visibleTitle)) return visibleTitleRaw;
     return visibleTitle.length > attrTitle.length + 4 ? visibleTitleRaw : attrTitleRaw;
   }

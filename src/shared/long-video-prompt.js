@@ -7,7 +7,7 @@
         // A replacement player or newly loaded movie metadata can invalidate
         // the question. Keep pending manual bindings and explicit saves intact.
         const { reason } = getLongVideoBindReadiness(video);
-        if (reason === "short_duration" || reason === "anime_movie") {
+        if (reason === "short_duration" || reason === "anime_movie" || reason === "recognized_video") {
           clearLongVideoBindingPrompt({ render: true });
           return false;
         }
@@ -27,6 +27,10 @@
     classifyAnimeMovieSubject(state.subjectId).catch(() => {});
     if (isOfficialBangumiPage() || !/\/video\//i.test(location.pathname)) return false;
     const readiness = getLongVideoBindReadiness(video);
+    // A stored choice wins immediately. A pending recommendation only
+    // defers a new automatic decision, never a confirmation the user owns.
+    if ((readiness.action === "prompt" || readiness.action === "auto")
+      && state.aiTitles?.longVideoPending?.(state.subjectId)) return true;
     if (state.busy && readiness.action !== "bind") return true;
     // Cancelling a wait suppresses repeated spinners while metadata is
     // unavailable. Once it arrives, resume the normal decision for this part.

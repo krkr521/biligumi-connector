@@ -9,7 +9,7 @@ const archive = require("./fixtures/ai-numbered-parts.json");
 const constants = [
   "EPISODE_PATTERNS", "EPISODE_NUMBER_SOURCE", "EPISODE_MARKER_SOURCE", "EPISODE_RANGE_MARKER_SOURCE",
   "LABELED_EPISODE_RANGE_SOURCE", "COMMON_RESOLUTIONS", "NON_MAIN_EPISODE_PATTERN", "NON_MAIN_KEYWORD_PATTERN",
-  "MIN_COLLECTION_PARSED_PARTS",
+  "MIN_COLLECTION_PARSED_PARTS", "LONG_VIDEO_MIN_DURATION_SECONDS",
 ];
 const functions = [
   "indexAiChapters", "matchAiChapter", "getEpisodeDisplayDurationSeconds", "parseEpisodeDurationText",

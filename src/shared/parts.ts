@@ -17,6 +17,7 @@ export type {
   isActiveVideoPartNode,
   isExplicitLongVideoPartRange,
   parseLongVideoPartTitle,
+  selectLongVideoEpisodeSegment,
 };
 
 declare namespace getVideoPartListNodes {

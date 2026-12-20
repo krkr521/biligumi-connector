@@ -2,8 +2,34 @@
 
   // @shared ai-chapters.ts
 
+  // @shared ai-playlist.ts
+
+  // @shared playlist-binding.js
+
+  // Only the ordered sidebar used by playback can establish a complete
+  // mapping. Never concatenate adjacent uploads in an uploader's collection.
+  function getAiPlaylistSource() {
+    if (!/^\/video\/BV/i.test(state.routeSelectionKey)) return null;
+    const nodes = getVideoPartListNodes();
+    const part = getCurrentVideoPartContext(nodes);
+    if (!part || part.partCount < 2 || part.partCount > 200 || nodes.pendingCount
+      || nodes.length !== part.partCount || !part.title) return null;
+    const parts = nodes.map(getVideoPartNodeTitle);
+    if (parts.some(title => !title || title.length > 512) || parts[part.partNo - 1] !== part.title) return null;
+    const scope = JSON.stringify([state.accountVersion, part.bvid, getPageTitle(true)]);
+    return { scope, bvid: part.bvid, partNo: part.partNo, parts };
+  }
+
+  function aiPlaylistRangeAt(ranges, p) {
+    return ranges.find(row => row.first <= p && p <= row.last);
+  }
+
+  function aiPlaylistPartLabel(row) {
+    return row.first === row.last ? "P" + row.first : "P" + row.first + "–P" + row.last;
+  }
+
   function collectAiTitleFields() {
-    const videoTitle = getPageTitle();
+    const videoTitle = getPageTitle(true);
     if (isOfficialBangumiPage()) {
       const collectionTitle = getOfficialBangumiPlayingSectionTitle();
       const playing = state.officialBangumiPlayingSection;
@@ -112,7 +138,7 @@
 
   function aiSearchTerms(result) {
     const short = result.kind === "short" && /[「『]([^」』]+)[」』]/.exec(result.title)?.[1]?.trim();
-    return [...new Set([short, result.title, result.seriesTitle].filter(Boolean))];
+    return [short || result.title];
   }
 
   function createAiTitles() {
@@ -126,6 +152,15 @@
     let lastChapterCall = "";
     let cached = null;
     let lastSubject = null;
+    let playlist = null;
+    let boundList = null;
+    let videoDecision = null;
+
+    function forgetAnalysis() {
+      playlist = null;
+      boundList = null;
+      videoDecision = null;
+    }
 
     function reset() {
       window.clearTimeout(timer);
@@ -137,6 +172,7 @@
     async function refreshSettings() {
       const seq = ++revision;
       reset();
+      forgetAnalysis();
       enabled = null;
       let next = false;
       try {
@@ -167,13 +203,14 @@
         if (seq !== whitelistRevision) return;
         whitelistReadable = false;
       }
-      if (!allowed()) reset();
+      forgetAnalysis();
+      reset();
       render(true);
       if (loadBoundSubject) loadSubjectBundle().catch(showError);
     }
     watchAiSettings(refreshSettings, refreshWhitelist);
     document.addEventListener("visibilitychange", () => sync());
-    document.addEventListener("loadedmetadata", () => { if (state.subjectId) sync(); }, true);
+    document.addEventListener("loadedmetadata", () => sync(), true);
     refreshSettings();
 
     // Official shows and some bound previews also have full panels. Only an
@@ -229,7 +266,9 @@
       const timeline = state.longVideoEpisodeGuess?.active || getLongVideoEpisodeModeDecision() === true;
       const ordinal = state.currentEpisodeNumberSource === "ordinal" ? state.currentEpisodeNo : null;
       const inferred = state.standaloneEpisodeInference?.result && getStandaloneEpisodeInferenceResult()?.episodeId;
-      return { fields, timeline, ordinal, inferred };
+      const long = /^\/video\/BV/i.test(state.routeSelectionKey)
+        && getLongVideoDurationSeconds(getActiveVideoElement()) > LONG_VIDEO_MIN_DURATION_SECONDS;
+      return { fields, timeline, ordinal, inferred, long };
     }
 
     function sync() {
@@ -240,15 +279,16 @@
         reset();
         cached = null;
       }
-      if (!allowed()) return reset();
+      if (!allowed()) {
+        forgetAnalysis();
+        return reset();
+      }
       if (timer || document.hidden) return;
       timer = window.setTimeout(() => {
         timer = 0;
         if (document.hidden) return;
         const key = selection();
-        if (key && !state.subjectId && current(key) && active.result && !active.season && state.nonMainResults?.length === 2) {
-          previewSeason(active);
-        }
+        if (key && !state.subjectId && current(key) && active.result && state.nonMainResults?.length) preparePreview();
         if (!key || (key === lastAttempt && !state.subjectId)
           || (current(key) && (active.pending || (active.error && !active.signature)))) return;
         const signature = JSON.stringify(matchInput());
@@ -291,7 +331,10 @@
         const whitelist = parseList(storedWhitelistText(raw));
         const permitted = allowed(whitelist);
         if (!permitted || document.hidden || !current()) {
-          if (!permitted) state.whitelist = whitelist;
+          if (!permitted) {
+            state.whitelist = whitelist;
+            forgetAnalysis();
+          }
           reset();
           render(true);
           return;
@@ -302,9 +345,27 @@
         if (request.index) {
           await recognizeChapter(request, input, raw, manual);
         } else {
-          const result = await requestAiTitle(fields, raw);
-          request.result = preserveAiTitleLanguage(result, fields);
-          if (result.episode == null && (result.kind === "main" || result.kind === "unknown")
+          const source = playlist && !manual && getAiPlaylistSource();
+          const reusable = source && playlist.scope === source.scope && playlist.parts.length <= source.parts.length
+            && playlist.parts.every((title, i) => source.parts[i] === title)
+            && (aiPlaylistRangeAt(playlist.ranges, source.partNo) || source.partNo > playlist.parts.length
+              || aiPlaylistExtra(source.parts[source.partNo - 1]));
+          if (reusable) {
+            // Do not carry an episode number or video kind from the last P.
+            request.result = { ...playlist.result, episode: null, episodeTitle: null };
+            if (!state.nonMainBusy && !state.nonMainKeyword) {
+              state.nonMainResults = playlist.results;
+              state.nonMainKeyword = keyword();
+              state.nonMainSearched = true;
+              state.nonMainError = "";
+            }
+          } else {
+            if (manual) forgetAnalysis();
+            const result = await requestAiTitle(fields, raw);
+            request.result = preserveAiTitleLanguage(result, fields);
+          }
+          const result = request.result;
+          if (!reusable && result.episode == null && (result.kind === "main" || result.kind === "unknown")
             && getAiPartEpisodeHint(fields) == null) {
             request.issue = "未识别集数";
           }
@@ -316,15 +377,43 @@
       request.pending = false;
       if (!state.routeRefreshPending && (!current()
         || (request.index && request.signature && request.signature !== JSON.stringify(matchInput())))) active = null;
+      if (active?.result) preparePreview();
       render(true);
     }
 
     async function recognizeChapter(request, input, raw, manual) {
-      const { fields, timeline, ordinal, inferred } = input;
+      const { fields, timeline, ordinal, inferred, long } = input;
       const index = request.index;
+      if (longVideoKind(state.subjectId) === "commentary") {
+        request.fixed = true;
+        return;
+      }
       if (timeline || ordinal != null || inferred) {
         request.fixed = true;
         return;
+      }
+      if (long && getLongVideoEpisodeModeDecision() == null) {
+        const id = state.subjectId;
+        if (!hasVideoDecision(id) || manual) {
+          const stamp = videoStamp();
+          const duration = Math.round(getLongVideoDurationSeconds(getActiveVideoElement()));
+          const playlistMatch = {
+            candidates: aiPlaylistCandidates([state.subject]), parts: [], firstPart: 1,
+            partCount: getCurrentVideoPartContext()?.partCount || fields.partNumber || 1, videoDurationSeconds: duration,
+          };
+          try {
+            const reply = await requestAiTitle({ ...fields, playlistMatch }, raw);
+            if (active !== request || !current() || stamp !== videoStamp()) return;
+            videoDecision = { stamp, id, kind: reply.choice === 1 || reply.videoKind === "commentary" ? reply.videoKind : null };
+          } catch (error) {
+            if (active === request && current() && stamp === videoStamp()) videoDecision = { stamp, id, kind: null };
+            throw error;
+          }
+        }
+        if (["multi", "commentary", "movie"].includes(longVideoKind(id))) {
+          request.fixed = true;
+          return;
+        }
       }
       // Late player metadata must not invalidate an in-flight or completed match.
       const duration = Math.round(getLongVideoDurationSeconds(getActiveVideoElement())) || null;
@@ -333,7 +422,10 @@
       const candidates = decision.candidates;
       request.issue = candidates ? "未识别集数" : decision.issue;
       // Late subtitles can improve the local answer without another paid request.
-      if (!candidates || (!manual && lastChapterCall === request.key)) return;
+      if (!candidates) return;
+      const source = !long && fields.nearbyParts?.length && index.rows.length <= 24 && getAiPlaylistSource();
+      if (source) return matchBoundList(request, fields, raw, source, duration, manual);
+      if (!manual && lastChapterCall === request.key) return;
       lastChapterCall = request.key;
       const chapterMatch = {
         subjectTitle: index.title, chapterCount: index.rows.length, videoDurationSeconds: duration,
@@ -343,68 +435,163 @@
       if (choice != null) request.chapter = candidates[choice - 1];
     }
 
-    // Search results only guide the preview. Saving a season independently
-    // checks the full subjects, reciprocal links and every main episode.
-    async function previewSeason(request) {
-      const results = state.nonMainResults;
-      if (request.season?.pending || !current() || state.subjectId || document.hidden
-        || state.nonMainKeyword !== keyword() || results.length !== 2 || results[0].id === results[1].id
-        || !/^\/video\/BV/i.test(state.routeSelectionKey) || !/[全共]/.test(getPageTitle())
-        || !["main", "compilation", "unknown"].includes(request.result.kind)) return;
-      const context = getCurrentCollectionPartContext();
-      const source = context && getCompleteSeasonSource(context, state.nonMainKeyword);
-      if (!source || (request.result.season != null && request.result.season !== source.seasonNo)
-        || getCollectionMappingRules(context.bvid).length) return;
-      const identities = results.map(getCollectionInferenceSubjectIdentity);
-      if (!identities.every(identity => collectionInferenceSourceMatches(source, identity))
-        || !collectionInferenceTitlesMatch(...identities)) return;
-      const candidates = results.map(row => ({
-        title: row.name, titleCn: row.name_cn, episodes: row.eps || row.total_episodes, date: row.date,
-      }));
-      if (!candidates.every(row => Number.isSafeInteger(row.episodes) && row.episodes > 0)
-        || candidates[0].episodes + candidates[1].episodes !== source.partCount) return;
-      const snapshot = getCollectionBindingSourceSignature(context);
-      const season = { pending: true, results, snapshot };
-      const live = () => active === request && request.season === season && current()
-        && state.nonMainResults === results && state.nonMainKeyword === keyword()
-        && getCollectionBindingSourceSignature(getCurrentCollectionPartContext()) === snapshot;
-      request.season = season;
-      try {
-        const raw = await readValueFresh(STORAGE.whitelist, "[]");
-        if (!live() || !allowed(parseList(storedWhitelistText(raw)))) return;
-        if (document.hidden) {
-          request.season = null;
-          return;
-        }
-        const seasonMatch = { season: source.seasonNo, partCount: source.partCount, candidates };
-        const { choice } = await requestAiTitle({ ...collectAiTitleFields(), seasonMatch }, raw);
-        if (!live()) return;
-        const first = choice - 1;
-        const dates = candidates.map(row => getCollectionInferenceAirDay(row.date));
-        if (choice == null || (dates.every(day => day != null) && dates[first] > dates[1 - first])) {
-          season.issue = "未识别分篇";
-        } else {
-          const split = candidates[first].episodes;
-          season.ranges = results.map((row, i) => {
-            const start = i === first ? 1 : split + 1;
-            const end = i === first ? split : source.partCount;
-            const playing = source.partNo >= start && source.partNo <= end;
-            return { id: row.id, label: `${playing ? "当前 · " : ""}P${start}–P${end}` };
-          });
-        }
-      } catch (error) {
-        season.error = error?.message || "AI 识别失败，请重试。";
-      } finally {
-        season.pending = false;
-        if (live()) render(true);
+    // When a bound series fits in the existing chapter budget, send its
+    // ambiguous menu only once. These hints can highlight but never bind.
+    async function matchBoundList(request, fields, raw, source, duration, manual) {
+      const index = request.index;
+      const subject = state.subject;
+      const signature = JSON.stringify([source.scope, subject.id, index.rows]);
+      const previous = !manual && boundList?.signature === signature && boundList.parts.length <= source.parts.length
+        && boundList.parts.every((title, i) => title === source.parts[i]) ? boundList : null;
+      const oldLength = previous?.parts.length || 0;
+      let ranges = previous?.ranges || [];
+      if (source.parts.length !== oldLength) {
+        const firstPart = Math.max(1, oldLength - 1);
+        const playlistMatch = {
+          candidates: aiPlaylistCandidates([{ ...subject, eps: index.rows.length }]),
+          chapters: index.rows.map(({ id, ...chapter }) => chapter),
+          parts: source.parts.slice(firstPart - 1), firstPart, partCount: source.parts.length, videoDurationSeconds: duration,
+        };
+        const reply = await requestAiTitle({ ...fields, playlistMatch }, raw);
+        if (active !== request || !current() || JSON.stringify(getAiPlaylistSource()) !== JSON.stringify(source)) return;
+        const merged = mergeAiPlaylistTail(ranges, reply.ranges, oldLength);
+        if (!merged || !validateAiPlaylistLabels(source.parts, merged, [subject])
+          || !aiPlaylistNumbersAgree(source.parts, merged, index.rows)) return;
+        ranges = merged;
+        boundList = { signature, parts: source.parts, ranges };
       }
+      const row = aiPlaylistRangeAt(ranges, source.partNo);
+      if (row) request.chapter = index.rows[row.episode - 1 + Math.floor((source.partNo - row.first) / row.segments)];
     }
 
-    function seasonPreview() {
-      const season = active?.season;
-      if (!season || !current() || state.nonMainResults !== season.results
-        || getCollectionBindingSourceSignature(getCurrentCollectionPartContext()) !== season.snapshot) return null;
-      return season;
+    // Keep decisions local to the active account, route, title and choice.
+    // This stamp deliberately excludes the binding itself, which changes
+    // between clicking a candidate and loading its chapter list.
+    function videoStamp() {
+      const part = getCurrentVideoPartContext();
+      return JSON.stringify([state.accountVersion, state.routeSelectionKey, getPageTitle(true), part?.partNo, part?.title]);
+    }
+
+    function hasVideoDecision(id) {
+      return videoDecision != null && (videoDecision.id === id || videoDecision.kind === "commentary")
+        && videoDecision.stamp === videoStamp();
+    }
+
+    function longVideoKind(id) {
+      return enabled && videoDecision?.kind && allowed() && settled()
+        && hasVideoDecision(id) ? videoDecision.kind : null;
+    }
+
+    function longVideoPending(id) {
+      return Boolean(enabled && !document.hidden && id && state.subjectId === id && allowed() && settled()
+        && state.currentEpisodeNumberSource !== "ordinal" && !state.standaloneEpisodeInference?.result
+        && !hasVideoDecision(id) && (!current() || active.pending));
+    }
+
+    function preview() {
+      const item = active?.preview;
+      if (!item || item.stale || !current() || state.nonMainResults !== item.results || state.nonMainKeyword !== keyword()) return null;
+      if (item.source && JSON.stringify(getAiPlaylistSource()) !== item.snapshot) return null;
+      if (item.identity !== JSON.stringify([item.results.map(row => row.id), aiPlaylistCandidates(item.results)])) return null;
+      return item;
+    }
+
+    // Use the same search response for ranking and mapping. The model sees
+    // only public labels; candidate positions resolve against this snapshot.
+    async function preparePreview(manual = false) {
+      const request = active;
+      const results = state.nonMainResults;
+      if (!request?.result || !current() || state.subjectId || document.hidden
+        || state.nonMainKeyword !== keyword() || !results?.length || results.length > 8
+        || new Set(results.map(row => row.id)).size !== results.length) return;
+      const source = getAiPlaylistSource();
+      const snapshot = JSON.stringify(source);
+      const video = /^\/video\/BV/i.test(state.routeSelectionKey);
+      const duration = video ? Math.round(getLongVideoDurationSeconds(getActiveVideoElement())) || null : null;
+      const long = duration > LONG_VIDEO_MIN_DURATION_SECONDS;
+      const before = request.preview;
+      if (before?.results === results && (before.pending || (!manual && before.snapshot === snapshot))) return;
+      // Sidebar edits can fire repeatedly without a selection change.
+      // Only a completed menu or an appended tail warrants another call.
+      if (!manual && (state.searchResults?.length || (before?.source && (!source
+        || before.source.scope !== source.scope || before.source.parts.length >= source.parts.length
+        || !before.source.parts.every((title, i) => title === source.parts[i]))))) return;
+      if (!source && results.length === 1 && !long) return;
+      const candidates = aiPlaylistCandidates(results);
+      const identity = JSON.stringify([results.map(row => row.id), candidates]);
+      const item = { results, source, snapshot, identity, pending: true };
+      request.preview = item;
+      const live = () => active === request && preview() === item;
+      try {
+        const fields = collectAiTitleFields();
+        const parts = source?.parts || [];
+        const previous = !manual && source && playlist?.scope === source.scope && playlist.identity === identity
+          && playlist.parts.length <= parts.length && playlist.parts.every((title, i) => title === parts[i]) ? playlist : null;
+        const oldLength = previous?.parts.length || 0;
+        const playing = source?.partNo || fields.partNumber || 1;
+        const matched = previous && aiPlaylistRangeAt(previous.ranges, playing);
+        let ranges = previous?.ranges || [];
+        let choice = matched?.choice || null;
+        let videoKind = null;
+        if (!previous || parts.length !== oldLength || long || (!matched && !aiPlaylistExtra(parts[playing - 1]))) {
+          const raw = await readValueFresh(STORAGE.whitelist, "[]");
+          if (!live()) {
+            item.stale = true;
+            return;
+          }
+          const list = parseList(storedWhitelistText(raw));
+          if (!allowed(list)) {
+            state.whitelist = list;
+            forgetAnalysis();
+            reset();
+            render(true);
+            return;
+          }
+          if (document.hidden) {
+            request.preview = null;
+            return;
+          }
+          const firstPart = oldLength && parts.length > oldLength ? Math.max(1, oldLength - 1) : 1;
+          const playlistMatch = {
+            candidates, parts: oldLength && parts.length === oldLength ? [] : parts.slice(firstPart - 1),
+            firstPart, partCount: parts.length || (video && getCurrentVideoPartContext()?.partCount) || playing, videoDurationSeconds: duration,
+          };
+          const stamp = video && videoStamp();
+          const reply = await requestAiTitle({ ...fields, playlistMatch }, raw);
+          if (!live() || (video && stamp !== videoStamp())) {
+            item.stale = true;
+            return;
+          }
+          choice = reply.choice;
+          videoKind = reply.videoKind;
+          ranges = mergeAiPlaylistTail(ranges, reply.ranges, oldLength);
+          if (!ranges || !validateAiPlaylistLabels(parts, ranges, results)) {
+            item.issue = "未识别分篇";
+            return;
+          }
+          if (stamp && ((choice && (long || !duration)) || videoKind === "commentary")) {
+            videoDecision = { stamp, id: choice ? results[choice - 1].id : null, kind: videoKind };
+          }
+        }
+        const row = aiPlaylistRangeAt(ranges, playing);
+        if (row && ["multi", "commentary", "movie"].includes(videoKind)) {
+          item.issue = "未识别分篇";
+          return;
+        }
+        if (ranges.length) {
+          item.ranges = ranges;
+          if (live()) playlist = { ...source, result: request.result, results, identity, ranges };
+        }
+        if (choice) item.preferred = results[choice - 1];
+        if (!row && source && !aiPlaylistExtra(parts[playing - 1]) && !["multi", "commentary", "movie"].includes(videoKind)) {
+          item.issue = "未识别集数";
+        } else if (!source && !["multi", "commentary", "movie"].includes(videoKind)) item.issue = request.issue;
+      } catch (error) {
+        item.error = error?.message || "AI 识别失败，请重试。";
+      } finally {
+        item.pending = false;
+        if (active === request && request.preview === item) render(true);
+      }
     }
 
     // undefined selects the legacy rules. An empty string deliberately holds
@@ -442,14 +629,14 @@
         return "";
       }
       if (active.pending || active.chapter || active.fixed) return "";
-      const season = seasonPreview();
-      const { error, issue } = season || active;
+      const analysis = preview();
+      const { error, issue } = analysis || active;
       if (!error && !issue) return "";
       const label = !error ? issue : error.includes("超时") ? "AI 超时"
         : error.includes("未识别番名") ? "未识别番名"
         : error.includes("授权") ? "AI 未授权" : "AI 识别失败";
       const retryable = error || issue === "未识别集数" || issue === "未识别分篇";
-      const detail = season ? `${error || "无法判断分篇顺序。"}绑定时将核对 Bangumi 章节。`
+      const detail = analysis ? `${error || "无法确定分 P 和章节的对应关系。"}可自行选择候选并核对绑定。`
         : error ? `${error} 已使用本地识别规则。`
         : state.subjectId ? "未能确定对应的 Bangumi 章节。" : "已识别番名，未能确定当前集数。";
       const text = retryable
@@ -459,12 +646,13 @@
     }
 
     function retry() {
-      const season = seasonPreview();
-      if (!season) return recognize(true);
-      if (season.error || season.issue) {
-        previewSeason(active);
+      const item = preview();
+      if (!item) return recognize(true);
+      if (item.error || item.issue) {
+        preparePreview(true);
         render(true);
       }
     }
-    return { footer, inputKeyword, retry, sync, observe, keyword, episodeId, refreshSettings, seasonPreview };
+    return { footer, inputKeyword, retry, sync, observe, keyword, episodeId, refreshSettings,
+      preparePreview, preview, longVideoKind, longVideoPending };
   }

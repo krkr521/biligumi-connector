@@ -99,7 +99,7 @@ declare global {
   function getPageInitialState(): BilibiliPageState;
   function getPageInitialState(options: { fresh: true }): BilibiliPageState | Promise<BilibiliPageState | null>;
   function getPageOwnerInfo(): VideoOwner;
-  function getPageTitle(): string;
+  function getPageTitle(preservePunctuation?: boolean): string;
   function getPrimaryDomOwnerInfo(): VideoOwner;
   function getSeriesTitle(): string;
   function getSubjectInfoHref(value: string): string;

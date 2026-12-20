@@ -3,6 +3,8 @@ import type {
 } from "../types/mapping";
 import type { BindingSubjects } from "../types/storage";
 
+type PlaylistRule = MappingRule & { partTitles: string[] };
+
 export type {
   getCollectionInferenceSeasonInfo,
   getCollectionMappedEpisodeNo,
@@ -454,19 +456,57 @@ declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").nor
     ));
   }
 
+  // The displayed start and end are in P units. A two-part episode occupies
+  // two positions even though the mapped Bangumi ordinal advances only once.
+  function getPlaylistRangeAt(rules: MappingRule[], partNo: number): PlaylistRule | null {
+    if (!rules.every((rule): rule is PlaylistRule => rule.seasonKey === "playlist" && !!rule.partTitles?.length)) return null;
+    const selected = rules.find(rule => partNo >= rule.sourceStart && partNo < rule.sourceStart + rule.partTitles.length);
+    if (!selected) return null;
+    if (rules.some(rule => rule !== selected && (rule.id === selected.id
+      || (rule.sourceStart < selected.sourceStart + selected.partTitles.length
+        && selected.sourceStart < rule.sourceStart + rule.partTitles.length)))) return null;
+    return selected;
+  }
+
+  function getPlaylistRangeRows(rules: MappingRule[], rows: PartRow[], partNo: number): ParsedRow[] {
+    const rule = getPlaylistRangeAt(rules, partNo);
+    if (!rule) return [];
+    // Compare the entire confirmed range, including the other fragments.
+    // A changed or still-loading row disables this range without affecting
+    // separately confirmed seasons or later uploads elsewhere in the list.
+    const start = rule.sourceStart - 1;
+    if (!rule.partTitles.every((title, index) => rows[start + index]?.title === title)) return [];
+    return rule.partTitles.map((title, index) => {
+      const row = rows[start + index];
+      return {
+        ...row,
+        parsed: {
+          label: title, seasonKey: rule.seasonKey, seasonNo: row.parsed?.seasonNo ?? null,
+          episodeNo: rule.sourceStart + Math.floor(index / rule.segmentCount),
+          fragmentIndex: index % rule.segmentCount + 1, fragmentCount: rule.segmentCount,
+        },
+      };
+    });
+  }
+
   function getCurrentCollectionLayoutContext() {
     const nodes = getVideoPartListNodes();
     const part = getCurrentVideoPartContext(nodes);
-    if (!part || part.partCount <= 1) return null;
+    if (!part) return null;
+    const rules = typeof state !== "undefined" && state.collectionMappings?.[part.bvid];
+    const playlist = rules && rules.some(rule => rule.seasonKey === "playlist");
+    if (!playlist && part.partCount <= 1) return null;
     const rows = getCollectionPartRows(nodes);
-    const parsedRows = getQualifiedCollectionPartRows(rows);
     const currentRow = rows.find((row) => row.partNo === part.partNo) || null;
+    const parsedRows = playlist
+      ? part.title && currentRow?.title === part.title ? getPlaylistRangeRows(rules, rows, part.partNo) : []
+      : getQualifiedCollectionPartRows(rows);
     // Four recognizable parts is conservative enough to avoid treating an ordinary 2–3P upload as a collection.
     // A structured collection rejected for missing fragments must remain unmapped,
     // rather than falling through to the ordinary-video progress path.
     const rejectedStructuredList = currentRow && currentRow.parsed && !currentRow.bareNumeric
       && rows.filter((row) => row.parsed && !row.bareNumeric).length >= MIN_COLLECTION_PARSED_PARTS;
-    const shortList = parsedRows.length < MIN_COLLECTION_PARSED_PARTS && !rejectedStructuredList;
+    const shortList = !playlist && parsedRows.length < MIN_COLLECTION_PARSED_PARTS && !rejectedStructuredList;
     if (shortList) {
       // An explicit half or Part label rules out a whole-episode mark
       // immediately. Decimal suffixes need a matching pair of fragments.
@@ -516,7 +556,7 @@ declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").nor
     const parsed = layout.currentParsed;
     const groupRows = parsedRows.filter((row) => row.parsed.seasonKey === parsed.seasonKey);
     const logicalEpisodes = Array.from(new Set(groupRows.map((row) => row.parsed.episodeNo))).sort((a, b) => a - b);
-    if (logicalEpisodes.length < 2) return null;
+    if (logicalEpisodes.length < 2 && parsed.seasonKey !== "playlist") return null;
     // A lone "2.1" may be a whole episode. Explicit labels such as "第 2 集上"
     // always declare a split, even without a season number.
     const fragmentsByEpisode = new Map<number, Set<number>>();
@@ -536,7 +576,8 @@ declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").nor
     // A lone ".1" can stand for a whole episode only after the next P
     // is known or the menu really ends here. Preserve its fragment credit.
     const lastPartNo = currentEpisodeRows.at(-1)!.partNo;
-    const pendingSplit = parsed.fragmentCount > 1 && lastPartNo < part.partCount && !layout.rows[lastPartNo]?.title;
+    const pendingSplit = parsed.seasonKey !== "playlist" && parsed.fragmentCount > 1
+      && lastPartNo < part.partCount && !layout.rows[lastPartNo]?.title;
     // A tail episode is still being uploaded. Do not lower an established split
     // count until a following episode establishes its end; explicit whole episodes
     // (without a fragment suffix) are unaffected.
@@ -658,7 +699,19 @@ declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").nor
 
   function getCollectionMappingResolution(context = getCurrentCollectionPartContext(), mappings?: MappingTable) {
     if (!context) return { rule: null, ambiguous: false };
-    const matches = getCollectionMappingRules(context.bvid, mappings).filter((rule) => (
+    const rules = getCollectionMappingRules(context.bvid, mappings);
+    if (context.seasonKey === "playlist" || rules.some(rule => rule.seasonKey === "playlist")) {
+      // A delayed tab can still be looking at the old titles or numbering.
+      // Match the physical rows again against the snapshot read under lock.
+      const rule = getPlaylistRangeAt(rules, context.partNo);
+      if (context.seasonKey !== "playlist" || !rule
+        || rule.partTitles.length !== context.sourceEpisodes.length
+        || rule.partTitles.some((title, index) => title !== context.sourceEpisodes[index].title
+          || rule.sourceStart + index !== context.sourceEpisodes[index].partNo)
+        || rule.segmentCount !== context.segmentCount) return { rule: null, ambiguous: true };
+      return { rule, ambiguous: false };
+    }
+    const matches = rules.filter((rule) => (
       rule.seasonKey === context.seasonKey
       && context.episodeNo >= rule.sourceStart
       && context.episodeNo <= rule.sourceEnd

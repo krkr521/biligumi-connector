@@ -1,0 +1,142 @@
+import type { AiFields, AiResult } from "./ai-client";
+import type { InferenceSubject } from "../types/inference";
+import type { Episode } from "../types/episodes";
+
+type PlaylistSubject = InferenceSubject & { date?: string };
+type PlaylistRange = Extract<AiResult, { ranges: unknown }>["ranges"][number];
+type PlaylistMatch = NonNullable<AiFields["playlistMatch"]>;
+
+declare const isNonMainEpisodeTitle: typeof import("./titles").isNonMainEpisodeTitle;
+declare const hasEpisodeRangeMarker: typeof import("./titles").hasEpisodeRangeMarker;
+declare const detectEpisodeNo: typeof import("./titles").detectEpisodeNo;
+declare const getCollectionInferenceSeasonInfo: typeof import("./collection-layout").getCollectionInferenceSeasonInfo;
+declare const getCollectionInferenceAirDay: typeof import("./inference").getCollectionInferenceAirDay;
+declare const parseCollectionPartTitle: typeof import("./collection-layout").parseCollectionPartTitle;
+declare const getEpisodeSortValue: typeof import("./episodes").getEpisodeSortValue;
+
+  function aiPlaylistCandidates(subjects: PlaylistSubject[]): PlaylistMatch["candidates"] {
+    return subjects.map(subject => {
+      const count = subject.eps || subject.total_episodes || 0;
+      return {
+        title: subject.name || "", titleCn: subject.name_cn || "",
+        episodes: Number.isSafeInteger(count) && count > 0 && count <= 9999 ? count : null,
+        date: subject.date || "", platform: subject.platform || "",
+      };
+    });
+  }
+
+  function aiPlaylistExtra(title: string): boolean {
+    return isNonMainEpisodeTitle(title) || hasEpisodeRangeMarker(title)
+      || /特别篇|特別篇|番外|总集篇|總集篇|片段|剪辑|解说|解說|速看|周更|週更|待更新|占位|预留|預留|敬请期待|(?:^|[^a-z])(?:ova|oad|sp|pv)(?![a-z])/i.test(title);
+  }
+
+  function aiPlaylistNumber(title: string, parsed = parseCollectionPartTitle(title)): number | null {
+    const bare = /^\(?(\d{1,4})\)?(?:\s*[（(【\[]?(?:补档|補檔)[）)】\]]?)?$/.exec(title.normalize("NFKC").trim());
+    return parsed?.episodeNo ?? (bare ? Number(bare[1]) : detectEpisodeNo(title, { allowZero: true }));
+  }
+
+  // Older ranges remain immutable when a tail is appended. Context rows
+  // help the model recognize continuations but may never renumber a saved P.
+  function mergeAiPlaylistTail(previous: PlaylistRange[], next: PlaylistRange[], oldLength: number): PlaylistRange[] | null {
+    const merged = [...previous];
+    for (const range of next) {
+      const skip = Math.max(0, oldLength - range.first + 1);
+      if (range.last <= oldLength) continue;
+      if (skip % range.segments) return null;
+      for (let i = 0; i < skip; i++) {
+        const p = range.first + i;
+        const before = previous.find(row => row.first <= p && p <= row.last);
+        if (!before || before.choice !== range.choice || before.segments !== range.segments
+          || (p - before.first) % before.segments !== i % range.segments
+          || before.episode + Math.floor((p - before.first) / before.segments) !== range.episode + Math.floor(i / range.segments)) return null;
+      }
+      const row = { ...range, first: range.first + skip, episode: range.episode + skip / range.segments };
+      const tail = merged.at(-1);
+      if (tail && tail.last + 1 === row.first && tail.choice === row.choice && tail.segments === row.segments
+        && row.episode === tail.episode + (tail.last - tail.first + 1) / tail.segments) {
+        merged[merged.length - 1] = { ...tail, last: row.last };
+      } else merged.push(row);
+    }
+    return merged;
+  }
+
+  // The transport checks shape, bounds and divisibility. Check the actual
+  // source labels separately, including split markers and numbering offsets.
+  function validateAiPlaylistLabels(parts: string[], ranges: PlaylistRange[], subjects: PlaylistSubject[]): boolean {
+    const progress = new Map<number, { episode: number; offset?: number }>();
+    let previous: PlaylistSubject | undefined;
+    for (const { first, last, choice, episode, segments } of ranges) {
+      const subject = subjects[choice - 1];
+      if (!subject || subject.type !== 2 || !parts[first - 1] || !parts[last - 1]) return false;
+      const current = progress.get(choice);
+      if (current && (previous !== subject || current.episode >= episode)) return false;
+      if (previous && previous !== subject) {
+        const before = getCollectionInferenceAirDay(previous.date);
+        const after = getCollectionInferenceAirDay(subject.date);
+        if (before != null && after != null && after < before) return false;
+      }
+      const season = [subject.name_cn, subject.name].map(name => getCollectionInferenceSeasonInfo(name || "")?.seasonNo).find(Boolean);
+      let offset = current?.offset;
+      for (let p = first; p <= last; p++) {
+        const title = parts[p - 1];
+        if (aiPlaylistExtra(title)) return false;
+        const parsed = parseCollectionPartTitle(title);
+        if (season && parsed?.seasonNo && parsed.seasonNo !== season) return false;
+        if (parsed?.explicitFragment && (segments < 2 || parsed.fragmentIndex !== (p - first) % segments + 1)) return false;
+        // A list can use cumulative numbers (38,39...) or local numbers
+        // (1,2...). A missing P must not silently shift the remaining rows.
+        const number = aiPlaylistNumber(title, parsed);
+        if (number == null) continue;
+        if (!Number.isSafeInteger(number)) return false;
+        const difference = number - episode - Math.floor((p - first) / segments);
+        if (offset != null && difference !== offset) return false;
+        offset = difference;
+      }
+      progress.set(choice, { episode: episode + (last - first + 1) / segments - 1, offset });
+      previous = subject;
+    }
+    return true;
+  }
+
+  // Reject a suggested shift that contradicts an explicit local or
+  // cumulative chapter number. Unknown cumulative offsets still require
+  // review of the displayed ranges before the playlist can be saved.
+  function aiPlaylistNumbersAgree(parts: string[], ranges: PlaylistRange[], chapters: Pick<Episode, "ep" | "sort">[]): boolean {
+    const ordinals = new Map<number, Set<number>>();
+    chapters.forEach((chapter, i) => {
+      for (const label of [i + 1, Number(chapter.sort), Number(chapter.ep)]) {
+        if (!Number.isInteger(label) || label < 1) continue;
+        if (!ordinals.has(label)) ordinals.set(label, new Set());
+        ordinals.get(label)!.add(i + 1);
+      }
+    });
+    for (const range of ranges) {
+      for (let p = range.first; p <= range.last; p++) {
+        const number = aiPlaylistNumber(parts[p - 1]);
+        if (number == null) continue;
+        const options = ordinals.get(number);
+        const position = range.episode + Math.floor((p - range.first) / range.segments);
+        if (options && !options.has(position)) return false;
+      }
+    }
+    return true;
+  }
+
+  // Require a real, complete, ordinally unambiguous chapter list before
+  // converting an AI suggestion into a confirmed local mapping.
+  function verifyAiPlaylistChapters(expected: PlaylistSubject, subject: PlaylistSubject, chapters: Episode[], total: number): boolean {
+    if (!subject || subject.id !== expected.id || subject.type !== 2 || !Array.isArray(chapters)
+      || !total || chapters.length !== total || (subject.total_episodes && subject.total_episodes !== total)
+      || (expected.eps && expected.eps !== total) || (expected.total_episodes && expected.total_episodes !== total)
+      || ![expected.name_cn, expected.name].some(name => name && (name === subject.name_cn || name === subject.name))) return false;
+    const ids = new Set<number>();
+    const numbers: number[] = [];
+    for (const episode of chapters) {
+      if (!episode || episode.type !== 0 || (episode.subject_id != null && episode.subject_id !== subject.id)
+        || !Number.isSafeInteger(episode.id) || episode.id <= 0 || ids.has(episode.id)) return false;
+      ids.add(episode.id);
+      numbers.push(getEpisodeSortValue(episode));
+    }
+    numbers.sort((a, b) => a - b);
+    return numbers.every((n, i) => Number.isSafeInteger(n) && n > 0 && n === numbers[0] + i);
+  }

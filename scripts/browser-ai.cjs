@@ -42,9 +42,11 @@ function mockAi(results) {
       const { pathname, searchParams } = new URL(url);
       const subjects = fixture.splitSeason.subjects;
       // Deliberately put the second part first in the search response.
-      if (pathname === "/v0/search/subjects") return Response.json({
-        data: subjects.map(({ episodes, relations, ...subject }) => subject).reverse(), total: 2,
-      });
+      if (pathname === "/v0/search/subjects") {
+        (fixture.searches ||= []).push([JSON.parse(init.body).keyword, Number(searchParams.get("limit"))]);
+        const data = subjects.map(({ episodes, relations, ...subject }) => subject).reverse();
+        return Response.json({ data, total: data.length });
+      }
       if (!init?.method || init.method === "GET") {
         for (const { episodes, relations, ...subject } of subjects) {
           const id = String(subject.id);
@@ -73,18 +75,21 @@ function mockAi(results) {
     const fields = JSON.parse(body.messages[1].content);
     const authorized = new Headers(init.headers).get("authorization") === "Bearer fixture-only";
     fixture.ai.push({ fields, authorized, effort: body.reasoning_effort, model: body.model,
-      ...(fields.chapterMatch || fields.seasonMatch ? { schema: body.response_format?.json_schema?.name } : {}) });
+      ...(fields.chapterMatch || fields.playlistMatch ? { schema: body.response_format?.json_schema?.name } : {}) });
     const held = fixture.aiWait;
     if (held) await new Promise(resolve => { fixture.aiRelease = resolve; });
     if (fixture.aiFail) return Response.json({ error: "fixture" }, { status: fixture.aiFail });
     const match = results.find(row => row.fields.videoTitle === fields.videoTitle);
-    const result = fields.seasonMatch ? { choice: 2 }
+    const result = fields.playlistMatch ? fixture.playlistReply || { choice: 2, videoKind: "single", ranges: [
+      { first: 1, last: 11, choice: 2, episode: 1, segments: 1 },
+      { first: 12, last: 19, choice: 1, episode: 1, segments: 1 },
+    ] }
       : fields.chapterMatch ? { choice: held ? 1 : fixture.noMatch ? null : 2 }
-      : fixture.splitSeason ? { title: "从零开始的异世界生活 第四季", seriesTitle: null, kind: "compilation",
+      : fixture.splitSeason ? fixture.titleReply || { title: "从零开始的异世界生活 第四季", seriesTitle: null, kind: "compilation",
         episode: null, season: 4, episodeTitle: null }
       : (match?.modelTitle ? { ...match.expected, title: match.modelTitle } : match?.expected)
       || { title: held ? "过期识别" : "86", seriesTitle: null, season: 1, episode: 2, episodeTitle: "重逢", kind: "main" };
-    if (fixture.noMatch && !fields.chapterMatch) result.episode = null;
+    if (fixture.noMatch && !fields.chapterMatch && !fields.playlistMatch) result.episode = null;
     return Response.json({ choices: [{ message: { content: JSON.stringify(result) } }] });
   };
 }
@@ -448,9 +453,11 @@ module.exports = async function ai({ ctx, page, io, isExt, log, panel, action, r
   await page.locator("video").evaluate(loadMedia, { seconds: split.pages[0].duration, start: 10 });
   await panel.getByText(/当前 · P1–P11/).waitFor();
   const preview = await calls();
-  log("BV1AenG6cEDm 联合核对标题、19 个分 P 和倒序返回的两篇", [2, "anime_season", 19, [8, 11], 0, []], [
-    preview.length, preview[1].schema, preview[1].fields.seasonMatch.partCount,
-    preview[1].fields.seasonMatch.candidates.map(row => row.episodes), await aiUi(), await mappings()]);
+  log("BV1AenG6cEDm 联合核对标题、19 个分 P 和倒序返回的两篇", [2, "anime_playlist", 19, [8, 11], 0, []], [
+    preview.length, preview[1].schema, preview[1].fields.playlistMatch.parts.length,
+    preview[1].fields.playlistMatch.candidates.map(row => row.episodes), await aiUi(), await mappings()]);
+  log("高置信当前篇优先展示，绑定前仍需手动选择", ["547888", "633836"],
+    await panel.locator(".biligumi-lite-results [data-action=bind]").evaluateAll(nodes => nodes.map(el => el.dataset.subjectId)));
   const bindFirst = panel.locator('[data-action=bind][data-subject-id="547888"]').first();
   const whole = panel.getByRole("button", { name: "绑定整季" });
   await bindFirst.click();
@@ -480,3 +487,5 @@ module.exports = async function ai({ ctx, page, io, isExt, log, panel, action, r
       [await currentId(), (await calls()).length, await aiUi(), (await requests()).filter(row => row.method === "PATCH")]);
   }
 };
+
+module.exports.mockAi = mockAi;

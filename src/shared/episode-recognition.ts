@@ -195,6 +195,7 @@ declare const showError: typeof import("./relay").showError;
   }
 
   function sameCollectionMappingRule(left: MappingRule, right: MappingRule): boolean {
+    if (left.seasonKey === "playlist" && JSON.stringify(left.partTitles) !== JSON.stringify(right.partTitles)) return false;
     const fields: (keyof MappingRule)[] = ["id", "seasonKey", "sourceStart", "sourceEnd", "targetStart", "subjectId", "targetEpisodeZero", "segmentCount", "autoProgress"];
     return fields.every((key) => {
       if (key === "id" || key === "seasonKey") return String(left[key] || "") === String(right[key] || "");
@@ -216,6 +217,28 @@ declare const showError: typeof import("./relay").showError;
     }
     const existing = mappings && Array.isArray(mappings[bvid]) ? mappings[bvid] : [];
     const replaced = proposal.replacesRule || null;
+    const playlist = rule.seasonKey === "playlist";
+    // An ordinary season mapping can reserve future episodes. Its interval
+    // cannot be compared with physical P positions, even if it fits today.
+    if (existing.some(item => (item.seasonKey === "playlist") !== playlist)) {
+      throw new Error("该视频已有其他类型的合集映射，请先解除冲突绑定。");
+    }
+    if (playlist) {
+      const normalized = normalizeCollectionMappingRule(rule);
+      if (!normalized?.partTitles || replaced) throw new Error("播放列表映射无效或已变化，请重新确认。");
+      const first = normalized.sourceStart;
+      const after = first + normalized.partTitles.length;
+      for (const item of existing) {
+        if (!item.partTitles || item.id === normalized.id
+          || (item.sourceStart < after && first < item.sourceStart + item.partTitles.length)) {
+          throw new Error("该播放列表范围已有其他映射，请先解除冲突绑定。");
+        }
+      }
+      for (let p = first; p < after; p++) {
+        if (bindings[`bili:${bvid}:p${p}`]) throw new Error(`P${p} 已单独绑定，请先解除该分P绑定。`);
+      }
+      return true;
+    }
     if (replaced && !existing.some((item) => sameCollectionMappingRule(item, replaced))) {
       throw new Error("已有合集映射已被修改或删除，请重新确认范围");
     }
@@ -282,16 +305,26 @@ declare const showError: typeof import("./relay").showError;
     if (!seasonKey || !(sourceStart >= 0 && sourceEnd >= sourceStart && subjectId > 0)) return null;
     if (targetStart != null && !(targetStart > 0)) return null;
     if (!(segmentCount > 0 && segmentCount <= MAX_COLLECTION_SEGMENTS)) return null;
+    let partTitles: string[] | undefined;
+    if (seasonKey === "playlist") {
+      const titles = rule.partTitles;
+      if (!Array.isArray(titles) || !titles.length || titles.length > 200 || sourceStart < 1
+        || sourceStart + titles.length - 1 > 10000 || titles.length !== (sourceEnd - sourceStart + 1) * segmentCount
+        || targetStart == null || targetStart + sourceEnd - sourceStart > 10000) return null;
+      partTitles = [...titles];
+      if (partTitles.some(title => typeof title !== "string" || !title.trim() || title.length > 512)) return null;
+    }
     return {
       id: String(rule.id || `${seasonKey}:${sourceStart}-${sourceEnd}`),
       seasonKey,
+      ...(partTitles ? { partTitles } : {}),
       sourceStart,
       sourceEnd,
       targetStart,
       subjectId,
       targetEpisodeZero: rule.targetEpisodeZero === true,
       segmentCount,
-      autoProgress: rule.autoProgress !== false && targetStart != null,
+      autoProgress: partTitles ? rule.autoProgress === true : rule.autoProgress !== false && targetStart != null,
       createdAt: Number(rule.createdAt) || Date.now(),
     };
   }

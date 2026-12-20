@@ -44,6 +44,9 @@ export interface SegmentProgress {
 export interface MappingRule {
   id: string;
   seasonKey: string;
+  // A confirmed playlist range starts at a physical P. sourceEnd counts
+  // logical episodes, while partTitles contains every consecutive P.
+  partTitles?: string[];
   sourceStart: number;
   sourceEnd: number;
   targetStart: number | null;

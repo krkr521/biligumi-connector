@@ -1,0 +1,147 @@
+"use strict";
+
+const assert = require("node:assert/strict");
+const test = require("node:test");
+const { USERSCRIPT_PATH, EXTENSION_PATH, readSource, extractFunction, extractConstants, runInSandbox } = require("./_source");
+
+const bvid = "BVPLAYLIST";
+const labels = ["38上", "38下", "39上", "39下", "幕后花絮", "40（补档）", "第1话", "第2话", "第3话预告"];
+function range(first, last, subjectId, targetStart = 1, segmentCount = 1) {
+  return {
+    bvid, id: `playlist:${first}-${last}`, seasonKey: "playlist", sourceStart: first,
+    sourceEnd: first + (last - first + 1) / segmentCount - 1,
+    targetStart, subjectId, segmentCount, autoProgress: true, targetEpisodeZero: false,
+    partTitles: labels.slice(first - 1, last),
+  };
+}
+
+function fixture(source) {
+  const titles = [...labels];
+  const storage = { mappings: {}, bindings: { [bvid]: 999 }, progress: {} };
+  let active = 1;
+  const api = {
+    ...extractConstants(source, ["MAX_COLLECTION_SEGMENTS", "MIN_COLLECTION_PARSED_PARTS",
+      "NON_MAIN_EPISODE_PATTERN", "NON_MAIN_KEYWORD_PATTERN",
+      "COLLECTION_SEGMENT_PROGRESS_MAX_AGE_MS", "COLLECTION_SEGMENT_PROGRESS_MAX_ENTRIES"]),
+    COLLECTION_PART_ROWS_CACHE_MS: 0, STORAGE: { bindings: "bindings", collectionMappings: "mappings", collectionSegmentProgress: "progress" },
+    state: { accountId: 31, routeSelectionKey: "/VIDEO/" + bvid, collectionMappings: {} },
+    readJsonValue: key => structuredClone(storage[key]), readJsonValueFresh: async key => structuredClone(storage[key]),
+    normalizeBindingSubjects: () => ({}), getBvIdFromUrl: () => bvid,
+    getPageInitialState: () => ({}), getPageTitle: () => "第三季及第四季合集", getCurrentPartNoFromUrl: () => active,
+    getVideoPartListNodes: () => titles.map(textContent => ({ textContent })),
+    isActiveVideoPartNode: () => false, getCurrentLongVideoPartBindingKey: () => "",
+    isAutoWatchPageAllowed: async () => true, withBindingsLock: callback => callback(),
+    updateStoredCollectionSegmentProgress: async (callback, valid) => {
+      if (await valid()) callback(storage.progress);
+    },
+  };
+  const names = [
+    "normalizeTitleText", "isNonMainEpisodeTitle", "stripTrailingDurationText", "parseChineseNumber",
+    "parseCollectionFragment", "normalizeEpisodeSeparators", "isSeasonMarker", "hasMultipleEpisodeLabels",
+    "parseCollectionPartTitle", "parseBareCollectionEpisodeTitle", "parseLongVideoPartTitle", "getCollectionPartRows",
+    "getVideoPartNodeTitle", "getCurrentVideoPartContext", "getArchivePartCount", "getLongVideoPartCacheKey",
+    "normalizeCollectionMappings", "normalizeCollectionMappingRule", "sameCollectionMappingRule",
+    "validateCollectionRangeBindingWrite", "putCollectionMappingRule", "removeCollectionMappingRule",
+    "getPlaylistRangeAt", "getPlaylistRangeRows", "getCurrentCollectionLayoutContext", "getCurrentCollectionPartContext",
+    "getCollectionMappingRules", "getCollectionMappingResolution", "getCollectionMappingRule", "getCollectionMappedEpisodeNo",
+    "normalizeBindings", "getDirectBindingKeysForCurrentPage", "getCurrentBinding", "isCurrentOrdinaryEpisodeCollection",
+    "detectCurrentEpisodeNo", "formatCollectionSourceRange", "buildCollectionRangeBindingProposal",
+    "isCurrentCollectionPartAutoMarkEligible", "getCollectionSegmentProgressKey", "getCollectionSegmentCount",
+    "normalizeCollectionSegmentProgress", "recordCurrentCollectionSegmentProgressIfNeeded",
+  ];
+  runInSandbox(names.map(name => extractFunction(source, name, { async: source.includes(`  async function ${name}(`) })).join("\n"), api);
+  const write = rule => {
+    api.validateCollectionRangeBindingWrite(storage.mappings, { rule }, storage.bindings);
+    return api.putCollectionMappingRule(storage.mappings, rule);
+  };
+  write(range(1, 4, 101, 1, 2));
+  write(range(6, 6, 101, 3));
+  write(range(7, 8, 202));
+  function select(p) {
+    active = p;
+    api.state.subjectId = api.getCurrentBinding();
+    api.state.currentEpisodeNo = api.detectCurrentEpisodeNo(api.getPageTitle());
+    return [api.state.subjectId, api.state.currentEpisodeNo, api.isCurrentCollectionPartAutoMarkEligible()];
+  }
+  return { api, titles, storage, select, write };
+}
+
+for (const [platform, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
+  const source = readSource(path);
+  test(platform + ": confirmed playlist positions survive a reload, count fragments and skip unconfirmed rows", async () => {
+    const { api, select, titles, storage, write } = fixture(source);
+    for (const [p, subject, episode, fragment] of [[1, 101, 1, 1], [2, 101, 1, 2], [3, 101, 2, 1],
+      [4, 101, 2, 2], [6, 101, 3, 1], [7, 202, 1, 1], [8, 202, 2, 1]]) {
+      assert.deepEqual(select(p), [subject, episode, true]);
+      assert.equal(api.state.currentEpisodeNumberSource, "ordinal");
+      assert.equal(api.getCurrentCollectionPartContext().fragmentIndex, fragment);
+    }
+    assert.equal(api.formatCollectionSourceRange(storage.mappings[bvid][0]), "P1–P4");
+    assert.equal(api.formatCollectionSourceRange(storage.mappings[bvid][1]), "P6");
+    await assert.rejects(api.buildCollectionRangeBindingProposal(202), /解除/);
+    api.getNormalEpisodes = () => [{ id: 11 }, { id: 12 }];
+    assert.equal(api.isCurrentCollectionPartAutoMarkEligible({ active: true, episode: { id: 11 } }), false);
+    api.state.currentEpisodeNo = null;
+    assert.equal(api.isCurrentCollectionPartAutoMarkEligible(), false);
+    titles.push("第3话");
+    for (const p of [5, 9, 10]) assert.deepEqual(select(p), [null, null, false]);
+    write({ ...range(10, 10, 202, 3), partTitles: ["第3话"] });
+    assert.deepEqual(select(10), [202, 3, true]);
+  });
+
+  test(platform + ": playlist snapshots block moved rows, partial menus and competing ranges", () => {
+    const { api, select, titles, storage } = fixture(source);
+    assert.deepEqual(select(2), [101, 1, true]);
+    for (const replacement of ["加载中…", "39下（换源）"]) {
+      titles[3] = replacement;
+      assert.deepEqual(select(2), [null, null, false]);
+      assert.deepEqual(select(8), [202, 2, true]);
+    }
+    titles[3] = labels[3];
+    assert.deepEqual(select(2), [101, 1, true]);
+    storage.mappings[bvid].push(range(4, 5, 333));
+    assert.deepEqual(select(2), [null, null, false]);
+    assert.deepEqual(select(4), [null, null, false]);
+    storage.mappings[bvid].pop();
+    titles.length = 0;
+    assert.deepEqual(select(1), [null, null, false]);
+    assert.equal(api.getCurrentCollectionLayoutContext().currentKind, "unmapped");
+  });
+
+  test(platform + ": complete split episodes require both P values in one account and the same saved titles", async () => {
+    const { api, select, storage } = fixture(source);
+    const record = operation => api.recordCurrentCollectionSegmentProgressIfNeeded(undefined, operation);
+    select(3);
+    assert.equal(await record(), false);
+    api.state.accountId = 45;
+    select(4);
+    assert.equal(await record(), false);
+    api.state.accountId = 31;
+    const operation = {};
+    assert.equal(await record(operation), true);
+    assert.equal(await operation.revalidateBinding(), true);
+    storage.mappings[bvid][0].partTitles[0] = "其他内容";
+    assert.equal(await operation.revalidateBinding(), false);
+    assert.equal(await record(), false);
+  });
+
+  test(platform + ": playlist writes compare physical P intervals, isolated bindings and exact title snapshots", () => {
+    const { api, storage, write } = fixture(source);
+    const existing = storage.mappings[bvid][0];
+    const other = { ...existing, partTitles: ["变更", ...existing.partTitles.slice(1)] };
+    assert.equal(api.sameCollectionMappingRule(existing, other), false);
+    assert.equal(api.normalizeCollectionMappingRule({ ...existing, autoProgress: undefined }).autoProgress, false);
+    assert.throws(() => api.removeCollectionMappingRule(storage.mappings, bvid, other), /修改/);
+    assert.throws(() => write(range(4, 5, 202)), /冲突/);
+    assert.throws(() => write({ ...range(9, 9, 202), seasonKey: "season:1" }), /冲突/);
+    storage.bindings[`bili:${bvid}:p5`] = 202;
+    assert.throws(() => write(range(5, 5, 202)), /P5/);
+    for (const patch of [
+      { partTitles: null }, { partTitles: [null] }, { partTitles: ["", "", "", ""] }, { sourceStart: 0 },
+      { sourceEnd: 4 }, { segmentCount: 9 }, { targetStart: null }, { sourceStart: 9999, sourceEnd: 10000 },
+      { partTitles: Array(202).fill("1"), sourceEnd: 101 }, { partTitles: Array(4).fill("1".repeat(513)) },
+    ]) assert.equal(api.normalizeCollectionMappingRule({ ...existing, ...patch }), null);
+    api.removeCollectionMappingRule(storage.mappings, bvid, existing);
+    assert.equal(storage.mappings[bvid].length, 2);
+  });
+}

@@ -20,8 +20,8 @@ function from(source, names, globals = {}) {
     async: source.includes("async function " + name + "("),
   })).join("\n"), { URL, ...globals });
 }
-const client = ["aiSettings", "aiEfforts", "aiEndpoint", "aiTitleKinds", "aiTitleFields",
-  "aiChatBody", "parseAiResponse", "runAiRecognition"];
+const client = ["aiSettings", "aiEfforts", "aiEndpoint", "aiTitleKinds", "aiPlaylistKinds", "aiTitleFields",
+  "aiChatBody", "parseAiPlaylistResult", "parseAiResponse", "runAiRecognition"];
 
 for (const [platform, source] of [["userscript", user], ["worker", worker]]) {
   const api = from(source, client);
@@ -32,6 +32,7 @@ for (const [platform, source] of [["userscript", user], ["worker", worker]]) {
       const { messages } = JSON.parse(api.aiChatBody({ ...config, format }, { videoTitle }));
       assert.match(messages[0].content, /优先保留中文.*禁止.*日文原名/);
       assert.match(messages[0].content, /只有外文名时保留原文/);
+      assert.match(messages[0].content, /多季正片.*共同作品名.*单季合集仍保留季名/);
       assert.doesNotMatch(messages[0].content, /nearbyParts/);
       assert.equal(JSON.parse(messages[1].content).videoTitle, videoTitle);
     }
@@ -122,38 +123,106 @@ for (const [platform, source] of [["userscript", user], ["worker", worker]]) {
     }
   });
 
-  test(platform + ": split season sends two public candidate summaries and accepts only a position or null", async () => {
-    const { title, subjects } = require("./fixtures/ai-split-season.json");
-    const candidates = subjects.map(row => ({ title: row.name, titleCn: row.name_cn, episodes: row.eps, date: row.date }));
-    const seasonMatch = { season: 4, partCount: 19, candidates };
-    const input = { videoTitle: title, partNumber: 12, partTitle: "12", seasonMatch: {
-      ...seasonMatch, token: "private", candidates: candidates.map((row, i) => ({
-        ...row, id: subjects[i].id, progress: 8, title: row.title + " https://example.org/private",
-      })),
+  test(platform + ": playlist sends only public labels and candidate summaries, with one schema for ranking and ranges", async () => {
+    const { title, subjects, pages } = require("./fixtures/ai-split-season.json");
+    const candidates = subjects.map(row => ({
+      title: row.name, titleCn: row.name_cn, episodes: row.eps, date: row.date, platform: "TV",
+    }));
+    const playlistMatch = { firstPart: 1, partCount: 19, parts: pages.map(page => page.part), candidates, videoDurationSeconds: 1878 };
+    const input = { videoTitle: title, partNumber: 12, partTitle: "12", playlistMatch: {
+      ...playlistMatch, token: "private", candidates: candidates.map((row, i) => ({
+        ...row, id: subjects[i].id, progress: "private", title: row.title + " https://example.org/private",
+      })), parts: playlistMatch.parts.map(t => "\n" + t + " BV1wnUizLE8M"),
     } };
+    const expected = { choice: 2, videoKind: "single", ranges: [
+      { first: 1, last: 11, choice: 1, episode: 1, segments: 1 },
+      { first: 12, last: 19, choice: 2, episode: 1, segments: 1 },
+    ] };
     for (const format of ["json_schema", "json_object", "prompt"]) {
-      for (const choice of [1, 2, null]) {
-        const result = await api.runAiRecognition({ ...config, format }, input, async ({ body }) => {
-          const request = JSON.parse(body);
-          assert.deepEqual(JSON.parse(request.messages[1].content).seasonMatch, seasonMatch);
-          assert.match(request.messages[0].content, /第一篇.*位置/);
-          if (format === "json_schema") {
-            assert.equal(request.response_format.json_schema.name, "anime_season");
-            assert.deepEqual(request.response_format.json_schema.schema.properties.choice.enum, [1, 2, null]);
-          }
-          return { status: 200, text: reply({ choice }) };
-        });
-        assert.deepEqual(clone(result), { choice });
-      }
+      const result = await api.runAiRecognition({ ...config, format }, input, async ({ body }) => {
+        const request = JSON.parse(body);
+        assert.deepEqual(JSON.parse(request.messages[1].content).playlistMatch, playlistMatch);
+        assert.doesNotMatch(body, /private|BV1wnUizLE8M|547888|633836/);
+        assert.match(request.messages[0].content, /高置信.*唯一匹配/);
+        assert.match(request.messages[0].content, /不得仅凭时长判断/);
+        assert.match(request.messages[0].content, /中日文篇名.*首播日期.*整季总话数/);
+        if (format === "json_schema") {
+          const { name, strict, schema } = request.response_format.json_schema;
+          assert.equal(name, "anime_playlist");
+          assert.equal(strict, true);
+          assert.equal(schema.additionalProperties, false);
+          assert.deepEqual(schema.required, ["choice", "videoKind", "ranges"]);
+          assert.deepEqual(schema.properties.choice.enum, [1, 2, null]);
+          const row = schema.properties.ranges.items;
+          assert.equal(row.additionalProperties, false);
+          assert.deepEqual(row.required, ["first", "last", "choice", "episode", "segments"]);
+          assert.deepEqual(row.properties.choice.enum, [1, 2]);
+        }
+        return { status: 200, text: reply(expected) };
+      });
+      assert.deepEqual(clone(result), expected);
     }
-    for (const choice of [0, 3, "2", 547888]) {
-      await assert.rejects(api.runAiRecognition(config, input, async () => ({ status: 200, text: reply({ choice }) })));
+  });
+
+  test(platform + ": no playlist means rank and classify only, never fabricate ranges from a part count", async () => {
+    const candidates = Array(8).fill({ titleCn: "某番", episodes: null });
+    const playlistMatch = { candidates, firstPart: 1, partCount: 205, parts: [], videoDurationSeconds: -1 };
+    const input = { videoTitle: "某番", partNumber: 202, playlistMatch };
+    for (const videoKind of ["single", "multi", "movie", "commentary", null]) {
+      const expected = { choice: videoKind ? 8 : null, videoKind, ranges: [] };
+      const result = await api.runAiRecognition(config, input, async ({ body }) => {
+        const request = JSON.parse(body);
+        assert.equal(JSON.parse(request.messages[1].content).playlistMatch.videoDurationSeconds, null);
+        assert.match(request.messages[0].content, /ranges 必须为 \[\]/);
+        return { status: 200, text: reply(expected) };
+      });
+      assert.deepEqual(clone(result), expected);
     }
-    for (const bad of [{ partCount: 18 }, { season: 0 }, { candidates: [null, null] },
-      { candidates: [candidates[0]] }, { candidates: [...candidates, candidates[0]] }]) {
-      assert.throws(() => api.aiChatBody(config, { ...input, seasonMatch: { ...seasonMatch, ...bad } }));
+    const ranges = [{ first: 1, last: 3, choice: 1, episode: 1, segments: 1 }];
+    await assert.rejects(api.runAiRecognition(config, input, async () => ({
+      status: 200, text: reply({ choice: 1, videoKind: null, ranges }),
+    })));
+  });
+
+  test(platform + ": playlist cannot silently renumber missing parts or accept excess input", () => {
+    const row = { title: "某番", episodes: 12 };
+    const playlistMatch = { candidates: [row], firstPart: 1, partCount: 2, parts: ["01", "02"] };
+    const input = { videoTitle: "某番", partNumber: 2, playlistMatch };
+    for (const bad of [{ partCount: 3 }, { partCount: 0 }, { partCount: 10001, parts: [] },
+      { firstPart: 0 }, { firstPart: 2, parts: [] }, { parts: ["01", " "] }, { parts: ["01", { cid: 101 }] },
+      { parts: ["01", "https://example.org/private"] }, { parts: Array(201).fill("01"), partCount: 201 },
+      { candidates: [] }, { candidates: [null] }, { candidates: Array(9).fill(row) }, { candidates: [{ episodes: 1 }] },
+      ...[0, "1", 1.5, 10000].map(episodes => ({ candidates: [{ ...row, episodes }] }))]) {
+      assert.throws(() => api.aiChatBody(config, { ...input, playlistMatch: { ...playlistMatch, ...bad } }));
     }
+    assert.throws(() => api.aiChatBody(config, { ...input, partNumber: 3 }));
     assert.throws(() => api.aiChatBody(config, { ...input, chapterMatch: {} }));
+  });
+
+  test(platform + ": playlist validates absolute tail positions, split counts, skipped parts and per-subject totals", async () => {
+    const parts = ["第37话预告", "花絮", "38上", "38下", "39上", "39下", "40（补档）"];
+    const candidates = [{ titleCn: "某番 第二季", episodes: 12 }, { titleCn: "某番 第三季", episodes: 3 }];
+    const input = { videoTitle: "某番", partNumber: 45, playlistMatch: { candidates, firstPart: 39, partCount: 45, parts } };
+    const row = { first: 41, last: 44, choice: 2, episode: 1, segments: 2 };
+    const last = { first: 45, last: 45, choice: 2, episode: 3, segments: 1 };
+    const expected = { choice: 2, videoKind: "single", ranges: [row, last] };
+    const run = result => api.runAiRecognition(config, input, async () => ({ status: 200, text: reply(result) }));
+    assert.deepEqual(clone(await run(expected)), expected);
+    for (const bad of [{ choice: 1 }, { choice: 0 }, { choice: 3 }, { choice: "2" }, { choice: 547888 },
+      { videoKind: "unknown" }, { videoKind: "multi" }, { videoKind: "commentary" }, { ranges: null }, { extra: "private" },
+      { ranges: [null] }, { ranges: [row, row] }, { ranges: [last, row] }, { ranges: [row, { ...last, episode: 2 }] }]) {
+      await assert.rejects(run({ ...expected, ...bad }));
+    }
+    for (const bad of [{ first: 38 }, { first: 45 }, { last: 46 }, { last: 43 }, { last: 42.5 }, { choice: "2" },
+      { choice: 3 }, { choice: null }, { episode: 3 }, { episode: 0 }, { episode: 1.5 }, { segments: 0 }, { segments: 9 },
+      { segments: "2" }, { episodeId: 123 }]) {
+      await assert.rejects(run({ ...expected, ranges: [{ ...row, ...bad }] }));
+    }
+    await assert.rejects(api.runAiRecognition(config, input, async () => {
+      candidates[1].episodes = 99;
+      parts.push("41");
+      return { status: 200, text: reply({ ...expected, ranges: [{ ...last, last: 46 }] }) };
+    }));
   });
 
   test(platform + ": normalize URLs and bind saved credentials to their exact endpoint", () => {
@@ -305,12 +374,14 @@ for (const [platform, source] of [["userscript", user], ["extension", content]])
     const context = { bvid, collectionTitle: title, seasonKey: "default", seasonNo: null,
       groupStart: 1, groupEnd: 19, partCount: 19, partNo: 12, episodeNo: 12, title: "12",
       sourceEpisodes: pages.map(({ page, part }) => ({ partNo: page, episodeNo: page, title: part })) };
-    const tasks = new Set(), calls = [];
+    const tasks = new Set(), calls = [], submitted = [];
     let panel, failure = true, choice = 2, raw = JSON.stringify([bvid]);
     const scope = from(source, ["createAiTitles", "aiSearchTerms", "preserveAiTitleLanguage", "escapeHtml",
-      "getCompleteSeasonSource", "getCollectionInferenceSourceCount", "getCollectionInferenceSeasonInfo",
-      "getCollectionInferenceSubjectIdentity", "getCollectionInferenceSubjectTitles", "collectionInferenceSourceMatches",
-      "collectionInferenceTitlesMatch", "getCollectionInferenceAirDay", "parseChineseNumber", "getCollectionBindingSourceSignature"], {
+      "getAiPlaylistSource", "aiPlaylistRangeAt", "aiPlaylistCandidates", "mergeAiPlaylistTail", "validateAiPlaylistLabels", "aiPlaylistNumber",
+      "getCollectionInferenceSeasonInfo", "getCollectionInferenceAirDay", "parseChineseNumber"], {
+      getVideoPartListNodes: () => context.sourceEpisodes, getVideoPartNodeTitle: row => row.title,
+      getActiveVideoElement: () => null, getLongVideoDurationSeconds: () => 1440, LONG_VIDEO_MIN_DURATION_SECONDS: 7200,
+      parseCollectionPartTitle: () => null, aiPlaylistExtra: title => title.includes("预告"),
       state, document: { hidden: false, addEventListener() {} },
       window: { setTimeout(fn) { tasks.add(fn); return fn; }, clearTimeout(fn) { tasks.delete(fn); } },
       render() { panel?.sync(); }, readAiEnabled: () => true, watchAiSettings() {},
@@ -321,10 +392,17 @@ for (const [platform, source] of [["userscript", user], ["extension", content]])
       getCurrentVideoPartContext: () => context, getCurrentCollectionPartContext: () => context, getCollectionMappingRules: () => [],
       collectAiTitleFields: () => ({ videoTitle: title, partTitle: "12", partNumber: 12 }),
       async requestAiTitle(fields) {
-        calls.push(fields.seasonMatch ? "season" : "title");
-        if (!fields.seasonMatch) return { kind: "compilation", title: keyword, season: 4, episode: null };
+        calls.push(fields.playlistMatch ? "season" : "title");
+        if (!fields.playlistMatch) return { kind: "compilation", title: keyword, season: 4, episode: null };
+        submitted.push(clone(fields.playlistMatch));
         if (failure) throw new Error("AI 请求超时");
-        return { choice: await choice };
+        if (fields.playlistMatch.firstPart === 18) return { choice: 2, videoKind: "single", ranges: [] };
+        const first = await choice;
+        const split = first === 1 ? 11 : 8;
+        return { choice: 3 - first, videoKind: "single", ranges: [
+          { choice: first, first: 1, last: split, episode: 1, segments: 1 },
+          { choice: 3 - first, first: split + 1, last: 19, episode: 1, segments: 1 },
+        ] };
       },
     });
     const flush = async () => {
@@ -346,32 +424,41 @@ for (const [platform, source] of [["userscript", user], ["extension", content]])
     panel.retry();
     await flush();
     assert.match(panel.footer(), /未识别分篇/, "a model reversing the release dates cannot set the order");
-    assert.equal(panel.seasonPreview().ranges, undefined);
+    assert.equal(panel.preview().ranges, undefined);
     choice = 1;
     panel.retry();
     await flush();
     assert.equal(panel.footer(), "");
-    assert.equal(panel.seasonPreview().ranges[1].label, "当前 · P12–P19");
+    assert.equal(panel.preview().preferred.id, subjects[1].id);
+    assert.deepEqual(clone(panel.preview().ranges[1]), { choice: 2, first: 12, last: 19, episode: 1, segments: 1 });
     assert.deepEqual(calls, ["title", "season", "season", "season"]);
+    context.sourceEpisodes.push({ partNo: 20, episodeNo: 20, title: "花絮" });
+    context.partCount = 20;
+    panel.sync();
+    await flush();
+    assert.equal(submitted.length, 4);
+    assert.deepEqual(submitted.at(-1).parts, ["18", "19", "花絮"]);
+    assert.equal(panel.preview().preferred.id, subjects[1].id);
+    assert.equal(panel.preview().ranges[1].last, 19);
+    context.sourceEpisodes.pop();
+    context.partCount = 19;
     const stale = Promise.withResolvers();
     choice = stale.promise;
     await panel.refreshSettings();
     await flush();
+    const seasonCalls = submitted.length;
     context.sourceEpisodes[18].title = "预告";
     stale.resolve(1);
     await flush();
-    assert.equal(panel.seasonPreview(), null);
+    assert.equal(panel.preview(), null);
+    assert.equal(submitted.length, seasonCalls, "replaced rows must not trigger an automatic retry");
     context.sourceEpisodes[18].title = "19";
-    const seasonCalls = calls.filter(call => call === "season").length;
-    state.nonMainResults[1].eps = 9;
-    await panel.refreshSettings();
-    await flush();
-    assert.equal(panel.seasonPreview(), null);
-    state.nonMainResults[1].eps = 8;
+    assert.equal(panel.preview(), null, "restoring a row cannot revive the discarded request");
     raw = "[]";
-    panel.sync();
+    await panel.preparePreview(true);
     await flush();
-    assert.equal(calls.filter(call => call === "season").length, seasonCalls);
+    assert.equal(submitted.length, seasonCalls);
+    assert.equal(panel.preview(), null);
   });
 
   test(platform + ": only explicit video, uploader or series matches can authorize AI", () => {

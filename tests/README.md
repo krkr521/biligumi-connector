@@ -16,6 +16,8 @@ npm run check
 
 ## 隔离浏览器
 
+运行 `node scripts/browser-smoke.cjs playlist` 检查整份播放列表与长视频判断。离线回放覆盖第三名候选提到第一位、跨三季连续编号、每季从 1 开始编号、上下集、花絮跳过、补档、确认前取消、缺少前传关系时阻止整表保存、关闭识别后重载、已绑定章节复用，以及零结果不换词重搜。
+
 运行 `node scripts/browser-smoke.cjs ai` 可单独检查 AI 识别流程。两端使用[公开标题和结构化回复](fixtures/ai-titles.json)回放 `gpt-6-luna` 的两次实测，覆盖默认关闭、白名单、切换视频、移除白名单、迟到回复、数字番名、失败回退及手动重试。另用 `BV1wnUizLE8M` 的分 P 标题模拟模型漏报集号，核对 P3 的相邻标题、手动绑定、含第 1.5 集的章节列表，以及切到 P4 时没有新增模型请求。测试只使用虚构密钥和离线请求。
 
 已绑定场景使用[公开分 P 和章节数据](fixtures/ai-numbered-parts.json)回放 [B 站 P3](https://www.bilibili.com/video/BV1wnUizLE8M/?p=3) 与 [Bangumi 条目 536270](https://bgm.tv/subject/536270) 的匹配。P3 时长 32 分 42 秒，章节时长 23 分 40 秒。两端应直接高亮第 3 集《艾尔玛》，不显示 AI 卡片、不请求模型、不写进度。另用模拟超时和空选择检查底栏提示、手动重试、成功后清除提示，以及进度和外链保留。

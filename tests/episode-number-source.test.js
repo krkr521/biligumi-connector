@@ -125,8 +125,151 @@ function setupGrid(source, sorts) {
   return api;
 }
 
+function setupAiVideo(source, title, kind) {
+  const fixture = setupAutoIdentification(source);
+  const { api } = fixture;
+  api.part = { bvid: "BVTEST", partNo: 1, partCount: 1, title: "", episodeStart: null, episodeEnd: null };
+  api.rawTitle = title;
+  api.kind = kind;
+  api.state.longVideoEpisodeGuessEnabled = false;
+  api.state.aiTitles = {
+    longVideoKind: id => id === 111 ? api.kind : null,
+    longVideoPending: () => api.pending,
+    episodeId: () => undefined,
+  };
+  api.resolveLongVideoBindingSubject = id => id === 111 ? api.state.subject : null;
+  api.state.subject = { id: 111, type: 2, platform: "TV", total_episodes: 6 };
+  api.LONG_VIDEO_DETECTION_KEY_MEMO_MS = 2500;
+  runInSandbox(["getAiLongVideoAdvice", "getLongVideoDetectionCacheKey", "showLongVideoBindingPrompt", "resetLongVideoEpisodeGuess"]
+    .map(name => extractFunction(source, name)).join("\n"), api);
+  return fixture;
+}
+
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
   const source = readSource(file);
+  test(label + ": AI long-video ranges use actual chapters, preserve offsets and stay preview-only by default", async () => {
+    const { api, saves, marked, sample } = setupAiVideo(source, "动画 第三季下半部 07–12 一口气看完", "multi");
+    api.state.episodes = episodes(Array.from({ length: 12 }, (_, i) => i + 1));
+    api.state.subject.total_episodes = 12;
+    const video = api.getActiveVideoElement();
+    assert.equal(api.getLongVideoBindReadiness(video).reason, "recognized_video");
+    assert.equal(api.getLongVideoBindReadiness(video, 222).action, "prompt", "selection belongs to one subject");
+    assert.equal(api.getLongVideoEpisodeModeDecision(), true);
+    await sample(1145);
+    await sample(1165);
+    assert.deepEqual(marked, []);
+    assert.equal(api.state.currentEpisodeNo, 7);
+    assert.equal(api.state.longVideoEpisodeGuess.autoMarkSafe, false);
+    api.state.longVideoEpisodeGuessEnabled = true;
+    await sample(1440 + 1145);
+    await sample(1440 + 1165);
+    assert.equal(api.state.longVideoEpisodeGuess.autoMarkSafe, true);
+    assert.deepEqual(marked, [1007]);
+    video.duration += 7 * 1440;
+    const padded = api.getLongVideoDetection(video);
+    assert.equal(padded.autoMarkSafe, false);
+    assert.equal(padded.segment.firstEpisodeNo, 7, "padding must not change the range");
+    assert.equal(saves.length, 0, "the temporary decision never creates a BV preference");
+  });
+
+  test(label + ": AI long-video decisions are scoped to this P and cannot replace a stored mode", () => {
+    const { api } = setupAiVideo(source, "动画 第一季全6集", "multi");
+    const video = api.getActiveVideoElement();
+    const readiness = () => api.getLongVideoBindReadiness(video);
+    assert.equal(readiness().reason, "recognized_video");
+    api.state.longVideoEpisodeModes = { "bvid:BVTEST": false };
+    assert.equal(api.getLongVideoEpisodeModeDecision(), false);
+    assert.equal(readiness().reason, "decision_known");
+    api.state.longVideoEpisodeModes = {};
+    Object.assign(api.part, { partCount: 6, title: "第五话 未删减版" });
+    assert.equal(readiness().action, "prompt", "a whole-BV count cannot justify a range for a single P");
+    api.kind = "single";
+    assert.equal(readiness().reason, "recognized_video");
+    api.state.longVideoEpisodeGuessEnabled = true;
+    assert.equal(readiness().action, "bind", "a padded episode is not a compilation");
+    api.state.longVideoEpisodeModes = { "bvid:BVTEST": true };
+    assert.equal(api.getLongVideoEpisodeModeDecision(), true);
+    api.state.longVideoEpisodeModes = {};
+    api.state.longVideoEpisodeGuessEnabled = false;
+    api.part.title = "剧场版 完整版";
+    api.kind = "movie";
+    assert.equal(readiness().action, "prompt", "a conflicting TV season is not evidence for a film");
+    api.state.subject = { id: 111, type: 2, platform: "WEB", total_episodes: 1 };
+    api.state.episodes = episodes([1]);
+    assert.equal(readiness().reason, "recognized_video");
+    video.duration = 1000;
+    assert.equal(readiness().reason, "short_duration");
+  });
+
+  test(label + ": AI long-video auto-watch checks the current toggle and video offset under the binding lock", async () => {
+    const { api } = setupAiVideo(source, "动画 第一季全6集", "multi");
+    runInSandbox(extractFunction(source, "isAutoWatchLongVideoContextCurrent", { async: true }), api);
+    api.state.longVideoEpisodeGuessEnabled = true;
+    api.state.longVideoEpisodeGuess = api.getLongVideoDetection(api.getActiveVideoElement());
+    assert.equal(api.state.longVideoEpisodeGuess.autoMarkSafe, true);
+    api.STORAGE.longVideoEpisodeGuess = "enabled";
+    api.STORAGE.longVideoEpisodeVideoOffsets = "videoOffsets";
+    runInSandbox(["initialNumber", "getLongVideoVideoOffsetSeconds"].map(name => extractFunction(source, name)).join("\n"), api);
+    api.readValueFresh = async key => key === "enabled" ? "1" : "0";
+    api.readJsonValueFresh = async key => key === "videoOffsets" ? { "bvid:BVTEST": 0 } : {};
+    assert.equal(await api.isAutoWatchLongVideoContextCurrent(), true);
+    api.readValueFresh = async () => "0";
+    assert.equal(await api.isAutoWatchLongVideoContextCurrent(), false, "another tab disabled the feature");
+    api.readValueFresh = async () => "1";
+    api.readJsonValueFresh = async key => key === "videoOffsets" ? { "bvid:BVTEST": 3600 } : {};
+    assert.equal(await api.isAutoWatchLongVideoContextCurrent(), false, "another tab recalibrated the timeline");
+  });
+
+  test(label + ": AI long-video suggestions need compatible local labels and episode bounds", () => {
+    const { api } = setupAiVideo(source, "动画", "multi");
+    const video = api.getActiveVideoElement();
+    for (const title of ["动画", "动画 第5集", "动画 全12话", "动画 07–12", "动画 01–03、05–06", "动画 01–06 解说速看",
+      "动画 01–03+05", "动画 01–03集下", "动画 第5集 01–03"]) {
+      api.rawTitle = title;
+      assert.equal(api.getLongVideoBindReadiness(video).action, "prompt", title);
+      assert.equal(api.getLongVideoEpisodeModeDecision(), null, title);
+    }
+    api.rawTitle = "动画 第一季01–06一口气看完";
+    assert.equal(api.getLongVideoEpisodeModeDecision(), true);
+    api.state.episodes = episodes([1, 2, 3, 5, 5, 6]);
+    assert.equal(api.getLongVideoEpisodeModeDecision(), null, "a missing chapter cannot be supplied by the model");
+    api.rawTitle = "动画 第一季全6集";
+    assert.equal(api.getLongVideoEpisodeModeDecision(), null, "totals cannot validate a duplicate chapter");
+  });
+
+  test(label + ": pending AI long-video decisions suppress automatic prompts, but preserve manual binds", async () => {
+    const { api, saves, marked, sample } = setupAiVideo(source, "动画 第1集", null);
+    api.pending = true;
+    await sample(6900);
+    assert.ok(!api.state.longVideoBindingPrompt);
+    api.pending = false;
+    await sample(6930);
+    assert.equal(api.state.longVideoBindingPrompt.mode, "identify", "unknown falls back to existing UI");
+    api.kind = "commentary";
+    await sample(6940);
+    assert.equal(api.state.longVideoBindingPrompt, null);
+    api.showLongVideoBindingPrompt(111, api.captureRouteContext(), { mode: "bind", durationSeconds: 8640 });
+    await sample(6950);
+    assert.equal(api.state.longVideoBindingPrompt.mode, "bind");
+    assert.deepEqual(marked, []);
+    assert.equal(saves.length, 0);
+  });
+
+  test(label + ": AI commentary cannot earn progress even when identified during a pending watch", async () => {
+    const { api, marked, sample } = setupAiVideo(source, "动画 第1集 解说速看", null);
+    api.getActiveVideoElement().duration = 100;
+    await sample(79);
+    let pending = false;
+    api.recordCurrentCollectionSegmentProgressIfNeeded = async () => {
+      pending = true;
+      api.kind = "commentary";
+      return true;
+    };
+    await sample(81);
+    assert.equal(pending, true);
+    await sample(82);
+    assert.deepEqual(marked, []);
+  });
   test(label + ": a repeated season between episode labels cannot become an ordinary watch target", () => {
     const api = setup(source);
     api.state.episodes = episodes([11, 12, 13]);

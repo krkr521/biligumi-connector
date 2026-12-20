@@ -1,6 +1,6 @@
 "use strict";
 // Run at the repository root with playwright-core and Chromium installed.
-// node scripts/browser-smoke.cjs [all|tabs|login|bench|recognition|requests|progress|settings|ratings|ai]
+// node scripts/browser-smoke.cjs [all|tabs|login|bench|recognition|requests|progress|settings|ratings|ai|playlist]
 // No real services. Uses an ephemeral profile in headless Chromium.
 // All service-worker requests use a mock fetch. The userscript receives mock GM* APIs.
 // Every browser page request is fulfilled locally, including the two video page fixtures.
@@ -9,7 +9,7 @@ const fs = require("node:fs"),
   path = require("node:path");
 const { chromium } = require(process.env.BILIGUMI_PLAYWRIGHT || "playwright-core");
 const phase = process.argv[2] || "all";
-const regressions = ["recognition", "requests", "progress", "settings", "ratings", "ai"];
+const regressions = ["recognition", "requests", "progress", "settings", "ratings", "ai", "playlist"];
 assert.ok(["all", "tabs", "login", "bench", ...regressions].includes(phase));
 const script = fs.readFileSync("userscript/biligumi-connector.user.js", "utf8");
 let ext = path.resolve("extension");

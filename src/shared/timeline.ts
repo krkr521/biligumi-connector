@@ -15,7 +15,7 @@ export type {
 
 type DurationRange = { minSeconds: number; maxSeconds: number };
 
-declare const state: EpisodeListState & {
+declare const state: EpisodeListState & Pick<import("./long-video").LongVideoState, "aiTitles" | "longVideoEpisodeGuessEnabled"> & {
   pageKey: string;
   unconfirmedVideoTitle: string;
   rawTitle: string;
@@ -144,13 +144,18 @@ declare const getOfficialBangumiProgressEpisodeNo: typeof import("./episodes").g
     // The sidebar may correct the range of the same BV/P while the player
     // keeps running. Check it even inside the short settings memo window.
     const partKey = getLongVideoPartCacheKey();
+    const duration = getLongVideoDurationSeconds(video);
+    const aiKind = state.subjectId && state.aiTitles?.longVideoKind && duration > LONG_VIDEO_MIN_DURATION_SECONDS
+      ? state.aiTitles.longVideoKind(state.subjectId) : null;
+    const aiKey = aiKind ? JSON.stringify([aiKind, getPageTitle(), state.longVideoEpisodeGuessEnabled]) : "";
     const cheapKey = [
       state.pageKey,
       partKey,
+      aiKey,
       String(location.search || ""),
       String(state.subjectId || 0),
       String(state.episodes.length),
-      String(Math.round(getLongVideoDurationSeconds(video))),
+      String(Math.round(duration)),
     ].join("|");
     const memo = state.longVideoDetectionKeyMemo;
     if (memo && memo.cheapKey === cheapKey && now - memo.stamp < LONG_VIDEO_DETECTION_KEY_MEMO_MS) {
@@ -159,9 +164,10 @@ declare const getOfficialBangumiProgressEpisodeNo: typeof import("./episodes").g
     const fullKey = [
       state.pageKey,
       partKey,
+      aiKey,
       String(state.subjectId || 0),
       String(state.episodes.length),
-      String(Math.round(getLongVideoDurationSeconds(video))),
+      String(Math.round(duration)),
       String(getLongVideoEpisodeModeDecision()),
       String(getEffectiveLongVideoOffsetSeconds()),
     ].join("|");

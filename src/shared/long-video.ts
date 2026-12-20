@@ -1,6 +1,6 @@
 import type { Platform } from "../types/platform";
 import type { BgmPage, CollectionState } from "../types/collection";
-import type { ActiveDetection, Episode, EpisodeListState, LongVideoDetection, LongVideoGuess } from "../types/episodes";
+import type { ActiveDetection, Episode, EpisodeListState, EpisodeSegment, LongVideoDetection, LongVideoGuess } from "../types/episodes";
 import type { VideoOwner as Owner, InferenceSubject } from "../types/inference";
 
 export type {
@@ -34,6 +34,8 @@ type MovieSubject = InferenceSubject;
 type MovieClassification = { isMovie: boolean; checkedAt: number | string };
 type MovieCache = Record<string, MovieClassification>;
 type VideoFlags = Record<string, boolean>;
+type AiVideoKind = "single" | "multi" | "movie" | "commentary";
+type AiVideoAdvice = { kind: AiVideoKind; segment?: EpisodeSegment };
 type LongVideoMaps = {
   longVideoEpisodeVideoOffsets: Record<string, number>;
   longVideoEpisodeModes: VideoFlags;
@@ -41,12 +43,14 @@ type LongVideoMaps = {
   animeMovieClassifications: MovieCache;
 };
 type BindReadiness =
+  | { action: "bind"; reason: "recognized_video"; durationSeconds: number }
   | { action: "bind"; reason: "not_applicable" | "anime_movie" | "decision_known" | "short_duration" | "part_pending"; durationSeconds?: number }
   | { action: "wait"; reason: "duration_unknown"; waitingFor: "duration"; statusText: string; durationSeconds: 0 }
   | { action: "auto"; reason: "auto_identify"; durationSeconds: number }
   | { action: "prompt"; reason: "long_duration"; durationSeconds: number };
 
 export type LongVideoState = Pick<CollectionState, "subjectId" | "message" | "error"> & Pick<EpisodeListState, "currentEpisodeNo"> & LongVideoMaps & {
+  aiTitles?: { longVideoKind?(subjectId: number): AiVideoKind | null };
   rawTitle: string;
   observedSeasonEpisodeKey: string;
   subject: InferenceSubject | null;
@@ -69,6 +73,7 @@ declare const getLongVideoOwnerLabel: typeof import("./parts").getLongVideoOwner
 declare const normalizeLongVideoOffsetSeconds: typeof import("./timeline").normalizeLongVideoOffsetSeconds;
 declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBangumiPage;
 declare const writeJsonValueAsync: Platform["writeJsonValueAsync"];
+declare const readValueFresh: Platform["readValueFresh"];
 declare const readJsonValueFresh: Platform["readJsonValueFresh"];
 declare const withBindingsLock: Platform["withBindingsLock"];
 declare const resetAutoWatchObservationState: typeof import("./skip-controls").resetAutoWatchObservationState;
@@ -87,6 +92,15 @@ declare const getNormalEpisodes: typeof import("./episodes").getNormalEpisodes;
 declare const bgmRequest: typeof import("./relay").bgmRequest;
 declare const isEpisodePage: typeof import("./api").isEpisodePage;
 declare const getLongVideoEpisodeSegment: typeof import("./parts").getLongVideoEpisodeSegment;
+declare const getEpisodeLabelLocalNo: typeof import("./parts").getEpisodeLabelLocalNo;
+declare const getEpisodeSortValue: typeof import("./episodes").getEpisodeSortValue;
+declare const parseLongVideoPartTitle: typeof import("./parts").parseLongVideoPartTitle;
+declare const selectLongVideoEpisodeSegment: typeof import("./parts").selectLongVideoEpisodeSegment;
+declare const detectEpisodeNo: typeof import("./titles").detectEpisodeNo;
+declare const hasMultipleEpisodeLabels: typeof import("./titles").hasMultipleEpisodeLabels;
+declare const isNonMainEpisodeTitle: typeof import("./titles").isNonMainEpisodeTitle;
+declare const normalizeEpisodeSeparators: typeof import("./titles").normalizeEpisodeSeparators;
+declare const parseChineseNumber: typeof import("./collection-layout").parseChineseNumber;
 declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLongVideoEpisodeTimeline;
 
   function getLongVideoOwnerInfo(): Owner {
@@ -151,7 +165,11 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
     const mode = getStoredLongVideoEpisodeModeDecision();
     const modes = normalizeStoredMap(await readJsonValueFresh(STORAGE.longVideoEpisodeModes, {}), initialBoolean);
     if (getStoredLongVideoEpisodeModeDecision(modes) !== mode) return false;
-    if (!mode || getLongVideoEpisodeModeDecision() !== true) return true;
+    // A temporary compilation decision has no saved mode. Its offsets
+    // still have to agree with the timeline used for the progress sample.
+    if (getLongVideoEpisodeModeDecision() !== true) return !state.longVideoEpisodeGuess?.active;
+    if (mode === null && (!state.longVideoEpisodeGuessEnabled
+      || await readValueFresh(STORAGE.longVideoEpisodeGuess, "0") !== "1")) return false;
 
     const start = state.longVideoEpisodeGuess?.timeline.startTime;
     const videos = normalizeStoredMap(await readJsonValueFresh(STORAGE.longVideoEpisodeVideoOffsets, {}), initialNumber);
@@ -353,8 +371,76 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
     return null;
   }
 
+  // A model verdict only applies to this selection. Never put it into the
+  // user's BV-wide mode map, or use the upload duration to choose episodes.
+  function getAiLongVideoAdvice(kind: AiVideoKind, subjectId: number, duration: number): AiVideoAdvice | null {
+    if (!(duration > LONG_VIDEO_MIN_DURATION_SECONDS) || !/^\/video\/BV/i.test(location.pathname)) return null;
+    if (kind === "commentary") return { kind };
+    const part = getCurrentVideoPartContext();
+    if (!part) return null;
+    // A multi-P heading often describes an entire season even when each
+    // part contains a single episode. Only its own label can support a range.
+    const title = normalizeEpisodeSeparators(part.partCount > 1 ? part.title : getPageTitle(true)).trim();
+    if (!title || isNonMainEpisodeTitle(title) || /解[说說]|速看|混剪|[盘盤][点點]|[讲講]解|切片|片段|剪[辑輯]/.test(title)) return null;
+    const subject = state.subjectId === subjectId && state.subject?.id === subjectId
+      ? state.subject : resolveLongVideoBindingSubject(subjectId);
+    if (!subject || (subject.type != null && subject.type !== 2)) return null;
+    const episodes = state.subjectId === subjectId ? getNormalEpisodes() : [];
+    const declared = Number(subject.total_episodes) || Number(subject.eps);
+    const count = episodes.length || declared;
+    if (kind === "movie") {
+      return /[剧劇][场場]版|[电電]影|\bmovie\b/i.test(title) && getAnimeMoviePlatformDecision(subject) !== false
+        && count === 1 && !(declared > 1) ? { kind } : null;
+    }
+    if (getAnimeMoviePlatformDecision(subject) === true) return null;
+    const total = title.match(/[全共]\s*([\d零〇一二两兩三四五六七八九十百]+)\s*[集话話]/);
+    const ranges = [...title.matchAll(/(?<![a-z\d.])(?:(?:第|ep?\.?)\s*)?(\d{1,3})\s*[集话話]?\s*[-~至到]\s*(?:第|ep?\.?)?\s*(\d{1,3})(?![a-z\d.季年月日])/gi)];
+    if (kind === "single") {
+      if (ranges.length || total || /全集|[连連]播/.test(title)) return null;
+      const label = detectEpisodeNo(title, { allowBare: part.partCount > 1, allowZero: true });
+      if (label == null || (episodes.length && getEpisodeLabelLocalNo(label, episodes) == null)) return null;
+      return { kind };
+    }
+    if (kind !== "multi" || !(count > 1) || ranges.length > 1) return null;
+    const parsed = part.partCount > 1 ? part : parseLongVideoPartTitle(title);
+    const range = ranges[0];
+    if (range) {
+      const tail = title.slice(range.index + range[0].length).replace(/^\s*[集话話]/, "");
+      if (hasMultipleEpisodeLabels(tail, true) || detectEpisodeNo(title.slice(0, range.index) + " " + tail) != null) return null;
+    }
+    const start = range ? Number(range[1]) : parsed?.episodeStart;
+    const end = range ? Number(range[2]) : parsed?.episodeEnd;
+    if (start == null || end == null) {
+      // A generic "合集" alone does not establish a run of full episodes.
+      if ((!total && !/全集/.test(title)) || detectEpisodeNo(title) != null || count < 4
+        || (total && parseChineseNumber(total[1]) !== count) || (declared > 0 && declared !== count)) return null;
+      if (episodes.length) {
+        const first = getEpisodeSortValue(episodes[0]);
+        if (!Number.isSafeInteger(first) || episodes.some((ep, i) => getEpisodeSortValue(ep) !== first + i)) return null;
+      }
+      return { kind };
+    }
+    if (end <= start || end - start + 1 > count || (parsed?.episodeStart != null && parsed.episodeStart !== start)
+      || (parsed?.episodeEnd != null && parsed.episodeEnd !== end)) return null;
+    // Candidate metadata is enough to skip a question before binding.
+    // Always recheck the actual chapter ordinals when the bundle loads.
+    if (!episodes.length) return { kind };
+    const segment = selectLongVideoEpisodeSegment(episodes, {
+      ...part, episodeStart: start, episodeEnd: end, rangeLabel: "第" + start + "–" + end + "集",
+    });
+    return segment.rangeApplied ? { kind, segment } : null;
+  }
+
   function getLongVideoEpisodeModeDecision(): boolean | null {
     const mode = getStoredLongVideoEpisodeModeDecision();
+    if (mode === null && state.subjectId) {
+      const kind = state.aiTitles?.longVideoKind?.(state.subjectId);
+      if (kind) {
+        const duration = getLongVideoDurationSeconds(getActiveVideoElement());
+        const advice = getAiLongVideoAdvice(kind, state.subjectId, duration);
+        if (advice) return advice.kind === "multi";
+      }
+    }
     // A previous binding can leave a compilation preference on this video.
     // Only live evidence of a single film can override it for playback.
     // Cached classifications and incomplete series must never enable a
@@ -569,6 +655,10 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
       if (/^\/video\/BV/i.test(location.pathname) && !getLongVideoDecisionKey(true)) {
         return { action: "bind", reason: "part_pending" };
       }
+      const kind = state.aiTitles?.longVideoKind?.(safeSubjectId);
+      if (kind && getAiLongVideoAdvice(kind, safeSubjectId, duration)) {
+        return { action: "bind", reason: "recognized_video", durationSeconds: duration };
+      }
       if (state.longVideoEpisodeGuessEnabled) {
         return {
           action: "auto",
@@ -649,7 +739,9 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
     if (!ownerKey) return { active: false, reason: "尚未识别当前 UP 的 UID。" };
     if (!state.subjectId) return { active: false, reason: "当前视频尚未绑定 Bangumi 条目。" };
     const allEpisodes = getNormalEpisodes();
-    let segment = getLongVideoEpisodeSegment(allEpisodes);
+    const advice = state.aiTitles?.longVideoKind?.(state.subjectId) === "multi" && getStoredLongVideoEpisodeModeDecision() === null
+      ? getAiLongVideoAdvice("multi", state.subjectId, duration) : null;
+    let segment = advice?.segment ?? getLongVideoEpisodeSegment(allEpisodes);
     // A BV-wide preference cannot tell us which season or range is playing.
     if (segment.part && segment.part.partCount > 1 && !segment.part.title) {
       return { active: false, reason: "正在等待当前分P标题。" };
@@ -660,7 +752,7 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
     const startOffset = getEffectiveLongVideoOffsetSeconds(ownerKey);
     let timeline = buildLongVideoEpisodeTimeline(episodes, startOffset, segment.firstEpisodeNo);
     let rangeTimingMismatch = segment.rangeApplied && duration - timeline.endTime > LONG_VIDEO_DISPLAY_OVERFLOW_TOLERANCE_SECONDS;
-    if (rangeTimingMismatch && episodes.length < allEpisodes.length) {
+    if (!advice && rangeTimingMismatch && episodes.length < allEpisodes.length) {
       const fallbackTimeline = buildLongVideoEpisodeTimeline(allEpisodes, startOffset, 1);
       if (Math.max(0, fallbackTimeline.endTime - duration) <= LONG_VIDEO_DISPLAY_OVERFLOW_TOLERANCE_SECONDS) {
         segment = { ...segment, episodes: allEpisodes, firstEpisodeNo: 1, rangeApplied: false, rangeFallback: true };
@@ -680,14 +772,17 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
     const trailingOverflowSeconds = Math.max(0, duration - timeline.endTime);
     const timelineCoverageMismatch = !segment.rangeApplied
       && trailingOverflowSeconds > LONG_VIDEO_DISPLAY_OVERFLOW_TOLERANCE_SECONDS;
-    const autoMarkSafe = !segment.rangeFallback
+    const previewOnly = advice && !state.longVideoEpisodeGuessEnabled;
+    const autoMarkSafe = !previewOnly && !segment.rangeFallback
       && !rangeTimingMismatch
       && !timelineCoverageMismatch
       && timeline.safeForAutoMark
       && overflowSeconds <= LONG_VIDEO_AUTO_MARK_OVERFLOW_TOLERANCE_SECONDS;
     return {
       active: true,
-      reason: segment.rangeFallback
+      reason: previewOnly
+        ? "已识别为多集长视频。开启长视频自动识别后，满足时间线条件时可自动标记。"
+        : segment.rangeFallback
         ? `分P标注的 ${segment.rangeLabel || "章节范围"} 与当前 Bangumi 条目或视频时长不吻合，已按整季显示推测且不会自动标记。`
         : rangeTimingMismatch
         ? `分P标注的 ${segment.rangeLabel || "章节范围"} 对应正片时长明显短于视频，仅显示推测且不会自动标记。`
