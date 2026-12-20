@@ -59,7 +59,7 @@ export interface CollectionWriteState {
   pendingEpisodeReplies?: Set<{ id: number; superseded: boolean }>;
   unverifiedEpisodes?: Map<number, 0 | 2>;
   progressMissing?: boolean;
-  progressStale?: object;
+  progressStale?: { affected?: Set<number> };
   progressReadBarrier?: number;
   deletionVersion?: number;
 }

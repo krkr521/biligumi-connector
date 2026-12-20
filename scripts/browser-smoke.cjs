@@ -838,8 +838,13 @@ async function tabs({ ctx, io, page, isExt, log }) {
     return [remote, await panel.locator(".biligumi-episode.done").count()];
   };
   for (const tab of [page, second]) await tab.locator(".biligumi-foot").filter({ hasText: "2/2 已看" }).waitFor();
+  const draft = second.locator("#biligumi-connector-panel [data-role=progress]");
+  await draft.fill("1");
   log("首页清空两集", [[], 0], await save(page, 0));
-  log("另一页按原先显示的两集保存，补回已撤销的集数", [[1001, 1002], 2], await save(second, 2));
+  await second.bringToFront();
+  await second.locator(".biligumi-foot").filter({ hasText: "0/2 已看" }).waitFor();
+  log("另一页显示已清零，保留输入的集数", ["1", "0"], await draft.evaluate(field => [field.value, field.defaultValue]));
+  log("另一页提交两集，补回已撤销的集数", [[1001, 1002], 2], await save(second, 2));
   log("首页再次清零，撤销另一页刚标记的两集", [[], 0], await save(page, 0));
   // Starting with only EP2 watched, two independent diffs would cancel
   // EP2 and mark only EP1. The queued save must see the completed reset.

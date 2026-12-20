@@ -1625,6 +1625,84 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a visible player coalesces remote progress checks without overwriting unrelated or newer state", async () => {
+    for (const mode of ["complete", "offline", "missing", "newer", "focus lost", "account", "route", "writing", "reading"]) {
+      let focused = false, focus, reads = 0, renders = 0;
+      const gate = deferred();
+      const scope = progressSandbox(source, extension, {
+        document: { hasFocus: () => focused },
+        createBgmApiRelayScope: choice => {
+          assert.equal(choice, "official");
+          return {};
+        },
+        finishBgmApiRelayScope: noop,
+        render: () => { renders++; },
+        bgmRequestPagedData: async (_path, options) => {
+          reads++;
+          assert.equal(options.authToken, "TOKEN_A");
+          assert.equal(options.dedup, false);
+          assert.equal(options.maxRetries, 0);
+          return gate.promise;
+        },
+      }, ["bindEpisodeProgressChanges"]);
+      scope.state.accountId = 77;
+      scope.state.episodeCollections = [{ episode: scope.state.episodes[0], type: 2 }];
+      scope.window.addEventListener = (event, fn) => { if (event === "focus") focus = fn; };
+      const notify = scope.api.bindEpisodeProgressChanges();
+      const writes = scope.api.getCollectionWriteState(101);
+      notify("101|other|1|77|1002");
+      assert.equal(scope.timers.length, 0, "a background page should not fetch");
+      focused = true;
+      focus();
+      notify("101|other|2|77|1002");
+      const checking = Promise.all(scope.timers.splice(0).map(timer => timer()));
+      assert.equal(reads, 1);
+      if (mode === "focus lost") focused = false;
+      if (mode === "account") changeContext(scope, "token");
+      if (mode === "route") changeContext(scope, "route");
+      if (mode === "newer") notify("101|other|3|77|1002");
+      if (mode === "writing") await scope.api.trackCollectionWrite(Promise.resolve(), 101, scope.state.accountVersion);
+      if (mode === "reading") writes.readSeq++;
+      if (mode === "offline") gate.reject(new Error("offline"));
+      else gate.resolve({ data: [{ episode: { id: 1002 }, type: 2 }], notFound: mode === "missing" });
+      await checking;
+      assert.equal(scope.api.getEpisodeCollectionType(1002), mode === "complete" ? 2 : 0, mode);
+      if (["account", "route"].includes(mode)) continue;
+      assert.equal(scope.api.getEpisodeCollectionType(1001), 2, mode);
+      assert.equal(renders, mode === "complete" ? 1 : 0, mode);
+      assert.ok(writes.progressStale, "a passive display check does not authorize the next batch");
+      if (mode === "complete") {
+        focus();
+        assert.equal(scope.timers.length, 0, "ordinary focus alone does not poll");
+      }
+    }
+  });
+
+  test(label + ": changing an episode locally supersedes its pending passive check", async () => {
+    let focused = false, focus, reads = 0;
+    const scope = progressSandbox(source, extension, {
+      document: { hasFocus: () => focused },
+      createBgmApiRelayScope: () => ({}), finishBgmApiRelayScope: noop, writeValueAsync: async () => {},
+      bgmRequest: async path => path.startsWith("/v0/subjects/") ? { id: 101 } : { type: 3 },
+      bgmRequestPagedData: async path => {
+        if (path.startsWith("/v0/episodes?")) return { data: scope.state.episodes };
+        reads++;
+        return { data: [] };
+      },
+    }, ["bindEpisodeProgressChanges"], true);
+    scope.state.accountId = 77;
+    scope.window.addEventListener = (event, fn) => { if (event === "focus") focus = fn; };
+    const notify = scope.api.bindEpisodeProgressChanges();
+    notify("101|other|1|77|1001,1002");
+    await scope.api.toggleEpisode(1002, false);
+    assert.equal(scope.api.getEpisodeCollectionType(1002), 2);
+    focused = true;
+    focus();
+    for (const timer of scope.timers.splice(0)) await timer();
+    assert.equal(reads, 2);
+    assert.equal(scope.api.getEpisodeCollectionType(1002), 2);
+  });
+
   test(label + ": rejecting a target after a conflicting tab read keeps the affected IDs for the next save", async () => {
     for (const initial of [0, 2]) {
       let target = initial, remote = initial ? 0 : 2, cleaned = 0;

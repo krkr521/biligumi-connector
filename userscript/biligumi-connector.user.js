@@ -9506,11 +9506,43 @@
   function bindEpisodeProgressChanges() {
     const source = Math.random().toString(36).slice(2);
     let sequence = 0;
-    const invalidate = () => {
-      if (state.subjectId && state.token) getCollectionWriteState(state.subjectId).progressStale = {};
+    const invalidate = (ids) => {
+      if (!state.subjectId || !state.token) return;
+      const writes = getCollectionWriteState(state.subjectId);
+      const affected = writes.progressStale?.affected ?? new Set();
+      ids?.forEach(id => affected.add(id));
+      const stale = writes.progressStale = { affected };
+      if (!affected.size || !document.hasFocus?.()) return;
+      const context = captureCollectionOperationContext();
+      const accountId = state.accountId;
+      const { version, readSeq } = writes;
+      const current = () => writes.progressStale === stale && document.hasFocus() && isCollectionOperationContextCurrent(context)
+        && state.accountId === accountId
+        && !writes.count && writes.version === version && writes.readSeq === readSeq && writes.publishedRead === readSeq
+        && !state.busy && !state.collectionEditContext && !state.autoEpisodeSyncing && hasCollection()
+        && !state.manualProgressWrites.has(`${context.accountVersion}:${context.subjectId}`);
+      // Coalesce a burst of notifications. A passive check is official-only,
+      // never prompts or consumes the next manual save's verification.
+      window.setTimeout(async () => {
+        if (!current()) return;
+        // While hidden, this page may itself have committed a newer mark.
+        const changed = state.collectionRefreshContext?.progressRefresh?.changedElsewhere;
+        getPendingEpisodeProgress(writes)?.forEach((_type, id) => {
+          if (!changed?.has(id)) affected.delete(id);
+        });
+        if (!affected.size) return;
+        const rows = await readEpisodeWriteResult(context, false, current).catch(() => null);
+        if (!rows || !current()) return;
+        // A lagging replica for a different episode must not replace this
+        // tab's own acknowledgement or overwrite an unrelated draft.
+        state.episodeCollections = state.episodeCollections.filter(row => !affected.has(row.episode.id))
+          .concat(rows.filter(row => affected.has(row.episode.id)));
+        affected.clear();
+        render();
+      }, 250);
     };
     // Covers a suspended tab or an adapter without change listeners.
-    window.addEventListener("focus", invalidate);
+    window.addEventListener("focus", () => invalidate());
     state.notifyEpisodeChange = (context, affected) => {
       const signal = [context.subjectId, source, ++sequence];
       if (affected?.length && state.accountId && context.accountVersion === state.accountVersion && context.token === state.token) {
@@ -9524,9 +9556,9 @@
       const [subject, sender, , account, affected] = value.split("|");
       if (!sender || sender === source || subject !== String(state.subjectId) || !state.token) return;
       if (account && state.accountId && account !== String(state.accountId)) return;
-      invalidate();
-      if (!affected || !state.accountId || account !== String(state.accountId)) return;
+      if (!affected || !state.accountId || account !== String(state.accountId)) return invalidate();
       const ids = affected.split(",").map(Number).filter(id => Number.isSafeInteger(id) && id > 0);
+      invalidate(ids);
       cancelPendingAutoWatch(ids);
       const progress = state.collectionRefreshContext?.progressRefresh;
       if (!progress?.confirmed.size) return;
