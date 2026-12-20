@@ -706,7 +706,7 @@
     // Invalidate a stale observation without blocking a later crossing of
     // the new threshold or changing a draft in the settings dialog.
     const threshold = getAutoWatchThreshold();
-    state.autoWatchThresholds = normalizeStoredMap(thresholds, initialNumber);
+    applyStoredAutoWatchThresholds(thresholds);
     return threshold === getAutoWatchThreshold();
   }
 

@@ -143,6 +143,7 @@ declare const isCurrentEpisodeNumber: typeof import("./episodes").isCurrentEpiso
     const progress = getAutoWatchProgressSample(video, longVideoGuess);
     if (end - start >= AUTO_WATCH_LARGE_FORWARD_JUMP_SECONDS && progress) {
       state.autoWatchBlockedKey = syncKey;
+      state.autoWatchInitialBlockThreshold = 0;
     }
   }
 
@@ -168,6 +169,7 @@ declare const isCurrentEpisodeNumber: typeof import("./episodes").isCurrentEpiso
     }
     if (state.autoWatchLastVideoKey && state.autoWatchLastVideoKey !== syncKey) {
       if (state.autoWatchBlockedKey !== syncKey) state.autoWatchBlockedKey = "";
+      state.autoWatchInitialBlockThreshold = 0;
       state.autoWatchSeekVideo = null;
       state.autoWatchSeekStartTime = null;
       state.autoWatchLastObservedAt = 0;
@@ -175,8 +177,9 @@ declare const isCurrentEpisodeNumber: typeof import("./episodes").isCurrentEpiso
     }
     const lastTime = state.autoWatchLastVideoKey === syncKey ? Number(state.autoWatchLastVideoTime) : 0;
     const lastObservedAt = state.autoWatchLastVideoKey === syncKey ? Number(state.autoWatchLastObservedAt) : 0;
-    if (state.autoWatchRecordedFragment && watchedPercent < getAutoWatchThreshold()) state.autoWatchRecordedFragment = "";
-    const firstObservationAtOrPastThreshold = !lastTime && watchedPercent >= getAutoWatchThreshold();
+    const threshold = getAutoWatchThreshold();
+    if (state.autoWatchRecordedFragment && watchedPercent < threshold) state.autoWatchRecordedFragment = "";
+    const firstObservationAtOrPastThreshold = !lastTime && watchedPercent >= threshold;
     // Explicit seeks are blocked in handleAutoWatchSeekEnd even below threshold.
     // Here only treat large currentTime gaps as jumps when wall-clock time cannot
     // explain them (background/throttle/tab restore must remain natural).
@@ -184,14 +187,18 @@ declare const isCurrentEpisodeNumber: typeof import("./episodes").isCurrentEpiso
       && currentTime - lastTime >= AUTO_WATCH_LARGE_FORWARD_JUMP_SECONDS
       && !isNaturalAutoWatchTimeAdvance(lastTime, currentTime, lastObservedAt, now);
     if (firstObservationAtOrPastThreshold || jumpedForward) {
+      // A late increase can put the first observation below the saved
+      // threshold. Never relax an explicit seek, jump or cancellation.
+      state.autoWatchInitialBlockThreshold = firstObservationAtOrPastThreshold && state.autoWatchBlockedKey !== syncKey
+        ? threshold : 0;
       state.autoWatchBlockedKey = syncKey;
-    } else if (
-      state.autoWatchBlockedKey === syncKey
-      && watchedPercent < getAutoWatchThreshold()
-      && lastTime > 0
-      && currentTime < lastTime
-    ) {
-      state.autoWatchBlockedKey = "";
+    } else if (state.autoWatchBlockedKey === syncKey && lastTime > 0) {
+      const raised = state.autoWatchInitialBlockThreshold > 0 && threshold > state.autoWatchInitialBlockThreshold
+        && state.autoWatchLastVideoPercent < threshold;
+      if (raised || (watchedPercent < threshold && currentTime < lastTime)) {
+        state.autoWatchBlockedKey = "";
+        state.autoWatchInitialBlockThreshold = 0;
+      }
     }
     state.autoWatchLastVideoKey = syncKey;
     state.autoWatchLastVideoTime = currentTime;
@@ -200,9 +207,16 @@ declare const isCurrentEpisodeNumber: typeof import("./episodes").isCurrentEpiso
     state.autoWatchSawHiddenSinceLastObservation = false;
   }
 
-  function resetAutoWatchObservationState(): void {
+  function resetAutoWatchObservationState(options?: { keepBelowThreshold?: boolean }): void {
     // A pause and immediate resume must still invalidate an older pending mark.
     state.autoWatchGeneration = (state.autoWatchGeneration || 0) + 1;
+    // A delayed event can arrive after playback resumed. Keep a safe
+    // baseline only when both the last sample and the live player are
+    // below the threshold. A confirmed pause always performs a full reset.
+    if (options?.keepBelowThreshold && !state.autoWatchBoundary && state.autoWatchLastVideo) {
+      const live = getAutoWatchProgressSample(state.autoWatchLastVideo, null);
+      if (live && Math.max(live.watchedPercent, state.autoWatchLastVideoPercent) < getAutoWatchThreshold()) return;
+    }
     state.autoWatchBoundary = null;
     state.autoWatchLastVideo = null;
     state.autoWatchLastPlaybackTime = 0;
@@ -214,6 +228,7 @@ declare const isCurrentEpisodeNumber: typeof import("./episodes").isCurrentEpiso
     state.autoWatchSeekVideo = null;
     state.autoWatchSeekStartTime = null;
     state.autoWatchBlockedKey = "";
+    state.autoWatchInitialBlockThreshold = 0;
     state.autoWatchRecordedFragment = "";
   }
 

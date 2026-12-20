@@ -319,9 +319,9 @@ function settingsSandbox(source, extension, store, tokenInput) {
     "getSettingsDialogSnapshot", "formatWhitelistForSettings",
     "readSettingsHotkey", "setOpedSkipEnabled", "clearSavedAccessToken", "getApiRelayAutoFallbackSetting",
     "normalizeAccessTokenInput", "isValidAccessToken", "syncAccessTokenFromStorage", "syncApiRelayAutoFallbackFromStorage",
-    "syncAutoWatchThresholdsFromStorage", "syncOpedSkipFromStorage", "getOpedSkipModeLabel", "tryParseJson",
+    "syncAutoWatchThresholdsFromStorage", "applyStoredAutoWatchThresholds", "syncOpedSkipFromStorage", "getOpedSkipModeLabel", "tryParseJson",
     "bindAccessTokenChanges", "queueClearSavedAccessToken", "cancelDeleteLoginForTokenChange", "showSettingsSaveError",
-    ...(extension ? ["bindStorageMirrorUpdates", "beginStorageCacheUpdate"] : ["writeValue"]),
+    ...(extension ? ["bindStorageMirrorUpdates", "beginStorageCacheUpdate"] : ["writeValue", "readValue"]),
   ], {
     BANGUMI_ACCESS_TOKEN_LENGTH: 40, requestInlineConfirm: async () => true,
     isSettingsDialogOpen: () => true, getLongVideoSettingsContext: () => ({ ownerKey: "" }),
@@ -339,10 +339,10 @@ function settingsSandbox(source, extension, store, tokenInput) {
     writeValueAsync: async (key, value) => { store[key] = value; },
     writeListValue: noop, writeListValueAsync: async () => {}, writeJsonValueAsync: async () => {},
     settingsPersistQueue: Promise.resolve(), tokenStorageChangeHandler: null, relayStorageChangeHandler: null,
-    videoProgressStorageChangeHandler: null, syncVideoAutoProgressFromStorage: noop, thresholdStorageChangeHandler: null,
+    videoProgressStorageChangeHandler: null, syncVideoAutoProgressFromStorage: noop, invalidateVideoPauseChange: noop, thresholdStorageChangeHandler: null,
     opedStorageChangeHandler: null,
   });
-  Object.assign(scope.state, { token: "A".repeat(40), subjectId: null, characterStripEnabled: true,
+  Object.assign(scope.state, { token: "A".repeat(40), subjectId: null, settingsOpen: true, characterStripEnabled: true,
     subjectInfoPanelEnabled: false, longVideoEpisodeGuessEnabled: false, longVideoEpisodeOffsets: {}, whitelist: [], whitelistLabels: {} });
   const settings = { querySelector: (query) => query.includes("settings-token") ? tokenInput
     : query.includes("settings-long-video-offset") ? { value: "0", setCustomValidity: noop }
@@ -3419,6 +3419,11 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       b.storageCache = {};
       b.storageCacheRevisions = new Map();
       b.isChromeStorageAvailable = () => true;
+      b.GM_getValueFresh = async name => {
+        const value = b.GM_getValue(name);
+        b.api.beginStorageCacheUpdate(name)(value);
+        return value;
+      };
       b.chrome = { storage: { onChanged: { addListener: (listener) => { update = (next) => listener({ [key]: { oldValue: b.storageCache[key], newValue: next } }, "local"); } } } };
       b.api.bindAccessTokenChanges();
       b.api.bindStorageMirrorUpdates();
@@ -3428,7 +3433,11 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       };
       b.api.bindAccessTokenChanges();
     }
-    return update;
+    return next => {
+      b.GM_setValue(key, next);
+      update(next);
+      return b.storageCacheRevisions?.get(key)?.refresh?.task;
+    };
   }
 
   test(label + ": remote OP/ED changes reach open players without overwriting a dialog draft", () => {
@@ -3526,7 +3535,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(store[b.STORAGE.opedSkips], '{"default":{"enabled":true}}');
   });
 
-  test(label + ": remote watch thresholds update playback and untouched sliders without clobbering a draft", () => {
+  test(label + ": remote watch thresholds update playback and untouched sliders without clobbering a draft", async () => {
     const b = settingsSandbox(source, extension, {}, { value: "" });
     const slider = { value: "80" };
     const dialog = b.document.getElementById("settings");
@@ -3535,21 +3544,21 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     b.normalizeAutoWatchThreshold = (number) => number ?? 50;
     const snapshot = b.api.getSettingsDialogSnapshot(dialog);
     const update = listenForRemoteSetting(b, "biligumi.autoWatchThresholds");
-    update('{"scope":"100","other":60}');
+    await update('{"scope":"100","other":60}');
     assert.deepEqual({ ...b.state.autoWatchThresholds }, { scope: 100, other: 60 });
     assert.equal(slider.value, "100");
     assert.equal(snapshot.autoWatchThresholds, 100);
     slider.value = "90";
-    update('{"scope":70}');
+    await update('{"scope":70}');
     assert.equal(b.state.autoWatchThresholds.scope, 70);
     assert.equal(slider.value, "90");
     assert.equal(snapshot.autoWatchThresholds, 100);
     for (const invalid of ["{", "[]", 5]) {
-      update(invalid);
+      await update(invalid);
       assert.equal(b.state.autoWatchThresholds.scope, 70);
     }
     slider.value = "100";
-    update(undefined);
+    await update(undefined);
     assert.deepEqual({ ...b.state.autoWatchThresholds }, {});
     assert.equal(slider.value, "50");
     assert.equal(snapshot.autoWatchThresholds, 50);

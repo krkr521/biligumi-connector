@@ -1,7 +1,10 @@
   function bindAccessTokenChanges() {
     tokenStorageChangeHandler = syncAccessTokenFromStorage;
     relayStorageChangeHandler = syncApiRelayAutoFallbackFromStorage;
-    videoProgressStorageChangeHandler = syncVideoAutoProgressFromStorage;
+    videoProgressStorageChangeHandler = {
+      invalidate: invalidateVideoPauseChange,
+      sync: syncVideoAutoProgressFromStorage,
+    };
     thresholdStorageChangeHandler = syncAutoWatchThresholdsFromStorage;
     opedStorageChangeHandler = syncOpedSkipFromStorage;
   }

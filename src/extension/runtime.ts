@@ -75,7 +75,10 @@ declare const storageCacheRevisions: Map<string, StorageRevision>;
 declare let episodeStorageChangeHandler: ((value: unknown) => void) | null;
 declare let tokenStorageChangeHandler: ((value: unknown, interrupted?: boolean) => void) | null;
 declare let relayStorageChangeHandler: ((value: unknown) => void) | null;
-declare let videoProgressStorageChangeHandler: ((value: unknown) => void) | null;
+declare let videoProgressStorageChangeHandler: {
+  invalidate(oldValue: unknown, newValue: unknown): void;
+  sync(value: unknown): void;
+} | null;
 declare let thresholdStorageChangeHandler: ((value: unknown) => void) | null;
 declare let opedStorageChangeHandler: ((key: string, value: unknown) => void) | null;
 declare let bridgedInitialState: BridgedPageState;
@@ -361,7 +364,7 @@ declare let cancelBridgedInitialState: (() => void) | null;
         }
         const notify = (value: unknown) => {
           if (key === STORAGE.apiRelayAutoFallback) relayStorageChangeHandler?.(value);
-          if (key === STORAGE.disabledAutoProgressVideos) videoProgressStorageChangeHandler?.(value);
+          if (key === STORAGE.disabledAutoProgressVideos) videoProgressStorageChangeHandler?.sync(value);
           if (key === STORAGE.autoWatchThresholds) thresholdStorageChangeHandler?.(value);
           if (key === STORAGE.opedSkipSeconds || key === STORAGE.opedSkips) opedStorageChangeHandler?.(key, value);
         };
@@ -378,7 +381,12 @@ declare let cancelBridgedInitialState: (() => void) | null;
           current.tokenEvent = { revision: current.issued + 1, departed };
           storageCacheRevisions.set(key, current);
         }
-        if (current.issued !== current.committed
+        // A delayed pause or higher threshold can stop playback checks
+        // before they reach their normal storage guard. Confirm even an
+        // apparently consecutive event after a rapid change and reversal.
+        if (key === STORAGE.disabledAutoProgressVideos) videoProgressStorageChangeHandler?.invalidate(change.oldValue, change.newValue);
+        if (key === STORAGE.disabledAutoProgressVideos || key === STORAGE.autoWatchThresholds
+          || current.issued !== current.committed
           || (change.oldValue !== storageCache[key] && change.newValue !== storageCache[key])) {
           const task = GM_getValueFresh(key, undefined);
           const revisions = storageCacheRevisions.get(key);

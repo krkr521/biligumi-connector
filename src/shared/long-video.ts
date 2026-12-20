@@ -268,6 +268,19 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
     if (key === getCurrentVideoProgressKey()) refreshVideoAutoProgressMode();
   }
 
+  function invalidateVideoPauseChange(oldValue: unknown, newValue: unknown): void {
+    // Several events can share one final storage snapshot. Even a pause
+    // that has already ended must retire the previous threshold crossing.
+    const paused = (value: unknown) => {
+      const stored = value == null ? {} : typeof value === "string" ? tryParseJson(value) : null;
+      if (!isInitialRecord(stored)) return;
+      return isCurrentVideoAutoProgressDisabled({ paused: normalizeStoredMap(stored, initialBoolean) });
+    };
+    const before = paused(oldValue);
+    const after = paused(newValue);
+    if (before != null && after != null && before !== after) resetAutoWatchObservationState({ keepBelowThreshold: true });
+  }
+
   function syncVideoAutoProgressFromStorage(value: unknown): void {
     // Removing the key clears the preferences. A damaged notification must
     // not resume a paused video or erase its last usable preferences.

@@ -465,6 +465,7 @@
     autoWatchSeekVideo: null,
     autoWatchSeekStartTime: null,
     autoWatchBlockedKey: "",
+    autoWatchInitialBlockThreshold: 0,
     autoWatchRecordedFragment: "",
     autoWatchAuthBlocked: false,
     autoWatchRateLimitRetryAt: 0,
@@ -5404,7 +5405,7 @@
     // Invalidate a stale observation without blocking a later crossing of
     // the new threshold or changing a draft in the settings dialog.
     const threshold = getAutoWatchThreshold();
-    state.autoWatchThresholds = normalizeStoredMap(thresholds, initialNumber);
+    applyStoredAutoWatchThresholds(thresholds);
     return threshold === getAutoWatchThreshold();
   }
 
@@ -10211,6 +10212,7 @@
     if (sampled && state.autoWatchLastVideoPercent >= getAutoWatchThreshold()) {
       // Keep the old crossing blocked, even after its queue entry is gone.
       state.autoWatchBlockedKey = key;
+      state.autoWatchInitialBlockThreshold = 0;
       // Ordinary checks may still be awaiting fragment storage or a retry.
       if (!boundary) state.autoWatchGeneration = (state.autoWatchGeneration || 0) + 1;
     } else if (sampled && getEpisodeCollectionType(sampled) === 2) {
@@ -10224,7 +10226,10 @@
       if (!ids.has(entry.episode.id)) continue;
       boundary.pending.delete(key);
       // Repeated samples above the threshold must not enqueue it again.
-      if (boundary.syncKey === key) state.autoWatchBlockedKey = key;
+      if (boundary.syncKey === key) {
+        state.autoWatchBlockedKey = key;
+        state.autoWatchInitialBlockThreshold = 0;
+      }
     }
   }
 
@@ -11749,6 +11754,7 @@
     const progress = getAutoWatchProgressSample(video, longVideoGuess);
     if (end - start >= AUTO_WATCH_LARGE_FORWARD_JUMP_SECONDS && progress) {
       state.autoWatchBlockedKey = syncKey;
+      state.autoWatchInitialBlockThreshold = 0;
     }
   }
 
@@ -11774,6 +11780,7 @@
     }
     if (state.autoWatchLastVideoKey && state.autoWatchLastVideoKey !== syncKey) {
       if (state.autoWatchBlockedKey !== syncKey) state.autoWatchBlockedKey = "";
+      state.autoWatchInitialBlockThreshold = 0;
       state.autoWatchSeekVideo = null;
       state.autoWatchSeekStartTime = null;
       state.autoWatchLastObservedAt = 0;
@@ -11781,8 +11788,9 @@
     }
     const lastTime = state.autoWatchLastVideoKey === syncKey ? Number(state.autoWatchLastVideoTime) : 0;
     const lastObservedAt = state.autoWatchLastVideoKey === syncKey ? Number(state.autoWatchLastObservedAt) : 0;
-    if (state.autoWatchRecordedFragment && watchedPercent < getAutoWatchThreshold()) state.autoWatchRecordedFragment = "";
-    const firstObservationAtOrPastThreshold = !lastTime && watchedPercent >= getAutoWatchThreshold();
+    const threshold = getAutoWatchThreshold();
+    if (state.autoWatchRecordedFragment && watchedPercent < threshold) state.autoWatchRecordedFragment = "";
+    const firstObservationAtOrPastThreshold = !lastTime && watchedPercent >= threshold;
     // Explicit seeks are blocked in handleAutoWatchSeekEnd even below threshold.
     // Here only treat large currentTime gaps as jumps when wall-clock time cannot
     // explain them (background/throttle/tab restore must remain natural).
@@ -11790,14 +11798,18 @@
       && currentTime - lastTime >= AUTO_WATCH_LARGE_FORWARD_JUMP_SECONDS
       && !isNaturalAutoWatchTimeAdvance(lastTime, currentTime, lastObservedAt, now);
     if (firstObservationAtOrPastThreshold || jumpedForward) {
+      // A late increase can put the first observation below the saved
+      // threshold. Never relax an explicit seek, jump or cancellation.
+      state.autoWatchInitialBlockThreshold = firstObservationAtOrPastThreshold && state.autoWatchBlockedKey !== syncKey
+        ? threshold : 0;
       state.autoWatchBlockedKey = syncKey;
-    } else if (
-      state.autoWatchBlockedKey === syncKey
-      && watchedPercent < getAutoWatchThreshold()
-      && lastTime > 0
-      && currentTime < lastTime
-    ) {
-      state.autoWatchBlockedKey = "";
+    } else if (state.autoWatchBlockedKey === syncKey && lastTime > 0) {
+      const raised = state.autoWatchInitialBlockThreshold > 0 && threshold > state.autoWatchInitialBlockThreshold
+        && state.autoWatchLastVideoPercent < threshold;
+      if (raised || (watchedPercent < threshold && currentTime < lastTime)) {
+        state.autoWatchBlockedKey = "";
+        state.autoWatchInitialBlockThreshold = 0;
+      }
     }
     state.autoWatchLastVideoKey = syncKey;
     state.autoWatchLastVideoTime = currentTime;
@@ -11806,9 +11818,16 @@
     state.autoWatchSawHiddenSinceLastObservation = false;
   }
 
-  function resetAutoWatchObservationState() {
+  function resetAutoWatchObservationState(options) {
     // A pause and immediate resume must still invalidate an older pending mark.
     state.autoWatchGeneration = (state.autoWatchGeneration || 0) + 1;
+    // A delayed event can arrive after playback resumed. Keep a safe
+    // baseline only when both the last sample and the live player are
+    // below the threshold. A confirmed pause always performs a full reset.
+    if (options?.keepBelowThreshold && !state.autoWatchBoundary && state.autoWatchLastVideo) {
+      const live = getAutoWatchProgressSample(state.autoWatchLastVideo, null);
+      if (live && Math.max(live.watchedPercent, state.autoWatchLastVideoPercent) < getAutoWatchThreshold()) return;
+    }
     state.autoWatchBoundary = null;
     state.autoWatchLastVideo = null;
     state.autoWatchLastPlaybackTime = 0;
@@ -11820,6 +11839,7 @@
     state.autoWatchSeekVideo = null;
     state.autoWatchSeekStartTime = null;
     state.autoWatchBlockedKey = "";
+    state.autoWatchInitialBlockThreshold = 0;
     state.autoWatchRecordedFragment = "";
   }
 
@@ -12362,7 +12382,12 @@
   function syncAutoWatchThresholdsFromStorage(value) {
     const stored = value == null ? {} : typeof value === "string" ? tryParseJson(value) : null;
     if (!isInitialRecord(stored)) return;
+    applyStoredAutoWatchThresholds(stored);
+  }
+
+  function applyStoredAutoWatchThresholds(stored) {
     state.autoWatchThresholds = normalizeStoredMap(stored, initialNumber);
+    if (!state.settingsOpen) return;
     const settings = document.getElementById(SETTINGS_ID);
     const snapshot = settings && settingsDialogSnapshots.get(settings);
     const input = settings?.querySelector("[data-role='settings-auto-watch-threshold']");
@@ -12427,11 +12452,15 @@
         if (remote) syncOpedSkipFromStorage(key, value);
       });
     }
-    GM_addValueChangeListener(STORAGE.autoWatchThresholds, (_key, _previous, value, remote) => {
-      if (remote) syncAutoWatchThresholdsFromStorage(value);
+    // Notifications can arrive after a newer edit. Use the stored snapshot
+    // for playback and keep a pause transition even if it already ended.
+    GM_addValueChangeListener(STORAGE.autoWatchThresholds, (key, _previous, _value, remote) => {
+      if (remote) syncAutoWatchThresholdsFromStorage(readValue(key, "{}", ""));
     });
-    GM_addValueChangeListener(STORAGE.disabledAutoProgressVideos, (_key, _previous, value, remote) => {
-      if (remote) syncVideoAutoProgressFromStorage(value);
+    GM_addValueChangeListener(STORAGE.disabledAutoProgressVideos, (key, oldValue, newValue, remote) => {
+      if (!remote) return;
+      invalidateVideoPauseChange(oldValue, newValue);
+      syncVideoAutoProgressFromStorage(readValue(key, "{}", ""));
     });
     GM_addValueChangeListener(STORAGE.apiRelayAutoFallback, (_key, _previous, value, remote) => {
       if (remote) syncApiRelayAutoFallbackFromStorage(value);
@@ -19097,6 +19126,19 @@
       return next;
     });
     if (key === getCurrentVideoProgressKey()) refreshVideoAutoProgressMode();
+  }
+
+  function invalidateVideoPauseChange(oldValue, newValue) {
+    // Several events can share one final storage snapshot. Even a pause
+    // that has already ended must retire the previous threshold crossing.
+    const paused = (value) => {
+      const stored = value == null ? {} : typeof value === "string" ? tryParseJson(value) : null;
+      if (!isInitialRecord(stored)) return;
+      return isCurrentVideoAutoProgressDisabled({ paused: normalizeStoredMap(stored, initialBoolean) });
+    };
+    const before = paused(oldValue);
+    const after = paused(newValue);
+    if (before != null && after != null && before !== after) resetAutoWatchObservationState({ keepBelowThreshold: true });
   }
 
   function syncVideoAutoProgressFromStorage(value) {

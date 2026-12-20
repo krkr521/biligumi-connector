@@ -114,7 +114,7 @@ function directWatch(file, { av = false, group = false } = {}) {
     "isOfficialBangumiPage", "isNonMainPreviewPage", "shouldUseRawTitleForPreview", "shouldRenderFullPanel", "isAutoWatchPageAllowed",
     "normalizeBindings", "withBindingsLock", "isAutoWatchDirectBindingCurrent", "recordCurrentCollectionSegmentProgressIfNeeded",
     "normalizeStoredMap", "initialBoolean", "initialNumber", "isInitialRecord", "normalizeLongVideoOffsetSeconds",
-    "getAutoWatchThreshold", "normalizeAutoWatchThreshold", "getCurrentVideoProgressKey", "isCurrentVideoAutoProgressDisabled",
+    "getAutoWatchThreshold", "normalizeAutoWatchThreshold", "applyStoredAutoWatchThresholds", "getCurrentVideoProgressKey", "isCurrentVideoAutoProgressDisabled",
     "getLongVideoLegacyDecisionKey", "getCurrentPartNoFromUrl", "getLongVideoDecisionKey", "isExplicitLongVideoPartRange",
     "getStoredLongVideoEpisodeModeDecision", "getLongVideoEpisodeModeDecision", "getLongVideoVideoOffsetSeconds", "getLongVideoOffsetSeconds", "isAutoWatchLongVideoContextCurrent",
     "mergeBindingKeys", "updateBindings"];
@@ -124,7 +124,166 @@ function directWatch(file, { av = false, group = false } = {}) {
   return { scope, crossThreshold, storage, patches, part };
 }
 
+function watchPreferences(file, draft = "80") {
+  const watch = directWatch(file);
+  const { scope, storage } = watch;
+  const source = readSource(file);
+  const extension = file === EXTENSION_PATH;
+  const listeners = new Map();
+  const replies = [];
+  const slider = { value: draft };
+  const snapshot = { scopeKey: "scope", autoWatchThresholds: 80 };
+  const dialog = { querySelector: () => slider };
+  scope.state.settingsOpen = true;
+  const read = (key, fallback) => JSON.stringify(storage[key]) ?? fallback;
+  let changed;
+  Object.assign(scope, {
+    document: { getElementById: () => dialog }, SETTINGS_ID: "settings",
+    settingsDialogSnapshots: new Map([[dialog, snapshot]]), updateAutoWatchThresholdPreview: noop,
+    syncApiRelayAutoFallbackFromStorage: noop, syncAccessTokenFromStorage: noop, syncOpedSkipFromStorage: noop,
+    GM_addValueChangeListener: (key, listener) => listeners.set(key, listener), GM_getValue: read,
+    storageCache: { paused: read("paused"), thresholds: read("thresholds") }, storageCacheRevisions: new Map(),
+    STORAGE_PREFIX: "", isChromeStorageAvailable: () => true, isExtensionRuntimeAvailable: () => true,
+    chrome: { runtime: {}, storage: { onChanged: { addListener: listener => { changed = listener; } },
+      local: { get(key, done) {
+        const value = read(key);
+        replies.push(() => done({ [key]: value }));
+      } } } },
+  });
+  const names = ["bindAccessTokenChanges", "syncAutoWatchThresholdsFromStorage", "syncVideoAutoProgressFromStorage", "invalidateVideoPauseChange",
+    "handleAutoWatchSeekEnd", "isNaturalAutoWatchTimeAdvance",
+    "refreshVideoAutoProgressMode", ...(extension ? ["bindStorageMirrorUpdates", "beginStorageCacheUpdate",
+      "GM_getValue", "GM_getValueFresh", "refreshChromeStorage", "normalizeStorageKey"] : ["readValue"])];
+  runInSandbox(names.map(name => extractFunction(source, name)).join("\n"), scope);
+  scope.bindAccessTokenChanges();
+  if (extension) scope.bindStorageMirrorUpdates();
+  function save(key, next) {
+    const oldValue = read(key);
+    storage[key] = next;
+    const newValue = read(key);
+    return () => extension ? changed({ [key]: { oldValue, newValue } }, "local")
+      : listeners.get(key)(key, oldValue, newValue, true);
+  }
+  async function settle() {
+    for (const reply of replies.splice(0).reverse()) reply();
+    await flush();
+  }
+  return { ...watch, slider, snapshot, save, settle };
+}
+
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
+  test(label + ": a higher threshold can still be earned after the first sample exceeded the old one", async () => {
+    for (const reason of ["first sample", "already above", "manual undo", "seek", "jump", "pause"]) {
+      const { scope, patches, save, settle } = watchPreferences(file);
+      const video = scope.getActiveVideoElement();
+      video.duration = 1000;
+      const tick = async time => {
+        video.currentTime = time * 10;
+        await scope.checkAutoWatchProgress();
+      };
+      const raised = save("thresholds", { scope: reason === "already above" ? 90 : 100 });
+      await tick(reason === "already above" ? 92 : 85);
+      if (reason === "manual undo") scope.cancelPendingAutoWatch([1011]);
+      if (reason === "pause") save("paused", { "bvid:BVTEST": true })();
+      if (reason === "seek" || reason === "jump") {
+        scope.AUTO_WATCH_LARGE_FORWARD_JUMP_SECONDS = 50;
+        if (reason === "seek") {
+          scope.state.autoWatchSeekStartTime = 850;
+          video.currentTime = 910;
+          scope.handleAutoWatchSeekEnd(video);
+        } else await tick(91);
+        scope.AUTO_WATCH_LARGE_FORWARD_JUMP_SECONDS = 300;
+      }
+      raised();
+      await settle();
+      await tick(99);
+      assert.equal(patches.length, 0, reason);
+      await tick(100);
+      assert.equal(patches.length, reason === "first sample" ? 1 : 0, reason);
+    }
+  });
+
+  test(label + ": a fresh threshold check updates an untouched settings dialog before its notification", async () => {
+    for (const draft of ["80", "90"]) {
+      const { scope, crossThreshold, slider, snapshot, patches, save } = watchPreferences(file, draft);
+      save("thresholds", { scope: 100 });
+      await crossThreshold();
+      assert.equal(scope.getAutoWatchThreshold(), 100);
+      assert.equal(slider.value, draft === "80" ? "100" : "90");
+      assert.equal(snapshot.autoWatchThresholds, draft === "80" ? 100 : 80);
+      assert.deepEqual(patches, []);
+    }
+  });
+
+  test(label + ": a late pause notification cannot strand a resumed player or revive a paused crossing", async () => {
+    for (const reversed of [true, false]) {
+      const { scope, crossThreshold, patches, save, settle } = watchPreferences(file);
+      const gate = Promise.withResolvers();
+      scope.bindingsUpdateQueue = gate.promise;
+      const pending = crossThreshold();
+      await flush();
+      const pause = save("paused", { "bvid:BVTEST": true });
+      if (!reversed) pause();
+      save("paused", {})();
+      if (reversed) {
+        await settle();
+        pause();
+      }
+      await settle();
+      gate.resolve();
+      await pending;
+      assert.equal(scope.isCurrentVideoAutoProgressDisabled(), false);
+      await scope.checkAutoWatchProgress();
+      assert.deepEqual(patches, [], "the interruption retires the pending mark");
+      await crossThreshold();
+      assert.equal(patches.length, 1, "the next natural crossing still counts");
+    }
+  });
+
+  test(label + ": stale pause events between samples keep playback below the threshold", async () => {
+    for (const kind of ["delayed pause", "duplicate resume", "already crossed", "unrelated", "paused"]) {
+      const { scope, save, settle, patches } = watchPreferences(file);
+      const video = scope.getActiveVideoElement();
+      const pause = save("paused", { "bvid:BVTEST": true });
+      const resume = save("paused", {});
+      resume();
+      await settle();
+      video.currentTime = 79;
+      await scope.checkAutoWatchProgress();
+      if (kind === "already crossed") video.currentTime = 81;
+      if (kind === "duplicate resume") resume();
+      else if (kind === "paused") save("paused", { "bvid:BVTEST": true })();
+      else if (kind === "unrelated") save("paused", { "bvid:OTHER": true })();
+      else pause();
+      await settle();
+      video.currentTime = 82;
+      await scope.checkAutoWatchProgress();
+      assert.equal(patches.length, kind === "already crossed" || kind === "paused" ? 0 : 1, kind);
+    }
+  });
+
+  test(label + ": reordered threshold notifications respect the saved slider and an unsaved draft", async () => {
+    for (const draft of ["80", "90"]) {
+      for (const latest of [80, 60, undefined]) {
+        const { scope, slider, snapshot, patches, save, settle } = watchPreferences(file, draft);
+        const earlier = save("thresholds", { scope: 100 });
+        save("thresholds", latest && { scope: latest })();
+        await settle();
+        earlier();
+        await settle();
+        const threshold = latest ?? 50;
+        assert.equal(scope.getAutoWatchThreshold(), threshold);
+        assert.equal(slider.value, draft === "80" ? String(threshold) : draft);
+        assert.equal(snapshot.autoWatchThresholds, draft === "80" ? threshold : 80);
+        for (const time of [threshold - 1, threshold + 1]) {
+          scope.getActiveVideoElement().currentTime = time;
+          await scope.checkAutoWatchProgress();
+        }
+        assert.equal(patches.length, 1);
+      }
+    }
+  });
+
   test(label + ": removing a whitelist entry blocks fresh automatic writes and retries in already loaded tabs", async () => {
     for (const local of [true, false]) {
       const { scope, storage, crossThreshold, patches } = directWatch(file);

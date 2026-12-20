@@ -140,6 +140,7 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     if (sampled && state.autoWatchLastVideoPercent >= getAutoWatchThreshold()) {
       // Keep the old crossing blocked, even after its queue entry is gone.
       state.autoWatchBlockedKey = key;
+      state.autoWatchInitialBlockThreshold = 0;
       // Ordinary checks may still be awaiting fragment storage or a retry.
       if (!boundary) state.autoWatchGeneration = (state.autoWatchGeneration || 0) + 1;
     } else if (sampled && getEpisodeCollectionType(sampled) === 2) {
@@ -153,7 +154,10 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
       if (!ids.has(entry.episode.id)) continue;
       boundary.pending.delete(key);
       // Repeated samples above the threshold must not enqueue it again.
-      if (boundary.syncKey === key) state.autoWatchBlockedKey = key;
+      if (boundary.syncKey === key) {
+        state.autoWatchBlockedKey = key;
+        state.autoWatchInitialBlockThreshold = 0;
+      }
     }
   }
 

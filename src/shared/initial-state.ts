@@ -224,6 +224,7 @@ declare const normalizeAnimeMovieClassifications: typeof import("./long-video").
     autoWatchSeekVideo: null,
     autoWatchSeekStartTime: null,
     autoWatchBlockedKey: "",
+    autoWatchInitialBlockThreshold: 0,
     autoWatchRecordedFragment: "",
     autoWatchAuthBlocked: false,
     autoWatchRateLimitRetryAt: 0,

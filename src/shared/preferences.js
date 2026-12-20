@@ -128,7 +128,12 @@
   function syncAutoWatchThresholdsFromStorage(value) {
     const stored = value == null ? {} : typeof value === "string" ? tryParseJson(value) : null;
     if (!isInitialRecord(stored)) return;
+    applyStoredAutoWatchThresholds(stored);
+  }
+
+  function applyStoredAutoWatchThresholds(stored) {
     state.autoWatchThresholds = normalizeStoredMap(stored, initialNumber);
+    if (!state.settingsOpen) return;
     const settings = document.getElementById(SETTINGS_ID);
     const snapshot = settings && settingsDialogSnapshots.get(settings);
     const input = settings?.querySelector("[data-role='settings-auto-watch-threshold']");
