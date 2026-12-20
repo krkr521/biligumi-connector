@@ -725,6 +725,65 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a refresh started before an episode reply keeps its acknowledgement across the private reread", async () => {
+    for (const action of ["batch", "automatic", "undo", "single"]) {
+      for (const mode of ["lagging", "404", "offline", "independent"]) {
+        const patch = deferred(), entered = deferred(), patches = [];
+        const undo = action === "undo", input = { value: undo ? "0" : "1" };
+        const remote = new Set(undo ? [1001] : []);
+        let reads = 0;
+        const scope = progressSandbox(source, extension, {
+          document: { querySelector: () => input },
+          getCurrentNormalEpisode: () => scope.state.episodes[0],
+          bgmRequest: (path, { method, body }) => {
+            if (method !== "PATCH") return path.startsWith("/v0/subjects/") ? { id: 101 } : { type: 3 };
+            const write = async () => {
+              if (patches.push([Array.from(body.episode_id), body.type]) === 1) {
+                entered.resolve();
+                await patch.promise;
+              }
+              for (const id of body.episode_id) body.type === 2 ? remote.add(id) : remote.delete(id);
+            };
+            return scope.api.trackCollectionWrite(write(), 101, scope.state.accountVersion);
+          },
+          bgmRequestPagedData: async path => {
+            if (path.startsWith("/v0/episodes?")) return { data: scope.state.episodes };
+            reads++;
+            if (reads === 2 && mode === "offline") throw new Error("offline");
+            if ((reads === 2 && mode === "404") || (reads === 3 && mode === "offline")) return { data: [], notFound: true };
+            // Even a valid page can still show the state from before the PATCH.
+            return { data: undo ? [{ episode: { id: 1001 }, type: 2 }] : [] };
+          },
+        }, [], true);
+        if (undo) scope.api.applySingleEpisodeProgress(1001, 2);
+        const first = action === "automatic" ? scope.api.checkAutoWatchProgress()
+          : action === "single" ? scope.api.toggleEpisode(1001, false) : scope.api.saveProgressFromInput();
+        await entered.promise;
+        const refresh = scope.api.loadSubjectBundle();
+        await new Promise(setImmediate);
+        assert.equal(reads, 1);
+        patch.resolve();
+        await Promise.all([first.catch(scope.api.showError), refresh.catch(scope.api.showError)]);
+        assert.equal(reads, 2, action + " " + mode);
+        assert.equal(scope.state.error || "", mode === "offline" ? "offline" : "");
+        assert.equal(scope.api.getEpisodeCollectionType(1001), undo ? 0 : 2, action + " " + mode);
+        if (mode === "offline") await scope.api.loadSubjectBundle();
+        if (mode === "independent") {
+          // A later independent refresh can see another client's edit.
+          undo ? remote.add(1001) : remote.delete(1001);
+          await scope.api.loadSubjectBundle();
+        }
+        input.value = undo ? "1" : "0";
+        await scope.api.saveProgressFromInput();
+        const expected = [[[1001], undo ? 0 : 2]];
+        if (mode !== "independent") expected.push([[1001], undo ? 2 : 0]);
+        assert.deepEqual(patches, expected, action + " " + mode);
+        assert.equal(remote.has(1001), undo);
+        assert.equal(scope.state.busy, false);
+      }
+    }
+  });
+
   test(label + ": A to B to A starts three independent bundles even when /v0/me is delayed", async () => {
     for (const staleFirst of [true, false]) {
       const accounts = [];

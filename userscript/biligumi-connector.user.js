@@ -8318,7 +8318,12 @@
         }
         if (!writes.count) {
           readVersion = writes.version;
+          // A batch can publish its acknowledgement while we wait. Keep
+          // that snapshot eligible even if the private reread fails.
+          const settled = collectionRefreshContext?.progressRefresh;
+          const carry = settled && getPendingEpisodeProgress(writes);
           readSeq = ++writes.readSeq;
+          if (settled && carry) settled.readSeq = readSeq;
           [collection, episodeCollections] = await Promise.all([readCollection(), readProgress()]);
           if (!isCurrent()) return;
         }
@@ -8352,13 +8357,15 @@
         const currentProgress = !alreadyRechecked && (!writes.progressReadBarrier || readSeq > writes.progressReadBarrier);
         const progressMissing = Boolean(currentProgress && collection && episodeCollections?.notFound);
         progressUnavailable = progressMissing || Boolean(currentProgress && collection && conflictingProgress);
-        const editRead = snapshot && snapshot.confirmed === confirmed && collectionRefreshContext === state.collectionEditContext
-          && snapshot.readSeq === subjectRead && snapshot.publishedRead === writes.publishedRead;
-        const canCarry = reusableWriteVersion === readVersion || editRead;
+        // A refresh begun during a PATCH predates the acknowledgement.
+        // An automatic mark may publish it after the private GET starts.
+        const currentSnapshot = collectionRefreshContext?.progressRefresh;
+        const settled = reusableWriteVersion !== readVersion && currentSnapshot ? getPendingEpisodeProgress(writes) : undefined;
+        const canCarry = reusableWriteVersion === readVersion || !!settled;
         // An independent read normally supersedes earlier marks. A missing
         // page cannot do so: the next batch needs both a complete read and
         // any acknowledged changes that the replica may still lack.
-        const scheduled = state.collection && canCarry ? (progressMissing ? pending : confirmed) : undefined;
+        const scheduled = state.collection && canCarry ? settled ?? (progressMissing ? pending : confirmed) : undefined;
         if (progressMissing) writes.progressMissing = true;
         if (currentProgress && !progressUnavailable && (collection || !state.collection || episodeCollections?.data.length)) {
           state.episodeCollections = episodeCollections?.data ?? [];
@@ -8368,10 +8375,10 @@
           if (scheduled?.size || queue?.progress?.confirmed.size) {
             reconcileEpisodeProgress(writes, canCarry ? readSeq : null, scheduled, queue, progressRechecked);
           }
-        } else if ((currentProgress || alreadyRechecked) && snapshot && scheduled === snapshot.confirmed && writes.readSeq === readSeq) {
+        } else if ((currentProgress || alreadyRechecked) && currentSnapshot && scheduled === currentSnapshot.confirmed && writes.readSeq === readSeq) {
           // An unavailable progress page cannot confirm a watch or undo.
-          snapshot.readSeq = readSeq;
-          snapshot.publishedRead = readSeq;
+          currentSnapshot.readSeq = readSeq;
+          currentSnapshot.publishedRead = readSeq;
         }
         writes.publishedRead = readSeq;
       }
