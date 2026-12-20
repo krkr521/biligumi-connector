@@ -15,6 +15,7 @@ function mockEpisodes() {
       delete fixture.releaseEpisode;
     }
     if (init?.method === "PATCH" && fixture.failNextEpisode && path.endsWith("/episodes")) {
+      fixture.holdVerification = fixture.failNextEpisode === "verify";
       fixture.failNextEpisode = false;
       const rejected = Response.json({ description: "temporary failure" }, { status: 503 });
       Object.defineProperty(rejected, "url", { value: response.url });
@@ -23,6 +24,11 @@ function mockEpisodes() {
     if (init?.method && init.method !== "GET") return response;
     if (path === "/v0/episodes" && new URL(url).searchParams.get("subject_id") !== "101") return response;
     if (path !== "/v0/episodes" && path !== "/v0/users/-/collections/101/episodes") return response;
+    if (fixture.holdVerification && path === "/v0/users/-/collections/101/episodes") {
+      fixture.holdVerification = false;
+      await new Promise(resolve => { fixture.releaseVerification = resolve; });
+      delete fixture.releaseVerification;
+    }
     const data = path === "/v0/episodes" ? Array.from({ length: 6 }, (_, index) => ({
       id: 1001 + index, type: 0, sort: index + 1, duration_seconds: 1440, airdate: "2026-01-01",
     })) : [];
@@ -486,4 +492,28 @@ module.exports = async function recognition({ page, io, isExt, log, panel, actio
   await current(1005).waitFor();
   log("释放存储锁后按时间轴定位，不误写标题里的第 1 集", [],
     (await writes()).flat().filter(id => id !== 1005));
+
+  // Delay verification of the failed PATCH until the original playback
+  // metadata, player or route has changed. Only the control may retry.
+  for (const mode of ["正片补齐副标题", "预告补齐副标题", "替换播放器", "切到另一集"]) {
+    await open({ official: true, title: "测试动画", bindings: { "bili:md100": 101 }, initialEpisode: { id: 123, title: "3" } });
+    await current(1003).waitFor();
+    await setStorage("biligumi.apiRelayAutoFallback", "0");
+    await load(2, 0.1);
+    await io.evaluate(() => { fixture.failNextEpisode = "verify"; });
+    await playToEnd();
+    const deadline = Date.now() + 6000;
+    while (!(await io.evaluate(() => !!fixture.releaseVerification)) && Date.now() < deadline) await wait(30);
+    assert.ok(await io.evaluate(() => !!fixture.releaseVerification), "missing episode verification request");
+    await page.evaluate(mode => {
+      if (mode === "替换播放器") document.querySelector("video").replaceWith(document.createElement("video"));
+      else if (mode === "切到另一集") history.pushState({}, "", "/bangumi/play/ep124");
+      else window.__INITIAL_STATE__.epInfo.long_title = mode === "正片补齐副标题" ? "情报战" : "第3集 预告片";
+    }, mode);
+    await io.evaluate(() => fixture.releaseVerification());
+    const retry = mode === "正片补齐副标题";
+    if (retry) await panel.locator('[data-episode-id="1003"][data-done="1"]').waitFor();
+    else await wait(1200);
+    log("EP 直链核对写入期间" + mode, retry ? [[1003], [1003]] : [[1003]], await writes());
+  }
 };
