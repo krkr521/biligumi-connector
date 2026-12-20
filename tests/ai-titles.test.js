@@ -85,6 +85,43 @@ for (const [platform, source] of [["userscript", user], ["worker", worker]]) {
     }
   });
 
+  test(platform + ": chapter requests use a separate bounded schema and only accept positions from this shortlist", async () => {
+    const candidate = { episode: 1, sort: 13, ep: 13, title: "再会", titleCn: "重逢", durationSeconds: 1420 };
+    const fields = { videoTitle: "某番 重逢", chapterMatch: {
+      subjectTitle: "某番 BV1wnUizLE8M", chapterCount: 12, videoDurationSeconds: 1419, username: "private",
+      candidates: [{ ...candidate, id: 123, progress: "private", titleCn: "重逢 https://example.org/private" },
+        { ...candidate, episode: 2, sort: 14, ep: 14, titleCn: "开端" }],
+    } };
+    for (const format of ["json_schema", "json_object", "prompt"]) {
+      for (const choice of [1, 2, null]) {
+        const result = await api.runAiRecognition({ ...config, format }, fields, async ({ body }) => {
+          const request = JSON.parse(body);
+          const data = JSON.parse(request.messages[1].content);
+          assert.match(request.messages[0].content, /只负责.*匹配/);
+          assert.doesNotMatch(body, /private|BV1wnUizLE8M|提取的具体作品名/);
+          assert.equal(data.chapterMatch.subjectTitle, "某番");
+          assert.equal(data.chapterMatch.videoDurationSeconds, 1419);
+          assert.deepEqual(data.chapterMatch.candidates[0], candidate);
+          if (format === "json_schema") {
+            const schema = request.response_format.json_schema;
+            assert.equal(schema.name, "anime_chapter");
+            assert.deepEqual(schema.schema.required, ["choice"]);
+            assert.deepEqual(schema.schema.properties.choice.enum, [1, 2, null]);
+          }
+          return { status: 200, text: reply({ choice }) };
+        });
+        assert.deepEqual(clone(result), { choice });
+      }
+    }
+    for (const bad of [{ choice: 0 }, { choice: 3 }, { choice: "2" }, { choice: 1.5 },
+      { choice: 123 }, { choice: 1, title: "旧番名" }, examples[0].expected, {}]) {
+      await assert.rejects(api.runAiRecognition(config, fields, async () => ({ status: 200, text: reply(bad) })));
+    }
+    for (const candidates of [[], [null], Array(25).fill(candidate)]) {
+      assert.throws(() => api.aiChatBody(config, { ...fields, chapterMatch: { ...fields.chapterMatch, chapterCount: 25, candidates } }));
+    }
+  });
+
   test(platform + ": normalize URLs and bind saved credentials to their exact endpoint", () => {
     for (const enabled of [undefined, false, 1, "true"]) assert.equal(api.aiSettings({ ...config, enabled }).enabled, false);
     assert.equal(api.aiSettings(config).enabled, true);
@@ -297,7 +334,7 @@ for (const [platform, source] of [["userscript", user], ["extension", content]])
     await flush();
     assert.deepEqual(calls, ["ep31"]);
     assert.equal(panel.keyword(), "猫猫的自言自语");
-    assert.equal(panel.episode(), null);
+    assert.equal(panel.episodeId(), undefined, "an unbound result cannot select a chapter");
     panel.sync();
     await flush();
     assert.deepEqual(calls, ["ep31"]);
@@ -328,22 +365,25 @@ for (const [platform, source] of [["userscript", user], ["extension", content]])
   });
 
   test(platform + ": AI can highlight an episode but cannot switch the progress write to it", () => {
-    let suggested = 2;
-    const state = { currentEpisodeNo: 1, currentEpisodeNumberSource: "label", aiTitles: { episode: () => suggested } };
+    let suggested = 32;
+    const state = { currentEpisodeNo: 1, currentEpisodeNumberSource: "label", aiTitles: { episodeId: () => suggested } };
     const episodes = [{ id: 31, sort: 1 }, { id: 32, sort: 2 }];
     const api = from(source, ["getCurrentNormalEpisode", "getEpisodeDisplayNo", "getEpisodeSortValue"], {
       state, isCurrentVideoAutoProgressDisabled: () => false, getEpisodeLabelLocalNo: n => n,
     });
     assert.equal(api.getCurrentNormalEpisode(episodes, true).id, 32);
     assert.equal(api.getCurrentNormalEpisode(episodes), null);
-    assert.equal(api.getCurrentNormalEpisode([...episodes, { id: 33, sort: 2 }], true), null);
+    assert.equal(api.getCurrentNormalEpisode([...episodes, { id: 33, sort: 2 }], true).id, 32);
+    assert.equal(api.getCurrentNormalEpisode(episodes.slice(0, 1), true), null);
+    suggested = 31;
+    assert.equal(api.getCurrentNormalEpisode(episodes).id, 31);
     suggested = null;
     assert.equal(api.getCurrentNormalEpisode(episodes, true), null);
     assert.equal(api.getCurrentNormalEpisode(episodes), null);
     suggested = undefined;
     assert.equal(api.getCurrentNormalEpisode(episodes, true).id, 31);
     assert.equal(api.getCurrentNormalEpisode(episodes).id, 31);
-    suggested = 2;
+    suggested = 32;
     state.currentEpisodeNumberSource = "ordinal";
     assert.equal(api.getCurrentNormalEpisode(episodes, true).id, 31);
     assert.equal(api.getCurrentNormalEpisode(episodes).id, 31);

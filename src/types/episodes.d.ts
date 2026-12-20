@@ -4,6 +4,7 @@ export interface Episode {
   subject_id?: number;
   type: number;
   sort: number | string | null;
+  ep?: number | string | null;
   name?: string;
   name_cn?: string;
   airdate?: string;

@@ -13,7 +13,7 @@ type EpisodeInference = { episodeId: number };
 type SkipButtonPlacement = { host: HTMLElement; after: Element };
 
 declare const state: EpisodeListState & AutoWatchObservation & {
-  aiTitles?: { episode(): number | null | undefined };
+  aiTitles?: { episodeId(): number | null | undefined };
   routeSelectionKey: string;
   longVideoEpisodeGuess?: LongVideoGuess | null;
   standaloneEpisodeInference: { result: EpisodeInference | null } | null;
@@ -28,7 +28,6 @@ declare const getLongVideoEpisodeModeDecision: typeof import("./long-video").get
 declare const getAutoWatchProgressSample: typeof import("./auto-watch").getAutoWatchProgressSample;
 declare const getNormalEpisodes: typeof import("./episodes").getNormalEpisodes;
 declare const getEpisodeSortValue: typeof import("./episodes").getEpisodeSortValue;
-declare const getEpisodeDisplayNo: typeof import("./episodes").getEpisodeDisplayNo;
 declare const getEpisodeLabelLocalNo: typeof import("./parts").getEpisodeLabelLocalNo;
 declare const getStandaloneEpisodeInferenceResult: typeof import("./inference").getStandaloneEpisodeInferenceResult;
 declare const isCurrentEpisodeNumber: typeof import("./episodes").isCurrentEpisodeNumber;
@@ -237,18 +236,18 @@ declare const isCurrentEpisodeNumber: typeof import("./episodes").isCurrentEpiso
   function getCurrentNormalEpisode(episodes = getNormalEpisodes(), forDisplay = false): Episode | null {
     // Explicit collection mappings, official list positions and timelines
     // already identify an episode independently of title cleaning.
+    let matchedId: number | undefined;
     if (state.currentEpisodeNumberSource !== "ordinal" || state.currentEpisodeNo == null) {
-      const label = state.aiTitles?.episode();
-      if (label !== undefined) {
-        if (label == null || isCurrentVideoAutoProgressDisabled()) return null;
-        if (forDisplay) {
-          const matches = episodes.filter((ep, i) => getEpisodeDisplayNo(ep, i + 1, episodes) === label);
-          return matches.length === 1 ? matches[0] : null;
-        }
-        // A model-only suggestion cannot authorize a different progress write.
-        if (label !== state.currentEpisodeNo) return null;
+      const id = state.aiTitles?.episodeId();
+      if (id !== undefined) {
+        if (id == null || isCurrentVideoAutoProgressDisabled()) return null;
+        if (forDisplay) return episodes.find(ep => ep.id === id) || null;
+        matchedId = id;
       }
     }
+    // A suggestion can highlight a chapter, but progress still requires
+    // independent playback evidence for the same ID, even across seasons.
+    const verified = (episode?: Episode) => matchedId == null || episode?.id === matchedId ? episode || null : null;
     if (state.currentEpisodeNo == null) return null;
     const currentNo = Number(state.currentEpisodeNo);
     if (!Number.isFinite(currentNo)) return null;
@@ -269,11 +268,11 @@ declare const isCurrentEpisodeNumber: typeof import("./episodes").isCurrentEpiso
     }
     if (state.currentEpisodeNumberSource === "label") {
       const directNo = getEpisodeLabelLocalNo(currentNo, episodes);
-      if (directNo != null) return episodes[directNo - 1] || null;
+      if (directNo != null) return verified(episodes[directNo - 1]);
       const inferred = state.standaloneEpisodeInference?.result && getStandaloneEpisodeInferenceResult();
-      return inferred ? episodes.find((ep) => Number(ep.id) === inferred.episodeId) || null : null;
+      return inferred ? verified(episodes.find((ep) => Number(ep.id) === inferred.episodeId)) : null;
     }
-    return episodes.find((ep, index) => isCurrentEpisodeNumber(ep, index + 1, episodes.length)) || null;
+    return verified(episodes.find((ep, index) => isCurrentEpisodeNumber(ep, index + 1, episodes.length)));
   }
 
   function applySingleEpisodeProgress(episodeId: number, type: number): void {

@@ -1,5 +1,7 @@
   // @platform ai.js
 
+  // @shared ai-chapters.ts
+
   function collectAiTitleFields() {
     const videoTitle = getPageTitle();
     if (isOfficialBangumiPage()) {
@@ -48,15 +50,23 @@
     };
   }
 
-  // A missing model field must not turn P3 into episode 3 by itself.
-  // Reuse the regular consecutive-label check for a display-only hint.
-  function getAiPartEpisodeHint(fields) {
+  // Use a run of actual labels, never the P index itself.
+  function getAiPartEpisodeHint(fields, bound = false) {
     if (!fields.nearbyParts?.length || !fields.partTitle) return null;
     const rows = [...fields.nearbyParts, fields].map(({ partNumber, partTitle }) => ({
       partNo: partNumber, title: partTitle, bareNumeric: true, parsed: parseBareCollectionEpisodeTitle(partTitle),
     })).sort((a, b) => a.partNo - b.partNo);
     const current = getQualifiedCollectionPartRows(rows).find(row => row.partNo === fields.partNumber);
-    return current?.parsed.episodeNo ?? null;
+    if (current || !bound) return current?.parsed.episodeNo ?? null;
+    // At either end the window may contain only three episodes. In the
+    // bound flow this clue must still resolve to one Bangumi chapter.
+    const center = rows.find(row => row.partNo === fields.partNumber);
+    const number = center?.parsed?.episodeNo;
+    if (number == null) return null;
+    const offsets = rows.filter(row => row.parsed && row.parsed.episodeNo - number === row.partNo - center.partNo)
+      .map(row => row.partNo - center.partNo);
+    return [[-2, -1], [-1, 1], [1, 2]].some(pair => pair.every(offset => offsets.includes(offset)))
+      ? number : null;
   }
 
   function getAiSelectedVideo(bvid) {
@@ -113,6 +123,9 @@
     let whitelistReadable = true;
     let timer = 0;
     let lastAttempt = "";
+    let lastChapterCall = "";
+    let cached = null;
+    let lastSubject = null;
     const kinds = { main: "正片", short: "短篇", special: "特别篇", preview: "预告", clip: "片段",
       compilation: "多集合集", other: "其他", unknown: "类型未知" };
 
@@ -121,6 +134,7 @@
       timer = 0;
       active = null;
       lastAttempt = "";
+      lastChapterCall = "";
     }
     async function refreshSettings() {
       const seq = ++revision;
@@ -161,6 +175,7 @@
     }
     watchAiSettings(refreshSettings, refreshWhitelist);
     document.addEventListener("visibilitychange", () => sync());
+    document.addEventListener("loadedmetadata", () => { if (state.subjectId) sync(); }, true);
     refreshSettings();
 
     // Official shows and some bound previews also have full panels. Only an
@@ -176,39 +191,74 @@
       return !state.officialBangumiPlayingSection?.episodeConflict;
     }
 
-    // Use playback identity, never the full URL or a render counter. A
-    // tracking rewrite or a delayed list redraw must not incur a second fee.
+    // Public data is loaded with the subject. Keep the same index across
+    // progress refreshes, but retire it if chapter metadata actually changes.
+    function chapterIndex() {
+      const id = Number(state.subjectId);
+      if (!id || state.subject?.id !== id || !Array.isArray(state.episodes)) return null;
+      if (cached?.episodes !== state.episodes || cached.subject !== state.subject) {
+        const next = indexAiChapters(state.subject, getNormalEpisodes());
+        const signature = JSON.stringify(next);
+        const index = cached?.subject.id === id && cached.signature === signature ? cached.index : next;
+        cached = { subject: state.subject, episodes: state.episodes, signature, index };
+      }
+      return cached.index;
+    }
+
+    // A binding can change without navigation. While its bundle loads,
+    // never submit the page to the unbound title recognizer.
     function selection() {
       if (enabled === false || !allowed()) return null;
       if (!enabled || !settled()) return "";
+      if (state.subjectId && !chapterIndex()) return "";
       const route = state.routeSelectionKey;
+      const key = JSON.stringify([state.accountVersion, state.subjectId || 0, route]);
       if (/^\/bangumi\/play\/(?:ss|md)/i.test(route)) {
         const episode = getCurrentVideoProgressKey();
-        return episode ? route + ":" + episode : null;
+        return episode ? key + ":" + episode : null;
       }
-      if (/^\/video\/BV/i.test(route)) return route + ":" + (getCurrentVideoPartContext()?.partNo || 1);
-      return route;
+      if (/^\/video\/BV/i.test(route)) return key + ":" + (getCurrentVideoPartContext()?.partNo || 1);
+      return key;
     }
 
     function current(key = selection()) {
-      return active && active.account === state.accountVersion && active.key === key;
+      return active && active.key === key && active.index === chapterIndex();
+    }
+
+    function matchInput() {
+      const fields = collectAiTitleFields();
+      if (!state.subjectId) return { fields };
+      const duration = Math.round(getLongVideoDurationSeconds(getActiveVideoElement())) || null;
+      const timeline = state.longVideoEpisodeGuess?.active || getLongVideoEpisodeModeDecision() === true;
+      const ordinal = state.currentEpisodeNumberSource === "ordinal" ? state.currentEpisodeNo : null;
+      const inferred = state.standaloneEpisodeInference?.result && getStandaloneEpisodeInferenceResult()?.episodeId;
+      return { fields, duration, timeline, ordinal, inferred };
     }
 
     function sync() {
       if (!enabled || state.routeRefreshPending) return;
+      const subject = state.subjectId || null;
+      if (lastSubject !== subject) {
+        lastSubject = subject;
+        reset();
+        cached = null;
+      }
       if (!allowed()) return reset();
       if (timer || document.hidden) return;
       timer = window.setTimeout(() => {
         timer = 0;
         if (document.hidden) return;
         const key = selection();
-        if (!key || key === lastAttempt) return;
-        const fields = collectAiTitleFields();
+        if (!key || (key === lastAttempt && !state.subjectId)
+          || (current(key) && (active.pending || (active.error && !active.signature)))) return;
+        const signature = JSON.stringify(matchInput());
+        if (current(key) && active.signature === signature) return;
         // Let the sidebar and P title settle before sending a single request.
         timer = window.setTimeout(() => {
           timer = 0;
-          if (!enabled || document.hidden || state.routeRefreshPending || lastAttempt === key) return;
-          if (key !== selection() || JSON.stringify(fields) !== JSON.stringify(collectAiTitleFields())) {
+          if (!enabled || document.hidden || state.routeRefreshPending
+            || (current(key) && (active.pending || active.signature === signature))) return;
+          if (key !== selection() || signature !== JSON.stringify(matchInput())) {
             sync();
             return;
           }
@@ -225,11 +275,12 @@
       })) sync();
     }
 
-    async function recognize() {
+    async function recognize(manual = false) {
       const key = selection();
       if (!key || document.hidden || (active?.pending && current(key))) return;
+      if (lastAttempt !== key) lastChapterCall = "";
       lastAttempt = key;
-      const request = { key, account: state.accountVersion, pending: true };
+      const request = { key, index: chapterIndex(), pending: true };
       active = request;
       try {
         render(true);
@@ -245,24 +296,60 @@
           render(true);
           return;
         }
-        const fields = collectAiTitleFields();
-        const result = await requestAiTitle(fields, raw);
-        request.result = preserveAiTitleLanguage(result, fields);
-        if (result.episode == null && (result.kind === "main" || result.kind === "unknown")) {
-          request.partEpisodeHint = getAiPartEpisodeHint(fields);
+        const input = matchInput();
+        request.signature = JSON.stringify(input);
+        const { fields } = input;
+        if (request.index) {
+          await recognizeChapter(request, input, raw, manual);
+        } else {
+          const result = await requestAiTitle(fields, raw);
+          request.result = preserveAiTitleLanguage(result, fields);
+          if (result.episode == null && (result.kind === "main" || result.kind === "unknown")) {
+            request.partEpisodeHint = getAiPartEpisodeHint(fields);
+          }
         }
       } catch (error) {
         request.error = error?.message || "AI 识别失败，请重试。";
       }
       if (active !== request) return;
       request.pending = false;
-      if (!state.routeRefreshPending && !current()) active = null;
+      if (!state.routeRefreshPending && (!current()
+        || (request.index && request.signature && request.signature !== JSON.stringify(matchInput())))) active = null;
       render(true);
+    }
+
+    async function recognizeChapter(request, input, raw, manual) {
+      const { fields, duration, timeline, ordinal, inferred } = input;
+      const index = request.index;
+      if (timeline || ordinal != null || inferred) {
+        request.fixed = true;
+        request.chapter = timeline ? null : inferred ? index.rows.find(row => row.id === inferred) : index.rows[ordinal - 1];
+        request.reason = timeline ? "按长视频时间轴定位" : inferred ? "按季度编号定位" : "按选集位置或映射定位";
+        return;
+      }
+      const decision = matchAiChapter(index, fields, getAiPartEpisodeHint(fields, true), duration);
+      request.chapter = decision.chapter;
+      request.reason = decision.reason;
+      const candidates = decision.candidates;
+      // Late duration or subtitle updates can improve the local answer.
+      // They never authorize a second paid request for the same selection.
+      if (!candidates || (!manual && lastChapterCall === request.key)) return;
+      lastChapterCall = request.key;
+      const chapterMatch = {
+        subjectTitle: index.title, chapterCount: index.rows.length, videoDurationSeconds: duration,
+        candidates: candidates.map(({ id, ...row }) => row),
+      };
+      const { choice } = await requestAiTitle({ ...fields, chapterMatch }, raw);
+      if (choice != null) {
+        request.chapter = candidates[choice - 1];
+        request.reason = "AI 建议";
+      }
     }
 
     // undefined selects the legacy rules. An empty string deliberately holds
     // the local search until AI settles, including while reading the switch.
     function keyword(key = selection()) {
+      if (state.subjectId) return undefined;
       if (key === null) return undefined;
       if (!key) return "";
       if (!current(key)) return lastAttempt === key ? undefined : "";
@@ -270,33 +357,36 @@
       return active.result ? aiSearchTerms(active.result)[0] : "";
     }
 
-    function episode() {
-      const term = keyword();
-      if (term === undefined) return undefined;
-      if (!term || active.result.kind !== "main") return null;
-      return active.result.episode ?? undefined;
+    function episodeId() {
+      if (!state.subjectId) return undefined;
+      const key = selection();
+      if (key === null) return undefined;
+      if (!current(key) || active.pending) return null;
+      if (active.error || active.fixed) return undefined;
+      return active.chapter?.id ?? null;
     }
 
-    // Locate a single matching button without changing the current episode,
-    // any binding, the auto-watch target or the user's collection.
-    function matchingEpisode(result) {
-      if (!state.subjectId || !state.token || !hasCollection() || state.subjectSearchOpen || result.episode == null
-        || !["main", "short", "special"].includes(result.kind)) return null;
-      const episodes = getNormalEpisodes();
-      const matches = episodes.filter((ep, i) => getEpisodeDisplayNo(ep, i + 1, episodes) === result.episode);
-      return matches.length === 1 ? Number(matches[0].id) : null;
+    function matchingEpisode() {
+      if (!active?.chapter || !state.token || !hasCollection() || state.subjectSearchOpen) return null;
+      return getCurrentNormalEpisode(getNormalEpisodes(), true)?.id === active.chapter.id ? active.chapter.id : null;
     }
 
     function markup() {
       const result = active?.result;
-      const label = active?.pending ? "识别中…" : active ? "重新识别" : "AI 识别";
-      const button = `<button class="biligumi-button" data-action="ai-recognize" title="将当前标题和选集发送到配置的 AI 服务，可能产生费用"${active?.pending ? " disabled" : ""}>${label}</button>`;
+      const bound = !!state.subjectId;
+      const label = bound ? active?.pending ? "匹配中…" : active ? "重新匹配" : "匹配章节"
+        : active?.pending ? "识别中…" : active ? "重新识别" : "AI 识别";
+      const help = bound ? "先匹配 Bangumi 章节，有歧义时才请 AI 辅助，可能产生费用" : "将当前标题和选集发送到配置的 AI 服务，可能产生费用";
+      const button = `<button class="biligumi-button" data-action="ai-recognize" title="${help}"${active?.pending ? " disabled" : ""}>${label}</button>`;
       if (!active || active.collapsed) return `<div class="biligumi-ai">${button}
         ${active ? '<button class="biligumi-button" data-action="ai-expand">展开结果</button>' : ""}</div>`;
       const episodeLabel = result?.episode != null ? `第 ${result.episode} 集`
         : active.partEpisodeHint != null ? `第 ${active.partEpisodeHint} 集（根据分 P 标题）` : "集数未知";
       const meta = result && [kinds[result.kind], result.season && `第 ${result.season} 季`,
         episodeLabel, result.episodeTitle].filter(Boolean).join(" · ");
+      const chapter = active.chapter;
+      const detail = [chapter?.episode != null && `第 ${chapter.episode} 集`, chapter?.titleCn || chapter?.title,
+        !active.error && active.reason].filter(Boolean).join(" · ");
       return `<div class="biligumi-ai expanded" role="status">
         <div class="biligumi-ai-row">
           ${button}
@@ -304,10 +394,12 @@
           <button class="biligumi-button" data-action="ai-dismiss">收起</button>
         </div>
         ${active.error ? `<span class="biligumi-ai-error">${escapeHtml(active.error)} 已使用本地识别规则。</span>` : ""}
+        ${bound && !active.pending ? `<strong>${escapeHtml(active.index.title || "Bangumi 章节")}</strong>
+          <div class="biligumi-ai-row">${escapeHtml(detail)}
+            ${matchingEpisode() ? '<button class="biligumi-button" data-action="ai-locate" title="只定位集数，不标记已看">定位集数</button>' : ""}
+          </div>` : ""}
         ${result ? `<strong>${escapeHtml(result.title)}</strong>
-          <div class="biligumi-ai-row">${escapeHtml(meta)}
-            ${matchingEpisode(result) ? '<button class="biligumi-button" data-action="ai-locate" title="只定位集数，不标记已看">定位集数</button>' : ""}
-          </div>
+          <div class="biligumi-ai-row">${escapeHtml(meta)}</div>
           <div class="biligumi-ai-row">搜索
             ${aiSearchTerms(result).map((term, i) => `<button class="biligumi-button" data-action="ai-search" data-index="${i}">${escapeHtml(term)}</button>`).join("")}
           </div>` : ""}
@@ -316,25 +408,24 @@
 
     function handle(action, target) {
       if (!enabled || !allowed()) return;
-      if (action === "ai-recognize") return void recognize();
+      if (action === "ai-recognize") return void recognize(true);
       if (!current()) return;
       if (action === "ai-dismiss" || action === "ai-expand") {
         active.collapsed = action === "ai-dismiss";
         render(true);
         return;
       }
-      const result = active.result;
-      if (!result) return;
       const panel = document.getElementById(PANEL_ID);
       if (action === "ai-locate") {
-        const id = matchingEpisode(result);
+        const id = matchingEpisode();
         const button = id && panel.querySelector(`[data-action="toggle-episode"][data-episode-id="${id}"]`);
         if (button) {
           button.focus({ preventScroll: true });
           button.scrollIntoView({ block: "nearest" });
         }
       }
-      if (action !== "ai-search") return;
+      const result = active.result;
+      if (!result || action !== "ai-search") return;
       const keyword = aiSearchTerms(result)[Number(target.dataset.index)];
       if (!keyword) return;
       if (shouldRenderFullPanel() && (!state.subjectId || state.subjectSearchOpen)) {
@@ -357,5 +448,5 @@
       // command into an untouched input, where Enter would execute it.
       return { html, keyword: parseBangumiSubjectId(term) ? "" : term };
     }
-    return { view, handle, sync, observe, keyword, episode, refreshSettings };
+    return { view, handle, sync, observe, keyword, episodeId, refreshSettings };
   }

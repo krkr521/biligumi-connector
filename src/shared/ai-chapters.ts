@@ -1,0 +1,101 @@
+import type { AiChapter, AiFields } from "./ai-client";
+import type { Episode } from "../types/episodes";
+import type { InferenceSubject } from "../types/inference";
+
+declare const getEpisodeDisplayDurationSeconds: typeof import("./timeline").getEpisodeDisplayDurationSeconds;
+declare const getEpisodeDisplayNo: typeof import("./episodes").getEpisodeDisplayNo;
+declare const getEpisodeSortValue: typeof import("./episodes").getEpisodeSortValue;
+declare const getCollectionInferenceSeasonInfo: typeof import("./collection-layout").getCollectionInferenceSeasonInfo;
+declare const detectEpisodeNo: typeof import("./titles").detectEpisodeNo;
+declare const hasEpisodeRangeMarker: typeof import("./titles").hasEpisodeRangeMarker;
+declare const isNonMainEpisodeTitle: typeof import("./titles").isNonMainEpisodeTitle;
+
+type IndexedChapter = AiChapter & { id: number };
+type ChapterIndex = { title: string; names: string[]; rows: IndexedChapter[] };
+type ChapterDecision = { reason: string; chapter?: IndexedChapter; candidates?: IndexedChapter[] };
+
+  // Use the already loaded public chapter list. Keep numeric labels separate
+  // from row positions: EP0, 1.5 and seasons starting at 13 are all valid.
+  function indexAiChapters(subject: InferenceSubject, episodes: Episode[]): ChapterIndex {
+    const names = [subject.name_cn, subject.name].map(value => String(value || "").trim()).filter(Boolean);
+    const rows = episodes.map((item, i) => {
+      const sort = getEpisodeSortValue(item);
+      const ep = Number(item.ep);
+      const display = getEpisodeDisplayNo(item, i + 1, episodes);
+      return {
+        id: Number(item.id), episode: Number.isFinite(display) ? display : null,
+        sort: Number.isFinite(sort) ? sort : null, ep: Number.isFinite(ep) && ep > 0 ? ep : null,
+        title: String(item.name || "").trim(), titleCn: String(item.name_cn || "").trim(),
+        durationSeconds: getEpisodeDisplayDurationSeconds(item) || null,
+      };
+    });
+    return { title: names[0] || "", names, rows };
+  }
+
+  function matchAiChapter(index: ChapterIndex, fields: AiFields, partHint: number | null, duration: number | null): ChapterDecision {
+    const { rows, names } = index;
+    if (!rows.length) return { reason: "Bangumi 暂无正片章节" };
+    // A multi-P upload's heading can be a range or the first episode.
+    // Use only the current row for its episode number and subtitle.
+    const multi = (fields.partNumber || 0) > 1 || !!fields.nearbyParts?.length;
+    if (multi && !fields.partTitle) return { reason: "等待当前分 P 标题" };
+    const texts = [...new Set((multi ? [fields.partTitle]
+      : [fields.partTitle, fields.selectedVideo, fields.episodeLabel, fields.videoTitle]).filter(Boolean))];
+    const extra = (text: string) => isNonMainEpisodeTitle(text)
+      || /特别篇|特別篇|番外|联动|聯動|迷你动画|迷你動畫|片段|(?:^|[^a-z])(?:ova|oad|sp|pv)(?![a-z])/i.test(text);
+    if (extra(fields.videoTitle) || texts.some(text => extra(text) || hasEpisodeRangeMarker(text)
+      || /^[\s(（【\[]*(?:周更|週更|待更新|预留|預留|占位|敬请期待)[\s)）】\]]*$/.test(text))) {
+      return { reason: "非单集正片或占位标题，未匹配" };
+    }
+    const season = names.map(name => getCollectionInferenceSeasonInfo(name)?.seasonNo).find(Boolean);
+    if (season && [...texts, fields.videoTitle].some(text => {
+      const other = getCollectionInferenceSeasonInfo(text)?.seasonNo;
+      return other && other !== season;
+    })) return { reason: "视频与绑定条目的季度不一致" };
+
+    const labels = new Set(texts.map(text => detectEpisodeNo(text, { allowZero: true })).filter(n => n != null));
+    if (partHint != null) labels.add(partHint);
+    const normalize = (value: string) => value.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+    const works = names.map(normalize).filter(Boolean);
+    const subtitles = texts.map(text => {
+      const token = normalize(text.normalize("NFKC").replace(/第\s*[\d.零〇一二两兩三四五六七八九十百]+\s*[话話集]|(?:s\d+\s*)?ep?(?:isode)?\.?\s*[\d.]+|#\s*[\d.]+/gi, ""));
+      const work = works.find(name => token.startsWith(name));
+      return work ? token.slice(work.length) : token;
+    }).filter(Boolean);
+    const scored = rows.map((row, i) => {
+      const numbers = [row.sort, row.ep, row.sort == null ? null : row.episode].filter(n => n != null);
+      const number = numbers.some(n => labels.has(n));
+      const titles = [row.titleCn, row.title].map(normalize).filter(name => name.length >= 2
+        && !works.includes(name) && !/^(?:(?:第|ep|episode|e)?\d+(?:集|话|話)?|正片|全集|未定|待定|未知)$/.test(name));
+      const subtitle = titles.some(name => subtitles.some(text => text === name || (name.length >= 4 && text.endsWith(name))));
+      const delta = duration && row.durationSeconds ? Math.abs(duration - row.durationSeconds) : null;
+      const close = delta != null && delta <= Math.max(10, row.durationSeconds! * 0.03);
+      const mismatch = delta != null && delta > Math.max(90, row.durationSeconds! * 0.35);
+      // Weak signals only order the shortlist. Neither duration nor P
+      // position can identify an episode on its own.
+      const distance = labels.size && numbers.length
+        ? Math.min(...[...labels].flatMap(n => numbers.map(other => Math.abs(n - other))))
+        : Math.abs(i + 1 - (fields.partNumber || 1));
+      const partial = titles.some(name => subtitles.some(text => text.length >= 3 && (name.includes(text) || text.includes(name))));
+      const score = (subtitle ? 100 : 0) + (number ? 60 : 0) + (partial ? 15 : 0)
+        + (close ? 4 : mismatch ? -4 : 0) + 1 / (1 + distance);
+      return { row, i, number, subtitle, close, mismatch, score };
+    });
+    const numbered = scored.filter(entry => entry.number);
+    const named = scored.filter(entry => entry.subtitle);
+    const consistent = scored.filter(entry => (!labels.size || entry.number) && (!named.length || entry.subtitle));
+    if (labels.size <= 1 && (numbered.length || named.length)) {
+      const supported = consistent.filter(entry => entry.close);
+      const unique = consistent.length === 1 ? consistent[0]
+        : supported.length === 1 && consistent.every(entry => entry.close || entry.mismatch) ? supported[0] : null;
+      if (unique && !unique.mismatch) {
+        const reason = [unique.subtitle && "章节标题", unique.number && (partHint != null ? "连续分 P 标题" : "集号"),
+          unique.close && "时长"].filter(Boolean).join("、");
+        return { chapter: unique.row, reason };
+      }
+    }
+    // Keep request indices stable in chronological order. IDs stay local.
+    const candidates = scored.sort((a, b) => b.score - a.score).slice(0, 24)
+      .sort((a, b) => a.i - b.i).map(entry => entry.row);
+    return { candidates, reason: "未找到唯一匹配的章节" };
+  }

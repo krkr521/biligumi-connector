@@ -15,7 +15,7 @@
 
   function bindAiOptions(host) {
     host.innerHTML = `
-      <div class="biligumi-settings-help">默认关闭。在扩展选项中勾选「启用 AI 识别」并保存后，仅在白名单内自动识别视频和选集。请求会附上同一视频前后各最多两个分 P 的标题和序号。识别失败会使用本地规则。调用 AI 可能产生费用。</div>
+      <div class="biligumi-settings-help">默认关闭。在扩展选项中勾选「启用 AI 识别」并保存后，仅在白名单内生效。未绑定时用 AI 识别番名，已绑定时先在本地匹配章节。有歧义时会将标题、相邻分 P、时长及 Bangumi 候选章节发给 AI。调用 AI 可能产生费用。</div>
       <button type="button" class="biligumi-button" data-action="noop">配置 AI 识别 ↗</button>
       <div class="biligumi-settings-help warning" role="status"></div>`;
     host.querySelector("button").addEventListener("click", event => {

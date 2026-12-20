@@ -40,7 +40,8 @@ type AiFormAdapter = {
       </style>
       <fieldset disabled>
         <label class="enable"><input id="enabled" type="checkbox">启用 AI 识别</label>
-        <p>默认关闭。勾选并保存后，仅对白名单内的播放页生效。进入视频、切换选集或分 P 时会发送标题、合集名、当前选集信息，以及同一视频前后各最多两个分 P 的标题和序号。识别失败时使用本地规则。测试只发送内置示例。自动识别、手动重试和测试都可能计费。</p>
+        <p>默认关闭。勾选并保存后，仅对白名单内的播放页生效。未绑定时用 AI 识别番名。已绑定时先在本地匹配 Bangumi 正片章节，有歧义才请 AI 选择。识别失败时使用本地规则。</p>
+        <p>调用时发送标题、合集名、当前选集和前后各最多两个分 P 的标题与序号。章节匹配还会发送当前视频时长、绑定番名、章节数和最多 24 条候选的编号、标题与时长。测试只发送内置示例。调用 AI 可能计费。</p>
         <label>API 地址<input id="endpoint" type="url" maxlength="1024" spellcheck="false" autocomplete="off" placeholder="https://api.openai.com/v1"></label>
         <p>支持 API 基址或完整的 /chat/completions 地址，HTTP 仅限本机。</p>
         <label>API Key<input id="key" type="password" maxlength="2048" autocomplete="new-password" spellcheck="false"></label>
@@ -161,6 +162,7 @@ type AiFormAdapter = {
           if (!host.isConnected) return;
           status("正在用示例标题测试…");
           const result = await runAiRecognition(next, { videoTitle: "【新番】示例动画 第二季 第03话「重逢」" }, adapter.transport);
+          if (!("title" in result)) throw new Error("测试未返回番名。");
           status(`已连通 · ${result.title}${result.episode == null ? "" : " · 第 " + result.episode + " 集"}。测试不会保存配置。`);
           return;
         }
