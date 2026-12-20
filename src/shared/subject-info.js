@@ -694,11 +694,20 @@
   }
 
   async function isAutoWatchPageAllowed() {
-    // A loaded collection can outlive a whitelist removal in this or another
-    // tab. Recheck under the binding lock before recording a watch or retry.
-    if (isOfficialBangumiPage()) return true;
-    const stored = await readValueFresh(STORAGE.whitelist, "[]");
-    return shouldRenderFullPanel(parseList(storedWhitelistText(stored)));
+    // Storage notifications may lag behind a save in another tab. Recheck
+    // under the binding lock before recording a fragment, marking or retrying.
+    const [whitelist, paused, thresholds] = await Promise.all([
+      isOfficialBangumiPage() ? null : readValueFresh(STORAGE.whitelist, "[]"),
+      readJsonValueFresh(STORAGE.disabledAutoProgressVideos, {}),
+      readJsonValueFresh(STORAGE.autoWatchThresholds, {}),
+    ]);
+    if (whitelist !== null && !shouldRenderFullPanel(parseList(storedWhitelistText(whitelist)))) return false;
+    if (isCurrentVideoAutoProgressDisabled({ paused: normalizeStoredMap(paused, initialBoolean) })) return false;
+    // Invalidate a stale observation without blocking a later crossing of
+    // the new threshold or changing a draft in the settings dialog.
+    const threshold = getAutoWatchThreshold();
+    state.autoWatchThresholds = normalizeStoredMap(thresholds, initialNumber);
+    return threshold === getAutoWatchThreshold();
   }
 
   function shouldAutoShowOfficialBangumiPanel() {

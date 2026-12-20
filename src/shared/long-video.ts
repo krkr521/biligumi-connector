@@ -106,8 +106,8 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
     return getLongVideoDecisionKey(true);
   }
 
-  function isCurrentVideoAutoProgressDisabled(options?: { observeSeasonEpisode: boolean }): boolean {
-    const map = state.disabledAutoProgressVideos;
+  function isCurrentVideoAutoProgressDisabled(options?: { observeSeasonEpisode?: boolean; paused?: VideoFlags }): boolean {
+    const map = options?.paused ?? state.disabledAutoProgressVideos;
     if (!map || typeof map !== "object") return false;
     const key = getCurrentVideoProgressKey();
     // Only recognition commits the EP. A pause-button render or a pending

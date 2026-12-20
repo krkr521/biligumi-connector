@@ -78,15 +78,18 @@ function directWatch(file, { av = false, group = false } = {}) {
   const range = "bili:BVTEST:range:s1:1-24";
   const storage = {
     bindings: { [group ? range : av ? path : "BVtest"]: 101 }, modes: {}, videos: {}, owners: {}, reads: 0, writes: 0,
-    whitelist: '["42"]', listReads: 0,
+    whitelist: '["42"]', listReads: 0, paused: {}, thresholds: { scope: 80 },
   };
   const patches = [];
-  Object.assign(scope.state, { pageKey: path, bindings: structuredClone(storage.bindings), whitelist: ["42"] });
+  Object.assign(scope.state, {
+    pageKey: path, bindings: structuredClone(storage.bindings), whitelist: ["42"],
+    disabledAutoProgressVideos: {}, autoWatchThresholds: { ...storage.thresholds },
+  });
   Object.assign(scope, {
     location: new URL("https://www.bilibili.com" + path + (group ? "?p=2" : "")),
     STORAGE: {
       bindings: "bindings", longVideoEpisodeModes: "modes", longVideoEpisodeVideoOffsets: "videos", longVideoEpisodeOffsets: "owners",
-      whitelist: "whitelist",
+      whitelist: "whitelist", disabledAutoProgressVideos: "paused", autoWatchThresholds: "thresholds",
     },
     getPageOwnerInfo: () => ({ mid: "42" }),
     isNonMainEpisodeTitle: title => title === "PV",
@@ -94,6 +97,7 @@ function directWatch(file, { av = false, group = false } = {}) {
     readValueFresh: async key => { storage.listReads++; return storage[key]; },
     navigator: {}, bindingsUpdateQueue: Promise.resolve(), URL,
     DEFAULT_LONG_VIDEO_EPISODE_OFFSET_SECONDS: 7200,
+    DEFAULT_AUTO_WATCH_THRESHOLD: 50, getOfficialBangumiPlayingEpisodeId: () => "",
     getLongVideoOwnerKey: () => "mid:42",
     getCurrentCollectionLayoutContext: () => group ? { currentKind: "long-range" } : null,
     getCurrentLongVideoPartBindingKey: () => group ? part : "",
@@ -110,6 +114,7 @@ function directWatch(file, { av = false, group = false } = {}) {
     "isOfficialBangumiPage", "isNonMainPreviewPage", "shouldUseRawTitleForPreview", "shouldRenderFullPanel", "isAutoWatchPageAllowed",
     "normalizeBindings", "withBindingsLock", "isAutoWatchDirectBindingCurrent", "recordCurrentCollectionSegmentProgressIfNeeded",
     "normalizeStoredMap", "initialBoolean", "initialNumber", "isInitialRecord", "normalizeLongVideoOffsetSeconds",
+    "getAutoWatchThreshold", "normalizeAutoWatchThreshold", "getCurrentVideoProgressKey", "isCurrentVideoAutoProgressDisabled",
     "getLongVideoLegacyDecisionKey", "getCurrentPartNoFromUrl", "getLongVideoDecisionKey", "isExplicitLongVideoPartRange",
     "getStoredLongVideoEpisodeModeDecision", "getLongVideoEpisodeModeDecision", "getLongVideoVideoOffsetSeconds", "getLongVideoOffsetSeconds", "isAutoWatchLongVideoContextCurrent",
     "mergeBindingKeys", "updateBindings"];
@@ -143,6 +148,84 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     storage.whitelist = '[]';
     assert.equal(await retry(), false, "the uploader was removed during backoff");
     assert.equal(storage.writes, 0);
+  });
+
+  test(label + ": a saved pause blocks a threshold and retry before storage notifications arrive", async () => {
+    for (const [page, paused, blocked] of [
+      ["bv", { "bvid:BVTEST": true }, true],
+      ["av", { "aid:123": true }, true],
+      ["av", { "aid:123": true, "aid:123:p1": false }, false],
+      ["ep", { "bangumi:ep33": true }, true],
+      ["ep", { "bangumi:ep34": true }, false],
+      ["ss", { "bangumi:ep33": true }, true],
+    ]) {
+      const setup = () => {
+        const watch = directWatch(file, { av: page === "av" });
+        const { scope, storage } = watch;
+        if (page === "ep" || page === "ss") {
+          scope.location = new URL("https://www.bilibili.com/bangumi/play/" + (page === "ep" ? "ep33" : "ss22"));
+          scope.getOfficialBangumiPlayingEpisodeId = () => "33";
+          scope.getOfficialBangumiBaseBindingKeys = () => ["bili:md11"];
+          storage.bindings = { "bili:md11": 101 };
+        }
+        return watch;
+      };
+      const { scope, storage, crossThreshold, patches } = setup();
+      const gate = Promise.withResolvers();
+      scope.bindingsUpdateQueue = gate.promise;
+      const pending = crossThreshold();
+      await flush();
+      storage.paused = paused;
+      gate.resolve();
+      await pending;
+      assert.equal(patches.length, blocked ? 0 : 1, page);
+      if (blocked) {
+        storage.paused = {};
+        await scope.checkAutoWatchProgress();
+        assert.equal(patches.length, 0, "resuming cannot credit a crossing from the pause");
+        await crossThreshold();
+        assert.equal(patches.length, 1, "rewatching can earn a new mark");
+      }
+      const retry = setup();
+      let allowed;
+      retry.scope.bgmRequest = async (_, options) => {
+        retry.storage.paused = paused;
+        allowed = await options.revalidateBinding();
+      };
+      await retry.crossThreshold();
+      assert.equal(allowed, !blocked, "a pending retry must read the current pause for " + page);
+    }
+  });
+
+  test(label + ": a delayed threshold notification cannot authorize a stale write or block the new setting", async () => {
+    for (const [thresholds, expected] of [[{ scope: "100" }, 100], [{ scope: 60 }, 60], [{}, 50]]) {
+      const { scope, storage, crossThreshold, patches } = directWatch(file);
+      storage.thresholds = thresholds;
+      await crossThreshold();
+      assert.deepEqual(patches, [], "drop the observation made with the old threshold");
+      assert.equal(scope.getAutoWatchThreshold(), expected);
+      if (expected > 81) {
+        scope.getActiveVideoElement().currentTime = expected - 1;
+        await scope.checkAutoWatchProgress();
+        assert.deepEqual(patches, []);
+      }
+      scope.getActiveVideoElement().currentTime = Math.max(82, expected);
+      await scope.checkAutoWatchProgress();
+      assert.equal(patches.length, 1, "use the updated threshold on the next observation");
+      assert.equal(storage.writes, 0);
+      const retry = directWatch(file);
+      let allowed;
+      retry.scope.bgmRequest = async (_, options) => {
+        retry.storage.thresholds = thresholds;
+        allowed = await options.revalidateBinding();
+      };
+      await retry.crossThreshold();
+      assert.equal(allowed, false, "never retry with an obsolete threshold");
+    }
+    const { storage, crossThreshold, patches } = directWatch(file);
+    storage.thresholds.other = 100;
+    await crossThreshold();
+    assert.equal(patches.length, 1, "other uploaders have independent thresholds");
   });
 
   test(label + ": automatic writes keep the same video and preview exceptions as the full panel", async () => {
@@ -210,7 +293,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       storage.modes = structuredClone(modes);
       const read = scope.readJsonValueFresh;
       scope.readJsonValueFresh = key => {
-        assert.ok(["bindings", "modes"].includes(key), "ordinary playback should not read " + key);
+        assert.ok(["bindings", "modes", "paused", "thresholds"].includes(key), "ordinary playback should not read " + key);
         return read(key);
       };
       await crossThreshold();
