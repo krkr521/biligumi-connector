@@ -12,7 +12,7 @@ declare const isNonMainEpisodeTitle: typeof import("./titles").isNonMainEpisodeT
 
 type IndexedChapter = AiChapter & { id: number };
 type ChapterIndex = { title: string; names: string[]; rows: IndexedChapter[] };
-type ChapterDecision = { reason: string; chapter?: IndexedChapter; candidates?: IndexedChapter[] };
+type ChapterDecision = { issue?: string; chapter?: IndexedChapter; candidates?: IndexedChapter[] };
 
   // Use the already loaded public chapter list. Keep numeric labels separate
   // from row positions: EP0, 1.5 and seasons starting at 13 are all valid.
@@ -34,24 +34,25 @@ type ChapterDecision = { reason: string; chapter?: IndexedChapter; candidates?: 
 
   function matchAiChapter(index: ChapterIndex, fields: AiFields, partHint: number | null, duration: number | null): ChapterDecision {
     const { rows, names } = index;
-    if (!rows.length) return { reason: "Bangumi 暂无正片章节" };
+    if (!rows.length) return { issue: "暂无正片章节" };
     // A multi-P upload's heading can be a range or the first episode.
     // Use only the current row for its episode number and subtitle.
     const multi = (fields.partNumber || 0) > 1 || !!fields.nearbyParts?.length;
-    if (multi && !fields.partTitle) return { reason: "等待当前分 P 标题" };
+    if (multi && !fields.partTitle) return { issue: "缺少分 P 标题" };
     const texts = [...new Set((multi ? [fields.partTitle]
       : [fields.partTitle, fields.selectedVideo, fields.episodeLabel, fields.videoTitle]).filter(Boolean))];
     const extra = (text: string) => isNonMainEpisodeTitle(text)
       || /特别篇|特別篇|番外|联动|聯動|迷你动画|迷你動畫|片段|(?:^|[^a-z])(?:ova|oad|sp|pv)(?![a-z])/i.test(text);
     if (extra(fields.videoTitle) || texts.some(text => extra(text) || hasEpisodeRangeMarker(text)
       || /^[\s(（【\[]*(?:周更|週更|待更新|预留|預留|占位|敬请期待)[\s)）】\]]*$/.test(text))) {
-      return { reason: "非单集正片或占位标题，未匹配" };
+      // Intentionally skipped extras and placeholders are not recognition failures.
+      return {};
     }
     const season = names.map(name => getCollectionInferenceSeasonInfo(name)?.seasonNo).find(Boolean);
     if (season && [...texts, fields.videoTitle].some(text => {
       const other = getCollectionInferenceSeasonInfo(text)?.seasonNo;
       return other && other !== season;
-    })) return { reason: "视频与绑定条目的季度不一致" };
+    })) return { issue: "季度不符" };
 
     const labels = new Set(texts.map(text => detectEpisodeNo(text, { allowZero: true })).filter(n => n != null));
     if (partHint != null) labels.add(partHint);
@@ -82,14 +83,9 @@ type ChapterDecision = { reason: string; chapter?: IndexedChapter; candidates?: 
     });
     const named = scored.some(entry => entry.subtitle);
     const consistent = scored.filter(entry => (!labels.size || entry.number) && (!named || entry.subtitle));
-    if (labels.size <= 1 && (labels.size || named) && consistent.length === 1) {
-      const [unique] = consistent;
-      const reason = [unique.subtitle && "章节标题", unique.number && (partHint != null ? "连续分 P 标题" : "集号")]
-        .filter(Boolean).join("、");
-      return { chapter: unique.row, reason };
-    }
+    if (labels.size <= 1 && (labels.size || named) && consistent.length === 1) return { chapter: consistent[0].row };
     // Keep request indices stable in chronological order. IDs stay local.
     const candidates = scored.sort((a, b) => b.score - a.score).slice(0, 24)
       .sort((a, b) => a.i - b.i).map(entry => entry.row);
-    return { candidates, reason: "未找到唯一匹配的章节" };
+    return { candidates };
   }

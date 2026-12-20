@@ -54,11 +54,12 @@ function mockAi(results) {
       ...(fields.chapterMatch ? { schema: body.response_format?.json_schema?.name } : {}) });
     const held = fixture.aiWait;
     if (held) await new Promise(resolve => { fixture.aiRelease = resolve; });
-    if (fixture.aiFail) return Response.json({ error: "fixture" }, { status: 503 });
+    if (fixture.aiFail) return Response.json({ error: "fixture" }, { status: fixture.aiFail });
     const match = results.find(row => row.fields.videoTitle === fields.videoTitle);
-    const result = fields.chapterMatch ? { choice: held ? 1 : fields.partNumber === 4 ? null : 2 }
+    const result = fields.chapterMatch ? { choice: held ? 1 : fixture.noMatch ? null : 2 }
       : (match?.modelTitle ? { ...match.expected, title: match.modelTitle } : match?.expected)
       || { title: held ? "过期识别" : "86", seriesTitle: null, season: 1, episode: 2, episodeTitle: "重逢", kind: "main" };
+    if (fixture.noMatch && !fields.chapterMatch) result.episode = null;
     return Response.json({ choices: [{ message: { content: JSON.stringify(result) } }] });
   };
 }
@@ -74,15 +75,17 @@ module.exports = async function ai({ ctx, page, io, isExt, log, panel, action, r
   const enabled = isExt ? on : JSON.stringify(on);
   const readConfig = async () => isExt ? readStorage(key) : JSON.parse(await readStorage(key));
   const calls = () => io.evaluate(() => fixture.ai);
-  const recognize = action("ai-recognize");
-  const result = panel.locator(".biligumi-ai strong");
+  const issue = panel.locator(".biligumi-foot .biligumi-foot-issue");
+  const recognize = issue.locator('[data-action="ai-recognize"]');
+  const aiUi = () => panel.locator('.biligumi-ai, .biligumi-foot-issue, [data-action^="ai-"]').count();
+  const currentId = () => panel.locator(".biligumi-episode.current").getAttribute("data-episode-id");
   const progress = panel.locator("[data-role=progress]");
   const bindings = () => readStorage("biligumi.bindings");
-  const holdRequest = async () => {
+  const holdRequest = async trigger => {
     await io.evaluate(() => { fixture.aiWait = true; fixture.aiRelease = null; });
-    await recognize.click();
+    await trigger();
     await io.evaluate(async () => {
-      for (let i = 0; !fixture.aiRelease && i < 80; i++) await new Promise(resolve => setTimeout(resolve, 20));
+      for (let i = 0; !fixture.aiRelease && i < 250; i++) await new Promise(resolve => setTimeout(resolve, 20));
       if (!fixture.aiRelease) throw new Error("missing AI request");
     });
   };
@@ -93,7 +96,7 @@ module.exports = async function ai({ ctx, page, io, isExt, log, panel, action, r
   await page.goto(url);
   if (!isExt) await io.evaluate(mockAi, fixtures);
   await progress.waitFor();
-  log("未启用时没有 AI 操作按钮和请求", [0, 0], [await recognize.count(), (await calls()).length]);
+  log("未启用时没有 AI 操作按钮和请求", [0, 0], [await aiUi(), (await calls()).length]);
 
   await action("settings").first().click();
   const host = page.locator("[data-role=ai-options]");
@@ -168,65 +171,66 @@ module.exports = async function ai({ ctx, page, io, isExt, log, panel, action, r
   const old = [await progress.inputValue(), before];
   await io.evaluate(() => { fixture.ai = []; });
   await setStorage(key, enabled);
-  await result.waitFor();
-  await recognize.evaluate(el => el.click());
   await action("toggle-panel").click();
   await action("toggle-panel").click();
   await page.evaluate(() => history.replaceState({}, "", "?spm_id_from=changed"));
   await page.waitForTimeout(1050);
-  log("已绑定且有明确集号，重绘和合成点击均不调用模型", [0, "测试动画", 0],
-    [(await calls()).length, await result.textContent(), await action("ai-search").count()]);
-  await action("ai-locate").click();
-  log("已绑定直接定位第一集，不写进度和绑定", [["01"], ...old, "1001", []],
-    [await current(), await progress.inputValue(), await bindings(),
-      await page.evaluate(() => document.activeElement.dataset.episodeId),
+  log("已绑定且有明确集号，重绘不增加提示或模型请求", [0, 0], [await aiUi(), (await calls()).length]);
+  log("已绑定直接高亮第一集，不写进度和绑定", [["01"], ...old, "1001", []],
+    [await current(), await progress.inputValue(), await bindings(), await currentId(),
       (await requests()).filter(row => row.method === "PATCH")]);
-  await page.evaluate(() => {
+  await holdRequest(() => page.evaluate(() => {
     document.querySelector("h1").textContent = document.querySelector(".video-pod").textContent =
       window.__INITIAL_STATE__.videoData.title = "测试动画 未知副标题";
     document.title = "测试动画 未知副标题_哔哩哔哩_bilibili";
     window.staleAI = false;
     new MutationObserver(() => {
-      const card = document.querySelector(".biligumi-ai")?.textContent || "";
-      if (card.includes("第 1 集") && card.includes("AI 建议")) window.staleAI = true;
-    }).observe(document.body, { subtree: true, childList: true });
-  });
-  await holdRequest();
+      if (document.querySelector('[data-episode-id="2001"].current')) window.staleAI = true;
+    }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["class"] });
+  }));
+  log("等待模型时不显示提示或重试按钮", 0, await aiUi());
   await switchBV(other, "另一部动画 待确认");
   await releaseRequest();
-  await panel.locator('[data-episode-id="2001"]').waitFor();
-  await result.waitFor();
-  log("旧视频迟到的结果被丢弃", [false, "另一部动画"], [await page.evaluate(() => window.staleAI), await result.textContent()]);
+  await panel.locator('[data-episode-id="2002"].current').waitFor();
+  log("旧视频迟到的结果被丢弃", [false, 0], [await page.evaluate(() => window.staleAI), await aiUi()]);
   const matched = await calls();
   log("切换已绑定 BV 仅请求章节选择，候选来自对应的 Bangumi 条目",
     [["anime_chapter", "测试动画", [1, 2]], ["anime_chapter", "另一部动画", [1, 1.5, 2, 3]]],
     matched.map(({ schema, fields }) => [schema, fields.chapterMatch?.subjectTitle,
       fields.chapterMatch?.candidates.map(row => row.episode)]));
-  await action("ai-locate").click();
-  log("模型选择第二个候选时按 ID 定位到第 1.5 集，不写进度", ["2002", true, []], [
-    await page.evaluate(() => document.activeElement.dataset.episodeId),
-    (await panel.locator(".biligumi-ai").textContent()).includes("第 1.5 集"),
-    (await requests()).filter(row => row.method === "PATCH")]);
-  await holdRequest();
+  log("模型选择第二个候选时按 ID 高亮第 1.5 集，不写进度", ["2002", []], [
+    await currentId(), (await requests()).filter(row => row.method === "PATCH")]);
+
+  await io.evaluate(() => { fixture.noMatch = true; });
+  await setStorage(key, stored);
+  await setStorage(key, enabled);
+  await recognize.waitFor();
+  log("无唯一章节时仅在底栏显示未识别集数，保留进度和状态链接", [true, 0, 2, true, []], [
+    (await issue.textContent()).includes("未识别集数"), await panel.locator(".biligumi-ai").count(),
+    await panel.locator(".biligumi-foot a").count(), (await panel.locator(".biligumi-foot").innerText()).includes("已看"), await current()]);
+  await recognize.evaluate(el => el.click());
+  log("合成点击不能触发计费重试", 3, (await calls()).length);
+  await io.evaluate(() => { fixture.noMatch = false; });
+  await holdRequest(() => recognize.click());
+  log("开始重试即清除底栏提示", 0, await aiUi());
   await setStorage(listKey, "[]");
   await action("add-whitelist").waitFor();
   await releaseRequest();
   await action("toggle-standalone-search").click();
   await page.waitForTimeout(1000);
-  log("撤销白名单后丢弃在途结果并隐藏重试", [false, 0, 3],
-    [await page.evaluate(() => window.staleAI), await recognize.count(), (await calls()).length]);
+  log("撤销白名单后丢弃在途结果并隐藏重试", [false, 0, 4],
+    [await page.evaluate(() => window.staleAI), await aiUi(), (await calls()).length]);
   await setStorage(listKey, JSON.stringify([other]));
-  await result.waitFor();
-  log("重新加入白名单后识别当前播放页", 4, (await calls()).length);
+  await panel.locator('[data-episode-id="2002"].current').waitFor();
+  log("重新加入白名单后识别当前播放页", 5, (await calls()).length);
   await switchBV(video, "测试动画 第1集");
   await action("add-whitelist").waitFor();
   await page.waitForTimeout(1100);
-  log("切到已绑定但不在白名单的视频不发请求", [0, 4], [await recognize.count(), (await calls()).length]);
+  log("切到已绑定但不在白名单的视频不发请求", [0, 5], [await aiUi(), (await calls()).length]);
   await setStorage(listKey, JSON.stringify(["123456"]));
-  await result.waitFor();
-  log("UP 主 UID 白名单也可触发本地匹配", [4, "测试动画"], [(await calls()).length, await result.textContent()]);
+  await panel.locator('[data-episode-id="1001"].current').waitFor();
+  log("UP 主 UID 白名单也可触发本地匹配", [5, 0], [(await calls()).length, await aiUi()]);
   await setStorage(key, stored);
-  await recognize.waitFor({ state: "detached" });
 
   for (const item of [...fixtures, null]) {
     const bvid = item?.bvid || video;
@@ -262,43 +266,40 @@ module.exports = async function ai({ ctx, page, io, isExt, log, panel, action, r
     await page.route(target, route => route.fulfill({ contentType: "text/html; charset=utf-8", body }), { times: 1 });
     await page.goto(target);
     const input = panel.locator('[data-role="search-keyword"]');
-    const edited = item === fixtures[1] || !item;
+    const edited = item === fixtures[1];
     if (edited) await input.fill("保留草稿");
-    await result.waitFor();
+    await panel.locator(".biligumi-lite-results").waitFor();
     const expectedFields = item?.fields || { ...fixtures[0].fields, pageTitle: "合集_哔哩哔哩_bilibili", videoTitle: "合集",
       collectionTitle: "选集", partTitle: "第02话 重逢", partNumber: 2, nearbyParts: [{ partNumber: 1, partTitle: "第01话" }] };
     log("单次请求只发送当前标题、选集与相邻分 P " + bvid,
       [{ fields: expectedFields, authorized: true, model: config.model, effort: config.effort }], await calls());
-    const term = item === fixtures[0] ? "猫猫的自言自语" : item?.expected.seriesTitle || item?.expected.title || "86";
-    const displayedEpisode = item === numberCase ? 3 : item?.expected.episode ?? 2;
-    log("返回集数、更新默认词并保留已有草稿 " + bvid, [item?.expected.title || "86", edited ? "保留草稿" : term, true, false],
-      [await result.textContent(), await input.inputValue(),
-        (await panel.locator(".biligumi-ai").textContent()).includes("第 " + displayedEpisode + " 集"),
-        (await panel.innerText()).includes("MCE汉化组")]);
-    await panel.locator(".biligumi-lite-results").waitFor();
+    const term = item === fixtures[0] ? "猫猫的自言自语" : item?.expected.title || "86";
+    log("静默更新默认词并保留已有草稿 " + bvid, [edited ? "保留草稿" : item ? term : "", 0, false],
+      [await input.inputValue(), await aiUi(), /AI 识别|MCE汉化组/.test(await panel.innerText())]);
     const auto = (await requests()).filter(row => row.p === "/v0/search/subjects");
-    log("AI 成功前不搜索本地清洗词 " + bvid, [item === fixtures[0] ? term : item?.expected.title || "86"],
-      auto.map(row => row.body.keyword));
+    log("AI 成功前不搜索本地清洗词 " + bvid, [term], auto.map(row => row.body.keyword));
     if (item === languageCase) {
-      log("模型擅自改为日文时，保留中文番名和第 12 集，不追加请求", [false, [workTitle], 1], [
-        (await panel.innerText()).includes(item.modelTitle), await action("ai-search").allTextContents(), (await calls()).length,
+      log("模型擅自改为日文时保留中文搜索词，不追加请求", [false, workTitle, 1], [
+        (await panel.innerText()).includes(item.modelTitle), await input.inputValue(), (await calls()).length,
       ]);
     }
     if (item === numberCase) {
-      log("模型漏报集号时根据连续分 P 标题提示第 3 集，不追加请求", [true, 1], [
-        (await panel.locator(".biligumi-ai").textContent()).includes("第 3 集（根据分 P 标题）"), (await calls()).length,
-      ]);
+      log("连续分 P 标题可确定集号时不提示缺失，不追加请求", [0, 1], [await issue.count(), (await calls()).length]);
     }
     if (item === fixtures[0]) {
-      await action("ai-dismiss").click();
-      await action("ai-expand").click();
-      log("收起和展开保留 AI 建议且不重发", [term, 1, 1], [await input.inputValue(), (await calls()).length,
+      await action("toggle-panel").click();
+      await action("toggle-panel").click();
+      log("折叠面板再展开保留搜索词且不重发", [term, 1, 1], [await input.inputValue(), (await calls()).length,
         (await requests()).filter(row => row.p === "/v0/search/subjects").length]);
     }
-    await panel.locator(".biligumi-ai").getByRole("button", { name: term, exact: true }).click();
-    await panel.locator(".biligumi-search-results").getByText("新番名", { exact: true }).first().waitFor();
-    const searches = (await requests()).filter(row => row.p === "/v0/search/subjects");
-    log("手动搜索词不会触发直接绑定 " + term, [term, "{}"], [searches.at(-1)?.body.keyword, await bindings()]);
+    if (item) {
+      await action("search").click();
+      await panel.locator(".biligumi-search-results").getByText("新番名", { exact: true }).first().waitFor();
+      const searches = (await requests()).filter(row => row.p === "/v0/search/subjects");
+      log("手动搜索使用当前输入 " + term, [edited ? "保留草稿" : term, "{}"], [searches.at(-1)?.body.keyword, await bindings()]);
+    } else {
+      log("数字番名仅用于候选搜索，不预填绑定命令", ["", "{}"], [await input.inputValue(), await bindings()]);
+    }
     if (item === numberCase) {
       await page.locator("video").evaluate(loadMedia, { seconds: 1440, start: 10 });
       await io.evaluate(() => {
@@ -316,38 +317,41 @@ module.exports = async function ai({ ctx, page, io, isExt, log, panel, action, r
       });
       await panel.locator('.biligumi-search-results [data-action="bind"][data-subject-id="202"]').first().click();
       await panel.locator('[data-episode-id="2004"].current').waitFor();
-      await action("ai-locate").click();
-      log("P3 确认绑定后跳过洗标题，按章节编号选中第 3 集而非第三行", [1, "测试番名", "2004", 0],
-        [(await calls()).length, await result.textContent(), await page.evaluate(() => document.activeElement.dataset.episodeId),
-          await action("ai-search").count()]);
+      log("P3 确认绑定后跳过洗标题，按章节编号选中第 3 集而非第三行", [1, "2004", 0],
+        [(await calls()).length, await currentId(), await aiUi()]);
       await page.evaluate(() => {
         document.querySelectorAll(".multi-p .page-item").forEach((el, i) => el.classList.toggle("active", i === 3));
         history.pushState({}, "", "?p=4");
       });
       await panel.locator('[data-episode-id="2005"].current').waitFor();
-      log("切换到 P4 继续本地匹配第四集，没有第二次模型调用", [1, true, ["04"]],
-        [(await calls()).length, (await panel.locator(".biligumi-ai").textContent()).includes("第 4 集"), await current()]);
+      log("切换到 P4 继续本地匹配第四集，没有第二次模型调用", [1, 0, ["04"]],
+        [(await calls()).length, await aiUi(), await current()]);
       await io.evaluate(() => { fixture.numberedParts = false; });
     }
     if (!item) {
-      await io.evaluate(() => { fixture.aiFail = true; });
+      await io.evaluate(() => { fixture.aiFail = 504; });
       await page.evaluate(() => history.pushState({}, "", "?p=1"));
-      await panel.locator(".biligumi-ai-error").waitFor();
+      await recognize.waitFor();
       await panel.locator(".biligumi-lite-results").waitFor();
       const local = (await requests()).filter(row => row.p === "/v0/search/subjects").at(-1).body.keyword;
-      log("切 P 自动调用，失败后使用本地规则", [2, 1, "第01话", "合集"],
-        [(await calls()).length, (await calls()).at(-1).fields.partNumber, (await calls()).at(-1).fields.partTitle, local]);
-      await io.evaluate(() => { fixture.aiFail = false; });
+      log("切 P 自动调用，超时后只在底栏提示并使用本地规则", [2, 1, "第01话", "合集", true, 0],
+        [(await calls()).length, (await calls()).at(-1).fields.partNumber, (await calls()).at(-1).fields.partTitle, local,
+          (await issue.textContent()).includes("AI 超时"), await panel.locator(".biligumi-ai").count()]);
+      await io.evaluate(() => { fixture.aiFail = false; fixture.noMatch = true; });
       await recognize.click();
-      await result.waitFor();
+      await issue.getByText(/未识别集数/).waitFor();
+      await io.evaluate(() => { fixture.noMatch = false; });
+      await recognize.click();
+      await issue.waitFor({ state: "detached" });
+      await panel.locator(".biligumi-lite-results").waitFor();
       const retried = await calls();
       const neighbors = [{ partNumber: 2, partTitle: "第02话 重逢" }];
-      log("切 P 与手动重试均使用更新后的邻集", [3, neighbors, neighbors],
-        [retried.length, retried[1].fields.nearbyParts, retried[2].fields.nearbyParts]);
+      log("切 P 与手动重试均使用更新后的邻集，成功后底栏恢复", [4, neighbors, neighbors, 0],
+        [retried.length, retried[1].fields.nearbyParts, retried[3].fields.nearbyParts, await aiUi()]);
     }
-    await setStorage(key, stored);
-    await result.waitFor({ state: "detached" });
-    await recognize.waitFor({ state: "detached" });
+    // Unload the old content script before resetting the worker's request
+    // log. Disabling AI on an unbound page starts a local fallback search.
+    if (isExt) await page.goto("about:blank");
   }
 
   // Open an already bound upload using the public H1, P titles, runtimes
@@ -385,13 +389,10 @@ module.exports = async function ai({ ctx, page, io, isExt, log, panel, action, r
   await page.route(target, route => route.fulfill({ contentType: "text/html; charset=utf-8", body }), { times: 1 });
   await page.goto(target);
   await page.locator("video").evaluate(loadMedia, { seconds: pages[2].duration });
-  await result.waitFor();
-  const card = panel.locator(".biligumi-ai");
-  log("已绑定 BV1wnUizLE8M，32:42 的 P3 直接匹配 23:40 的第 3 集《艾尔玛》", [subject.name_cn, true, ["03"], 0],
-    [await result.textContent(), (await card.textContent()).includes("第 3 集 · 艾尔玛"), await current(), (await calls()).length]);
-  await recognize.click();
-  await result.waitFor();
-  log("重新匹配 P3 保留章节 1717776，不调用模型或写入进度", ["1717776", 0, []], [
-    await panel.locator(".biligumi-episode.current").getAttribute("data-episode-id"), (await calls()).length,
+  await panel.locator('[data-episode-id="1717776"].current').waitFor();
+  log("已绑定 BV1wnUizLE8M，P3 直接高亮第 3 集《艾尔玛》，没有 AI 提示", [subject.name_cn, 0, ["03"], 0],
+    [await panel.locator(".biligumi-title").textContent(), await aiUi(), await current(), (await calls()).length]);
+  log("P3 匹配章节 1717776，不调用模型或写入进度", ["1717776", 0, []], [
+    await currentId(), (await calls()).length,
     (await requests()).filter(row => row.method === "PATCH")]);
 };

@@ -942,37 +942,6 @@
       min-height: 30px;
       padding: 4px 10px;
     }
-    #${PANEL_ID} .biligumi-ai {
-      margin: 8px 0;
-      font-size: 12px;
-      line-height: 1.5;
-      overflow-wrap: anywhere;
-    }
-    #${PANEL_ID} .biligumi-ai.expanded {
-      display: grid;
-      gap: 7px;
-      padding: 10px;
-      border-radius: 8px;
-      background: var(--bgm-soft);
-    }
-    #${PANEL_ID} .biligumi-ai-row {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: 6px;
-    }
-    #${PANEL_ID} .biligumi-ai strong { font-size: 14px; }
-    #${PANEL_ID} .biligumi-ai-error { color: #b4385b; }
-    #${PANEL_ID} .biligumi-ai .biligumi-button {
-      min-height: 26px;
-      max-width: 100%;
-      white-space: normal;
-      overflow-wrap: anywhere;
-      padding: 3px 8px;
-      font: inherit;
-    }
-    #${PANEL_ID} .biligumi-ai [data-action="ai-recognize"] { color: #a83256; }
-    #${PANEL_ID} .biligumi-ai [data-action="ai-dismiss"] { margin-left: auto; }
     #${PANEL_ID} .biligumi-episode:focus { outline: 2px solid var(--bgm-blue); outline-offset: 1px; }
     .biligumi-button.primary {
       border-color: var(--bgm-pink);
@@ -1467,6 +1436,32 @@
       justify-content: flex-end;
       gap: 3px 10px;
       margin-left: auto;
+    }
+    #${PANEL_ID} .biligumi-foot:has(.biligumi-foot-issue) {
+      container: biligumi-footer / inline-size;
+      column-gap: 6px;
+    }
+    @container biligumi-footer (max-width: 345px) {
+      #${PANEL_ID} .biligumi-foot > span {
+        font-size: 11px;
+        column-gap: 6px;
+      }
+    }
+    #${PANEL_ID} .biligumi-foot-issue {
+      white-space: nowrap;
+      color: #ab415b;
+    }
+    #${PANEL_ID} .biligumi-foot-issue button {
+      padding: 0;
+      border: 0;
+      background: none;
+      color: inherit;
+      font: inherit;
+      cursor: pointer;
+    }
+    #${PANEL_ID} .biligumi-foot-issue button:is(:hover, :focus-visible) {
+      text-decoration: underline;
+      text-underline-offset: 2px;
     }
     #${PANEL_ID}.biligumi-panel {
       /* Bilibili's mini player is inside a grid stacking context at z-index 3. */
@@ -4399,6 +4394,7 @@
       ${state.error ? `<div class="biligumi-notice error">${escapeHtml(state.error)}</div>` : ""}
       <div class="biligumi-foot">
         <span>${state.busy ? "处理中..." : progressSummary} · v${SCRIPT_VERSION}</span>
+        ${state.aiTitles?.footer() || ""}
         ${renderFooterLinks(state.subjectId ? bangumiUrl : "", "打开 Bangumi")}
       </div>
     `, preserveContent);
@@ -5519,7 +5515,6 @@
   }
 
   function renderSearchOrSubject() {
-    const ai = state.aiTitles?.view();
     if (!state.subjectId || !state.subject || state.subjectSearchOpen) {
       if (state.subjectId && !state.subjectSearchOpen && !state.error && !state.longVideoBindingPrompt) {
         return `${renderPanelNoticeSlot()}${renderSubjectLoadingSkeleton()}`;
@@ -5530,12 +5525,11 @@
           <div class="biligumi-row">
             ${renderSearchForm({
               label: "绑定 Bangumi 条目",
-              value: ai?.keyword,
+              value: state.aiTitles?.inputKeyword(),
               help: "也可以直接粘贴 Bangumi 链接，例如 bgm.tv/subject/576351。",
               showWebButton: true,
             })}
           </div>
-          ${ai?.html || ""}
           ${renderInlineAutoPreview()}
           ${renderLongVideoBindingPrompt()}
           ${renderInlineConfirm()}
@@ -5551,7 +5545,6 @@
         ${renderPanelNoticeSlot()}
         ${renderLongVideoBindingPrompt()}
         ${renderInlineConfirm()}
-        ${ai?.html || ""}
         ${renderCollectionSection()}
         <div class="biligumi-row biligumi-score-row ${scoreMode}">
           ${renderScoreBox()}
@@ -5755,7 +5748,7 @@
       const rows = state.nonMainResults.slice(0, 2)
         .map(subject => renderNonMainCandidate(subject, { canBind: true, canOpen: true })).join("");
       return `<div class="biligumi-row">
-        <div class="biligumi-lite-note">按 AI 识别的「${escapeHtml(aiKeyword)}」匹配的候选</div>
+        <div class="biligumi-lite-note">下面是按「${escapeHtml(aiKeyword)}」自动匹配的候选。</div>
         ${renderNonMainPreviewStatus(rows, aiKeyword)}
       </div>`;
     }
@@ -6398,24 +6391,25 @@
 
   function matchAiChapter(index, fields, partHint, duration) {
     const { rows, names } = index;
-    if (!rows.length) return { reason: "Bangumi 暂无正片章节" };
+    if (!rows.length) return { issue: "暂无正片章节" };
     // A multi-P upload's heading can be a range or the first episode.
     // Use only the current row for its episode number and subtitle.
     const multi = (fields.partNumber || 0) > 1 || !!fields.nearbyParts?.length;
-    if (multi && !fields.partTitle) return { reason: "等待当前分 P 标题" };
+    if (multi && !fields.partTitle) return { issue: "缺少分 P 标题" };
     const texts = [...new Set((multi ? [fields.partTitle]
       : [fields.partTitle, fields.selectedVideo, fields.episodeLabel, fields.videoTitle]).filter(Boolean))];
     const extra = (text) => isNonMainEpisodeTitle(text)
       || /特别篇|特別篇|番外|联动|聯動|迷你动画|迷你動畫|片段|(?:^|[^a-z])(?:ova|oad|sp|pv)(?![a-z])/i.test(text);
     if (extra(fields.videoTitle) || texts.some(text => extra(text) || hasEpisodeRangeMarker(text)
       || /^[\s(（【\[]*(?:周更|週更|待更新|预留|預留|占位|敬请期待)[\s)）】\]]*$/.test(text))) {
-      return { reason: "非单集正片或占位标题，未匹配" };
+      // Intentionally skipped extras and placeholders are not recognition failures.
+      return {};
     }
     const season = names.map(name => getCollectionInferenceSeasonInfo(name)?.seasonNo).find(Boolean);
     if (season && [...texts, fields.videoTitle].some(text => {
       const other = getCollectionInferenceSeasonInfo(text)?.seasonNo;
       return other && other !== season;
-    })) return { reason: "视频与绑定条目的季度不一致" };
+    })) return { issue: "季度不符" };
 
     const labels = new Set(texts.map(text => detectEpisodeNo(text, { allowZero: true })).filter(n => n != null));
     if (partHint != null) labels.add(partHint);
@@ -6446,16 +6440,11 @@
     });
     const named = scored.some(entry => entry.subtitle);
     const consistent = scored.filter(entry => (!labels.size || entry.number) && (!named || entry.subtitle));
-    if (labels.size <= 1 && (labels.size || named) && consistent.length === 1) {
-      const [unique] = consistent;
-      const reason = [unique.subtitle && "章节标题", unique.number && (partHint != null ? "连续分 P 标题" : "集号")]
-        .filter(Boolean).join("、");
-      return { chapter: unique.row, reason };
-    }
+    if (labels.size <= 1 && (labels.size || named) && consistent.length === 1) return { chapter: consistent[0].row };
     // Keep request indices stable in chronological order. IDs stay local.
     const candidates = scored.sort((a, b) => b.score - a.score).slice(0, 24)
       .sort((a, b) => a.i - b.i).map(entry => entry.row);
-    return { candidates, reason: "未找到唯一匹配的章节" };
+    return { candidates };
   }
 
   function collectAiTitleFields() {
@@ -6582,8 +6571,6 @@
     let lastChapterCall = "";
     let cached = null;
     let lastSubject = null;
-    const kinds = { main: "正片", short: "短篇", special: "特别篇", preview: "预告", clip: "片段",
-      compilation: "多集合集", other: "其他", unknown: "类型未知" };
 
     function reset() {
       window.clearTimeout(timer);
@@ -6759,8 +6746,9 @@
         } else {
           const result = await requestAiTitle(fields, raw);
           request.result = preserveAiTitleLanguage(result, fields);
-          if (result.episode == null && (result.kind === "main" || result.kind === "unknown")) {
-            request.partEpisodeHint = getAiPartEpisodeHint(fields);
+          if (result.episode == null && (result.kind === "main" || result.kind === "unknown")
+            && getAiPartEpisodeHint(fields) == null) {
+            request.issue = "未识别集数";
           }
         }
       } catch (error) {
@@ -6778,16 +6766,14 @@
       const index = request.index;
       if (timeline || ordinal != null || inferred) {
         request.fixed = true;
-        request.chapter = timeline ? null : inferred ? index.rows.find(row => row.id === inferred) : index.rows[ordinal - 1];
-        request.reason = timeline ? "按长视频时间轴定位" : inferred ? "按季度编号定位" : "按选集位置或映射定位";
         return;
       }
       // Late player metadata must not invalidate an in-flight or completed match.
       const duration = Math.round(getLongVideoDurationSeconds(getActiveVideoElement())) || null;
       const decision = matchAiChapter(index, fields, getAiPartEpisodeHint(fields, true), duration);
       request.chapter = decision.chapter;
-      request.reason = decision.reason;
       const candidates = decision.candidates;
+      request.issue = candidates ? "未识别集数" : decision.issue;
       // Late subtitles can improve the local answer without another paid request.
       if (!candidates || (!manual && lastChapterCall === request.key)) return;
       lastChapterCall = request.key;
@@ -6796,10 +6782,7 @@
         candidates: candidates.map(({ id, ...row }) => row),
       };
       const { choice } = await requestAiTitle({ ...fields, chapterMatch }, raw);
-      if (choice != null) {
-        request.chapter = candidates[choice - 1];
-        request.reason = "AI 建议";
-      }
+      if (choice != null) request.chapter = candidates[choice - 1];
     }
 
     // undefined selects the legacy rules. An empty string deliberately holds
@@ -6822,89 +6805,36 @@
       return active.chapter?.id ?? null;
     }
 
-    function matchingEpisode() {
-      if (!active?.chapter || !state.token || !hasCollection() || state.subjectSearchOpen) return null;
-      return getCurrentNormalEpisode(getNormalEpisodes(), true)?.id === active.chapter.id ? active.chapter.id : null;
+    function inputKeyword() {
+      // Numeric titles still get literal preview searches. Never prefill a
+      // binding command that Enter would execute without a user edit.
+      const term = keyword();
+      return term && parseBangumiSubjectId(term) ? "" : term;
     }
 
-    function markup() {
-      const result = active?.result;
-      const bound = !!state.subjectId;
-      const label = bound ? active?.pending ? "匹配中…" : active ? "重新匹配" : "匹配章节"
-        : active?.pending ? "识别中…" : active ? "重新识别" : "AI 识别";
-      const help = bound ? "先匹配 Bangumi 章节，有歧义时才请 AI 辅助，可能产生费用" : "将当前标题和选集发送到配置的 AI 服务，可能产生费用";
-      const button = `<button class="biligumi-button" data-action="ai-recognize" title="${help}"${active?.pending ? " disabled" : ""}>${label}</button>`;
-      if (!active || active.collapsed) return `<div class="biligumi-ai">${button}
-        ${active ? '<button class="biligumi-button" data-action="ai-expand">展开结果</button>' : ""}</div>`;
-      const episodeLabel = result?.episode != null ? `第 ${result.episode} 集`
-        : active.partEpisodeHint != null ? `第 ${active.partEpisodeHint} 集（根据分 P 标题）` : "集数未知";
-      const meta = result && [kinds[result.kind], result.season && `第 ${result.season} 季`,
-        episodeLabel, result.episodeTitle].filter(Boolean).join(" · ");
-      const chapter = active.chapter;
-      const detail = [chapter?.episode != null && `第 ${chapter.episode} 集`, chapter?.titleCn || chapter?.title,
-        !active.error && active.reason].filter(Boolean).join(" · ");
-      return `<div class="biligumi-ai expanded" role="status">
-        <div class="biligumi-ai-row">
-          ${button}
-          ${active.error ? '<button class="biligumi-button" data-action="settings">设置</button>' : ""}
-          <button class="biligumi-button" data-action="ai-dismiss">收起</button>
-        </div>
-        ${active.error ? `<span class="biligumi-ai-error">${escapeHtml(active.error)} 已使用本地识别规则。</span>` : ""}
-        ${bound && !active.pending ? `<strong>${escapeHtml(active.index.title || "Bangumi 章节")}</strong>
-          <div class="biligumi-ai-row">${escapeHtml(detail)}
-            ${matchingEpisode() ? '<button class="biligumi-button" data-action="ai-locate" title="只定位集数，不标记已看">定位集数</button>' : ""}
-          </div>` : ""}
-        ${result ? `<strong>${escapeHtml(result.title)}</strong>
-          <div class="biligumi-ai-row">${escapeHtml(meta)}</div>
-          <div class="biligumi-ai-row">搜索
-            ${aiSearchTerms(result).map((term, i) => `<button class="biligumi-button" data-action="ai-search" data-index="${i}">${escapeHtml(term)}</button>`).join("")}
-          </div>` : ""}
-      </div>`;
-    }
-
-    function handle(action, target) {
-      if (!enabled || !allowed()) return;
-      if (action === "ai-recognize") return void recognize(true);
-      if (!current()) return;
-      if (action === "ai-dismiss" || action === "ai-expand") {
-        active.collapsed = action === "ai-dismiss";
-        render(true);
-        return;
-      }
-      const panel = document.getElementById(PANEL_ID);
-      if (action === "ai-locate") {
-        const id = matchingEpisode();
-        const button = id && panel.querySelector(`[data-action="toggle-episode"][data-episode-id="${id}"]`);
-        if (button) {
-          button.focus({ preventScroll: true });
-          button.scrollIntoView({ block: "nearest" });
-        }
-      }
-      const result = active.result;
-      if (!result || action !== "ai-search") return;
-      const keyword = aiSearchTerms(result)[Number(target.dataset.index)];
-      if (!keyword) return;
-      if (shouldRenderFullPanel() && (!state.subjectId || state.subjectSearchOpen)) {
-        const input = panel.querySelector("[data-role='search-keyword']");
-        if (input && !parseBangumiSubjectId(keyword)) input.value = keyword;
-        searchSubjects({ keyword, literal: true }).catch(showError);
-      } else {
-        window.open(`${BGM_WEB_BASE}/subject_search/${encodeURIComponent(keyword)}?cat=all`, "_blank", "noopener,noreferrer");
-      }
-    }
-    function view() {
+    function footer() {
       const key = selection();
-      if (key === null) return null;
-      if (!key) return { html: "", keyword: "" };
-      if (active && !current(key)) active = null;
-      const html = markup();
-      const term = keyword(key);
-      if (!active?.result) return { html, keyword: term };
-      // A numeric title works via its query button. Never put a binding
-      // command into an untouched input, where Enter would execute it.
-      return { html, keyword: parseBangumiSubjectId(term) ? "" : term };
+      if (!key || !active) return "";
+      if (!current(key)) {
+        active = null;
+        return "";
+      }
+      if (active.pending || active.chapter || active.fixed) return "";
+      const { error, issue } = active;
+      if (!error && !issue) return "";
+      const label = !error ? issue : error.includes("超时") ? "AI 超时"
+        : error.includes("未识别番名") ? "未识别番名"
+        : error.includes("授权") ? "AI 未授权" : "AI 识别失败";
+      const retryable = error || issue === "未识别集数";
+      const detail = error ? `${error} 已使用本地识别规则。`
+        : state.subjectId ? "未能确定对应的 Bangumi 章节。" : "已识别番名，未能确定当前集数。";
+      const text = retryable
+        ? `<button type="button" data-action="ai-recognize" title="${escapeHtml(detail)}点击重试，可能产生费用。" aria-label="${escapeHtml(label)}，点击重试">${escapeHtml(label)} <span aria-hidden="true">↻</span></button>`
+        : escapeHtml(label);
+      return `<span class="biligumi-foot-issue" role="status">${text}</span>`;
     }
-    return { view, handle, sync, observe, keyword, episodeId, refreshSettings };
+
+    return { footer, inputKeyword, retry: () => recognize(true), sync, observe, keyword, episodeId, refreshSettings };
   }
 
   function renderScoreBox() {
@@ -7260,7 +7190,7 @@
         .catch(showError);
     }
     if (action === "settings") openSettings();
-    if (inPanel && action.startsWith("ai-")) state.aiTitles?.handle(action, target);
+    if (inPanel && action === "ai-recognize") state.aiTitles?.retry();
     if (action === "settings-cancel") closeSettings();
     if (action === "settings-discard" && inSettings) closeSettings({ discard: true });
     handlePlatformAction(action);
@@ -7636,7 +7566,7 @@
     const input = document.querySelector(`#${PANEL_ID} [data-role='search-keyword']`);
     const typed = input && input.value.trim();
     if (typed) return typed;
-    return options.allowFallback === false ? "" : state.aiTitles?.view()?.keyword ?? suggestSearchKeyword();
+    return options.allowFallback === false ? "" : state.aiTitles?.inputKeyword() ?? suggestSearchKeyword();
   }
 
   function openBangumiSearchFromInput() {

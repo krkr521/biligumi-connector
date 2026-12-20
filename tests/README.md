@@ -18,7 +18,7 @@ npm run check
 
 运行 `node scripts/browser-smoke.cjs ai` 可单独检查 AI 识别流程。两端使用[公开标题和结构化回复](fixtures/ai-titles.json)回放 `gpt-6-luna` 的两次实测，覆盖默认关闭、白名单、切换视频、移除白名单、迟到回复、数字番名、失败回退及手动重试。另用 `BV1wnUizLE8M` 的分 P 标题模拟模型漏报集号，核对 P3 的相邻标题、手动绑定、含第 1.5 集的章节列表，以及切到 P4 时没有新增模型请求。测试只使用虚构密钥和离线请求。
 
-已绑定场景使用[公开分 P 和章节数据](fixtures/ai-numbered-parts.json)回放 [B 站 P3](https://www.bilibili.com/video/BV1wnUizLE8M/?p=3) 与 [Bangumi 条目 536270](https://bgm.tv/subject/536270) 的匹配。P3 时长 32 分 42 秒，章节时长 23 分 40 秒。两端应在首次加载与手动重试时均选中第 3 集《艾尔玛》，并且不请求模型、不写进度。
+已绑定场景使用[公开分 P 和章节数据](fixtures/ai-numbered-parts.json)回放 [B 站 P3](https://www.bilibili.com/video/BV1wnUizLE8M/?p=3) 与 [Bangumi 条目 536270](https://bgm.tv/subject/536270) 的匹配。P3 时长 32 分 42 秒，章节时长 23 分 40 秒。两端应直接高亮第 3 集《艾尔玛》，不显示 AI 卡片、不请求模型、不写进度。另用模拟超时和空选择检查底栏提示、手动重试、成功后清除提示，以及进度和外链保留。
 
 [章节匹配测试](ai-chapters.test.js)逐一核对全部 13 个分 P，覆盖同名章节、时长迟到、季度、跨季编号、占位和特殊视频，以及切换绑定后丢弃旧结果。[接口测试](ai-titles.test.js)覆盖两种输出格式的字段隔离、候选序号校验、域名授权、异常响应、存储隔离、后台标签页、同一番剧页切集和进度保护。
 

@@ -67,7 +67,7 @@
         .catch(showError);
     }
     if (action === "settings") openSettings();
-    if (inPanel && action.startsWith("ai-")) state.aiTitles?.handle(action, target);
+    if (inPanel && action === "ai-recognize") state.aiTitles?.retry();
     if (action === "settings-cancel") closeSettings();
     if (action === "settings-discard" && inSettings) closeSettings({ discard: true });
     handlePlatformAction(action);
@@ -428,7 +428,7 @@
     const input = document.querySelector(`#${PANEL_ID} [data-role='search-keyword']`);
     const typed = input && input.value.trim();
     if (typed) return typed;
-    return options.allowFallback === false ? "" : state.aiTitles?.view()?.keyword ?? suggestSearchKeyword();
+    return options.allowFallback === false ? "" : state.aiTitles?.inputKeyword() ?? suggestSearchKeyword();
   }
 
   function openBangumiSearchFromInput() {

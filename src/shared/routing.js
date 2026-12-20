@@ -826,6 +826,7 @@
       ${state.error ? `<div class="biligumi-notice error">${escapeHtml(state.error)}</div>` : ""}
       <div class="biligumi-foot">
         <span>${state.busy ? "处理中..." : progressSummary} · v${SCRIPT_VERSION}</span>
+        ${state.aiTitles?.footer() || ""}
         ${renderFooterLinks(state.subjectId ? bangumiUrl : "", "打开 Bangumi")}
       </div>
     `, preserveContent);

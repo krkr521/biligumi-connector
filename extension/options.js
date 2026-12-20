@@ -176,7 +176,8 @@
     if (!value || typeof value !== "object" || !aiTitleKinds().includes(value.kind)) throw invalid;
     const main = title(value.title);
     const { season, episode, kind } = value;
-    if (!main || (season !== null && (!Number.isInteger(season) || season < 1 || season > 999))
+    if (!main) throw new Error("未识别番名，请检查视频标题。");
+    if ((season !== null && (!Number.isInteger(season) || season < 1 || season > 999))
       || (episode !== null && (!Number.isFinite(episode) || episode < 0 || episode > 9999))) throw invalid;
     return { title: main, seriesTitle: title(value.seriesTitle), season, episode, episodeTitle: title(value.episodeTitle), kind };
   }
@@ -188,6 +189,7 @@
     const response = await transport({ url: config.endpoint, key: config.key, body });
     const status = response.status;
     if (status === 401 || status === 403) throw new Error("AI 请求未获授权，请检查 API Key 和模型权限。");
+    if (status === 408 || status === 504) throw new Error("AI 请求超时，请稍后重试。");
     if (status === 429) throw new Error("AI 服务限流或额度不足，请稍后重试。");
     if (status === 400 || status === 422) throw new Error("AI 参数不兼容，请尝试默认推理强度或兼容输出格式。");
     if (status === 404) throw new Error("未找到 AI 接口或模型，请检查地址和模型 ID。");

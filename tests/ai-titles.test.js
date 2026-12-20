@@ -169,6 +169,10 @@ for (const [platform, source] of [["userscript", user], ["worker", worker]]) {
   });
 
   test(platform + ": service errors and reflected credentials never reach the panel or trigger retries", async () => {
+    for (const status of [408, 504]) {
+      await assert.rejects(api.runAiRecognition(config, examples[0].fields, async () => ({ status, text: "" })), /超时/);
+    }
+    assert.throws(() => api.parseAiResponse(reply({ ...examples[0].expected, title: "" })), /未识别番名/);
     for (const status of [200, 400, 401, 403, 404, 429, 503]) {
       let attempts = 0;
       await assert.rejects(api.runAiRecognition(config, examples[0].fields, async () => {
@@ -319,8 +323,8 @@ for (const [platform, source] of [["userscript", user], ["extension", content]])
     };
     panel = api.createAiTitles();
     await flush();
-    panel.handle("ai-recognize");
-    assert.equal(panel.view(), null);
+    panel.retry();
+    assert.equal(panel.footer(), "");
     assert.equal(panel.keyword(), undefined);
     assert.deepEqual(calls, []);
     document.hidden = true;
@@ -346,15 +350,15 @@ for (const [platform, source] of [["userscript", user], ["extension", content]])
     await changed();
     response.resolve(examples[0].expected);
     await flush();
-    assert.equal(panel.view(), null);
+    assert.equal(panel.footer(), "");
     assert.equal(panel.keyword(), undefined);
     enabled = true;
     await changed();
     // The cached whitelist still matches. Storage changed before its event.
     raw = "[]";
     await flush();
-    panel.handle("ai-recognize");
-    assert.equal(panel.view(), null);
+    panel.retry();
+    assert.equal(panel.footer(), "");
     assert.deepEqual(calls, ["ep31", "ep32"]);
     raw = JSON.stringify(["bili:ss42"]);
     await recheck();
@@ -418,22 +422,25 @@ for (const [platform, source] of [["userscript", user], ["extension", content]])
     });
     const panel = api.createAiTitles();
     await new Promise(setImmediate);
-    panel.handle("ai-recognize");
-    panel.handle("ai-recognize");
+    panel.retry();
+    panel.retry();
     await new Promise(setImmediate);
     assert.equal(calls, 1);
-    assert.match(panel.view().html, /识别中/);
+    assert.equal(panel.footer(), "", "pending requests stay silent");
     state.officialBangumiPlayingSection.episodeId = "32";
     request.resolve({ ...examples[0].expected, title: "<img>", episode: 0 });
     await new Promise(setImmediate);
-    assert.doesNotMatch(panel.view().html, /识别中|ai-search/);
-    panel.handle("ai-recognize");
+    assert.equal(panel.footer(), "");
+    assert.equal(panel.keyword(), "");
+    panel.retry();
     await new Promise(setImmediate);
     assert.equal(calls, 2);
-    assert.doesNotMatch(panel.view().html, /<img>/);
-    assert.match(panel.view().html, /&lt;img&gt;/);
-    assert.match(panel.view().html, /第 0 集/);
+    assert.equal(panel.footer(), "", "episode zero is a successful result");
+    assert.equal(panel.inputKeyword(), "<img>");
+    const ui = from(source, ["renderSearchForm", "escapeHtml"]);
+    assert.match(ui.renderSearchForm({ value: panel.inputKeyword() }), /value="&lt;img&gt;"/);
     state.accountVersion++;
-    assert.doesNotMatch(panel.view().html, /ai-search/);
+    assert.equal(panel.footer(), "");
+    assert.equal(panel.keyword(), "");
   });
 }

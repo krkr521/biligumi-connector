@@ -47,7 +47,6 @@
   // @extension update-notice.js
 
   function renderSearchOrSubject() {
-    const ai = state.aiTitles?.view();
     if (!state.subjectId || !state.subject || state.subjectSearchOpen) {
       if (state.subjectId && !state.subjectSearchOpen && !state.error && !state.longVideoBindingPrompt) {
         return `${renderPanelNoticeSlot()}${renderSubjectLoadingSkeleton()}`;
@@ -58,12 +57,11 @@
           <div class="biligumi-row">
             ${renderSearchForm({
               label: "绑定 Bangumi 条目",
-              value: ai?.keyword,
+              value: state.aiTitles?.inputKeyword(),
               help: "也可以直接粘贴 Bangumi 链接，例如 bgm.tv/subject/576351。",
               showWebButton: true,
             })}
           </div>
-          ${ai?.html || ""}
           ${renderInlineAutoPreview()}
           ${renderLongVideoBindingPrompt()}
           ${renderInlineConfirm()}
@@ -79,7 +77,6 @@
         ${renderPanelNoticeSlot()}
         ${renderLongVideoBindingPrompt()}
         ${renderInlineConfirm()}
-        ${ai?.html || ""}
         ${renderCollectionSection()}
         <div class="biligumi-row biligumi-score-row ${scoreMode}">
           ${renderScoreBox()}
@@ -285,7 +282,7 @@
       const rows = state.nonMainResults.slice(0, 2)
         .map(subject => renderNonMainCandidate(subject, { canBind: true, canOpen: true })).join("");
       return `<div class="biligumi-row">
-        <div class="biligumi-lite-note">按 AI 识别的「${escapeHtml(aiKeyword)}」匹配的候选</div>
+        <div class="biligumi-lite-note">下面是按「${escapeHtml(aiKeyword)}」自动匹配的候选。</div>
         ${renderNonMainPreviewStatus(rows, aiKeyword)}
       </div>`;
     }
