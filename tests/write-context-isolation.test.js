@@ -2895,6 +2895,80 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a late verification or retry cannot replace a newer click on the same episode", async () => {
+    for (const mode of ["automatic", "mark", "undo", "missing", "backoff", "other", "rejected", "lost", "token", "route"]) {
+      const entered = deferred(), gate = deferred(), patches = [], errors = [];
+      const undo = mode === "undo";
+      const remote = new Set(undo ? [1001] : []);
+      const rows = () => [...remote].map(id => ({ episode: { id }, type: 2 }));
+      let prompts = 0, verifications = 0;
+      const scope = progressSandbox(source, extension, {
+        ...extractConstants(source, ["REQUEST_MAX_RETRIES", "REQUEST_RETRY_BASE_MS", "REQUEST_DEDUP_TTL"]),
+        URL, API_BASE: "https://api.bgm.tv", BGM_API_RELAYS: {},
+        getCurrentRouteSelectionKey: () => "page-A", readValueFresh: async () => "TOKEN_A",
+        getCurrentNormalEpisode: () => scope.state.episodes[0],
+        requestBgmApiFallbackChoice: async () => { prompts++; return "cancel"; },
+        sleep: () => { entered.resolve(); return gate.promise; },
+        bgmRequestPagedData: async path => ({ data: path.startsWith("/v0/episodes?") ? scope.state.episodes : rows() }),
+        bgmRequestOnce: async (method, url, data) => {
+          if (method === "GET" && url.includes("/episodes?")) {
+            const snapshot = rows();
+            verifications++;
+            entered.resolve();
+            await gate.promise;
+            return { data: snapshot };
+          }
+          if (method !== "PATCH") return url.includes("/v0/subjects/") ? { id: 101 } : { type: 3 };
+          const { episode_id: [id], type } = JSON.parse(data);
+          const n = patches.push([id, type]);
+          if (n === 1 && mode === "backoff") {
+            throw Object.assign(new Error("timeout"), { status: 0, isTransportFailure: true, transportKind: "timeout" });
+          }
+          if (n === 2 && mode === "rejected") throw Object.assign(new Error("rejected"), { status: 403 });
+          if (n === 2 && mode === "lost") throw Object.assign(new Error("lost"), { transportKind: "ipc" });
+          if (n !== 1 || mode !== "missing") type === 2 ? remote.add(id) : remote.delete(id);
+          if (n === 1) throw Object.assign(new Error("uncertain"), { writeUncertain: true });
+        },
+      }, ["bgmRequest", "bgmRequestWithRetry", "assertBgmReplayAllowed", "beginCollectionWrite", "buildBgmApiUrl",
+        "isRelayEligibleTransportError", "captureBgmApiRetryContext", "isBgmApiRetryContextCurrent", "applyBgmApiRequestScope",
+        "isRetryableApiError", "verifyTimedOutCollectionWrite", "readEpisodePages", "isEpisodePage"], true);
+      if (undo) scope.api.applySingleEpisodeProgress(1001, 2);
+      const click = id => scope.api.toggleEpisode(id, scope.api.getEpisodeCollectionType(id) === 2);
+      const first = mode === "mark" || undo ? click(1001) : scope.api.checkAutoWatchProgress();
+      await entered.promise;
+      const id = mode === "other" ? 1002 : 1001;
+      const second = click(id).catch(error => errors.push(error.message));
+      await new Promise(setImmediate);
+      assert.equal(patches.length, 2, "a verification GET must not block a new click");
+      const failed = mode === "rejected" || mode === "lost";
+      const reverse = mode !== "other" && !failed;
+      if (reverse) assert.equal(scope.api.getEpisodeCollectionType(id), undo ? 0 : 2, mode);
+      const third = reverse ? click(id) : null;
+      await new Promise(setImmediate);
+      const changed = mode === "token" || mode === "route";
+      if (changed) changeContext(scope, mode);
+      gate.resolve();
+      await Promise.all([first, second, third]);
+      const writes = scope.api.getCollectionWriteState(101);
+      if (mode === "lost") {
+        assert.equal(writes.unverifiedEpisodes.get(1001), 2, "an earlier GET cannot confirm the new click");
+        await scope.api.loadSubjectBundle();
+      }
+      const expected = mode === "other" ? [1001, 1002] : undo || failed ? [1001] : [];
+      assert.deepEqual([...remote].sort(), expected, mode);
+      assert.equal(scope.api.getEpisodeCollectionType(1001), !changed && expected.includes(1001) ? 2 : 0, mode);
+      assert.equal(scope.api.getEpisodeCollectionType(1002), mode === "other" ? 2 : 0, mode);
+      assert.equal(writes.unverifiedEpisodes?.size ?? 0, 0, mode);
+      assert.equal(writes.pendingEpisodeReplies?.size ?? 0, 0, mode);
+      assert.equal(patches.length, reverse ? 3 : 2, mode);
+      assert.equal(verifications, mode === "backoff" ? 0 : 1, mode);
+      assert.equal(prompts, 0, mode);
+      assert.deepEqual(errors, failed ? [mode] : [], mode);
+      assert.equal(scope.state.manualProgressWrites.size, 0);
+      assert.equal(scope.state.collectionWriteScopes.size, 0);
+    }
+  });
+
   test(label + ": single toggles around a batch remain independent and respect the final target", async () => {
     const gates = [deferred(), deferred(), deferred()];
     const patches = [];

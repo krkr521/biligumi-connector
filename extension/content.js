@@ -9911,6 +9911,16 @@
     if (automatic) automatic.writing = true;
     const manualMark = type === 2 && state.autoEpisodeSyncing !== context ? manual : undefined;
     if (manualMark) (manualMark.marking ??= new Map()).set(context, episodeIds);
+    // The transport orders overlapping PATCHes, but an earlier single can
+    // still be verifying its reply or waiting to retry. A newer accepted
+    // or uncertain write retires that reply. A definite rejection does not.
+    const replies = writes.pendingEpisodeReplies ??= new Set();
+    const earlier = [...replies].filter(reply => episodeIds.includes(reply.id));
+    const reply = { id, superseded: false };
+    if (episodeIds.length === 1) replies.add(reply);
+    const retireEarlier = () => {
+      for (const previous of earlier) previous.superseded = true;
+    };
     try {
       const request = bgmRequest(`/v0/users/-/collections/${context.subjectId}/episodes`, {
         method: "PATCH",
@@ -9925,9 +9935,12 @@
       // Validate the refreshed identity before accepting success or failure.
       if (automatic) await Promise.resolve(request).finally(() => automatic.trackingReady);
       else await request;
+      if (reply.superseded) return false;
+      retireEarlier();
     } catch (error) {
-      if (deletionVersion !== writes.deletionVersion) return false;
+      if (reply.superseded || deletionVersion !== writes.deletionVersion) return false;
       if (isEpisodeWriteUncertain(error)) {
+        retireEarlier();
         const pending = writes.unverifiedEpisodes ??= new Map();
         const queue = state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`);
         for (const id of episodeIds) {
@@ -9940,6 +9953,7 @@
       if (message) return handleCollectionOperationFailure(context, message, error);
       throw error;
     } finally {
+      replies.delete(reply);
       manualMark?.marking?.delete(context);
     }
     if (!isCollectionOperationContextCurrent(context) || !hasCollection() || deletionVersion !== writes.deletionVersion) return false;

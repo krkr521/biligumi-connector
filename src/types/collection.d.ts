@@ -55,6 +55,7 @@ export interface CollectionWriteState {
   count: number;
   version: number;
   idle: Promise<void> | null;
+  pendingEpisodeReplies?: Set<{ id: number; superseded: boolean }>;
   unverifiedEpisodes?: Map<number, 0 | 2>;
   progressMissing?: boolean;
   progressReadBarrier?: number;
