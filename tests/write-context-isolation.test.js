@@ -1490,6 +1490,42 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.deepEqual(writes, [2, 0, 2, 0].map(type => [[1001, 1002], type]));
   });
 
+  test(label + ": rejecting a target after a conflicting tab read keeps the affected IDs for the next save", async () => {
+    for (const initial of [0, 2]) {
+      let target = initial, remote = initial ? 0 : 2, cleaned = 0;
+      const patches = [];
+      const scope = progressSandbox(source, extension, {
+        window: { addEventListener: noop, setTimeout: noop },
+        document: { querySelector: () => ({ value: target ? "1" : "0" }) },
+        createBgmApiRelayScope: () => ({}), finishBgmApiRelayScope: noop,
+        writeValueAsync: async () => {},
+        clearCollectionSegmentProgressForSubject: async () => { cleaned++; },
+        // Both rechecks can still see the replica from before the first PATCH.
+        bgmRequestPagedData: async () => ({ data: initial ? [] : [{ episode: { id: 1001 }, type: 2 }] }),
+        bgmRequest: async (_path, { body }) => {
+          patches.push([Array.from(body.episode_id), body.type]);
+          if (patches.length === 2) throw Object.assign(new Error("denied"), { status: 403 });
+          remote = body.type;
+        },
+      }, ["bindEpisodeProgressChanges"]);
+      scope.state.accountId = 77;
+      if (remote) scope.state.episodeCollections = [{ episode: scope.state.episodes[0], type: 2 }];
+      const notify = scope.api.bindEpisodeProgressChanges();
+      await scope.api.saveProgressFromInput();
+      assert.equal(remote, initial);
+      notify("101|other|1");
+      target = initial ? 0 : 2;
+      await assert.rejects(scope.api.saveProgressFromInput(), /denied/);
+      assert.equal(cleaned, initial ? 0 : 1);
+      await scope.api.saveProgressFromInput();
+      assert.deepEqual(patches, [initial, target, target].map(type => [[1001], type]));
+      assert.equal(remote, target);
+      assert.equal(scope.api.getEpisodeCollectionType(1001), target);
+      assert.equal(cleaned, 1);
+      assert.equal(scope.api.getCollectionWriteState(101).unverifiedEpisodes?.size || 0, 0);
+    }
+  });
+
   test(label + ": a second tab's edit while checking a stale count prevents a false reset", async () => {
     for (const mode of ["success", "missing", "offline", "newer", "account", "route", "focus"]) {
       let focused, cleaned = 0, reads = 0;

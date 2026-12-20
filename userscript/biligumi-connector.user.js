@@ -9735,7 +9735,6 @@
     const deletionVersion = writes.deletionVersion;
     const active = () => isCollectionOperationContextCurrent(context) && hasCollection()
       && deletionVersion === writes.deletionVersion && !state.collectionEditContext?.deleting;
-    const conflicting = new Set();
     // A lost reply can leave either batch committed. Never use the old snapshot
     // for a queued target, even if the previous queue has already drained.
     const readBack = async (manual = false) => {
@@ -9761,10 +9760,12 @@
         // A later GET can then show another tab's edits to those episodes.
         progress.confirmed.forEach((type, id, confirmed) => {
           if (getEpisodeCollectionType(id) !== type) {
-            // Another page may have undone our recent mark, or this replica
-            // may still be behind. The explicit target must cover either case.
+            // Another page may have undone our mark, or the replica may be
+            // behind. Keep this uncertainty across rejected or partial saves
+            // until a read confirms the old write or a new one supersedes it.
             if (manual && stale) {
-              conflicting.add(id);
+              const unresolved = writes.unverifiedEpisodes ??= new Map();
+              if (!unresolved.has(id)) unresolved.set(id, type);
               confirmed.delete(id);
             }
             return;
@@ -9815,7 +9816,7 @@
     for (const ep of episodes) {
       const episodeId = Number(ep.id);
       const isDone = getEpisodeCollectionType(episodeId) === 2;
-      const uncertain = writes.unverifiedEpisodes?.has(episodeId) || conflicting.has(episodeId);
+      const uncertain = writes.unverifiedEpisodes?.has(episodeId);
       if (wantedDone.has(episodeId) && (!isDone || uncertain)) toDone.push(episodeId);
       if (!wantedDone.has(episodeId) && (isDone || uncertain)) toUndone.push(episodeId);
     }
