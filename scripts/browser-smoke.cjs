@@ -857,16 +857,39 @@ async function tabs({ ctx, io, page, isExt, log }) {
     await tab.locator('#biligumi-connector-panel [data-action="refresh"]').click();
     await tab.locator(".biligumi-foot").filter({ hasText: "1/2 已看" }).waitFor();
   }
+  const waitForPatch = async () => {
+    const deadline = Date.now() + 5000;
+    while (!(await io.evaluate(() => !!fixture.releaseBatch)) && Date.now() < deadline) await wait(30);
+    assert.ok(await io.evaluate(() => !!fixture.releaseBatch));
+  };
   const resetting = await submit(page, 0);
-  const deadline = Date.now() + 5000;
-  while (!(await io.evaluate(() => !!fixture.releaseBatch)) && Date.now() < deadline) await wait(30);
-  assert.ok(await io.evaluate(() => !!fixture.releaseBatch));
+  await waitForPatch();
   const marking = await submit(second, 2);
   await marking.getByText(/正在等待其他标签页/).first().waitFor();
   await io.evaluate(() => fixture.releaseBatch());
   for (const panel of [resetting, marking]) await panel.getByText("已同步 Bangumi 数据。").waitFor();
   log("两个页面同时提交清零和两集后，双方回读最后的目标", [[1001, 1002], 2, 2],
     [await readProgress(), await resetting.locator(".biligumi-episode.done").count(), await marking.locator(".biligumi-episode.done").count()]);
+  // Make the prior save advance between pointerdown and pointerup.
+  // Replacing the pressed button would cause Chromium to drop the click.
+  await second.evaluate(() => new Promise(ready => {
+    navigator.locks.request("biligumi-connector-progress-v1:101", () => new Promise(release => {
+      globalThis.releaseOtherTab = release;
+      ready();
+    }));
+  }));
+  await io.evaluate(() => { fixture.holdBatch = true; });
+  await submit(page, 0);
+  await resetting.getByText(/正在等待其他标签页/).first().waitFor();
+  await resetting.locator("[data-role=progress]").fill("1");
+  await resetting.locator("[data-action=save-progress]").hover();
+  await page.mouse.down();
+  await second.evaluate(() => releaseOtherTab());
+  await waitForPatch();
+  await page.mouse.up();
+  await io.evaluate(() => fixture.releaseBatch());
+  await resetting.getByText("已同步 Bangumi 数据。").waitFor();
+  log("按下更新时上次保存取得锁，松开后仍提交新进度", [1001], await readProgress());
   await page.bringToFront();
   await page.locator(pause).click();
   await second.locator(pause + ".active").waitFor();

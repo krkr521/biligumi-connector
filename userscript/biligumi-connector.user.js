@@ -4313,6 +4313,10 @@
     const inputDrafts = capturePanelInputDrafts(panel);
     // A replacement input can restore text, but not the IME's composition range.
     if (inputDrafts.some(draft => draft.focused && draft.role === "search-keyword")) preserveContent = true;
+    // Taking a lock or finishing a previous save can render between a press
+    // and its release. Keep the pressed button only for a current draft.
+    if (inputDrafts.some(draft => draft.edited && draft.role === "progress")
+      && panel.querySelector('[data-action="save-progress"]:active')) preserveContent = true;
     updateCurrentWhitelistLabel();
     syncSettingsDialog();
 
