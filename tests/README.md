@@ -20,6 +20,8 @@ npm run check
 
 已绑定场景使用[公开分 P 和章节数据](fixtures/ai-numbered-parts.json)回放 [B 站 P3](https://www.bilibili.com/video/BV1wnUizLE8M/?p=3) 与 [Bangumi 条目 536270](https://bgm.tv/subject/536270) 的匹配。P3 时长 32 分 42 秒，章节时长 23 分 40 秒。两端应直接高亮第 3 集《艾尔玛》，不显示 AI 卡片、不请求模型、不写进度。另用模拟超时和空选择检查底栏提示、手动重试、成功后清除提示，以及进度和外链保留。
 
+[第四季全 19 话样例](fixtures/ai-split-season.json)取自 [BV1AenG6cEDm](https://www.bilibili.com/video/BV1AenG6cEDm/) 和 Bangumi 的[丧失篇](https://bgm.tv/subject/547888)、[夺还篇](https://bgm.tv/subject/633836)。浏览器测试倒序返回两篇，模拟 AI 识别，核对单篇预填、整季确认、P1、P11、P12、P19 的章节及请求次数。单元测试另验证标题总数冲突、乱序、关系缺失、模型超时和重试、过期回复与保存期间的跨页冲突。
+
 [章节匹配测试](ai-chapters.test.js)逐一核对全部 13 个分 P，覆盖同名章节、时长迟到、季度、跨季编号、占位和特殊视频，以及切换绑定后丢弃旧结果。[接口测试](ai-titles.test.js)覆盖两种输出格式的字段隔离、候选序号校验、域名授权、异常响应、存储隔离、后台标签页、同一番剧页切集和进度保护。
 
 ```sh

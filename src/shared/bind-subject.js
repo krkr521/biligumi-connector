@@ -22,15 +22,30 @@
       ? null
       : await buildLongVideoRangeGroupBindingProposal(subjectId);
     if (!isCurrent()) return;
-    if (collectionProposal) ensureCollectionBindingSourceCurrent(collectionProposal);
-    if (collectionProposal && !(await requestInlineConfirm({ message: formatCollectionRangeBindingPrompt(collectionProposal, subjectId), collectionProposal, isCurrent, confirmLabel: "保存绑定" }))) {
+    const season = collectionProposal?.seasonRanges;
+    let bindSeason = false;
+    if (collectionProposal) {
+      const current = ensureCollectionBindingSourceCurrent(collectionProposal);
+      const choice = season ? await requestInlineConfirm({
+        message: formatCompleteSeasonPrompt(season, current), isCurrent,
+        confirmLabel: "绑定整季", secondaryLabel: "单篇设置",
+      }) : false;
       if (!isCurrent()) return;
-      state.busy = false;
-      state.busyOwner = null;
-      state.message = "已取消绑定；没有修改合集映射。";
-      state.error = "";
-      render();
-      return;
+      if (season && choice !== null) ensureCollectionBindingSourceCurrent(collectionProposal);
+      bindSeason = choice === true;
+      if (bindSeason) {
+        subjectId = season.find(row => row.sourceStart <= current.episodeNo && row.sourceEnd >= current.episodeNo).subjectId;
+      } else if (choice === null || !(await requestInlineConfirm({
+        message: formatCollectionRangeBindingPrompt(collectionProposal, subjectId), collectionProposal, isCurrent, confirmLabel: "保存绑定",
+      }))) {
+        if (!isCurrent()) return;
+        state.busy = false;
+        state.busyOwner = null;
+        state.message = "已取消绑定，合集映射未修改。";
+        state.error = "";
+        render();
+        return;
+      }
     }
     if (!isCurrent()) return;
     let applied = false;
@@ -43,8 +58,16 @@
       await updateStoredCollectionMappings((mappings, bindings) => {
         if (!isCurrent()) return false;
         ensureCollectionBindingSourceCurrent(collectionProposal);
-        validateCollectionRangeBindingWrite(mappings, collectionProposal, bindings);
-        putCollectionMappingRule(mappings, { ...collectionProposal.rule, subjectId: Number(subjectId) });
+        // Stage every part in the same locked draft. A conflict anywhere
+        // aborts the entire write and leaves the previous mappings intact.
+        const rules = bindSeason ? season.map(({ subjectId, sourceStart, sourceEnd }) => ({
+          ...collectionProposal.rule, subjectId, sourceStart, sourceEnd,
+          id: collectionProposal.rule.seasonKey + ":" + sourceStart + "-" + sourceEnd,
+        })) : [{ ...collectionProposal.rule, subjectId }];
+        for (const rule of rules) {
+          validateCollectionRangeBindingWrite(mappings, { ...collectionProposal, rule }, bindings);
+          putCollectionMappingRule(mappings, rule);
+        }
         applied = true;
         return true;
       });

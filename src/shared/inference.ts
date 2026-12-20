@@ -3,6 +3,7 @@ import type { Episode, EpisodeListState, LongVideoGuess } from "../types/episode
 import type { InferenceSubject } from "../types/inference";
 
 export type {
+  BindingStart,
   StandaloneCache,
   getCollectionInferenceAirDay,
   getStandaloneEpisodeInferenceResult,
@@ -19,6 +20,7 @@ type VerifiedAirdate = string & { readonly verifiedAirdate: unique symbol };
 type VerifiedEpisode = InferenceEpisode & { airdate: VerifiedAirdate };
 type EpisodeEvidence<Item extends InferenceEpisode = VerifiedEpisode> = {
   subjectId: number;
+  name: string;
   identity: SubjectIdentity;
   count: number;
   episodes: Item[];
@@ -41,6 +43,7 @@ type InferenceSource = {
   collectionTitle?: string;
 };
 type CollectionSource = InferenceSource & {
+  partCount?: number;
   sourceEpisodes: SourceEpisode[];
   groupStart: number;
   groupEnd: number;
@@ -48,13 +51,21 @@ type CollectionSource = InferenceSource & {
   hasSplitEpisodes?: boolean;
 };
 type InferenceOptions = {
+  recognizedTitle?: string;
+  allowWholeSeason?: boolean;
   now?: string | number | Date;
   targetSubjectId?: number;
   isCurrent?: () => boolean;
   selectedEvidence?: EpisodeEvidence;
   includeSuccessors?: boolean;
 };
-type BindingStart = { sourceStart: number; expectedEnd: number; reason: string };
+type SeasonRange = { subjectId: number; name: string; sourceStart: number; sourceEnd: number };
+type BindingStart = {
+  sourceStart: number;
+  expectedEnd: number;
+  reason: string;
+  seasonRanges?: SeasonRange[];
+};
 type StandaloneContext = InferenceSource & {
   key: string;
   subjectId: number;
@@ -80,6 +91,7 @@ declare const state: Pick<EpisodeListState, "currentEpisodeNo" | "currentEpisode
   standaloneEpisodeInference: StandaloneCache | null;
 };
 declare const getCollectionInferenceSeasonInfo: typeof import("./collection-layout").getCollectionInferenceSeasonInfo;
+declare const parseChineseNumber: typeof import("./collection-layout").parseChineseNumber;
 declare const bgmRequest: typeof import("./relay").bgmRequest;
 declare const bgmRequestPagedData: typeof import("./api").bgmRequestPagedData;
 declare const getEpisodeLabelLocalNo: typeof import("./parts").getEpisodeLabelLocalNo;
@@ -130,6 +142,11 @@ declare const detectEpisodeNo: typeof import("./titles").detectEpisodeNo;
     const seasonNo = Number(context.seasonNo || String(context.seasonKey || "").replace(/^season:/, ""));
     if (seasonNo !== identity.seasonNo) return false;
     const title = String(context.collectionTitle || context.videoTitle || "").normalize("NFKC").toLowerCase();
+    if (context.seasonKey === "default") {
+      const source = getCollectionInferenceSeasonInfo(title);
+      return !!source && source.seasonNo === seasonNo
+        && (identity.bases.includes(source.base) || identity.sourceBases.includes(source.base));
+    }
     const compact = title.replace(/[^\p{L}\p{N}]+/gu, "");
     if (identity.bases.some((base) => {
       if (base.length >= 5) return compact.includes(base);
@@ -178,6 +195,35 @@ declare const detectEpisodeNo: typeof import("./titles").detectEpisodeNo;
     return Number(context.groupEnd) === episodeNo ? episodeNo : 0;
   }
 
+  // A numeric menu has no season of its own. Borrow it only for matching,
+  // keeping the original "default" key for navigation and saved mappings.
+  function getCompleteSeasonSource(context: CollectionSource, recognizedTitle = ""): CollectionSource | null {
+    const count = getCollectionInferenceSourceCount(context);
+    if (!count || context.seasonKey !== "default" || context.seasonNo != null
+      || context.partCount !== count || context.sourceEpisodes.length !== count
+      || context.sourceEpisodes[0].partNo !== 1 || context.hasSplitEpisodes) return null;
+    const heading = String(context.collectionTitle || "").normalize("NFKC");
+    const totals = [...heading.matchAll(/(?:全|共)\s*([\d零〇一二两兩三四五六七八九十百]+)\s*[话話集]/gu)];
+    if (!totals.length || totals.some(match => parseChineseNumber(match[1]) !== count)
+      || /总集篇|總集篇|総集編|特别篇|特別篇|番外|剧场版|劇場版|预告|預告/.test(heading)) return null;
+    const season = getCollectionInferenceSeasonInfo(heading);
+    if (!season) return null;
+    const labels = [...heading.matchAll(/【([^】]+)】|「([^」]+)」|『([^』]+)』|《([^》]+)》|\[([^\]]+)\]/gu)]
+      .map(match => match.slice(1).find(Boolean)!)
+      .filter(label => getCollectionInferenceSeasonInfo(label)?.seasonNo === season.seasonNo);
+    if (labels.length > 1) return null;
+    const label = labels[0] || heading;
+    const recognized = getCollectionInferenceSeasonInfo(recognizedTitle);
+    // The model can remove an uploader/quality prefix. It cannot invent a
+    // different season or substitute an unrelated title for the page label.
+    const base = labels.length ? getCollectionInferenceSeasonInfo(label)!.base : season.base;
+    const quality = /^(?:4k|8k|1080p|2160p|蓝光|藍光|高清|超清|字幕组|中字|双语|簡中|简中|繁中|无删减|未删减|合集)+$/;
+    const useRecognized = recognized && recognized.seasonNo === season.seasonNo
+      && (recognized.base === base || (!labels.length && base.endsWith(recognized.base) && recognized.base.length >= 6
+        && quality.test(base.slice(0, -recognized.base.length))));
+    return { ...context, seasonNo: season.seasonNo, collectionTitle: useRecognized ? recognizedTitle : label };
+  }
+
   function getCollectionInferenceAirDay(value: VerifiedAirdate): number;
   function getCollectionInferenceAirDay(value: string | undefined): number | null;
   function getCollectionInferenceAirDay(value: string | undefined): number | null {
@@ -212,6 +258,7 @@ declare const detectEpisodeNo: typeof import("./titles").detectEpisodeNo;
     const hasContinuousEp = episodeNumbers.every((number, index) => Number.isInteger(number) && number > 0 && (index === 0 || number === episodeNumbers[index - 1] + 1));
     return {
       subjectId: Number(subject.id),
+      name: String(subject.name_cn || subject.name || "").trim(),
       identity,
       count,
       episodes,
@@ -353,10 +400,27 @@ declare const detectEpisodeNo: typeof import("./titles").detectEpisodeNo;
   }
 
   async function inferCollectionRangeBindingStart(context: CollectionSource, subjectId: number, options: InferenceOptions = {}): Promise<BindingStart | null> {
-    if (!getCollectionInferenceSourceCount(context)) return null;
-    const chain = await loadCollectionInferenceChain(context, subjectId, options);
+    const source = context.seasonKey === "default" ? getCompleteSeasonSource(context, options.recognizedTitle) : context;
+    if (!source || !getCollectionInferenceSourceCount(source)) return null;
+    const chain = await loadCollectionInferenceChain(source, subjectId, options);
     if (!chain || (typeof options.isCurrent === "function" && !options.isCurrent())) return null;
-    return inferCollectionRangeBindingStartFromEvidence(context, chain, { ...options, targetSubjectId: Number(subjectId) });
+    if (source.seasonKey !== "default") {
+      return inferCollectionRangeBindingStartFromEvidence(source, chain, { ...options, targetSubjectId: Number(subjectId) });
+    }
+    if (chain.length < 2) return null;
+    let end = 0;
+    const seasonRanges = chain.map(({ subjectId, name, count }) => {
+      const sourceStart = end + 1;
+      end += count;
+      return { subjectId, name, sourceStart, sourceEnd: end };
+    });
+    if (end !== source.partCount) return null;
+    // Either search hit may open the full-season preview. A single-subject
+    // edit still requires the selected subject to contain the current P.
+    const current = seasonRanges.find(row => row.sourceStart <= source.episodeNo && row.sourceEnd >= source.episodeNo);
+    if (!current || (!options.allowWholeSeason && current.subjectId !== subjectId)) return null;
+    const start = inferCollectionRangeBindingStartFromEvidence(source, chain, { ...options, targetSubjectId: current.subjectId });
+    return start && { ...start, seasonRanges };
   }
 
   async function inferStandaloneEpisodeFromPrequels(context: InferenceSource, subjectId: number, options: InferenceOptions = {}): Promise<StandaloneResult | null> {

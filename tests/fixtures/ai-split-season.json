@@ -1,0 +1,78 @@
+{
+  "bvid": "BV1AenG6cEDm",
+  "title": "𝟒𝐊蓝光【从零开始的异世界生活 第四季】全19话（未删减版）",
+  "pages": [
+    {"page": 1, "part": "1", "duration": 2021},
+    {"page": 2, "part": "2", "duration": 2021},
+    {"page": 3, "part": "3", "duration": 2021},
+    {"page": 4, "part": "4", "duration": 2021},
+    {"page": 5, "part": "5", "duration": 2021},
+    {"page": 6, "part": "6", "duration": 2028},
+    {"page": 7, "part": "7", "duration": 2028},
+    {"page": 8, "part": "8", "duration": 2048},
+    {"page": 9, "part": "9", "duration": 2021},
+    {"page": 10, "part": "10", "duration": 2021},
+    {"page": 11, "part": "11", "duration": 2078},
+    {"page": 12, "part": "12", "duration": 1878},
+    {"page": 13, "part": "13", "duration": 2198},
+    {"page": 14, "part": "14", "duration": 1877},
+    {"page": 15, "part": "15", "duration": 1728},
+    {"page": 16, "part": "16", "duration": 1908},
+    {"page": 17, "part": "17", "duration": 1898},
+    {"page": 18, "part": "18", "duration": 1787},
+    {"page": 19, "part": "19", "duration": 3378}
+  ],
+  "subjects": [
+    {
+      "id": 547888,
+      "type": 2,
+      "name": "Re:ゼロから始める異世界生活 4th season 喪失編",
+      "name_cn": "Re：从零开始的异世界生活 第四季 丧失篇",
+      "total_episodes": 11,
+      "eps": 11,
+      "date": "2026-04-08",
+      "relations": [
+        {"id": 510728, "type": 2, "name": "Re:ゼロから始める異世界生活 3rd season 反擊編", "name_cn": "Re：从零开始的异世界生活 第三季 反击篇", "relation": "前传"},
+        {"id": 633836, "type": 2, "name": "Re:ゼロから始める異世界生活 4th season 奪還編", "name_cn": "Re：从零开始的异世界生活 第四季 夺还篇", "relation": "续集"},
+        {"id": 638494, "type": 2, "name": "Re:ゼロから始める休憩時間 4th season", "name_cn": "Re：从零开始的休息时间4", "relation": "衍生"}
+      ],
+      "episodes": [
+        {"id": 1656866, "type": 0, "subject_id": 547888, "sort": 67, "ep": 1, "airdate": "2026-04-08", "name_cn": "带妳出来的原因／华丽猛虎，重装上阵", "duration": "00:23:40"},
+        {"id": 1656867, "type": 0, "subject_id": 547888, "sort": 68, "ep": 2, "airdate": "2026-04-15", "name_cn": "穿越沙时间吧", "duration": "00:23:40"},
+        {"id": 1656868, "type": 0, "subject_id": 547888, "sort": 69, "ep": 3, "airdate": "2026-04-22", "name_cn": "监视塔的守卫", "duration": "00:23:40"},
+        {"id": 1656869, "type": 0, "subject_id": 547888, "sort": 70, "ep": 4, "airdate": "2026-04-29", "name_cn": "白色星空之星群", "duration": "00:23:40"},
+        {"id": 1656870, "type": 0, "subject_id": 547888, "sort": 71, "ep": 5, "airdate": "2026-05-06", "name_cn": "挥棒的", "duration": "00:23:40"},
+        {"id": 1656871, "type": 0, "subject_id": 547888, "sort": 72, "ep": 6, "airdate": "2026-05-13", "name_cn": "由里乌斯·尤克历乌斯", "duration": "00:23:40"},
+        {"id": 1656872, "type": 0, "subject_id": 547888, "sort": 73, "ep": 7, "airdate": "2026-05-20", "name_cn": "一走出便利商店，就到了神奇世界", "duration": "00:23:40"},
+        {"id": 1656873, "type": 0, "subject_id": 547888, "sort": 74, "ep": 8, "airdate": "2026-05-27", "name_cn": "你是谁", "duration": "00:24:00"},
+        {"id": 1656874, "type": 0, "subject_id": 547888, "sort": 75, "ep": 9, "airdate": "2026-06-03", "name_cn": "残骸", "duration": "00:23:40"},
+        {"id": 1656875, "type": 0, "subject_id": 547888, "sort": 76, "ep": 10, "airdate": "2026-06-10", "name_cn": "杀人会变成一种习惯", "duration": "00:23:40"},
+        {"id": 1656876, "type": 0, "subject_id": 547888, "sort": 77, "ep": 11, "airdate": "2026-06-17", "name_cn": "Re:从零开始的异世界生活", "duration": "00:24:30"}
+      ]
+    },
+    {
+      "id": 633836,
+      "type": 2,
+      "name": "Re:ゼロから始める異世界生活 4th season 奪還編",
+      "name_cn": "Re：从零开始的异世界生活 第四季 夺还篇",
+      "total_episodes": 8,
+      "eps": 8,
+      "date": "2026-08-12",
+      "relations": [
+        {"id": 547888, "type": 2, "name": "Re:ゼロから始める異世界生活 4th season 喪失編", "name_cn": "Re：从零开始的异世界生活 第四季 丧失篇", "relation": "前传"},
+        {"id": 638494, "type": 2, "name": "Re:ゼロから始める休憩時間 4th season", "name_cn": "Re：从零开始的休息时间4", "relation": "衍生"},
+        {"id": 720204, "type": 2, "name": "Re:ゼロから始める異世界生活 5th season", "name_cn": "Re：从零开始的异世界生活 第五季", "relation": "续集"}
+      ],
+      "episodes": [
+        {"id": 1656858, "type": 0, "subject_id": 633836, "sort": 78, "ep": 1, "airdate": "2026-08-12", "name_cn": "接下来的事", "duration": "00:23:40"},
+        {"id": 1656859, "type": 0, "subject_id": 633836, "sort": 79, "ep": 2, "airdate": "2026-08-19", "name_cn": "站起来", "duration": "00:28:59"},
+        {"id": 1656860, "type": 0, "subject_id": 633836, "sort": 80, "ep": 3, "airdate": "2026-08-26", "name_cn": "五个障碍", "duration": "00:23:40"},
+        {"id": 1656861, "type": 0, "subject_id": 633836, "sort": 81, "ep": 4, "airdate": "2026-09-02", "name_cn": "专一之星", "duration": "00:23:40"},
+        {"id": 1656862, "type": 0, "subject_id": 633836, "sort": 82, "ep": 5, "airdate": "2026-09-09", "name_cn": "菜月昴", "duration": "00:26:40"},
+        {"id": 1656863, "type": 0, "subject_id": 633836, "sort": 83, "ep": 6, "airdate": "2026-09-16", "name_cn": "Good Loser", "duration": "00:24:30"},
+        {"id": 1656864, "type": 0, "subject_id": 633836, "sort": 84, "ep": 7, "airdate": "2026-09-23", "name_cn": "拉姆", "duration": "00:23:40"},
+        {"id": 1656865, "type": 0, "subject_id": 633836, "sort": 85, "ep": 8, "airdate": "2026-09-30", "name_cn": "夏乌拉／英雄", "duration": "00:41:10"}
+      ]
+    }
+  ]
+}

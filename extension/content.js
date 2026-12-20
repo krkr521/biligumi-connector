@@ -5562,11 +5562,15 @@
         const targetLabel = Number.isFinite(targetNo) && targetNo > 0
           ? formatCollectionTargetEpisodeLabel(targetNo, rule)
           : "特殊分P（不自动标记）";
+        const numbered = rule.seasonKey === "default" && rule.sourceEnd <= context.partCount
+          && context.sourceEpisodes?.length === context.partCount
+          && context.sourceEpisodes.every((row, i) => row.episodeNo === i + 1 && row.partNo === i + 1);
+        const sourceRange = numbered ? `P${rule.sourceStart}–P${rule.sourceEnd}` : formatCollectionSourceRange(rule);
         return `<div class="biligumi-notice biligumi-collection-mapping-hint">
           <div class="biligumi-collection-mapping-heading"><span>合集映射</span>
             <button type="button" class="biligumi-button biligumi-collection-mapping-edit" data-action="edit-collection-mapping"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m10.5 2.5 3 3M3 10l8-8a1.4 1.4 0 0 1 3 3l-8 8-4 1 1-4Z"/></svg><span>调整映射</span></button>
           </div>
-          <div class="biligumi-collection-mapping-detail">${escapeHtml(formatCollectionSourceRange(rule))} → ${escapeHtml(formatCollectionTargetRange(rule))}</div>
+          <div class="biligumi-collection-mapping-detail">${escapeHtml(sourceRange)} → ${escapeHtml(formatCollectionTargetRange(rule))}</div>
           <div class="biligumi-collection-mapping-detail">当前：来源第${escapeHtml(context.episodeNo)}集 → ${escapeHtml(targetLabel)}</div>
           <div class="biligumi-collection-mapping-help">解绑仅移除这段映射</div>
         </div>`;
@@ -5745,8 +5749,11 @@
     if (aiKeyword === "") return "";
     if (aiKeyword) {
       if (state.subjectId || state.subject || state.nonMainKeyword !== aiKeyword) return "";
+      const ranges = state.aiTitles.seasonPreview?.()?.ranges;
       const rows = state.nonMainResults.slice(0, 2)
-        .map(subject => renderNonMainCandidate(subject, { canBind: true, canOpen: true })).join("");
+        .map(subject => renderNonMainCandidate(subject, {
+          canBind: true, canOpen: true, range: ranges?.find(row => row.id === subject.id)?.label,
+        })).join("");
       return `<div class="biligumi-row">
         <div class="biligumi-lite-note">下面是按「${escapeHtml(aiKeyword)}」自动匹配的候选。</div>
         ${renderNonMainPreviewStatus(rows, aiKeyword)}
@@ -5800,7 +5807,8 @@
     if (!subjectId) return "";
     const name = displaySubjectName(subject);
     const date = subject.date || "未知日期";
-    const eps = subject.eps ? `${subject.eps} 话` : "话数未知";
+    const count = subject.eps || subject.total_episodes;
+    const eps = count ? `${count} 话` : "话数未知";
     const image = getBestSubjectCover(subject);
     const cover = image
       ? `<img class="biligumi-lite-cover" src="${escapeHtml(image)}" alt="${escapeHtml(name)}" loading="lazy">`
@@ -5812,7 +5820,7 @@
         ${cover}
         <div>
           <div class="biligumi-lite-name" title="${escapeHtml(name)}">${escapeHtml(name)}</div>
-          <div class="biligumi-lite-sub">${escapeHtml(date)} · ${escapeHtml(eps)}</div>
+          <div class="biligumi-lite-sub" title="${escapeHtml(date)}">${escapeHtml(options.range || date)} · ${escapeHtml(eps)}</div>
         </div>
         <div class="biligumi-lite-actions">
           ${openLink}
@@ -6346,7 +6354,7 @@
 
   function bindAiOptions(host) {
     host.innerHTML = `
-      <div class="biligumi-settings-help">默认关闭。在扩展选项中勾选「启用 AI 识别」并保存后，仅在白名单内生效。未绑定时用 AI 识别番名，已绑定时先在本地匹配章节。有歧义时会将标题、相邻分 P、时长及 Bangumi 候选章节发给 AI。调用 AI 可能产生费用。</div>
+      <div class="biligumi-settings-help">默认关闭。在扩展选项中勾选「启用 AI 识别」并保存后，仅在白名单内生效。未绑定时用 AI 识别番名，整季合集可能额外发送两篇候选的名称、话数和首播日期判断篇序。已绑定时先在本地匹配章节，有歧义时会将标题、相邻分 P、时长及 Bangumi 候选章节发给 AI。调用 AI 可能产生费用。</div>
       <button type="button" class="biligumi-button" data-action="noop">配置 AI 识别 ↗</button>
       <div class="biligumi-settings-help warning" role="status"></div>`;
     host.querySelector("button").addEventListener("click", event => {
@@ -6691,6 +6699,9 @@
         timer = 0;
         if (document.hidden) return;
         const key = selection();
+        if (key && !state.subjectId && current(key) && active.result && !active.season && state.nonMainResults?.length === 2) {
+          previewSeason(active);
+        }
         if (!key || (key === lastAttempt && !state.subjectId)
           || (current(key) && (active.pending || (active.error && !active.signature)))) return;
         const signature = JSON.stringify(matchInput());
@@ -6785,6 +6796,70 @@
       if (choice != null) request.chapter = candidates[choice - 1];
     }
 
+    // Search results only guide the preview. Saving a season independently
+    // checks the full subjects, reciprocal links and every main episode.
+    async function previewSeason(request) {
+      const results = state.nonMainResults;
+      if (request.season?.pending || !current() || state.subjectId || document.hidden
+        || state.nonMainKeyword !== keyword() || results.length !== 2 || results[0].id === results[1].id
+        || !/^\/video\/BV/i.test(state.routeSelectionKey) || !/[全共]/.test(getPageTitle())
+        || !["main", "compilation", "unknown"].includes(request.result.kind)) return;
+      const context = getCurrentCollectionPartContext();
+      const source = context && getCompleteSeasonSource(context, state.nonMainKeyword);
+      if (!source || (request.result.season != null && request.result.season !== source.seasonNo)
+        || getCollectionMappingRules(context.bvid).length) return;
+      const identities = results.map(getCollectionInferenceSubjectIdentity);
+      if (!identities.every(identity => collectionInferenceSourceMatches(source, identity))
+        || !collectionInferenceTitlesMatch(...identities)) return;
+      const candidates = results.map(row => ({
+        title: row.name, titleCn: row.name_cn, episodes: row.eps || row.total_episodes, date: row.date,
+      }));
+      if (!candidates.every(row => Number.isSafeInteger(row.episodes) && row.episodes > 0)
+        || candidates[0].episodes + candidates[1].episodes !== source.partCount) return;
+      const snapshot = getCollectionBindingSourceSignature(context);
+      const season = { pending: true, results, snapshot };
+      const live = () => active === request && request.season === season && current()
+        && state.nonMainResults === results && state.nonMainKeyword === keyword()
+        && getCollectionBindingSourceSignature(getCurrentCollectionPartContext()) === snapshot;
+      request.season = season;
+      try {
+        const raw = await readValueFresh(STORAGE.whitelist, "[]");
+        if (!live() || !allowed(parseList(storedWhitelistText(raw)))) return;
+        if (document.hidden) {
+          request.season = null;
+          return;
+        }
+        const seasonMatch = { season: source.seasonNo, partCount: source.partCount, candidates };
+        const { choice } = await requestAiTitle({ ...collectAiTitleFields(), seasonMatch }, raw);
+        if (!live()) return;
+        const first = choice - 1;
+        const dates = candidates.map(row => getCollectionInferenceAirDay(row.date));
+        if (choice == null || (dates.every(day => day != null) && dates[first] > dates[1 - first])) {
+          season.issue = "未识别分篇";
+        } else {
+          const split = candidates[first].episodes;
+          season.ranges = results.map((row, i) => {
+            const start = i === first ? 1 : split + 1;
+            const end = i === first ? split : source.partCount;
+            const playing = source.partNo >= start && source.partNo <= end;
+            return { id: row.id, label: `${playing ? "当前 · " : ""}P${start}–P${end}` };
+          });
+        }
+      } catch (error) {
+        season.error = error?.message || "AI 识别失败，请重试。";
+      } finally {
+        season.pending = false;
+        if (live()) render(true);
+      }
+    }
+
+    function seasonPreview() {
+      const season = active?.season;
+      if (!season || !current() || state.nonMainResults !== season.results
+        || getCollectionBindingSourceSignature(getCurrentCollectionPartContext()) !== season.snapshot) return null;
+      return season;
+    }
+
     // undefined selects the legacy rules. An empty string deliberately holds
     // the local search until AI settles, including while reading the switch.
     function keyword(key = selection()) {
@@ -6820,13 +6895,15 @@
         return "";
       }
       if (active.pending || active.chapter || active.fixed) return "";
-      const { error, issue } = active;
+      const season = seasonPreview();
+      const { error, issue } = season || active;
       if (!error && !issue) return "";
       const label = !error ? issue : error.includes("超时") ? "AI 超时"
         : error.includes("未识别番名") ? "未识别番名"
         : error.includes("授权") ? "AI 未授权" : "AI 识别失败";
-      const retryable = error || issue === "未识别集数";
-      const detail = error ? `${error} 已使用本地识别规则。`
+      const retryable = error || issue === "未识别集数" || issue === "未识别分篇";
+      const detail = season ? `${error || "无法判断分篇顺序。"}绑定时将核对 Bangumi 章节。`
+        : error ? `${error} 已使用本地识别规则。`
         : state.subjectId ? "未能确定对应的 Bangumi 章节。" : "已识别番名，未能确定当前集数。";
       const text = retryable
         ? `<button type="button" data-action="ai-recognize" title="${escapeHtml(detail)}点击重试，可能产生费用。" aria-label="${escapeHtml(label)}，点击重试">${escapeHtml(label)} <span aria-hidden="true">↻</span></button>`
@@ -6834,7 +6911,15 @@
       return `<span class="biligumi-foot-issue" role="status">${text}</span>`;
     }
 
-    return { footer, inputKeyword, retry: () => recognize(true), sync, observe, keyword, episodeId, refreshSettings };
+    function retry() {
+      const season = seasonPreview();
+      if (!season) return recognize(true);
+      if (season.error || season.issue) {
+        previewSeason(active);
+        render(true);
+      }
+    }
+    return { footer, inputKeyword, retry, sync, observe, keyword, episodeId, refreshSettings, seasonPreview };
   }
 
   function renderScoreBox() {
@@ -7773,6 +7858,7 @@
 
   function resolveLongVideoBindingSubject(subjectId) {
     return state.searchResults.find((item) => Number(item && item.id) === Number(subjectId))
+      || state.nonMainResults?.find((item) => item?.id === Number(subjectId))
       || (state.subject && Number(state.subject.id) === Number(subjectId) ? state.subject : null);
   }
 
@@ -8218,6 +8304,7 @@
       String(context.bvid || "").toUpperCase(),
       String(context.seasonKey || ""),
       Number(context.partNo),
+      Number(context.partCount),
       Number(context.episodeNo),
       Number(context.fragmentIndex || 1),
       Number(context.segmentCount || 1),
@@ -8271,15 +8358,30 @@
       ? null
       : await buildLongVideoRangeGroupBindingProposal(subjectId);
     if (!isCurrent()) return;
-    if (collectionProposal) ensureCollectionBindingSourceCurrent(collectionProposal);
-    if (collectionProposal && !(await requestInlineConfirm({ message: formatCollectionRangeBindingPrompt(collectionProposal, subjectId), collectionProposal, isCurrent, confirmLabel: "保存绑定" }))) {
+    const season = collectionProposal?.seasonRanges;
+    let bindSeason = false;
+    if (collectionProposal) {
+      const current = ensureCollectionBindingSourceCurrent(collectionProposal);
+      const choice = season ? await requestInlineConfirm({
+        message: formatCompleteSeasonPrompt(season, current), isCurrent,
+        confirmLabel: "绑定整季", secondaryLabel: "单篇设置",
+      }) : false;
       if (!isCurrent()) return;
-      state.busy = false;
-      state.busyOwner = null;
-      state.message = "已取消绑定；没有修改合集映射。";
-      state.error = "";
-      render();
-      return;
+      if (season && choice !== null) ensureCollectionBindingSourceCurrent(collectionProposal);
+      bindSeason = choice === true;
+      if (bindSeason) {
+        subjectId = season.find(row => row.sourceStart <= current.episodeNo && row.sourceEnd >= current.episodeNo).subjectId;
+      } else if (choice === null || !(await requestInlineConfirm({
+        message: formatCollectionRangeBindingPrompt(collectionProposal, subjectId), collectionProposal, isCurrent, confirmLabel: "保存绑定",
+      }))) {
+        if (!isCurrent()) return;
+        state.busy = false;
+        state.busyOwner = null;
+        state.message = "已取消绑定，合集映射未修改。";
+        state.error = "";
+        render();
+        return;
+      }
     }
     if (!isCurrent()) return;
     let applied = false;
@@ -8292,8 +8394,16 @@
       await updateStoredCollectionMappings((mappings, bindings) => {
         if (!isCurrent()) return false;
         ensureCollectionBindingSourceCurrent(collectionProposal);
-        validateCollectionRangeBindingWrite(mappings, collectionProposal, bindings);
-        putCollectionMappingRule(mappings, { ...collectionProposal.rule, subjectId: Number(subjectId) });
+        // Stage every part in the same locked draft. A conflict anywhere
+        // aborts the entire write and leaves the previous mappings intact.
+        const rules = bindSeason ? season.map(({ subjectId, sourceStart, sourceEnd }) => ({
+          ...collectionProposal.rule, subjectId, sourceStart, sourceEnd,
+          id: collectionProposal.rule.seasonKey + ":" + sourceStart + "-" + sourceEnd,
+        })) : [{ ...collectionProposal.rule, subjectId }];
+        for (const rule of rules) {
+          validateCollectionRangeBindingWrite(mappings, { ...collectionProposal, rule }, bindings);
+          putCollectionMappingRule(mappings, rule);
+        }
         applied = true;
         return true;
       });
@@ -18009,6 +18119,11 @@
     const seasonNo = Number(context.seasonNo || String(context.seasonKey || "").replace(/^season:/, ""));
     if (seasonNo !== identity.seasonNo) return false;
     const title = String(context.collectionTitle || context.videoTitle || "").normalize("NFKC").toLowerCase();
+    if (context.seasonKey === "default") {
+      const source = getCollectionInferenceSeasonInfo(title);
+      return !!source && source.seasonNo === seasonNo
+        && (identity.bases.includes(source.base) || identity.sourceBases.includes(source.base));
+    }
     const compact = title.replace(/[^\p{L}\p{N}]+/gu, "");
     if (identity.bases.some((base) => {
       if (base.length >= 5) return compact.includes(base);
@@ -18056,6 +18171,35 @@
     if (Number(context.groupLogicalEpisodeCount) > 0 && Number(context.groupLogicalEpisodeCount) !== episodeNo) return 0;
     return Number(context.groupEnd) === episodeNo ? episodeNo : 0;
   }
+
+  // A numeric menu has no season of its own. Borrow it only for matching,
+  // keeping the original "default" key for navigation and saved mappings.
+  function getCompleteSeasonSource(context, recognizedTitle = "") {
+    const count = getCollectionInferenceSourceCount(context);
+    if (!count || context.seasonKey !== "default" || context.seasonNo != null
+      || context.partCount !== count || context.sourceEpisodes.length !== count
+      || context.sourceEpisodes[0].partNo !== 1 || context.hasSplitEpisodes) return null;
+    const heading = String(context.collectionTitle || "").normalize("NFKC");
+    const totals = [...heading.matchAll(/(?:全|共)\s*([\d零〇一二两兩三四五六七八九十百]+)\s*[话話集]/gu)];
+    if (!totals.length || totals.some(match => parseChineseNumber(match[1]) !== count)
+      || /总集篇|總集篇|総集編|特别篇|特別篇|番外|剧场版|劇場版|预告|預告/.test(heading)) return null;
+    const season = getCollectionInferenceSeasonInfo(heading);
+    if (!season) return null;
+    const labels = [...heading.matchAll(/【([^】]+)】|「([^」]+)」|『([^』]+)』|《([^》]+)》|\[([^\]]+)\]/gu)]
+      .map(match => match.slice(1).find(Boolean))
+      .filter(label => getCollectionInferenceSeasonInfo(label)?.seasonNo === season.seasonNo);
+    if (labels.length > 1) return null;
+    const label = labels[0] || heading;
+    const recognized = getCollectionInferenceSeasonInfo(recognizedTitle);
+    // The model can remove an uploader/quality prefix. It cannot invent a
+    // different season or substitute an unrelated title for the page label.
+    const base = labels.length ? getCollectionInferenceSeasonInfo(label).base : season.base;
+    const quality = /^(?:4k|8k|1080p|2160p|蓝光|藍光|高清|超清|字幕组|中字|双语|簡中|简中|繁中|无删减|未删减|合集)+$/;
+    const useRecognized = recognized && recognized.seasonNo === season.seasonNo
+      && (recognized.base === base || (!labels.length && base.endsWith(recognized.base) && recognized.base.length >= 6
+        && quality.test(base.slice(0, -recognized.base.length))));
+    return { ...context, seasonNo: season.seasonNo, collectionTitle: useRecognized ? recognizedTitle : label };
+  }
   function getCollectionInferenceAirDay(value) {
     if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
     const millis = Date.parse(value + "T00:00:00Z");
@@ -18086,6 +18230,7 @@
     const hasContinuousEp = episodeNumbers.every((number, index) => Number.isInteger(number) && number > 0 && (index === 0 || number === episodeNumbers[index - 1] + 1));
     return {
       subjectId: Number(subject.id),
+      name: String(subject.name_cn || subject.name || "").trim(),
       identity,
       count,
       episodes,
@@ -18227,10 +18372,27 @@
   }
 
   async function inferCollectionRangeBindingStart(context, subjectId, options = {}) {
-    if (!getCollectionInferenceSourceCount(context)) return null;
-    const chain = await loadCollectionInferenceChain(context, subjectId, options);
+    const source = context.seasonKey === "default" ? getCompleteSeasonSource(context, options.recognizedTitle) : context;
+    if (!source || !getCollectionInferenceSourceCount(source)) return null;
+    const chain = await loadCollectionInferenceChain(source, subjectId, options);
     if (!chain || (typeof options.isCurrent === "function" && !options.isCurrent())) return null;
-    return inferCollectionRangeBindingStartFromEvidence(context, chain, { ...options, targetSubjectId: Number(subjectId) });
+    if (source.seasonKey !== "default") {
+      return inferCollectionRangeBindingStartFromEvidence(source, chain, { ...options, targetSubjectId: Number(subjectId) });
+    }
+    if (chain.length < 2) return null;
+    let end = 0;
+    const seasonRanges = chain.map(({ subjectId, name, count }) => {
+      const sourceStart = end + 1;
+      end += count;
+      return { subjectId, name, sourceStart, sourceEnd: end };
+    });
+    if (end !== source.partCount) return null;
+    // Either search hit may open the full-season preview. A single-subject
+    // edit still requires the selected subject to contain the current P.
+    const current = seasonRanges.find(row => row.sourceStart <= source.episodeNo && row.sourceEnd >= source.episodeNo);
+    if (!current || (!options.allowWholeSeason && current.subjectId !== subjectId)) return null;
+    const start = inferCollectionRangeBindingStartFromEvidence(source, chain, { ...options, targetSubjectId: current.subjectId });
+    return start && { ...start, seasonRanges };
   }
 
   async function inferStandaloneEpisodeFromPrequels(context, subjectId, options = {}) {
@@ -18354,9 +18516,23 @@
     const priorForStart = siblingRules.filter((rule) => rule.sourceEnd < context.episodeNo).at(-1) || null;
     const adjacentPrior = priorForStart && context.episodeNo <= priorForStart.sourceEnd + 1;
     let suggestion = null;
+    let seasonRanges;
     if (!coveringRule) {
-      suggestion = await inferCollectionRangeBindingStart(context, subjectId, { isCurrent });
+      const recognizedTitle = context.seasonKey === "default" ? state.aiTitles?.keyword() : undefined;
+      const allowWholeSeason = context.seasonKey === "default" && !siblingRules.length
+        && !context.sourceEpisodes?.some(row => state.bindings?.[`bili:${context.bvid}:p${row.partNo}`]);
+      suggestion = await inferCollectionRangeBindingStart(context, subjectId, { isCurrent, recognizedTitle, allowWholeSeason });
       if (!isCurrent()) return null;
+      if (suggestion?.seasonRanges) {
+        const selected = suggestion.seasonRanges.find(row => row.subjectId === subjectId);
+        // A refreshed subject or episode count can invalidate the first read.
+        if (!selected || selected.sourceEnd - selected.sourceStart + 1 !== episodeCount
+          || availableEpisodeCount !== episodeCount) suggestion = null;
+        else {
+          if (allowWholeSeason) seasonRanges = suggestion.seasonRanges;
+          if (selected.sourceStart !== suggestion.sourceStart) suggestion = null;
+        }
+      }
     }
     const sourceStart = coveringRule ? coveringRule.sourceStart
       : suggestion ? suggestion.sourceStart
@@ -18379,6 +18555,7 @@
       initialTargetStart: targetStart,
       extendToExpectedEnd: context.seasonKey !== 'default',
       startConfirmed,
+      seasonRanges,
       reason: coveringRule ? '沿用已保存的起点；可在下方修改。'
         : suggestion ? suggestion.reason
           : adjacentPrior ? '已按相邻的已保存范围预填起点。'
@@ -18519,6 +18696,21 @@
       episodeCount,
       hasEpisodeZero: episodes.some(isZero),
     };
+  }
+
+  function formatCompleteSeasonPrompt(ranges, context) {
+    const first = ranges[0].name;
+    const prefix = first.slice(0, first.lastIndexOf(" ") + 1);
+    const shared = prefix && ranges.every(row => row.name.startsWith(prefix) && row.name.length > prefix.length)
+      ? prefix : "";
+    const rows = ranges.map(row => {
+      const name = row.name.slice(shared.length);
+      const count = row.sourceEnd - row.sourceStart + 1;
+      const current = context.partNo >= row.sourceStart && context.partNo <= row.sourceEnd
+        ? ` · 当前第 ${context.partNo - row.sourceStart + 1} 话` : "";
+      return `P${row.sourceStart}–P${row.sourceEnd}　${name}（${count} 话）${current}`;
+    });
+    return [`${shared ? shared.trim() + " · " : ""}全 ${context.partCount} 话`, ...rows].join("\n");
   }
 
   function formatCollectionRangeBindingPrompt(proposal, subjectId) {

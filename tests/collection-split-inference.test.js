@@ -14,7 +14,7 @@ const names = [
   "sameCollectionMappingRule", "putCollectionMappingRule",
   "normalizeBindings", "getCollectionPartBindingKey", "getCollectionPartDirectBindingSubjectId", "getCurrentDirectBindingSubjectId",
   "getCollectionInferenceSeasonInfo", "getCollectionInferenceSubjectTitles", "getCollectionInferenceSubjectIdentity",
-  "collectionInferenceTitlesMatch", "collectionInferenceSourceMatches", "getCollectionInferenceSourceCount",
+  "collectionInferenceTitlesMatch", "collectionInferenceSourceMatches", "getCollectionInferenceSourceCount", "getCompleteSeasonSource",
   "getCollectionInferenceAirDay", "getCollectionInferenceEpisodeEvidence",
   "inferCollectionRangeBindingStartFromEvidence", "loadCollectionInferenceChain", "inferCollectionRangeBindingStart",
   "getCollectionBindingStartOptions", "reviseCollectionRangeBindingProposal", "buildCollectionRangeBindingProposal",

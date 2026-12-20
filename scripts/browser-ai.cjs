@@ -2,6 +2,7 @@
 
 const measured = require("../tests/fixtures/ai-titles.json");
 const archive = require("../tests/fixtures/ai-numbered-parts.json");
+const split = require("../tests/fixtures/ai-split-season.json");
 // Replay the reported language mismatch even if the new prompt would prevent it.
 const workTitle = "弱气MAX的大小姐 极致软弱 居然不小心接受了精明铁腕未婚夫的赌约";
 const videoTitle = `『第12话 ${workTitle}』`;
@@ -37,6 +38,27 @@ function mockAi(results) {
     chrome.permissions.contains = async ({ origins }) => origins.join() === "https://fixture.invalid/*";
   }
   globalThis.fetch = async (url, init) => {
+    if (fixture.splitSeason && String(url).startsWith("https://api.bgm.tv/")) {
+      const { pathname, searchParams } = new URL(url);
+      const subjects = fixture.splitSeason.subjects;
+      // Deliberately put the second part first in the search response.
+      if (pathname === "/v0/search/subjects") return Response.json({
+        data: subjects.map(({ episodes, relations, ...subject }) => subject).reverse(), total: 2,
+      });
+      if (!init?.method || init.method === "GET") {
+        for (const { episodes, relations, ...subject } of subjects) {
+          const id = String(subject.id);
+          if (pathname === "/v0/subjects/" + id) return Response.json(subject);
+          if (pathname === "/v0/subjects/" + id + "/subjects") return Response.json(relations);
+          if (pathname === "/v0/episodes" && searchParams.get("subject_id") === id) {
+            const limit = Number(searchParams.get("limit")) || 200;
+            return Response.json({ data: episodes.slice(0, limit), total: episodes.length, limit, offset: 0 });
+          }
+          if (pathname.endsWith("/collections/" + id)) return Response.json({ type: 1, tags: [], private: false });
+          if (pathname.endsWith("/collections/" + id + "/episodes")) return Response.json({ data: [], total: 0 });
+        }
+      }
+    }
     if (fixture.numberedParts && String(url).startsWith("https://api.bgm.tv/") && (!init?.method || init.method === "GET")) {
       const { pathname, searchParams } = new URL(url);
       const { subject, episodes } = fixture.numberedParts;
@@ -51,12 +73,15 @@ function mockAi(results) {
     const fields = JSON.parse(body.messages[1].content);
     const authorized = new Headers(init.headers).get("authorization") === "Bearer fixture-only";
     fixture.ai.push({ fields, authorized, effort: body.reasoning_effort, model: body.model,
-      ...(fields.chapterMatch ? { schema: body.response_format?.json_schema?.name } : {}) });
+      ...(fields.chapterMatch || fields.seasonMatch ? { schema: body.response_format?.json_schema?.name } : {}) });
     const held = fixture.aiWait;
     if (held) await new Promise(resolve => { fixture.aiRelease = resolve; });
     if (fixture.aiFail) return Response.json({ error: "fixture" }, { status: fixture.aiFail });
     const match = results.find(row => row.fields.videoTitle === fields.videoTitle);
-    const result = fields.chapterMatch ? { choice: held ? 1 : fixture.noMatch ? null : 2 }
+    const result = fields.seasonMatch ? { choice: 2 }
+      : fields.chapterMatch ? { choice: held ? 1 : fixture.noMatch ? null : 2 }
+      : fixture.splitSeason ? { title: "从零开始的异世界生活 第四季", seriesTitle: null, kind: "compilation",
+        episode: null, season: 4, episodeTitle: null }
       : (match?.modelTitle ? { ...match.expected, title: match.modelTitle } : match?.expected)
       || { title: held ? "过期识别" : "86", seriesTitle: null, season: 1, episode: 2, episodeTitle: "重逢", kind: "main" };
     if (fixture.noMatch && !fields.chapterMatch) result.episode = null;
@@ -395,4 +420,63 @@ module.exports = async function ai({ ctx, page, io, isExt, log, panel, action, r
   log("P3 匹配章节 1717776，不调用模型或写入进度", ["1717776", 0, []], [
     await currentId(), (await calls()).length,
     (await requests()).filter(row => row.method === "PATCH")]);
+
+  const mappingKey = "biligumi.collectionMappings";
+  const mappings = async () => JSON.parse(await readStorage(mappingKey))[split.bvid.toUpperCase()] || [];
+  const splitData = { [key]: enabled, [listKey]: JSON.stringify([split.bvid]), [mappingKey]: "{}", "biligumi.bindings": "{}" };
+  const menu = split.pages.map(({ page, part }) =>
+    `<div data-key="${page}" class="simple-base-item video-pod__item normal${page === 1 ? " active" : ""}"><div class="title">${part}</div></div>`).join("");
+  let splitBody = html(isExt, split.bvid).replace('<div class="video-pod">测试动画 第1集</div>',
+    '<div class="video-pod"><div class="video-pod__list multip list">' + menu + '</div></div>')
+    .replaceAll("测试动画 第1集", split.title)
+    .replace('"videos":1,"duration":1440', '"videos":19,"pages":' + JSON.stringify(split.pages));
+  if (isExt) {
+    await page.goto("about:blank");
+    await io.evaluate(async ({ split, splitData }) => {
+      fixture.ai = [];
+      fixture.requests = [];
+      fixture.splitSeason = split;
+      await chrome.storage.local.set(splitData);
+    }, { split, splitData });
+  } else {
+    splitBody = splitBody.replace("<script>", "<script>Object.assign(fixture.store," + JSON.stringify(splitData) +
+      ");fixture.splitSeason=" + JSON.stringify(split) + ";(" + mockAi + ")([]);");
+  }
+  const splitTarget = url.replace(video, split.bvid);
+  await page.route(splitTarget, route => route.fulfill({ contentType: "text/html; charset=utf-8", body: splitBody }), { times: 1 });
+  await page.goto(splitTarget);
+  await page.locator("video").evaluate(loadMedia, { seconds: split.pages[0].duration, start: 10 });
+  await panel.getByText(/当前 · P1–P11/).waitFor();
+  const preview = await calls();
+  log("BV1AenG6cEDm 联合核对标题、19 个分 P 和倒序返回的两篇", [2, "anime_season", 19, [8, 11], 0, []], [
+    preview.length, preview[1].schema, preview[1].fields.seasonMatch.partCount,
+    preview[1].fields.seasonMatch.candidates.map(row => row.episodes), await aiUi(), await mappings()]);
+  const bindFirst = panel.locator('[data-action=bind][data-subject-id="547888"]').first();
+  const whole = panel.getByRole("button", { name: "绑定整季" });
+  await bindFirst.click();
+  await whole.waitFor();
+  const confirmation = await panel.locator(".biligumi-inline-confirm-text").innerText();
+  log("绑定整季显示两篇的起止分 P，确认前没有写入", [true, true, 0, []], [
+    /P1–P11.*丧失篇/.test(confirmation), /P12–P19.*夺还篇/.test(confirmation),
+    await panel.locator("[data-role=collection-binding-start]").count(), await mappings()]);
+  await action("inline-confirm-secondary").click();
+  log("单篇设置仍可编辑，首集已选中 P1", "1", await panel.locator("[data-role=collection-binding-start]").inputValue());
+  await action("inline-confirm-cancel").click();
+  // Confirm from the other candidate too. The active subject must still
+  // cover P1, regardless of which search result opened the season plan.
+  await panel.locator('[data-action=bind][data-subject-id="633836"]').first().click();
+  await whole.click();
+  await panel.locator('[data-episode-id="1656866"].current').waitFor();
+  log("整季一次保存两条本地映射", [[547888, 1, 11, 1], [633836, 12, 19, 1]],
+    (await mappings()).map(row => [row.subjectId, row.sourceStart, row.sourceEnd, row.targetStart]));
+  for (const [p, ep] of [[11, 1656876], [12, 1656858], [19, 1656865]]) {
+    await page.evaluate(p => {
+      document.querySelectorAll(".video-pod__item").forEach((row, i) => row.classList.toggle("active", i + 1 === p));
+      history.pushState({}, "", "?p=" + p);
+    }, p);
+    await page.locator("video").evaluate(loadMedia, { seconds: split.pages[p - 1].duration, start: 10 });
+    await panel.locator(`[data-episode-id="${ep}"].current`).waitFor();
+    log("切至 P" + p + " 使用对应篇章，不重发 AI 或写进度", [String(ep), 2, 0, []],
+      [await currentId(), (await calls()).length, await aiUi(), (await requests()).filter(row => row.method === "PATCH")]);
+  }
 };

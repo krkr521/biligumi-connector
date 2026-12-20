@@ -94,11 +94,15 @@
         const targetLabel = Number.isFinite(targetNo) && targetNo > 0
           ? formatCollectionTargetEpisodeLabel(targetNo, rule)
           : "特殊分P（不自动标记）";
+        const numbered = rule.seasonKey === "default" && rule.sourceEnd <= context.partCount
+          && context.sourceEpisodes?.length === context.partCount
+          && context.sourceEpisodes.every((row, i) => row.episodeNo === i + 1 && row.partNo === i + 1);
+        const sourceRange = numbered ? `P${rule.sourceStart}–P${rule.sourceEnd}` : formatCollectionSourceRange(rule);
         return `<div class="biligumi-notice biligumi-collection-mapping-hint">
           <div class="biligumi-collection-mapping-heading"><span>合集映射</span>
             <button type="button" class="biligumi-button biligumi-collection-mapping-edit" data-action="edit-collection-mapping"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="m10.5 2.5 3 3M3 10l8-8a1.4 1.4 0 0 1 3 3l-8 8-4 1 1-4Z"/></svg><span>调整映射</span></button>
           </div>
-          <div class="biligumi-collection-mapping-detail">${escapeHtml(formatCollectionSourceRange(rule))} → ${escapeHtml(formatCollectionTargetRange(rule))}</div>
+          <div class="biligumi-collection-mapping-detail">${escapeHtml(sourceRange)} → ${escapeHtml(formatCollectionTargetRange(rule))}</div>
           <div class="biligumi-collection-mapping-detail">当前：来源第${escapeHtml(context.episodeNo)}集 → ${escapeHtml(targetLabel)}</div>
           <div class="biligumi-collection-mapping-help">解绑仅移除这段映射</div>
         </div>`;
@@ -279,8 +283,11 @@
     if (aiKeyword === "") return "";
     if (aiKeyword) {
       if (state.subjectId || state.subject || state.nonMainKeyword !== aiKeyword) return "";
+      const ranges = state.aiTitles.seasonPreview?.()?.ranges;
       const rows = state.nonMainResults.slice(0, 2)
-        .map(subject => renderNonMainCandidate(subject, { canBind: true, canOpen: true })).join("");
+        .map(subject => renderNonMainCandidate(subject, {
+          canBind: true, canOpen: true, range: ranges?.find(row => row.id === subject.id)?.label,
+        })).join("");
       return `<div class="biligumi-row">
         <div class="biligumi-lite-note">下面是按「${escapeHtml(aiKeyword)}」自动匹配的候选。</div>
         ${renderNonMainPreviewStatus(rows, aiKeyword)}
@@ -334,7 +341,8 @@
     if (!subjectId) return "";
     const name = displaySubjectName(subject);
     const date = subject.date || "未知日期";
-    const eps = subject.eps ? `${subject.eps} 话` : "话数未知";
+    const count = subject.eps || subject.total_episodes;
+    const eps = count ? `${count} 话` : "话数未知";
     const image = getBestSubjectCover(subject);
     const cover = image
       ? `<img class="biligumi-lite-cover" src="${escapeHtml(image)}" alt="${escapeHtml(name)}" loading="lazy">`
@@ -346,7 +354,7 @@
         ${cover}
         <div>
           <div class="biligumi-lite-name" title="${escapeHtml(name)}">${escapeHtml(name)}</div>
-          <div class="biligumi-lite-sub">${escapeHtml(date)} · ${escapeHtml(eps)}</div>
+          <div class="biligumi-lite-sub" title="${escapeHtml(date)}">${escapeHtml(options.range || date)} · ${escapeHtml(eps)}</div>
         </div>
         <div class="biligumi-lite-actions">
           ${openLink}

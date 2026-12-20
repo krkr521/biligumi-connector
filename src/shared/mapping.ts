@@ -2,6 +2,7 @@ import type { Platform } from "../types/platform";
 import type { BgmPage, CollectionState } from "../types/collection";
 import type { AutoWatchObservation, Episode, EpisodeListState, LongVideoGuess } from "../types/episodes";
 import type { InferenceSubject } from "../types/inference";
+import type { BindingStart } from "./inference";
 import type { CollectionPart, MappingDraft, MappingProposal, MappingRule } from "../types/mapping";
 
 export type {
@@ -13,7 +14,6 @@ export type {
   recordCurrentCollectionSegmentProgressIfNeeded,
 };
 
-type SourceSuggestion = { sourceStart: number; reason: string };
 export type AutoWatchMapping = {
   segmentProgressKey?: string;
   segmentProgressSnapshot?: string;
@@ -29,6 +29,7 @@ type RangeProposal = MappingProposal & EpisodeInfo & {
   extendToExpectedEnd: boolean;
   startConfirmed: boolean;
   reason: string;
+  seasonRanges?: BindingStart["seasonRanges"];
 };
 type RangeGroup = NonNullable<ReturnType<typeof getCurrentLongVideoRangeGroupContext>>;
 type GroupProposal = RangeGroup & {
@@ -40,6 +41,8 @@ type GroupProposal = RangeGroup & {
 
 declare const state: Pick<CollectionState, "accountId" | "subjectId"> & Pick<EpisodeListState, "currentEpisodeNo" | "currentEpisodeNumberSource"> & Pick<AutoWatchObservation, "autoWatchRecordedFragment"> & {
   subject: InferenceSubject | null;
+  aiTitles?: { keyword(): string | undefined };
+  bindings: Record<string, number>;
   longVideoEpisodeGuess: LongVideoGuess | null;
 };
 declare const getCurrentCollectionPartContext: typeof import("./collection-layout").getCurrentCollectionPartContext;
@@ -102,10 +105,24 @@ declare const withBindingsLock: Platform["withBindingsLock"];
       .sort((left, right) => left.sourceStart - right.sourceStart);
     const priorForStart = siblingRules.filter((rule) => rule.sourceEnd < context.episodeNo).at(-1) || null;
     const adjacentPrior = priorForStart && context.episodeNo <= priorForStart.sourceEnd + 1;
-    let suggestion: SourceSuggestion | null = null;
+    let suggestion: BindingStart | null = null;
+    let seasonRanges: BindingStart["seasonRanges"];
     if (!coveringRule) {
-      suggestion = await inferCollectionRangeBindingStart(context, subjectId, { isCurrent });
+      const recognizedTitle = context.seasonKey === "default" ? state.aiTitles?.keyword() : undefined;
+      const allowWholeSeason = context.seasonKey === "default" && !siblingRules.length
+        && !context.sourceEpisodes?.some(row => state.bindings?.[`bili:${context.bvid}:p${row.partNo}`]);
+      suggestion = await inferCollectionRangeBindingStart(context, subjectId, { isCurrent, recognizedTitle, allowWholeSeason });
       if (!isCurrent()) return null;
+      if (suggestion?.seasonRanges) {
+        const selected = suggestion.seasonRanges.find(row => row.subjectId === subjectId);
+        // A refreshed subject or episode count can invalidate the first read.
+        if (!selected || selected.sourceEnd - selected.sourceStart + 1 !== episodeCount
+          || availableEpisodeCount !== episodeCount) suggestion = null;
+        else {
+          if (allowWholeSeason) seasonRanges = suggestion.seasonRanges;
+          if (selected.sourceStart !== suggestion.sourceStart) suggestion = null;
+        }
+      }
     }
     const sourceStart = coveringRule ? coveringRule.sourceStart
       : suggestion ? suggestion.sourceStart
@@ -128,6 +145,7 @@ declare const withBindingsLock: Platform["withBindingsLock"];
       initialTargetStart: targetStart,
       extendToExpectedEnd: context.seasonKey !== 'default',
       startConfirmed,
+      seasonRanges,
       reason: coveringRule ? '沿用已保存的起点；可在下方修改。'
         : suggestion ? suggestion.reason
           : adjacentPrior ? '已按相邻的已保存范围预填起点。'
@@ -268,6 +286,21 @@ declare const withBindingsLock: Platform["withBindingsLock"];
       episodeCount,
       hasEpisodeZero: episodes.some(isZero),
     };
+  }
+
+  function formatCompleteSeasonPrompt(ranges: NonNullable<BindingStart["seasonRanges"]>, context: CollectionPart): string {
+    const first = ranges[0].name;
+    const prefix = first.slice(0, first.lastIndexOf(" ") + 1);
+    const shared = prefix && ranges.every(row => row.name.startsWith(prefix) && row.name.length > prefix.length)
+      ? prefix : "";
+    const rows = ranges.map(row => {
+      const name = row.name.slice(shared.length);
+      const count = row.sourceEnd - row.sourceStart + 1;
+      const current = context.partNo >= row.sourceStart && context.partNo <= row.sourceEnd
+        ? ` · 当前第 ${context.partNo - row.sourceStart + 1} 话` : "";
+      return `P${row.sourceStart}–P${row.sourceEnd}　${name}（${count} 话）${current}`;
+    });
+    return [`${shared ? shared.trim() + " · " : ""}全 ${context.partCount} 话`, ...rows].join("\n");
   }
 
   function formatCollectionRangeBindingPrompt(proposal: RangeProposal, subjectId: number): string {

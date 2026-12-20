@@ -122,6 +122,40 @@ for (const [platform, source] of [["userscript", user], ["worker", worker]]) {
     }
   });
 
+  test(platform + ": split season sends two public candidate summaries and accepts only a position or null", async () => {
+    const { title, subjects } = require("./fixtures/ai-split-season.json");
+    const candidates = subjects.map(row => ({ title: row.name, titleCn: row.name_cn, episodes: row.eps, date: row.date }));
+    const seasonMatch = { season: 4, partCount: 19, candidates };
+    const input = { videoTitle: title, partNumber: 12, partTitle: "12", seasonMatch: {
+      ...seasonMatch, token: "private", candidates: candidates.map((row, i) => ({
+        ...row, id: subjects[i].id, progress: 8, title: row.title + " https://example.org/private",
+      })),
+    } };
+    for (const format of ["json_schema", "json_object", "prompt"]) {
+      for (const choice of [1, 2, null]) {
+        const result = await api.runAiRecognition({ ...config, format }, input, async ({ body }) => {
+          const request = JSON.parse(body);
+          assert.deepEqual(JSON.parse(request.messages[1].content).seasonMatch, seasonMatch);
+          assert.match(request.messages[0].content, /第一篇.*位置/);
+          if (format === "json_schema") {
+            assert.equal(request.response_format.json_schema.name, "anime_season");
+            assert.deepEqual(request.response_format.json_schema.schema.properties.choice.enum, [1, 2, null]);
+          }
+          return { status: 200, text: reply({ choice }) };
+        });
+        assert.deepEqual(clone(result), { choice });
+      }
+    }
+    for (const choice of [0, 3, "2", 547888]) {
+      await assert.rejects(api.runAiRecognition(config, input, async () => ({ status: 200, text: reply({ choice }) })));
+    }
+    for (const bad of [{ partCount: 18 }, { season: 0 }, { candidates: [null, null] },
+      { candidates: [candidates[0]] }, { candidates: [...candidates, candidates[0]] }]) {
+      assert.throws(() => api.aiChatBody(config, { ...input, seasonMatch: { ...seasonMatch, ...bad } }));
+    }
+    assert.throws(() => api.aiChatBody(config, { ...input, chapterMatch: {} }));
+  });
+
   test(platform + ": normalize URLs and bind saved credentials to their exact endpoint", () => {
     for (const enabled of [undefined, false, 1, "true"]) assert.equal(api.aiSettings({ ...config, enabled }).enabled, false);
     assert.equal(api.aiSettings(config).enabled, true);
@@ -263,6 +297,83 @@ test("extension preload and storage mirror keep the AI key out of the page cache
 });
 
 for (const [platform, source] of [["userscript", user], ["extension", content]]) {
+  test(platform + ": split season retries only the candidate order and rejects stale lists, permissions and dates", async () => {
+    const { bvid, title, pages, subjects } = require("./fixtures/ai-split-season.json");
+    const keyword = "从零开始的异世界生活 第四季";
+    const state = { whitelist: [bvid], routeSelectionKey: "/video/" + bvid, accountVersion: 1,
+      nonMainResults: structuredClone(subjects), nonMainKeyword: keyword };
+    const context = { bvid, collectionTitle: title, seasonKey: "default", seasonNo: null,
+      groupStart: 1, groupEnd: 19, partCount: 19, partNo: 12, episodeNo: 12, title: "12",
+      sourceEpisodes: pages.map(({ page, part }) => ({ partNo: page, episodeNo: page, title: part })) };
+    const tasks = new Set(), calls = [];
+    let panel, failure = true, choice = 2, raw = JSON.stringify([bvid]);
+    const scope = from(source, ["createAiTitles", "aiSearchTerms", "preserveAiTitleLanguage", "escapeHtml",
+      "getCompleteSeasonSource", "getCollectionInferenceSourceCount", "getCollectionInferenceSeasonInfo",
+      "getCollectionInferenceSubjectIdentity", "getCollectionInferenceSubjectTitles", "collectionInferenceSourceMatches",
+      "collectionInferenceTitlesMatch", "getCollectionInferenceAirDay", "parseChineseNumber", "getCollectionBindingSourceSignature"], {
+      state, document: { hidden: false, addEventListener() {} },
+      window: { setTimeout(fn) { tasks.add(fn); return fn; }, clearTimeout(fn) { tasks.delete(fn); } },
+      render() { panel?.sync(); }, readAiEnabled: () => true, watchAiSettings() {},
+      isSupportedWatchPage: () => true, isWhitelistedPage: list => list.includes(bvid),
+      STORAGE: { whitelist: "list" }, readValueFresh: async () => raw, getPageTitle: () => title,
+      parseList: JSON.parse, storedWhitelistText: value => value, getCurrentRouteSelectionKey: () => state.routeSelectionKey,
+      isOfficialBangumiPage: () => false, isVideoCollectionSelectionAheadOfRoute: () => false,
+      getCurrentVideoPartContext: () => context, getCurrentCollectionPartContext: () => context, getCollectionMappingRules: () => [],
+      collectAiTitleFields: () => ({ videoTitle: title, partTitle: "12", partNumber: 12 }),
+      async requestAiTitle(fields) {
+        calls.push(fields.seasonMatch ? "season" : "title");
+        if (!fields.seasonMatch) return { kind: "compilation", title: keyword, season: 4, episode: null };
+        if (failure) throw new Error("AI 请求超时");
+        return { choice: await choice };
+      },
+    });
+    const flush = async () => {
+      await new Promise(setImmediate);
+      for (let i = 0; i < 10 && tasks.size; i++) {
+        const fn = tasks.values().next().value;
+        tasks.delete(fn);
+        fn();
+        await new Promise(setImmediate);
+      }
+      assert.equal(tasks.size, 0);
+    };
+    panel = scope.createAiTitles();
+    await flush();
+    assert.match(panel.footer(), /AI 超时/);
+    assert.equal(panel.keyword(), keyword);
+    assert.deepEqual(calls, ["title", "season"]);
+    failure = false;
+    panel.retry();
+    await flush();
+    assert.match(panel.footer(), /未识别分篇/, "a model reversing the release dates cannot set the order");
+    assert.equal(panel.seasonPreview().ranges, undefined);
+    choice = 1;
+    panel.retry();
+    await flush();
+    assert.equal(panel.footer(), "");
+    assert.equal(panel.seasonPreview().ranges[1].label, "当前 · P12–P19");
+    assert.deepEqual(calls, ["title", "season", "season", "season"]);
+    const stale = Promise.withResolvers();
+    choice = stale.promise;
+    await panel.refreshSettings();
+    await flush();
+    context.sourceEpisodes[18].title = "预告";
+    stale.resolve(1);
+    await flush();
+    assert.equal(panel.seasonPreview(), null);
+    context.sourceEpisodes[18].title = "19";
+    const seasonCalls = calls.filter(call => call === "season").length;
+    state.nonMainResults[1].eps = 9;
+    await panel.refreshSettings();
+    await flush();
+    assert.equal(panel.seasonPreview(), null);
+    state.nonMainResults[1].eps = 8;
+    raw = "[]";
+    panel.sync();
+    await flush();
+    assert.equal(calls.filter(call => call === "season").length, seasonCalls);
+  });
+
   test(platform + ": only explicit video, uploader or series matches can authorize AI", () => {
     const location = new URL("https://www.bilibili.com/video/" + examples[0].bvid + "/?from=channel");
     const state = { pageKey: location.pathname };

@@ -185,6 +185,60 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a complete season writes both ranges or neither after checking the latest snapshot", async () => {
+    const { title, pages, subjects } = require("./fixtures/ai-split-season.json");
+    const bvid = "BVSAFETYSOURCE";
+    for (const mode of ["save", "dismiss", "navigate", "part", "rule", "title", "count"]) {
+      const harness = sourceBindingHarness({ pauseStorage: true });
+      const { api, change, shown, storage, storageEntered, storageGate, activations, writes } = harness;
+      change(original => ({
+        ...original, seasonKey: "default", seasonNo: null, partNo: 12, episodeNo: 12, title: "12",
+        partCount: pages.length, groupLogicalEpisodeCount: pages.length, groupEnd: pages.length,
+        collectionTitle: title, sourceEpisodes: pages.map(({ page, part }) => ({ partNo: page, episodeNo: page, title: part })),
+      }));
+      install(source, ["formatCompleteSeasonPrompt"], api);
+      api.inferCollectionRangeBindingStart = async () => ({
+        sourceStart: 12, expectedEnd: 19, reason: "verified",
+        seasonRanges: subjects.map((row, i) => ({ name: row.name_cn, subjectId: row.id, sourceStart: i ? 12 : 1, sourceEnd: i ? 19 : 11 })),
+      });
+      const task = api.requestBindSubject(633836);
+      await shown.promise;
+      assert.equal(api.state.inlineConfirm.confirmLabel, "绑定整季");
+      assert.match(api.state.inlineConfirm.message, /P12–P19.*夺还篇.*当前第 1 话/);
+      assert.deepEqual(writes, []);
+      if (mode === "navigate") {
+        api.state.message = "新页面";
+        api.isRouteContextCurrent = () => false;
+      }
+      api.settleInlineConfirm(mode !== "dismiss");
+      if (mode === "dismiss" || mode === "navigate") {
+        await task;
+        assert.deepEqual(writes, []);
+        if (mode === "navigate") assert.equal(api.state.message, "新页面");
+        continue;
+      }
+      await storageEntered.promise;
+      if (mode === "part") storage.bindings[`bili:${bvid}:p17`] = 88;
+      if (mode === "rule") storage.mappings[bvid] = [{ id: "other", seasonKey: "default",
+        subjectId: 88, sourceStart: 18, sourceEnd: 19, targetStart: 1, segmentCount: 1 }];
+      if (mode === "title") change(old => ({ ...old, collectionTitle: title.replace("19", "20") }));
+      if (mode === "count") change(old => ({ ...old, partCount: 20 }));
+      const before = structuredClone(storage);
+      storageGate.resolve();
+      if (mode === "save") {
+        await task;
+        assert.deepEqual(writes, ["mappings"]);
+        assert.deepEqual(storage.mappings[bvid].map(row => row.subjectId), [547888, 633836]);
+        assert.deepEqual(activations, [["recognize", 633836], ["load", 633836]]);
+      } else {
+        await assert.rejects(task, /单独绑定|已有其他合集映射|分P列表/);
+        assert.deepEqual(writes, []);
+        assert.deepEqual(storage, before);
+        assert.deepEqual(activations, []);
+      }
+    }
+  });
+
   function directCollectionHarness(ordinary = false) {
     const harness = sourceBindingHarness({ pauseStorage: true });
     const { api, change } = harness;

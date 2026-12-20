@@ -2,6 +2,7 @@
 
   function resolveLongVideoBindingSubject(subjectId) {
     return state.searchResults.find((item) => Number(item && item.id) === Number(subjectId))
+      || state.nonMainResults?.find((item) => item?.id === Number(subjectId))
       || (state.subject && Number(state.subject.id) === Number(subjectId) ? state.subject : null);
   }
 
@@ -163,6 +164,7 @@
       String(context.bvid || "").toUpperCase(),
       String(context.seasonKey || ""),
       Number(context.partNo),
+      Number(context.partCount),
       Number(context.episodeNo),
       Number(context.fragmentIndex || 1),
       Number(context.segmentCount || 1),

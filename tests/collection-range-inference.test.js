@@ -18,6 +18,7 @@ const functionNames = [
   "collectionInferenceTitlesMatch",
   "collectionInferenceSourceMatches",
   "getCollectionInferenceSourceCount",
+  "getCompleteSeasonSource",
   "getCollectionInferenceAirDay",
   "getCollectionInferenceEpisodeEvidence",
   "inferCollectionRangeBindingStartFromEvidence",
@@ -121,6 +122,60 @@ function context(count = 15) {
 }
 
 const now = "2026-09-09T12:00:00";
+
+const complete = require("./fixtures/ai-split-season.json");
+function completeContext(partNo = 1) {
+  return {
+    ...context(complete.pages.length), seasonKey: "default", seasonNo: null, partNo, episodeNo: partNo,
+    partCount: complete.pages.length, collectionTitle: complete.title,
+    sourceEpisodes: complete.pages.map(({ page, part }) => ({ partNo: page, episodeNo: Number(part), title: part })),
+  };
+}
+
+test("BV1AenG6cEDm: exact full-season count and numeric P titles join the two verified Bangumi parts", async () => {
+  const api = {};
+  for (const { relations, episodes, ...subject } of complete.subjects) {
+    api[`/v0/subjects/${subject.id}`] = subject;
+    api[`/v0/subjects/${subject.id}/subjects`] = relations;
+    api[`/v0/episodes?subject_id=${subject.id}&type=0`] = { total: episodes.length, data: episodes };
+  }
+  for (const p of [1, 11, 12, 19]) {
+    const input = completeContext(p);
+    const sandbox = sandboxFor(api);
+    const options = { now: "2026-10-21", recognizedTitle: p % 2 ? "从零开始的异世界生活 第四季" : "" };
+    const result = await sandbox.inferCollectionRangeBindingStart(input, p <= 11 ? 547888 : 633836, options);
+    assert.equal(result.sourceStart, p <= 11 ? 1 : 12);
+    assert.equal(result.expectedEnd, p <= 11 ? 11 : 19);
+    assert.deepEqual(Array.from(result.seasonRanges, range => [range.subjectId, range.sourceStart, range.sourceEnd]),
+      [[547888, 1, 11], [633836, 12, 19]]);
+    assert.equal(input.seasonNo, null);
+    assert.equal(input.seasonKey, "default");
+    assert.ok(!sandbox.requests.some(path => /510728|720204/.test(path)), "never follow the adjacent seasons");
+  }
+});
+
+test("complete numeric seasons borrow a cleaned title only from the same heading and verify all counts", async () => {
+  const options = { now: "2026-10-21", recognizedTitle: "从零开始的异世界生活 第四季" };
+  const input = completeContext(12);
+  const title = collectionTitle => ({ ...input, collectionTitle });
+  const check = (context, api = fixture()) => sandboxFor(api).inferCollectionRangeBindingStart(context, 633836, options);
+  assert.equal((await check(title("蓝光 从零开始的异世界生活 第四季 共十九集"))).sourceStart, 12);
+  assert.equal((await check(title("【从零开始的异世界生活 第四季】全１９話"))).sourceStart, 12);
+  for (const bad of [
+    title("【不同作品 第四季】全19话"), title("【从零开始的异世界生活 第三季】全19话"),
+    title("【从零开始的异世界生活 第三季至第四季】全19话"), title("【从零开始的异世界生活 第四季】更新至19话"),
+    title(complete.title.replace("19", "18")), title(complete.title + " 共20集"), title(complete.title + " 特别篇"),
+    { ...input, partCount: 20 }, { ...input, hasSplitEpisodes: true }, completeContext(11),
+    { ...input, sourceEpisodes: input.sourceEpisodes.slice(1) },
+    { ...input, sourceEpisodes: input.sourceEpisodes.map(row => row.partNo === 3 ? { ...row, episodeNo: 4 } : row) },
+  ]) assert.equal(await check(bad), null, bad.collectionTitle);
+  const unlinked = fixture();
+  unlinked["/v0/subjects/547888/subjects"] = [];
+  assert.equal(await check(input, unlinked), null, "the same 11+8 with a missing link is not enough");
+  const broken = fixture();
+  broken["/v0/episodes?subject_id=547888&type=0"].data[0].sort = 1;
+  assert.equal(await check(input, broken), null);
+});
 
 test("live Re0 split season: fourth-season episode 12 / P28 starts the eight-episode second part", async () => {
   const api = fixture();

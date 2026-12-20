@@ -51,9 +51,8 @@ for (const [label, source] of [["userscript", userscriptSource], ["extension", e
   const bindBody = extractFunction(source, "bindSubject", { async: true });
   const routeCheck = "isRouteContextCurrent(routeContext)";
   assert.ok(bindBody.includes(`const isCurrent = () => ${routeCheck} && isCurrentRequest();`), `${label} bind guard must include both route and request identity`);
-  const guard = "if (!isCurrent()) return;";
   assert.ok(
-    bindBody.includes(`${guard}\n      state.busy = false;`),
+    /if \(!isCurrent\(\)\) return;\s+state\.busy = false;\s+state\.busyOwner = null;\s+state\.message = "已取消绑定/.test(bindBody),
     `${label} collection bind cancel must not write the cancel message onto a new page`,
   );
   const unbindBody = extractFunction(source, "unbindSubject", { async: true });

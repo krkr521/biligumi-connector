@@ -41,7 +41,7 @@ type AiFormAdapter = {
       <fieldset disabled>
         <label class="enable"><input id="enabled" type="checkbox">启用 AI 识别</label>
         <p>默认关闭。勾选并保存后，仅对白名单内的播放页生效。未绑定时用 AI 识别番名。已绑定时先在本地匹配 Bangumi 正片章节，有歧义才请 AI 选择。识别失败时使用本地规则。</p>
-        <p>调用时发送标题、合集名、当前选集和前后各最多两个分 P 的标题与序号。章节匹配还会发送当前视频时长、绑定番名、章节数和最多 24 条候选的编号、标题与时长。测试只发送内置示例。调用 AI 可能计费。</p>
+        <p>调用时发送标题、合集名、当前选集和前后各最多两个分 P 的标题与序号。整季分成两篇时，可能额外发送季号、分 P 总数、两个候选的中日文名称、话数和首播日期来判断篇序。章节匹配还会发送当前视频时长、绑定番名、章节数和最多 24 条候选的编号、标题与时长。测试只发送内置示例。调用 AI 可能计费。</p>
         <label>API 地址<input id="endpoint" type="url" maxlength="1024" spellcheck="false" autocomplete="off" placeholder="https://api.openai.com/v1"></label>
         <p>支持 API 基址或完整的 /chat/completions 地址，HTTP 仅限本机。</p>
         <label>API Key<input id="key" type="password" maxlength="2048" autocomplete="new-password" spellcheck="false"></label>
