@@ -40,7 +40,7 @@ module.exports = async function recognition({ page, io, isExt, log, panel, actio
   const writes = async () => (await requests()).filter(row => row.method === "PATCH").map(row => row.body.episode_id);
   const readBindings = async () => JSON.parse(await readStorage("biligumi.bindings"));
   const open = async ({ title = "测试动画 第1集", bindings = { [video]: 101 }, names = ["测试动画"],
-    bvid = video, seconds = 360, long = false, official = false, auto = false, parts, partNo = parts?.length,
+    bvid = video, seconds = 360, long = false, official = false, initialEpisode, auto = false, parts, partNo = parts?.length,
     initialDuration = 1440, corrupt = false, pendingSeason = false, implicitPart = false, savedFragments, paused = {} } = {}) => {
     await page.goto("about:blank");
     const key = "bvid:" + bvid.toUpperCase();
@@ -75,8 +75,14 @@ module.exports = async function recognition({ page, io, isExt, log, panel, actio
       const initial = { mediaInfo: { media_id: 100, season_id: 42, title: "测试动画" }, epInfo: { id: 102, title: "2" } };
       body = body.replace(/window\.__INITIAL_STATE__=.*?<\/script>/, "window.__INITIAL_STATE__=" + JSON.stringify(initial) + "</script>")
         .replace("<aside", '<a class="mediainfo_mediaTitle" href="/bangumi/media/md100">测试动画</a><aside');
-    } else if (official) body = body.replace("<aside", '<a class="mediainfo_mediaTitle" href="/bangumi/media/md100">测试动画</a>' +
-      '<div id="eplist_module"><div class="eplist_ep_list_progress">正片 (3/6)</div></div><aside');
+    } else if (official) {
+      if (initialEpisode) {
+        const initial = { mediaInfo: { media_id: 100, season_id: 42, title: "测试动画" }, epInfo: initialEpisode };
+        body = body.replace(/window\.__INITIAL_STATE__=.*?<\/script>/, "window.__INITIAL_STATE__=" + JSON.stringify(initial) + "</script>");
+      }
+      body = body.replace("<aside", '<a class="mediainfo_mediaTitle" href="/bangumi/media/md100">测试动画</a>' +
+        '<div id="eplist_module"><div class="eplist_ep_list_progress">正片 (3/6)</div></div><aside');
+    }
     if (isExt) {
       await io.evaluate(async values => {
         fixture.requests.length = 0;
@@ -298,6 +304,26 @@ module.exports = async function recognition({ page, io, isExt, log, panel, actio
   await finishShortVideo();
   await panel.locator('[data-episode-id="1003"][data-done="1"]').waitFor();
   log("官方 3/6 消失后仍标记第 3 集，忽略标题的第 2 集", [[1003]], await writes());
+
+  // The public episode data can fill in after every startup read. Neither
+  // the URL, the series heading nor the visible ordinal changes.
+  for (const [name, initialEpisode, subtitle, expected] of [
+    ["数字标题后补出预告", { id: 123, title: "3" }, "第3集 预告片", []],
+    ["仅有 EP 编号后补出预告", { id: 123 }, "第3集 预告片", []],
+    ["预载重试结束后从旧集切为预告", { id: 122, title: "2" }, "第3集 预告片", []],
+    ["迟到的正片副标题", { id: 123, title: "3" }, "情报战", [[1003]]],
+  ]) {
+    await open({ official: true, title: "测试动画", bindings: { "bili:md100": 101 }, initialEpisode });
+    await current(1003).waitFor();
+    await load(3, 0.1);
+    await page.evaluate(long_title => {
+      window.__INITIAL_STATE__.epInfo = { id: 123, title: "3", long_title };
+    }, subtitle);
+    await playToEnd();
+    if (expected.length) await panel.locator('[data-episode-id="1003"][data-done="1"]').waitFor();
+    else await wait(600);
+    log("EP 直链在标记前核对" + name, expected, await writes());
+  }
 
   // A season can switch EPs in place without mounting an episode list.
   await open({ official: "season", title: "测试动画 第2集", bindings: { "bili:md100": 101, "bili:ss42": 101 } });

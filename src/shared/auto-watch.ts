@@ -32,6 +32,7 @@ declare const state: AutoWatchObservation & AutoWatchSync & Pick<CollectionState
   unconfirmedVideoTitle: string;
   rawTitle: string;
   currentEpisodePartKey?: string;
+  autoWatchEpisodeCheck?: { generation: number; syncKey: string };
   autoWatchAuthBlocked: boolean;
   autoWatchRateLimitRetryAt: number;
   autoWatchFailures: Record<string, AutoWatchFailure>;
@@ -377,8 +378,31 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
         }
       },
     }))) return;
-    if (!canAutoMark()
-      || state.autoEpisodeSyncing || manualProgressPending() || getEpisodeCollectionType(currentEpisode.id) === 2 || syncBlocked()) return;
+    const readyToSend = () => canAutoMark() && !state.autoEpisodeSyncing && !manualProgressPending()
+      && getEpisodeCollectionType(currentEpisode.id) !== 2 && !syncBlocked();
+    if (!readyToSend()) return;
+    // A direct EP can acquire its trailer subtitle long after the extension
+    // preloaded the episode number. Read once per eligible mark, outside the
+    // storage lock, and never transfer the crossing to a replacement player.
+    const directId = /^\/bangumi\/play\/ep(\d+)$/i.exec(state.routeSelectionKey)?.[1];
+    if (directId) {
+      const pending = state.autoWatchEpisodeCheck;
+      if (pending && pending.generation === generation && pending.syncKey === syncKey) return;
+      const check = state.autoWatchEpisodeCheck = { generation, syncKey };
+      const src = video.currentSrc;
+      try {
+        const snapshot = await getPageInitialState({ fresh: true });
+        if (!snapshot || state.autoWatchEpisodeCheck !== check || !readyToSend()
+          || state.routeSelectionKey !== getCurrentRouteSelectionKey() || video.isConnected === false
+          || video.currentSrc !== src || getActiveVideoElement() !== video || video.seeking) return;
+        if (isOfficialBangumiEpisodeExtra(directId, snapshot)) {
+          resetAutoWatchObservationState();
+          return;
+        }
+      } finally {
+        if (state.autoWatchEpisodeCheck === check) delete state.autoWatchEpisodeCheck;
+      }
+    }
 
     // One delayed GET can cover several consecutive marks. Carry forward
     // only the confirmed IDs from an uninterrupted series on this page.

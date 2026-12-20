@@ -381,6 +381,51 @@ function createBridge() {
   return { api, timers, callbacks, reply };
 }
 
+test("a fresh EP read sees late preview labels without replacing the route snapshot", async () => {
+  const { api, timers, callbacks } = createBridge();
+  api.location.href = "https://www.bilibili.com/bangumi/play/ep222";
+  runInSandbox(extractFunction(contentSource, "getPageInitialState"), api);
+  const reply = (title) => ({ ok: true, state: {
+    schemaVersion: 1, href: api.location.href, identity: { episodeId: "222" },
+    titles: { episodeTitle: "2", episodeLongTitle: title },
+  } });
+  const loading = api.refreshBridgedInitialStateWithRetry();
+  callbacks.shift()(reply(""));
+  await loading;
+  const previous = api.getPageInitialState();
+  const reading = api.getPageInitialState({ fresh: true });
+  assert.equal(callbacks.length, 1);
+  assert.deepEqual([...timers.keys()], [2500]);
+  callbacks.shift()(reply("第2集 预告片"));
+  assert.equal((await reading).epInfo.long_title, "第2集 预告片");
+  assert.equal(api.getPageInitialState(), previous);
+  assert.equal(previous.epInfo.long_title, "");
+  assert.equal(timers.size, 0);
+});
+
+test("an EP check cannot cancel a navigation, publish after timeout, or bless an unavailable read", async () => {
+  for (const action of ["route", "timeout", "failure"]) {
+    const { api, timers, callbacks } = createBridge();
+    api.location.href = "https://www.bilibili.com/bangumi/play/ep222";
+    runInSandbox(extractFunction(contentSource, "getPageInitialState"), api);
+    const reply = { ok: true, state: {
+      schemaVersion: 1, href: api.location.href, identity: { episodeId: "222" },
+      titles: { episodeTitle: "2" },
+    } };
+    const loading = api.refreshBridgedInitialStateWithRetry([0], 2100);
+    const pending = api.getPageInitialState({ fresh: true });
+    assert.equal(callbacks.length, 2);
+    callbacks[0](reply);
+    assert.equal((await loading).epInfo.title, "2");
+    if (action === "route") api.invalidateBridgedInitialState();
+    if (action === "timeout") timers.get(2500)();
+    callbacks[1](action === "failure" ? { ok: false } : reply);
+    assert.equal(await pending, null, action);
+    assert.equal(api.getPageInitialState().epInfo?.title, action === "route" ? undefined : "2");
+    assert.equal(timers.size, 0);
+  }
+});
+
 test("bootstrap re-reads an EP after URL cleanup or navigation before installing route observers", async () => {
   for (const current of ["123", "124"]) {
     const { api, timers, callbacks } = createBridge();

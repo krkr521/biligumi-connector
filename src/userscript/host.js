@@ -113,7 +113,8 @@
     return;
   }
 
-  function getPageInitialState() {
+  // Page-world reads are already live, including the last check before a mark.
+  function getPageInitialState(_options) {
     const initial = window.__INITIAL_STATE__;
     if (!initial || typeof initial !== "object") return {};
     // SPA navigation can update the URL before replacing the page's data.

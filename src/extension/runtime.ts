@@ -140,11 +140,17 @@ declare let cancelBridgedInitialState: (() => void) | null;
     }
   }
 
-  function refreshBridgedInitialStateWithRetry(retryDelays = [0, 350, 900], maxWaitMs = 2500): Promise<BridgedPageState> {
-    cancelBridgedInitialState?.();
-    if (location.hostname !== "www.bilibili.com" || !isExtensionRuntimeAvailable()) return Promise.resolve({});
+  function refreshBridgedInitialStateWithRetry(retryDelays = [0, 350, 900], maxWaitMs = 2500,
+    purpose: "load" | "check" = "load"): Promise<BridgedPageState | null> {
+    // A check before an automatic mark must not cancel a navigation or
+    // replace its snapshot. A missing reply is distinct from an older page
+    // that successfully answered but has no EP metadata.
+    const publish = purpose === "load";
+    const unavailable = publish ? {} : null;
+    if (publish) cancelBridgedInitialState?.();
+    if (location.hostname !== "www.bilibili.com" || !isExtensionRuntimeAvailable()) return Promise.resolve(unavailable);
     const requestHref = location.href;
-    const requestSeq = ++bridgedInitialStateRequestSeq;
+    const requestSeq = publish ? ++bridgedInitialStateRequestSeq : bridgedInitialStateRequestSeq;
     const route = new URL(requestHref);
     const av = /^\/video\/av\d+\/?$/i.test(route.pathname);
     const needsVideoParts = (video: BridgedVideo, inferred: boolean) => {
@@ -214,22 +220,23 @@ declare let cancelBridgedInitialState: (() => void) | null;
       let remaining = delays.length;
       let partial: BridgedPageState | undefined;
       const timerIds: number[] = [];
-      const finish = (value: BridgedPageState) => {
+      const finish = (value: BridgedPageState | null) => {
         if (settled) return;
         settled = true;
-        cancelBridgedInitialState = null;
+        if (publish) cancelBridgedInitialState = null;
         timerIds.forEach((timerId) => window.clearTimeout(timerId));
-        if (value.videoData) {
+        if (publish && value?.videoData) {
           bridgedInitialState = value;
           bridgedInitialStateHref = requestHref;
         }
         resolve(value);
       };
       const isCurrent = () => requestSeq === bridgedInitialStateRequestSeq && location.href === requestHref;
-      const finishAvailable = () => finish(isCurrent() ? partial || getBridgedInitialState() : {});
+      const finishAvailable = () => finish(publish && isCurrent() ? partial || getBridgedInitialState() : unavailable);
       const receive = (snapshot?: PageSnapshot) => {
-        if (settled || !isCurrent()) return finish({});
+        if (settled || !isCurrent()) return finish(unavailable);
         const compatible = toInitialStateCompat(snapshot, requestHref);
+        if (!publish) return finish(snapshot?.schemaVersion === 1 && snapshot.href === requestHref ? compatible : null);
         if (compatible.videoData) {
           if (!needsVideoParts(compatible.videoData, snapshot?.pageCountInferred === true)) return finish(compatible);
           // Keep useful owner or duration data if subsequent reads fail.
@@ -239,7 +246,7 @@ declare let cancelBridgedInitialState: (() => void) | null;
         if (--remaining === 0) finishAvailable();
       };
       const attempt = () => {
-        if (settled || !isCurrent() || !isExtensionRuntimeAvailable()) return finish({});
+        if (settled || !isCurrent() || !isExtensionRuntimeAvailable()) return finish(unavailable);
         try {
           chrome.runtime.sendMessage({ type: PAGE_STATE_MESSAGE }, (result?: WorkerReply<{ state: PageSnapshot }>) => {
             receive(!chrome.runtime.lastError && result?.ok ? result.state : undefined);
@@ -248,7 +255,7 @@ declare let cancelBridgedInitialState: (() => void) | null;
           receive();
         }
       };
-      cancelBridgedInitialState = () => finish({});
+      if (publish) cancelBridgedInitialState = () => finish({});
       timerIds.push(window.setTimeout(finishAvailable, Math.max(1, Number(maxWaitMs) || 2500)));
       delays.forEach((delay) => {
         if (settled) return;

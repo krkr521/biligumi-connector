@@ -120,7 +120,8 @@
     return;
   }
 
-  function getPageInitialState() {
+  function getPageInitialState(options) {
+    if (options?.fresh) return refreshBridgedInitialStateWithRetry([0], undefined, "check");
     return getBridgedInitialState();
   }
 

@@ -43,6 +43,7 @@ function setup(source) {
     getCurrentVideoPartEpisodeNo: () => null,
     getCurrentVideoPartContext: () => api.part,
     isOfficialBangumiPage: () => api.officialOrdinal != null,
+    getPageInitialState: () => ({}),
     resolveLongVideoBindingSubject: () => null,
     getLoadedAnimeMovieClassification: () => false,
     getCachedAnimeMovieClassification: () => false,
@@ -910,6 +911,88 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       if (mode === "offscreen") links.length = 0;
       await sample(81);
       assert.deepEqual(marked, ["normal", "hidden", "foreign"].includes(mode) ? [1001] : [], subtitle || mode);
+    }
+  });
+
+  test(label + ": direct EP rechecks late metadata at the threshold, without changing the selected episode", async () => {
+    for (const mode of ["partial", "idOnly", "stale", "corrected", "normal", "unrelated", "noMetadata"]) {
+      const { api, marked, sample } = setupAutoIdentification(source);
+      const route = "/bangumi/play/ep222";
+      const initial = mode === "stale" ? {} : { epInfo: {
+        id: 222, title: mode === "idOnly" ? "" : "2", long_title: mode === "corrected" ? "暂定" : "",
+      } };
+      let freshReads = 0;
+      const late = { epInfo: {
+        id: mode === "unrelated" ? 223 : 222,
+        title: "2", long_title: mode === "normal" ? "情报战" : "第2集 预告片",
+      } };
+      Object.assign(api.state, { routeSelectionKey: route, pageKey: "bili:md111" });
+      api.rawTitle = "测试动画";
+      api.getActiveVideoElement().duration = 100;
+      Object.assign(api, {
+        URL, location: new URL("https://www.bilibili.com" + route), getCurrentRouteSelectionKey: () => route,
+        getSeriesTitle: () => api.rawTitle, getOfficialBangumiMediaIdFromDom: () => "111",
+        getBvIdFromUrl: () => "", isVisible: () => true, isOfficialBangumiPage: () => true,
+        getPageInitialState: options => {
+          if (!options?.fresh) return initial;
+          freshReads++;
+          return Promise.resolve(mode === "noMetadata" ? {} : late);
+        },
+        document: { querySelectorAll: selector => selector.includes("eplist_ep_list_progress")
+          ? [{ textContent: "正片 (2/6)" }] : [] },
+      });
+      runInSandbox(["getOfficialBangumiProgressEpisodeNo", "getOfficialBangumiProgress", "parseOfficialBangumiProgressEpisodeNo",
+        "isOfficialBangumiEpisodeExtra", "getOfficialBangumiPlayingSectionTitle", "stripOfficialBangumiProgressSuffix",
+        "getOfficialBangumiInitialEpisode", "getInitialBangumiIds", "stripBiliPrefix", "getRouteHrefWithoutTracking"]
+        .map(name => extractFunction(source, name)).join("\n"), api);
+      api.state.currentEpisodeNo = api.detectCurrentEpisodeNo(api.rawTitle);
+      await sample(10);
+      await sample(79);
+      assert.equal(freshReads, 0, "no bridge read before a mark is eligible");
+      await sample(81);
+      await sample(85);
+      assert.deepEqual(marked, ["normal", "unrelated", "noMetadata"].includes(mode) ? [1001] : [], mode);
+      assert.equal(api.state.currentEpisodeNo, 2, mode);
+      assert.equal(freshReads, 1, mode);
+    }
+  });
+
+  test(label + ": a pending EP metadata check belongs only to the original playback", async () => {
+    for (const change of ["duplicate", "pause", "route", "account", "player", "undo", "unavailable", "manual mark"]) {
+      const { api, marked, sample, flush } = setupAutoIdentification(source);
+      const { state } = api;
+      const route = "/bangumi/play/ep222";
+      const gate = Promise.withResolvers();
+      let reads = 0;
+      Object.assign(state, { routeSelectionKey: route, pageKey: "bili:md111" });
+      api.rawTitle = "测试动画 第1集";
+      api.getActiveVideoElement().duration = 100;
+      Object.assign(api, {
+        location: new URL("https://www.bilibili.com" + route), getCurrentRouteSelectionKey: () => api.location.pathname,
+        getBvIdFromUrl: () => "", isOfficialBangumiPage: () => true, isOfficialBangumiEpisodeExtra: () => false,
+        getPageInitialState: options => { if (!options?.fresh) return {}; reads++; return gate.promise; },
+      });
+      runInSandbox(extractFunction(source, "cancelPendingAutoWatch"), api);
+      await sample(79);
+      const first = sample(81);
+      const next = sample(82);
+      await flush();
+      assert.deepEqual(marked, []);
+      assert.equal(reads, 1);
+      if (change === "pause") api.isCurrentVideoAutoProgressDisabled = () => true;
+      if (change === "account") api.isCollectionOperationContextCurrent = () => false;
+      if (change === "route") api.location.pathname = "/bangumi/play/ep223";
+      if (change === "player") api.getActiveVideoElement = () => ({ currentTime: 82, duration: 100 });
+      if (change === "undo") api.cancelPendingAutoWatch([1000]);
+      if (change === "manual mark") state.episodeCollections = [{ episode: { id: 1000 }, type: 2 }];
+      gate.resolve(change === "unavailable" ? null : { epInfo: { id: 222, title: "1" } });
+      await Promise.all([first, next]);
+      assert.deepEqual(marked, change === "duplicate" ? [1000] : [], change);
+      if (change === "unavailable") {
+        api.getPageInitialState = () => ({ epInfo: { id: 222, title: "1" } });
+        await sample(83);
+        assert.deepEqual(marked, [1000], "a later successful read permits a legitimate mark");
+      }
     }
   });
 

@@ -94,9 +94,10 @@ declare global {
   function getOfficialBangumiSectionTitle(): string;
   function getOfficialBangumiPlayingEpisodeId(): string;
   function isOfficialBangumiExtraTitle(value: string): boolean;
-  function isOfficialBangumiEpisodeExtra(episodeId: string): boolean;
+  function isOfficialBangumiEpisodeExtra(episodeId: string, snapshot?: BilibiliPageState): boolean;
   function getOpedSkipConfig(): { enabled: boolean; seconds: number };
   function getPageInitialState(): BilibiliPageState;
+  function getPageInitialState(options: { fresh: true }): BilibiliPageState | Promise<BilibiliPageState | null>;
   function getPageOwnerInfo(): VideoOwner;
   function getPageTitle(): string;
   function getPrimaryDomOwnerInfo(): VideoOwner;

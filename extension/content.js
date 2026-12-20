@@ -120,7 +120,8 @@
     return;
   }
 
-  function getPageInitialState() {
+  function getPageInitialState(options) {
+    if (options?.fresh) return refreshBridgedInitialStateWithRetry([0], undefined, "check");
     return getBridgedInitialState();
   }
 
@@ -10344,8 +10345,31 @@
         }
       },
     }))) return;
-    if (!canAutoMark()
-      || state.autoEpisodeSyncing || manualProgressPending() || getEpisodeCollectionType(currentEpisode.id) === 2 || syncBlocked()) return;
+    const readyToSend = () => canAutoMark() && !state.autoEpisodeSyncing && !manualProgressPending()
+      && getEpisodeCollectionType(currentEpisode.id) !== 2 && !syncBlocked();
+    if (!readyToSend()) return;
+    // A direct EP can acquire its trailer subtitle long after the extension
+    // preloaded the episode number. Read once per eligible mark, outside the
+    // storage lock, and never transfer the crossing to a replacement player.
+    const directId = /^\/bangumi\/play\/ep(\d+)$/i.exec(state.routeSelectionKey)?.[1];
+    if (directId) {
+      const pending = state.autoWatchEpisodeCheck;
+      if (pending && pending.generation === generation && pending.syncKey === syncKey) return;
+      const check = state.autoWatchEpisodeCheck = { generation, syncKey };
+      const src = video.currentSrc;
+      try {
+        const snapshot = await getPageInitialState({ fresh: true });
+        if (!snapshot || state.autoWatchEpisodeCheck !== check || !readyToSend()
+          || state.routeSelectionKey !== getCurrentRouteSelectionKey() || video.isConnected === false
+          || video.currentSrc !== src || getActiveVideoElement() !== video || video.seeking) return;
+        if (isOfficialBangumiEpisodeExtra(directId, snapshot)) {
+          resetAutoWatchObservationState();
+          return;
+        }
+      } finally {
+        if (state.autoWatchEpisodeCheck === check) delete state.autoWatchEpisodeCheck;
+      }
+    }
 
     // One delayed GET can cover several consecutive marks. Carry forward
     // only the confirmed IDs from an uninterrupted series on this page.
@@ -15352,7 +15376,7 @@
     return episodeId;
   }
 
-  function getOfficialBangumiInitialEpisode(liveMedia = getOfficialBangumiMediaIdFromDom()) {
+  function getOfficialBangumiInitialEpisode(liveMedia = getOfficialBangumiMediaIdFromDom(), snapshot) {
     const route = /^\/bangumi\/play\/(ss|md|ep)([1-9]\d*)\/?$/i.exec(location.pathname);
     if (!route) return null;
     if (route[1].toLowerCase() !== "ep") {
@@ -15361,7 +15385,7 @@
       const identity = route[1].toLowerCase() === "ss" ? stripBiliPrefix(seasonId || "", "ss") : media;
       if (identity !== route[2] || (liveMedia && media && liveMedia !== media)) return null;
     }
-    const initial = getPageInitialState();
+    const initial = snapshot || getPageInitialState();
     const episode = initial.epInfo || initial.ep_info || initial.epInfoV2 || {};
     const rawId = episode.id || episode.ep_id || episode.epId || initial.ep_id || initial.epId;
     const id = /^(?:ep)?([1-9]\d*)$/i.exec(String(rawId || ""))?.[1];
@@ -15381,7 +15405,7 @@
       || /(?:^|[^A-Za-z])插入[曲歌](?:$|[\s\d【】\[\]()「」『』《》._&+-])/.test(title);
   }
 
-  function isOfficialBangumiEpisodeExtra(directId) {
+  function isOfficialBangumiEpisodeExtra(directId, snapshot) {
     // The preceding pause check already refreshed the playing row on
     // SS/MD. An EP route has its own pause key and needs a fresh lookup.
     if (directId) getOfficialBangumiPlayingSectionTitle();
@@ -15391,7 +15415,7 @@
     if (episodeId && playing?.episodeId === episodeId
       && (isOfficialBangumiExtraTitle(playing.episodeText) || isOfficialBangumiExtraTitle(playing.title))) return true;
     // A resumed season can be showing a different EP from the preload.
-    const initial = getOfficialBangumiInitialEpisode();
+    const initial = getOfficialBangumiInitialEpisode(undefined, snapshot);
     if (initial && (!episodeId || initial.id === episodeId)
       && (isOfficialBangumiExtraTitle(initial.title) || isOfficialBangumiExtraTitle(initial.longTitle))) return true;
     const progress = getOfficialBangumiProgress();
@@ -20306,11 +20330,17 @@
     }
   }
 
-  function refreshBridgedInitialStateWithRetry(retryDelays = [0, 350, 900], maxWaitMs = 2500) {
-    cancelBridgedInitialState?.();
-    if (location.hostname !== "www.bilibili.com" || !isExtensionRuntimeAvailable()) return Promise.resolve({});
+  function refreshBridgedInitialStateWithRetry(retryDelays = [0, 350, 900], maxWaitMs = 2500,
+    purpose = "load") {
+    // A check before an automatic mark must not cancel a navigation or
+    // replace its snapshot. A missing reply is distinct from an older page
+    // that successfully answered but has no EP metadata.
+    const publish = purpose === "load";
+    const unavailable = publish ? {} : null;
+    if (publish) cancelBridgedInitialState?.();
+    if (location.hostname !== "www.bilibili.com" || !isExtensionRuntimeAvailable()) return Promise.resolve(unavailable);
     const requestHref = location.href;
-    const requestSeq = ++bridgedInitialStateRequestSeq;
+    const requestSeq = publish ? ++bridgedInitialStateRequestSeq : bridgedInitialStateRequestSeq;
     const route = new URL(requestHref);
     const av = /^\/video\/av\d+\/?$/i.test(route.pathname);
     const needsVideoParts = (video, inferred) => {
@@ -20383,19 +20413,20 @@
       const finish = (value) => {
         if (settled) return;
         settled = true;
-        cancelBridgedInitialState = null;
+        if (publish) cancelBridgedInitialState = null;
         timerIds.forEach((timerId) => window.clearTimeout(timerId));
-        if (value.videoData) {
+        if (publish && value?.videoData) {
           bridgedInitialState = value;
           bridgedInitialStateHref = requestHref;
         }
         resolve(value);
       };
       const isCurrent = () => requestSeq === bridgedInitialStateRequestSeq && location.href === requestHref;
-      const finishAvailable = () => finish(isCurrent() ? partial || getBridgedInitialState() : {});
+      const finishAvailable = () => finish(publish && isCurrent() ? partial || getBridgedInitialState() : unavailable);
       const receive = (snapshot) => {
-        if (settled || !isCurrent()) return finish({});
+        if (settled || !isCurrent()) return finish(unavailable);
         const compatible = toInitialStateCompat(snapshot, requestHref);
+        if (!publish) return finish(snapshot?.schemaVersion === 1 && snapshot.href === requestHref ? compatible : null);
         if (compatible.videoData) {
           if (!needsVideoParts(compatible.videoData, snapshot?.pageCountInferred === true)) return finish(compatible);
           // Keep useful owner or duration data if subsequent reads fail.
@@ -20405,7 +20436,7 @@
         if (--remaining === 0) finishAvailable();
       };
       const attempt = () => {
-        if (settled || !isCurrent() || !isExtensionRuntimeAvailable()) return finish({});
+        if (settled || !isCurrent() || !isExtensionRuntimeAvailable()) return finish(unavailable);
         try {
           chrome.runtime.sendMessage({ type: PAGE_STATE_MESSAGE }, (result) => {
             receive(!chrome.runtime.lastError && result?.ok ? result.state : undefined);
@@ -20414,7 +20445,7 @@
           receive();
         }
       };
-      cancelBridgedInitialState = () => finish({});
+      if (publish) cancelBridgedInitialState = () => finish({});
       timerIds.push(window.setTimeout(finishAvailable, Math.max(1, Number(maxWaitMs) || 2500)));
       delays.forEach((delay) => {
         if (settled) return;

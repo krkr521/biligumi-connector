@@ -113,7 +113,8 @@
     return;
   }
 
-  function getPageInitialState() {
+  // Page-world reads are already live, including the last check before a mark.
+  function getPageInitialState(_options) {
     const initial = window.__INITIAL_STATE__;
     if (!initial || typeof initial !== "object") return {};
     // SPA navigation can update the URL before replacing the page's data.
@@ -10362,8 +10363,31 @@
         }
       },
     }))) return;
-    if (!canAutoMark()
-      || state.autoEpisodeSyncing || manualProgressPending() || getEpisodeCollectionType(currentEpisode.id) === 2 || syncBlocked()) return;
+    const readyToSend = () => canAutoMark() && !state.autoEpisodeSyncing && !manualProgressPending()
+      && getEpisodeCollectionType(currentEpisode.id) !== 2 && !syncBlocked();
+    if (!readyToSend()) return;
+    // A direct EP can acquire its trailer subtitle long after the extension
+    // preloaded the episode number. Read once per eligible mark, outside the
+    // storage lock, and never transfer the crossing to a replacement player.
+    const directId = /^\/bangumi\/play\/ep(\d+)$/i.exec(state.routeSelectionKey)?.[1];
+    if (directId) {
+      const pending = state.autoWatchEpisodeCheck;
+      if (pending && pending.generation === generation && pending.syncKey === syncKey) return;
+      const check = state.autoWatchEpisodeCheck = { generation, syncKey };
+      const src = video.currentSrc;
+      try {
+        const snapshot = await getPageInitialState({ fresh: true });
+        if (!snapshot || state.autoWatchEpisodeCheck !== check || !readyToSend()
+          || state.routeSelectionKey !== getCurrentRouteSelectionKey() || video.isConnected === false
+          || video.currentSrc !== src || getActiveVideoElement() !== video || video.seeking) return;
+        if (isOfficialBangumiEpisodeExtra(directId, snapshot)) {
+          resetAutoWatchObservationState();
+          return;
+        }
+      } finally {
+        if (state.autoWatchEpisodeCheck === check) delete state.autoWatchEpisodeCheck;
+      }
+    }
 
     // One delayed GET can cover several consecutive marks. Carry forward
     // only the confirmed IDs from an uninterrupted series on this page.
@@ -15702,7 +15726,7 @@
     return episodeId;
   }
 
-  function getOfficialBangumiInitialEpisode(liveMedia = getOfficialBangumiMediaIdFromDom()) {
+  function getOfficialBangumiInitialEpisode(liveMedia = getOfficialBangumiMediaIdFromDom(), snapshot) {
     const route = /^\/bangumi\/play\/(ss|md|ep)([1-9]\d*)\/?$/i.exec(location.pathname);
     if (!route) return null;
     if (route[1].toLowerCase() !== "ep") {
@@ -15711,7 +15735,7 @@
       const identity = route[1].toLowerCase() === "ss" ? stripBiliPrefix(seasonId || "", "ss") : media;
       if (identity !== route[2] || (liveMedia && media && liveMedia !== media)) return null;
     }
-    const initial = getPageInitialState();
+    const initial = snapshot || getPageInitialState();
     const episode = initial.epInfo || initial.ep_info || initial.epInfoV2 || {};
     const rawId = episode.id || episode.ep_id || episode.epId || initial.ep_id || initial.epId;
     const id = /^(?:ep)?([1-9]\d*)$/i.exec(String(rawId || ""))?.[1];
@@ -15731,7 +15755,7 @@
       || /(?:^|[^A-Za-z])插入[曲歌](?:$|[\s\d【】\[\]()「」『』《》._&+-])/.test(title);
   }
 
-  function isOfficialBangumiEpisodeExtra(directId) {
+  function isOfficialBangumiEpisodeExtra(directId, snapshot) {
     // The preceding pause check already refreshed the playing row on
     // SS/MD. An EP route has its own pause key and needs a fresh lookup.
     if (directId) getOfficialBangumiPlayingSectionTitle();
@@ -15741,7 +15765,7 @@
     if (episodeId && playing?.episodeId === episodeId
       && (isOfficialBangumiExtraTitle(playing.episodeText) || isOfficialBangumiExtraTitle(playing.title))) return true;
     // A resumed season can be showing a different EP from the preload.
-    const initial = getOfficialBangumiInitialEpisode();
+    const initial = getOfficialBangumiInitialEpisode(undefined, snapshot);
     if (initial && (!episodeId || initial.id === episodeId)
       && (isOfficialBangumiExtraTitle(initial.title) || isOfficialBangumiExtraTitle(initial.longTitle))) return true;
     const progress = getOfficialBangumiProgress();
