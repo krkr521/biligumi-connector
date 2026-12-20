@@ -33,11 +33,32 @@ function inspectForm() {
 function mockAi(results) {
   const send = globalThis.fetch;
   fixture.ai = [];
+  fixture.modelReads = [];
   const target = "https://fixture.invalid/v1/chat/completions";
   if (globalThis.chrome?.permissions) {
-    chrome.permissions.contains = async ({ origins }) => origins.join() === "https://fixture.invalid/*";
+    chrome.permissions.contains = async ({ origins }) => !fixture.noPermission && origins.join() === "https://fixture.invalid/*";
   }
   globalThis.fetch = async (url, init) => {
+    if (String(url).startsWith("https://fixture.invalid/v1/models")) {
+      const path = new URL(url).pathname;
+      fixture.modelReads.push([path, init.method, init.body == null,
+        new Headers(init.headers).get("authorization") === "Bearer fixture-only"]);
+      if (fixture.holdCatalog) await new Promise(resolve => { fixture.releaseCatalog = resolve; });
+      if (fixture.badCatalog) return Response.json({ error: "fixture-only" }, { status: 401 });
+      if (fixture.holdDetails) {
+        if (path === "/v1/models") return Response.json({ data: [{ id: "fixture/reasoner" }] });
+        await new Promise(resolve => { fixture.releaseDetails = resolve; });
+        return Response.json({ id: "fixture/reasoner", reasoning_efforts: ["other"] });
+      }
+      if (path === "/v1/models/other%2Fmodel") {
+        return Response.json({ id: "other/model", reasoning_effort: { enum: ["adaptive", "deep"] } });
+      }
+      if (path !== "/v1/models") return Response.json({}, { status: 404 });
+      return Response.json({ data: [
+        { id: "fixture/reasoner", supported_reasoning_efforts: ["low", "high"] },
+        { id: "other/model" }, { id: "plain" }, { id: "fixture/reasoner" },
+      ] });
+    }
     if (fixture.splitSeason && String(url).startsWith("https://api.bgm.tv/")) {
       const { pathname, searchParams } = new URL(url);
       const subjects = fixture.splitSeason.subjects;
@@ -99,7 +120,7 @@ module.exports = async function ai({ ctx, page, io, isExt, log, panel, action, r
   const key = "biligumi.ai";
   const listKey = "biligumi.whitelist";
   const config = { enabled: false, endpoint: "https://fixture.invalid/v1/chat/completions", key: "fixture-only",
-    model: "gpt-6-luna", effort: "low", format: "json_schema" };
+    model: "fixture/reasoner", effort: "low", format: "json_schema" };
   const stored = isExt ? config : JSON.stringify(config);
   const on = { ...config, enabled: true };
   const enabled = isExt ? on : JSON.stringify(on);
@@ -152,22 +173,69 @@ module.exports = async function ai({ ctx, page, io, isExt, log, panel, action, r
   const field = name => options.evaluateHandle(name => testForm.querySelector("#" + name), name);
   const status = text => options.waitForFunction(text => testForm.querySelector("#status").textContent.includes(text), text);
   log("AI 开关默认关闭", false, await (await field("enabled")).isChecked());
+  const choices = name => options.evaluate(name => [...testForm.querySelector("#" + name).options].map(el => el.value.trim()).filter(Boolean), name);
+  const reads = () => options.evaluate(() => fixture.modelReads);
+  const modelStatus = text => options.waitForFunction(text => testForm.querySelector("#models-status").textContent.includes(text), text);
+  const modelReady = () => options.waitForFunction(() => testForm.querySelector("#model").options.length === 5);
+  log("新配置没有预填地址、模型或推理强度", ["", "", [], [], []],
+    [await (await field("endpoint")).inputValue(), await (await field("key")).inputValue(), await choices("model"), await choices("effort"), await reads()]);
   await (await field("endpoint")).fill("https://fixture.invalid");
+  await options.waitForTimeout(730);
+  log("只输入地址不发请求", [], await reads());
+  if (isExt) await options.evaluate(() => { fixture.noPermission = true; });
   await (await field("key")).fill(config.key);
+  if (isExt) {
+    await modelStatus("授权并获取");
+    log("未授权时不自动发送密钥", [], await reads());
+    await options.evaluate(() => { fixture.noPermission = false; });
+    await (await field("refresh")).click();
+  }
+  await modelReady();
+  log("从服务读取并去重，不替用户选择模型或发送识别请求",
+    [[["/v1/models", "GET", true, true]], ["fixture/reasoner", "other/model", "plain"], "", []],
+    [await reads(), await choices("model"), await (await field("model")).inputValue(), await options.evaluate(() => fixture.ai)]);
+  await (await field("model")).selectOption(config.model);
+  log("只显示当前模型声明的推理强度", ["low", "high"], await choices("effort"));
+  await (await field("effort")).selectOption("low");
+  await (await field("model")).press("ArrowDown");
+  await options.waitForFunction(() => testForm.querySelector("#effort").textContent.includes("adaptive"));
+  log("未声明强度时读取选中模型的详情，切换模型时重置强度",
+    [["/v1/models/other%2Fmodel", "GET", true, true], ["adaptive", "deep"], ""],
+    [(await reads()).at(-1), await choices("effort"), await (await field("effort")).inputValue()]);
+  await (await field("model")).press("ArrowDown");
+  await options.waitForFunction(() => testForm.querySelector("#effort-note").textContent.includes("未获取到")
+    && !testForm.querySelector("#refresh").disabled);
+  log("接口不返回推理档位时使用模型默认", [[], ""], [await choices("effort"), await (await field("effort")).inputValue()]);
+  await (await field("model")).selectOption(config.model);
   await (await field("effort")).selectOption("low");
   await (await field("save")).click();
   await status("设置已保存，AI 识别已关闭");
   await page.waitForTimeout(1050);
   log("独立保存模型和强度，密钥不回填", ["closed", "", config, 0],
     [await options.evaluate(() => testForm.mode), await (await field("key")).inputValue(), await readConfig(), (await calls()).length]);
+  await options.evaluate(() => { fixture.holdDetails = true; });
+  await (await field("refresh")).click();
+  await options.waitForFunction(() => fixture.releaseDetails != null);
+  await (await field("save")).click();
+  await options.waitForFunction(() => !testForm.querySelector("fieldset").disabled);
+  await options.evaluate(() => { fixture.holdDetails = false; fixture.releaseDetails(); });
+  await options.waitForTimeout(100);
+  log("读取模型详情时保存保留当前强度，迟到的详情不会覆盖选择", [config, "low", false],
+    [await readConfig(), await (await field("effort")).inputValue(), await (await field("effort")).isDisabled()]);
   await (await field("endpoint")).fill("https://another.invalid/");
   await (await field("test")).click();
   await status("重新输入对应的 API Key");
   log("更换地址不能沿用旧密钥", [config, 0], [await readConfig(), (await calls()).length]);
   await (await field("endpoint")).fill("https://fixture.invalid");
-  await (await field("model")).selectOption("");
+  await options.evaluate(() => { fixture.badCatalog = true; });
+  await (await field("refresh")).click();
+  await modelStatus("请检查 API Key");
+  log("刷新失败不暴露服务端错误或密钥", false, await options.evaluate(() => testForm.textContent.includes("fixture-only")));
+  await options.evaluate(() => { fixture.badCatalog = false; });
+  await (await field("model")).selectOption(" ");
   await (await field("model-id")).fill("vendor/custom");
-  await (await field("effort")).selectOption("high");
+  await (await field("effort")).selectOption(" ");
+  await (await field("effort-id")).fill("high");
   await (await field("test")).click();
   await status("已连通");
   const testCall = await options.evaluate(() => fixture.ai.at(-1));
@@ -180,9 +248,28 @@ module.exports = async function ai({ ctx, page, io, isExt, log, panel, action, r
   await (await field("confirm-clear")).click();
   await status("已清除 AI 配置");
   log("清除配置会删除本地密钥", true, (await readStorage(key)) == null);
+  log("清除后恢复空表单", ["", [], []], [await (await field("endpoint")).inputValue(), await choices("model"), await choices("effort")]);
   await (await field("enabled")).check();
+  await options.evaluate(() => { fixture.holdCatalog = true; });
+  await (await field("key")).fill(config.key);
+  const beforeUrl = (await reads()).length;
+  await (await field("endpoint")).focus();
+  await options.keyboard.type("https://fixture.invalid");
+  await options.waitForTimeout(750);
+  log("先填密钥时等待网址输入完成", [config.key.length, beforeUrl],
+    [(await (await field("key")).inputValue()).length, (await reads()).length]);
+  await (await field("endpoint")).press("Tab");
+  await options.waitForFunction(() => fixture.releaseCatalog != null);
+  const readCount = (await reads()).length;
+  await (await field("endpoint")).fill("https://fixture.invalid/another/v1");
+  await options.evaluate(() => { fixture.holdCatalog = false; fixture.releaseCatalog(); });
+  await options.waitForTimeout(750);
+  log("更换同域路径会清空未保存密钥，丢弃旧列表且不向新地址转发",
+    ["", [], readCount], [await (await field("key")).inputValue(), await choices("model"), (await reads()).length]);
   await (await field("endpoint")).fill("https://fixture.invalid");
   await (await field("key")).fill(config.key);
+  await modelReady();
+  await (await field("model")).selectOption(config.model);
   await (await field("effort")).selectOption("low");
   await (await field("save")).click();
   await status("已保存并开启");

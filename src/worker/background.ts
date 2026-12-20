@@ -2,7 +2,7 @@ import type { AiFields, AiResult } from "../shared/ai-client";
 declare const aiSettings: typeof import("../shared/ai-client").aiSettings;
 declare const runAiRecognition: typeof import("../shared/ai-client").runAiRecognition;
 declare const aiHostPermission: typeof import("./ai-fetch").aiHostPermission;
-declare const fetchAiCompletion: typeof import("./ai-fetch").fetchAiCompletion;
+declare const fetchAiRequest: typeof import("./ai-fetch").fetchAiRequest;
 
 (() => {
   "use strict";
@@ -537,7 +537,7 @@ declare const fetchAiCompletion: typeof import("./ai-fetch").fetchAiCompletion;
     const current = await chrome.storage.local.get(["biligumi.ai", "biligumi.whitelist"]);
     if (!whitelist || current["biligumi.whitelist"] !== whitelist) throw new Error("白名单已更改。");
     if (JSON.stringify(current["biligumi.ai"]) !== JSON.stringify(saved["biligumi.ai"])) throw new Error("AI 配置已改变，请重新识别。");
-    return runAiRecognition(config, fields, fetchAiCompletion);
+    return runAiRecognition(config, fields, fetchAiRequest);
   }
 
   function isAllowedExtensionUpdateSender(sender: Sender) {

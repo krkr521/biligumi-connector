@@ -19,20 +19,14 @@
     return url.href;
   }
 
-  function aiEfforts() {
-    return ["", "none", "minimal", "low", "medium", "high", "xhigh", "max"];
+  function isAiEffort(value) {
+    return typeof value === "string" && /^[a-z0-9][a-z0-9_-]{0,31}$/i.test(value);
   }
 
-  function aiSettings(input, previous) {
+  function aiConnection(input, previous) {
     const value = input;
     if (!value || typeof value.endpoint !== "string") throw new Error("请先在设置中配置 AI 识别。");
     const endpoint = aiEndpoint(value.endpoint);
-    const model = typeof value.model === "string" ? value.model.trim() : "";
-    if (!model || model.length > 160 || /\s/.test(model)) throw new Error("请输入有效的模型 ID。");
-    const effort = value.effort;
-    const format = value.format;
-    if (typeof effort !== "string" || !aiEfforts().includes(effort)) throw new Error("请选择推理强度。");
-    if (format !== "json_schema" && format !== "json_object" && format !== "prompt") throw new Error("请选择输出格式。");
     let key = typeof value.key === "string" ? value.key.trim() : "";
     if (!key && previous?.key) {
       if (endpoint !== previous.endpoint) throw new Error("API 地址已更改，请重新输入对应的 API Key。");
@@ -40,6 +34,18 @@
     }
     if (key.length > 2048 || /[^\x21-\x7e]/.test(key)) throw new Error("API Key 格式不正确。");
     if (!key && new URL(endpoint).hostname === "api.openai.com") throw new Error("请填写 OpenAI API Key。");
+    return { endpoint, key };
+  }
+
+  function aiSettings(input, previous) {
+    const { endpoint, key } = aiConnection(input, previous);
+    const value = input;
+    const model = typeof value.model === "string" ? value.model.trim() : "";
+    if (!model || model.length > 160 || /\s/.test(model)) throw new Error("请输入有效的模型 ID。");
+    const effort = value.effort;
+    const format = value.format;
+    if (effort !== "" && !isAiEffort(effort)) throw new Error("请填写有效的推理强度。");
+    if (format !== "json_schema" && format !== "json_object" && format !== "prompt") throw new Error("请选择输出格式。");
     // Missing flags (including earlier, manual-only configurations) are off.
     return { enabled: value.enabled === true, endpoint, model, key, effort, format };
   }
@@ -302,14 +308,15 @@
     return url.protocol + "//" + url.hostname + "/*";
   }
 
-  async function fetchAiCompletion({ url, key, body }) {
+  async function fetchAiRequest({ url, key, body, method = "POST" }) {
+    const metadata = method === "GET";
     const controller = new AbortController();
     // MV3 workers may be terminated after 30 s without a fetch response.
-    const timer = setTimeout(() => controller.abort(), 28000);
+    const timer = setTimeout(() => controller.abort(), metadata ? 12000 : 28000);
     try {
       const response = await fetch(url, {
-        method: "POST", body, credentials: "omit", redirect: "error", referrerPolicy: "no-referrer",
-        headers: { "Content-Type": "application/json", ...(key ? { Authorization: "Bearer " + key } : {}) },
+        method, body, credentials: "omit", redirect: "error", referrerPolicy: "no-referrer", cache: "no-store",
+        headers: { [metadata ? "Accept" : "Content-Type"]: "application/json", ...(key ? { Authorization: "Bearer " + key } : {}) },
         signal: controller.signal,
       });
       if (response.status !== 200) return { status: response.status, text: "" };
@@ -322,14 +329,14 @@
         const { done, value } = await reader.read();
         if (done) return { status: response.status, text: text + decoder.decode() };
         size += value.byteLength;
-        if (size > 128 * 1024) {
+        if (size > (metadata ? 4 * 1024 * 1024 : 128 * 1024)) {
           await reader.cancel();
           return { status: 0, text: "" };
         }
         text += decoder.decode(value, { stream: true });
       }
     } catch {
-      throw new Error(controller.signal.aborted ? "AI 请求超时，请尝试较低的推理强度。" : "AI 请求失败，请检查网络、接口和站点权限。");
+      throw new Error(controller.signal.aborted ? (metadata ? "读取模型超时。" : "AI 请求超时，请尝试较低的推理强度。") : "AI 请求失败，请检查网络、接口和站点权限。");
     } finally {
       clearTimeout(timer);
     }
@@ -746,7 +753,7 @@
     const current = await chrome.storage.local.get(["biligumi.ai", "biligumi.whitelist"]);
     if (!whitelist || current["biligumi.whitelist"] !== whitelist) throw new Error("白名单已更改。");
     if (JSON.stringify(current["biligumi.ai"]) !== JSON.stringify(saved["biligumi.ai"])) throw new Error("AI 配置已改变，请重新识别。");
-    return runAiRecognition(config, fields, fetchAiCompletion);
+    return runAiRecognition(config, fields, fetchAiRequest);
   }
 
   function isAllowedExtensionUpdateSender(sender) {

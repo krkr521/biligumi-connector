@@ -20,7 +20,7 @@ function from(source, names, globals = {}) {
     async: source.includes("async function " + name + "("),
   })).join("\n"), { URL, ...globals });
 }
-const client = ["aiSettings", "aiEfforts", "aiEndpoint", "aiTitleKinds", "aiPlaylistKinds", "aiTitleFields",
+const client = ["aiSettings", "aiConnection", "isAiEffort", "aiEndpoint", "aiTitleKinds", "aiPlaylistKinds", "aiTitleFields",
   "aiChatBody", "parseAiPlaylistResult", "parseAiResponse", "runAiRecognition"];
 
 for (const [platform, source] of [["userscript", user], ["worker", worker]]) {
@@ -239,7 +239,10 @@ for (const [platform, source] of [["userscript", user], ["worker", worker]]) {
     }
     assert.throws(() => api.aiSettings({ ...config, endpoint: "https://api.openai.com", key: "" }));
     assert.throws(() => api.aiSettings({ ...config, key: "a\nb" }));
-    assert.throws(() => api.aiSettings({ ...config, effort: "bad" }));
+    assert.equal(api.aiSettings({ ...config, effort: "adaptive" }).effort, "adaptive");
+    for (const effort of ["bad value", "high\n", "x".repeat(33), null, 1]) {
+      assert.throws(() => api.aiSettings({ ...config, effort }));
+    }
     assert.throws(() => api.aiSettings({ ...config, model: "  " }));
     assert.throws(() => api.aiSettings({ ...config, format: "bad" }));
   });
