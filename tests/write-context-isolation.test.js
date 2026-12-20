@@ -1586,6 +1586,63 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a queued target includes an automatic mark sent while waiting for an earlier click", async () => {
+    for (const mode of ["reset", "same", "rejected", "lost", "route", "token"]) {
+      const click = deferred(), binding = deferred(), automatic = deferred(), cleanup = deferred();
+      const video = { duration: 100, currentTime: 79 };
+      const patches = [], remote = new Set();
+      const scope = progressSandbox(source, extension, {
+        document: { querySelector: () => ({ value: mode === "same" ? "1" : "0" }) },
+        getCurrentNormalEpisode: () => scope.state.episodes[0],
+        getActiveVideoElement: () => video, AUTO_WATCH_LARGE_FORWARD_JUMP_SECONDS: 300,
+        recordCurrentCollectionSegmentProgressIfNeeded: () => binding.promise,
+        clearCurrentCollectionSegmentProgress: () => cleanup.promise,
+        handleAutoWatchSyncFailure: noop,
+        createBgmApiRelayScope: () => ({}), finishBgmApiRelayScope: noop,
+        bgmRequestPagedData: async () => ({ data: [...remote].map(id => ({ episode: { id }, type: 2 })) }),
+        bgmRequest: async (_path, { body }) => {
+          patches.push([Array.from(body.episode_id), body.type]);
+          if (patches.length === 1) await click.promise;
+          else if (patches.length === 2) {
+            await automatic.promise;
+            if (mode === "rejected") throw Object.assign(new Error("rejected"), { status: 403 });
+          }
+          for (const id of body.episode_id) body.type === 2 ? remote.add(id) : remote.delete(id);
+          if (patches.length === 2 && mode === "lost" && body.episode_id[0] === 1001) {
+            throw Object.assign(new Error("lost"), { transportKind: "ipc" });
+          }
+        },
+      }, ["updateAutoWatchJumpState", "isNaturalAutoWatchTimeAdvance"]);
+      await scope.api.checkAutoWatchProgress();
+      const single = scope.api.toggleEpisode(1002, false);
+      video.currentTime = 81;
+      const playback = scope.api.checkAutoWatchProgress();
+      const batch = scope.api.saveProgressFromInput();
+      binding.resolve(true);
+      await new Promise(setImmediate);
+      assert.deepEqual(patches, [[[1002], 2], [[1001], 2]]);
+      click.resolve();
+      await single;
+      await new Promise(setImmediate);
+      assert.equal(patches.length, 2, "do not compute a stale reset while the automatic PATCH is pending");
+      const changed = mode === "token" || mode === "route";
+      if (changed) changeContext(scope, mode);
+      automatic.resolve();
+      await batch;
+      cleanup.resolve();
+      await playback;
+      if (changed) assert.equal(patches.length, 2);
+      else {
+        const keepFirst = mode === "same";
+        assert.deepEqual(patches[2], [keepFirst || mode === "rejected" ? [1002] : [1001, 1002], 0], mode);
+        assert.deepEqual([...remote], keepFirst ? [1001] : [], mode);
+        assert.equal(scope.api.getEpisodeCollectionType(1001), keepFirst ? 2 : 0, mode);
+        assert.equal(scope.api.getEpisodeCollectionType(1002), 0, mode);
+      }
+      assert.equal(scope.state.manualProgressWrites.size, 0);
+    }
+  });
+
   test(label + ": a batch target waits for earlier single toggles, including failed and unconfirmed ones", async () => {
     for (const mode of ["mark", "undo", "rejected", "lost", "token", "route"]) {
       const gate = deferred(), patches = [];

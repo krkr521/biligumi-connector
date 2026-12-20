@@ -9502,15 +9502,20 @@
     // The target also clears watched episodes after the cutoff. Snapshot
     // both sides so a pending refresh cannot silently retarget the write.
     const episodeIds = episodes.map(ep => ep.id);
-    const run = () => queues.get(key) === queue ? applyProgressTarget(count, context, queue, episodeIds) : Promise.resolve();
+    const run = async () => {
+      if (queues.get(key) !== queue || queue.latest !== context) return;
+      // An automatic mark can finish checking its binding and send a PATCH
+      // while we wait for an earlier click. Include it before taking the diff.
+      const automatic = state.autoEpisodeSyncing;
+      if (automatic && automatic.writing && automatic.applied && isCollectionOperationContextCurrent(automatic)) {
+        await automatic.applied;
+      }
+      if (queues.get(key) === queue) return applyProgressTarget(count, context, queue, episodeIds);
+    };
     // A batch depends on every earlier toggle. Snapshot the set now so later
     // clicks can wait for this batch without creating a circular dependency.
     const earlier = [...(queue.singles || [])];
     if (queue.tail) earlier.push(queue.tail);
-    const automatic = state.autoEpisodeSyncing;
-    if (automatic && automatic.writing && automatic.applied && isCollectionOperationContextCurrent(automatic)) {
-      earlier.push(automatic.applied);
-    }
     const current = earlier.length ? Promise.allSettled(earlier).then(run) : run();
     queue.tail = current;
     try {
