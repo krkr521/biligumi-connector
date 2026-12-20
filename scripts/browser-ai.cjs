@@ -1,6 +1,15 @@
 "use strict";
 
-const fixtures = require("../tests/fixtures/ai-titles.json");
+const measured = require("../tests/fixtures/ai-titles.json");
+// Replay the reported language mismatch even if the new prompt would prevent it.
+const workTitle = "弱气MAX的大小姐 极致软弱 居然不小心接受了精明铁腕未婚夫的赌约";
+const videoTitle = `『第12话 ${workTitle}』`;
+const languageCase = {
+  fields: { ...measured[0].fields, videoTitle, pageTitle: videoTitle + "_哔哩哔哩_bilibili", partTitle: videoTitle },
+  expected: { title: workTitle, seriesTitle: null, season: null, episode: 12, episodeTitle: null, kind: "main" },
+  modelTitle: "弱気MAX令嬢なのに、辣腕婚約者様の賭けに乗ってしまった",
+};
+const fixtures = [...measured, languageCase];
 
 // Expose only the test form to Playwright, without a test hook in the installed scripts.
 function inspectForm() {
@@ -28,7 +37,8 @@ function mockAi(results) {
     const held = fixture.aiWait;
     if (held) await new Promise(resolve => { fixture.aiRelease = resolve; });
     if (fixture.aiFail) return Response.json({ error: "fixture" }, { status: 503 });
-    const result = results.find(row => row.fields.videoTitle === fields.videoTitle)?.expected
+    const match = results.find(row => row.fields.videoTitle === fields.videoTitle);
+    const result = (match?.modelTitle ? { ...match.expected, title: match.modelTitle } : match?.expected)
       || { title: held ? "过期识别" : "86", seriesTitle: null, season: 1, episode: 2, episodeTitle: "重逢", kind: "main" };
     return Response.json({ choices: [{ message: { content: JSON.stringify(result) } }] });
   };
@@ -215,22 +225,27 @@ module.exports = async function ai({ ctx, page, io, isExt, log, panel, action, r
     await page.route(target, route => route.fulfill({ contentType: "text/html; charset=utf-8", body }), { times: 1 });
     await page.goto(target);
     const input = panel.locator('[data-role="search-keyword"]');
-    const edited = item !== fixtures[0];
+    const edited = item !== fixtures[0] && item !== languageCase;
     if (edited) await input.fill("保留草稿");
     await result.waitFor();
     const expectedFields = item?.fields || { ...fixtures[0].fields, pageTitle: "合集_哔哩哔哩_bilibili", videoTitle: "合集",
       collectionTitle: "选集", partTitle: "第02话 重逢", partNumber: 2 };
     log("只发送当前标题与选集 " + bvid,
       [{ fields: expectedFields, authorized: true, model: config.model, effort: config.effort }], await calls());
-    log("返回集数、更新默认词并保留已有草稿 " + bvid, [item?.expected.title || "86", edited ? "保留草稿" : "猫猫的自言自语", true, false],
+    const term = item === fixtures[0] ? "猫猫的自言自语" : item?.expected.seriesTitle || item?.expected.title || "86";
+    log("返回集数、更新默认词并保留已有草稿 " + bvid, [item?.expected.title || "86", edited ? "保留草稿" : term, true, false],
       [await result.textContent(), await input.inputValue(),
         (await panel.locator(".biligumi-ai").textContent()).includes("第 " + (item?.expected.episode || 2) + " 集"),
         (await panel.innerText()).includes("MCE汉化组")]);
-    const term = item === fixtures[0] ? "猫猫的自言自语" : item?.expected.seriesTitle || "86";
     await panel.locator(".biligumi-lite-results").waitFor();
     const auto = (await requests()).filter(row => row.p === "/v0/search/subjects");
     log("AI 成功前不搜索本地清洗词 " + bvid, [item === fixtures[0] ? term : item?.expected.title || "86"],
       auto.map(row => row.body.keyword));
+    if (item === languageCase) {
+      log("模型擅自改为日文时，保留中文番名和第 12 集，不追加请求", [false, [workTitle], 1], [
+        (await panel.innerText()).includes(item.modelTitle), await action("ai-search").allTextContents(), (await calls()).length,
+      ]);
+    }
     if (item === fixtures[0]) {
       await action("ai-dismiss").click();
       await action("ai-expand").click();

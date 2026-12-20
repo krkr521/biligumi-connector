@@ -26,6 +26,7 @@ const FUNCTIONS = [
   "getBilibiliCollectionTitle", "isBilibiliCollectionArchiveTitle",
   "suggestSearchKeyword", "getCurrentPageSearchKeyword", "isStandaloneBilibiliPartTitle",
   "renderInlineAutoPreview", "renderNonMainPreviewStatus",
+  "preserveAiTitleLanguage", "aiSearchTerms",
 ];
 
 function setup(file, rawTitle = VIDEO_TITLE, collectionTitle = ARCHIVE_TITLE, groupTitle = "") {
@@ -60,6 +61,35 @@ function setup(file, rawTitle = VIDEO_TITLE, collectionTitle = ARCHIVE_TITLE, gr
 }
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
+  test(`${label}: a Japanese rewrite of the Chinese work title keeps the recognized episode and Chinese search term`, () => {
+    const videoTitle = `『第12话 ${WORK_TITLE}』`;
+    const api = setup(file, videoTitle);
+    const reply = { title: "弱気MAX令嬢なのに、辣腕婚約者様の賭けに乗ってしまった", seriesTitle: "弱気MAX令嬢なのに",
+      episode: 12, episodeTitle: "赌约", season: 1, kind: "main" };
+    const corrected = api.preserveAiTitleLanguage(reply, { videoTitle, collectionTitle: ARCHIVE_TITLE });
+    assert.deepEqual({ ...corrected }, { ...reply, title: WORK_TITLE, seriesTitle: null });
+    assert.deepEqual([...api.aiSearchTerms(corrected)], [WORK_TITLE]);
+    assert.equal(api.preserveAiTitleLanguage(corrected, { videoTitle }), corrected);
+    const sidebar = api.preserveAiTitleLanguage(reply, { videoTitle: "第12话", selectedVideo: videoTitle });
+    assert.equal(sidebar.title, WORK_TITLE);
+    const alternate = api.preserveAiTitleLanguage({ ...reply, title: WORK_TITLE, episodeTitle: "賭け" }, { videoTitle });
+    assert.equal(alternate.title, WORK_TITLE);
+    assert.equal(alternate.episodeTitle, null);
+    assert.equal(alternate.seriesTitle, null);
+  });
+
+  test(`${label}: preserve genuine Japanese, mixed-language and metadata-only source titles`, () => {
+    const api = setup(file);
+    const reply = { title: "薬屋のひとりごと", seriesTitle: null, episode: 12, episodeTitle: null, season: 1, kind: "main" };
+    for (const fields of [
+      { videoTitle: "【简中】薬屋のひとりごと 第12話" },
+      { videoTitle: "药屋少女的呢喃 / 薬屋のひとりごと 第12话" },
+      { videoTitle: "第12话", collectionTitle: ARCHIVE_TITLE },
+      { videoTitle: "86 第12话", pageTitle: "86 第12话_哔哩哔哩_bilibili" },
+      { videoTitle: "合集", selectedVideo: "薬屋のひとりごと", partTitle: "第12话 重逢" },
+    ]) assert.equal(api.preserveAiTitleLanguage(reply, fields), reply);
+  });
+
   test(`${label}: a leading total count preserves the following work title`, () => {
     const api = setup(file);
     for (const [title, expected] of [

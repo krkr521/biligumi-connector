@@ -6422,6 +6422,30 @@
     return "";
   }
 
+  function preserveAiTitleLanguage(result, fields) {
+    // Only correct an unambiguous change of script. Leave Japanese and
+    // bilingual sources alone, including Japanese episode subtitles.
+    const hasKana = value => /[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(value);
+    if (![result.title, result.seriesTitle, result.episodeTitle].some(hasKana)) return result;
+    const sources = [fields.seriesTitle, fields.videoTitle, fields.selectedVideo, fields.pageTitle,
+      fields.collectionTitle, fields.partTitle].filter(Boolean);
+    if (sources.some(hasKana) || hasKana(fields.episodeLabel)) return result;
+    for (const raw of sources) {
+      if (raw.length > 240 || /https?:\/\/|BV[a-z0-9]{10}/i.test(raw) || isStandaloneBilibiliPartTitle(raw)) continue;
+      const name = cleanTitle(raw);
+      if (!/\p{Script=Han}.*\p{Script=Han}/u.test(name) || name.length > 180 || isTitleMetaTag(name)
+        || isBilibiliCollectionArchiveTitle(name) || /^(?:合集|选集|選集|正片|全集)$/.test(name)) continue;
+      const title = hasKana(result.title) ? name : result.title;
+      return {
+        ...result,
+        title,
+        seriesTitle: hasKana(result.seriesTitle) || result.seriesTitle === title ? null : result.seriesTitle,
+        episodeTitle: hasKana(result.episodeTitle) ? null : result.episodeTitle,
+      };
+    }
+    return result;
+  }
+
   function aiSearchTerms(result) {
     const short = result.kind === "short" && /[「『]([^」』]+)[」』]/.exec(result.title)?.[1]?.trim();
     return [...new Set([short, result.title, result.seriesTitle].filter(Boolean))];
@@ -6567,7 +6591,9 @@
           render(true);
           return;
         }
-        request.result = await requestAiTitle(collectAiTitleFields(), raw);
+        const fields = collectAiTitleFields();
+        const result = await requestAiTitle(fields, raw);
+        request.result = preserveAiTitleLanguage(result, fields);
       } catch (error) {
         request.error = error?.message || "AI 识别失败，请重试。";
       }

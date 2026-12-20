@@ -26,6 +26,16 @@ const client = ["aiSettings", "aiEfforts", "aiEndpoint", "aiTitleKinds", "aiTitl
 for (const [platform, source] of [["userscript", user], ["worker", worker]]) {
   const api = from(source, client);
 
+  test(platform + ": all Chat Completions formats ask for the supplied Chinese title, without translation", () => {
+    const videoTitle = "『第12话 弱气MAX的大小姐 极致软弱 居然不小心接受了精明铁腕未婚夫的赌约』";
+    for (const format of ["json_schema", "json_object", "prompt"]) {
+      const { messages } = JSON.parse(api.aiChatBody({ ...config, format }, { videoTitle }));
+      assert.match(messages[0].content, /优先保留中文.*禁止.*日文原名/);
+      assert.match(messages[0].content, /只有外文名时保留原文/);
+      assert.equal(JSON.parse(messages[1].content).videoTitle, videoTitle);
+    }
+  });
+
   test(platform + ": Chat Completions schema and both measured short / collaboration results", async () => {
     for (const { fields, expected } of examples) {
       let calls = 0;
@@ -216,7 +226,7 @@ for (const [platform, source] of [["userscript", user], ["extension", content]])
     let id = 0, enabled = true, raw = "[]", episode = "ep31", panel, changed, recheck, readFailed = false;
     const calls = [];
     const response = Promise.withResolvers();
-    const api = from(source, ["aiSearchTerms", "createAiTitles", "escapeHtml", "parseBangumiSubjectId"], {
+    const api = from(source, ["aiSearchTerms", "preserveAiTitleLanguage", "createAiTitles", "escapeHtml", "parseBangumiSubjectId"], {
       state, document, STORAGE: { whitelist: "list" },
       window: { setTimeout(callback) { timers.set(++id, callback); return id; }, clearTimeout(key) { timers.delete(key); } },
       watchAiSettings(reset, refresh) { changed = reset; recheck = refresh; },
@@ -319,7 +329,7 @@ for (const [platform, source] of [["userscript", user], ["extension", content]])
     const state = { pageKey: "series", accountVersion: 1, whitelist: ["bili:ss42"], routeSelectionKey: "/bangumi/play/ss42",
       officialBangumiPlayingSection: { episodeText: "特别篇", episodeId: "31" } };
     let calls = 0;
-    const api = from(source, ["collectAiTitleFields", "aiSearchTerms", "createAiTitles", "escapeHtml", "parseBangumiSubjectId"], {
+    const api = from(source, ["collectAiTitleFields", "aiSearchTerms", "preserveAiTitleLanguage", "createAiTitles", "escapeHtml", "parseBangumiSubjectId"], {
       state, routeRefreshSeq: 1, watchAiSettings() {}, render() {},
       isSupportedWatchPage: () => true, isWhitelistedPage: list => list.includes("bili:ss42"),
       STORAGE: { whitelist: "list" }, readValueFresh: async () => JSON.stringify(state.whitelist),
