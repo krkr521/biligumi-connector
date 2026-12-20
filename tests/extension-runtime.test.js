@@ -398,6 +398,102 @@ test("extension: concurrent mirror refreshes settle on the newest value without 
   assert.equal(await explicitRead, "claim", "explicit bridge reads do not require a mirrored key");
 });
 
+function pendingAccountWork() {
+  const fixture = storageFixture();
+  const { api } = fixture;
+  const key = api.STORAGE.token;
+  const sent = [], rendered = [], scope = {};
+  let finishLookup;
+  Object.assign(api, {
+    storageCache: { [key]: "A" },
+    state: {
+      token: "A", accountVersion: 1, username: "", accountId: null, subjectId: 101, collection: { type: 3 },
+      collectionWriteScopes: new Map([[101, scope]]), collectionWrites: new Map(),
+    },
+    pendingRequests: new Map(), subjectBundleRequests: new Map(), bgmApiRetryRequests: new Map(),
+    document: { getElementById: () => null }, SETTINGS_ID: "settings", settingsDialogSnapshots: new WeakMap(),
+    resetAutoWatchObservationState() {}, refreshSettingsTokenHelp() {}, render: () => rendered.push(api.state.token),
+    shouldRenderFullPanel: () => false,
+    bgmRequest: () => new Promise(resolve => { finishLookup = resolve; }),
+    bgmRequestOnce: async method => { sent.push(method); },
+  });
+  const asyncNames = ["readValueFresh", "assertBgmReplayAllowed", "bgmRequestWithRetry", "getCurrentUsername"];
+  runInSandbox(["setAccessTokenState", "syncAccessTokenFromStorage", "isRetryableApiError", ...asyncNames]
+    .map(name => extractFunction(content, name, { async: asyncNames.includes(name) })).join("\n"), api);
+  api.tokenStorageChangeHandler = api.syncAccessTokenFromStorage;
+  const lookup = api.getCurrentUsername();
+  const write = api.bgmRequestWithRetry("PATCH", "https://api.bgm.tv/v0/users/-/collections/101", "{}", {
+    auth: true, authToken: "A", retryContext: { accountVersion: 1 }, writeScope: scope, maxRetries: 0,
+  });
+  return { ...fixture, key, sent, rendered, scope, finishLookup, lookup, write };
+}
+
+test("extension: returning to the original account while a write checks storage retires earlier work", async () => {
+  for (const middle of ["B", undefined]) {
+    for (const order of [[0, 1, 2], [2, 1, 0], [1, 0, 2]]) {
+      const { api, key, sent, rendered, scope, notify, reply, finishLookup, lookup, write } = pendingAccountWork();
+      const outcome = write.catch(error => error.message);
+      notify(key, "A", middle);
+      notify(key, middle, "A");
+      for (const index of order) await reply(index, { [key]: index === 1 ? middle : "A" });
+      finishLookup({ username: "old", id: 42 });
+      assert.equal(await lookup, "");
+      assert.match(await outcome, /请求已结束/);
+      assert.deepEqual(sent, []);
+      assert.deepEqual(rendered, ["A"], "no intermediate account is published");
+      assert.equal(api.state.token, "A");
+      assert.equal(api.state.accountVersion, 2);
+      assert.equal(api.state.accountId, null);
+      assert.equal(api.state.collection, null);
+      assert.equal(scope.closed, true);
+    }
+  }
+});
+
+test("extension: duplicate storage notifications leave current account work alone", async () => {
+  for (const previous of ["A", "earlier"]) {
+    const { api, key, sent, rendered, scope, notify, reply, finishLookup, lookup, write } = pendingAccountWork();
+    notify(key, previous, "A");
+    await reply(0, { [key]: "A" });
+    await reply(1, { [key]: "A" });
+    finishLookup({ username: "current", id: 42 });
+    await write;
+    assert.equal(await lookup, "current");
+    assert.deepEqual(sent, ["PATCH"]);
+    assert.deepEqual(rendered, []);
+    assert.equal(api.state.accountVersion, 1);
+    assert.equal(scope.closed, undefined);
+  }
+});
+
+test("extension: a newer successful read retires the previous account even if the mirror lags or fails", async () => {
+  for (const failed of [false, true]) {
+    const { api, key, sent, rendered, notify, complete, reply, finishLookup, lookup, write } = pendingAccountWork();
+    const outcome = write.catch(error => error.message);
+    notify(key, "A", "B");
+    notify(key, "B", "A");
+    if (failed) {
+      await complete(2, "read failed");
+      await reply(0, { [key]: "A" });
+      assert.match(await outcome, /read failed/);
+    }
+    const next = api.GM_getValueFresh(key, "");
+    await reply(3, { [key]: "A" });
+    assert.equal(await next, "A");
+    finishLookup({ username: "old", id: 42 });
+    assert.equal(await lookup, "");
+    assert.equal(api.state.accountVersion, 2);
+    if (!failed) {
+      await reply(2, { [key]: "A" });
+      await reply(0, { [key]: "A" });
+      assert.match(await outcome, /请求已结束/);
+    }
+    await reply(1, { [key]: "B" });
+    assert.deepEqual(sent, []);
+    assert.deepEqual(rendered, ["A"]);
+  }
+});
+
 test("extension: a conflicting failed refresh blocks a stale read without undoing an acknowledged write", async () => {
   for (const failureFirst of [false, true]) {
     const { api, read, complete, change } = storageFixture();

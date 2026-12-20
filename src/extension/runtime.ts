@@ -69,9 +69,10 @@ type StorageRevision = {
   issued: number;
   committed: number;
   refresh?: { revision: number; task: Promise<unknown>; failed?: boolean };
+  tokenEvent?: { revision: number; departed?: string };
 };
 declare const storageCacheRevisions: Map<string, StorageRevision>;
-declare let tokenStorageChangeHandler: ((value: unknown) => void) | null;
+declare let tokenStorageChangeHandler: ((value: unknown, interrupted?: boolean) => void) | null;
 declare let relayStorageChangeHandler: ((value: unknown) => void) | null;
 declare let videoProgressStorageChangeHandler: ((value: unknown) => void) | null;
 declare let thresholdStorageChangeHandler: ((value: unknown) => void) | null;
@@ -352,7 +353,6 @@ declare let cancelBridgedInitialState: (() => void) | null;
       Object.entries(changes).forEach(([key, change]) => {
         if (location.hostname === "bgm.tv" && key !== STORAGE.deleteBridge) return;
         const notify = (value: unknown) => {
-          if (key === STORAGE.token) tokenStorageChangeHandler?.(value);
           if (key === STORAGE.apiRelayAutoFallback) relayStorageChangeHandler?.(value);
           if (key === STORAGE.disabledAutoProgressVideos) videoProgressStorageChangeHandler?.(value);
           if (key === STORAGE.autoWatchThresholds) thresholdStorageChangeHandler?.(value);
@@ -360,8 +360,18 @@ declare let cancelBridgedInitialState: (() => void) | null;
         };
         // Delivery order alone cannot tell whether this event predates an
         // outstanding operation. Resolve disagreements with a new snapshot.
-        const current = storageCacheRevisions.get(key);
-        if (current?.issued !== current?.committed
+        const current: StorageRevision = storageCacheRevisions.get(key) || { issued: 0, committed: 0 };
+        if (key === STORAGE.token) {
+          // Several events may collapse into a single storage read. Remember
+          // leaving A, even if the next confirmed snapshot is A again. A
+          // duplicate notification about the current account is not a switch.
+          const old = change.oldValue;
+          const departed = current.tokenEvent?.departed
+            || (typeof old === "string" && old === storageCache[key] && old !== change.newValue ? old : undefined);
+          current.tokenEvent = { revision: current.issued + 1, departed };
+          storageCacheRevisions.set(key, current);
+        }
+        if (current.issued !== current.committed
           || (change.oldValue !== storageCache[key] && change.newValue !== storageCache[key])) {
           const task = GM_getValueFresh(key, undefined);
           const revisions = storageCacheRevisions.get(key);
@@ -401,6 +411,13 @@ declare let cancelBridgedInitialState: (() => void) | null;
         if (revisions.refresh?.failed && revisions.refresh.revision < revision) delete revisions.refresh;
         if (value === undefined) delete storageCache[key];
         else storageCache[key] = value;
+        // A later read may overtake the mirror refresh. Retire the old
+        // account before either read can authorize work, and notify only once.
+        const event = revisions.tokenEvent;
+        if (event && revision >= event.revision) {
+          delete revisions.tokenEvent;
+          tokenStorageChangeHandler?.(value, Boolean(event.departed && event.departed === value));
+        }
       }
       // A conflicting notification started a later read. Join it before
       // exposing this value to a caller holding a read-modify-write lock.

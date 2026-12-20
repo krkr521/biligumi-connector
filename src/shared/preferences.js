@@ -63,9 +63,9 @@
     });
   }
 
-  function setAccessTokenState(token) {
+  function setAccessTokenState(token, interrupted = false) {
     const nextToken = String(token || "");
-    if (nextToken === state.token) return false;
+    if (!interrupted && nextToken === state.token) return false;
     state.token = nextToken;
     state.subjectBundleContext = null;
     state.username = "";
@@ -98,8 +98,8 @@
     return true;
   }
 
-  function syncAccessTokenFromStorage(token) {
-    if (!setAccessTokenState(token)) return;
+  function syncAccessTokenFromStorage(token, interrupted = false) {
+    if (!setAccessTokenState(token, interrupted)) return;
     const settings = document.getElementById(SETTINGS_ID);
     const snapshot = settingsDialogSnapshots.get(settings);
     const input = settings?.querySelector("[data-role='settings-token']");
