@@ -1839,6 +1839,42 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a later action in another tab can retire a single waiting for the relay decision", async () => {
+    for (const mode of ["undo", "unchanged reset", "different episode", "different account", "without locks"]) {
+      const locks = progressLocks(), entered = deferred(), choice = deferred();
+      let attempts = 0;
+      const scope = progressSandbox(source, extension, {
+        navigator: mode === "without locks" ? {} : { locks },
+        window: { addEventListener: noop, setTimeout: noop }, writeValueAsync: async () => {},
+        API_BASE: "https://api.bgm.tv", BGM_API_RELAYS: {}, getCurrentRouteSelectionKey: () => "page-A",
+        requestBgmApiFallbackChoice: () => { entered.resolve(); return choice.promise; },
+        bgmRequestWithRetry: async () => {
+          if (++attempts === 1) throw Object.assign(new Error("lost"), { isTransportFailure: true, transportKind: "connection" });
+        },
+        loadSubjectBundle: async () => { scope.state.busy = false; scope.state.busyOwner = null; },
+      }, ["bindEpisodeProgressChanges", "bgmRequest", "beginCollectionWrite", "buildBgmApiUrl", "isRelayEligibleTransportError",
+        "isBgmApiRelayScopeActive", "captureBgmApiRetryContext", "isBgmApiRetryContextCurrent", "applyBgmApiRequestScope"]);
+      scope.state.accountId = 77;
+      const notify = scope.api.bindEpisodeProgressChanges();
+      const pending = scope.api.toggleEpisode(1001, false);
+      await entered.promise;
+      await new Promise(setImmediate);
+      assert.equal(locks.held.size, 0);
+      const account = mode === "different account" ? 88 : 77;
+      const target = mode === "different episode" ? "1002|0" : mode === "unchanged reset" ? "1001,1002" : "1001|0";
+      notify("101|other|1|" + account + "|" + target);
+      choice.resolve("official");
+      await pending;
+      const valid = mode.startsWith("different");
+      assert.equal(attempts, valid ? 2 : 1, mode);
+      assert.equal(scope.api.getEpisodeCollectionType(1001), valid ? 2 : 0);
+      assert.equal(scope.state.busy, false);
+      assert.equal(locks.held.size, 0);
+      assert.equal(scope.state.manualProgressWrites.size, 0);
+      assert.equal(scope.api.getCollectionWriteState(101).pendingEpisodeReplies.size, 0);
+    }
+  });
+
   test(label + ": a batch queued behind another tab rechecks its owner, list and target before writing", async () => {
     for (const mode of ["complete", "account", "page", "chapters", "newer", "failed read", "lock failure"]) {
       const gate = deferred(), waiting = deferred(), locks = [], patches = [];

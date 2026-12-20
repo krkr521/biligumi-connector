@@ -9554,7 +9554,7 @@
     };
     // Covers a suspended tab or an adapter without change listeners.
     window.addEventListener("focus", () => invalidate());
-    state.notifyEpisodeChange = (context, ids, type, cancelled) => {
+    state.notifyEpisodeChange = (context, ids, type, batchIds) => {
       const signal = [context.subjectId, source, ++sequence];
       if (ids?.length && state.accountId && context.accountVersion === state.accountVersion && context.token === state.token) {
         signal.push(state.accountId, ids.join(","));
@@ -9562,9 +9562,9 @@
           const previous = getCollectionWriteState(context.subjectId).progressStale?.acknowledged?.confirmed;
           if (previous?.size) for (const id of ids) previous.delete(id);
           signal.push(type);
-          if (cancelled?.length) {
+          if (batchIds?.length) {
             const changed = new Set(ids);
-            const extra = cancelled.filter(id => !changed.has(id));
+            const extra = batchIds.filter(id => !changed.has(id));
             if (extra.length) signal.push(extra.join(","));
           }
         }
@@ -9574,14 +9574,20 @@
     };
     return value => {
       if (typeof value !== "string") return;
-      const [subject, sender, , account, affected, action, cancelled] = value.split("|");
-      if (!sender || sender === source || subject !== String(state.subjectId) || !state.token) return;
+      const [subject, sender, , account, affected, action, unchanged] = value.split("|");
+      if (!sender || sender === source || !state.subjectId || subject !== String(state.subjectId) || !state.token) return;
       if (account && state.accountId && account !== String(state.accountId)) return;
       if (!affected || !state.accountId || account !== String(state.accountId)) return invalidate();
       const parseIds = (list) => list.split(",").map(Number).filter(id => Number.isSafeInteger(id) && id > 0);
       const ids = parseIds(affected);
       invalidate(ids, action === "2" ? 2 : action === "0" ? 0 : undefined);
-      cancelPendingAutoWatch(cancelled ? ids.concat(parseIds(cancelled)) : ids);
+      const covered = unchanged ? ids.concat(parseIds(unchanged)) : ids;
+      cancelPendingAutoWatch(covered);
+      // A retry awaiting a decision released its locks. A newer action can
+      // now commit, including an explicit reset that needed no PATCH.
+      getCollectionWriteState(state.subjectId).pendingEpisodeReplies?.forEach(reply => {
+        if (reply.waitingForRelay && covered.includes(reply.id)) reply.superseded = true;
+      });
       const progress = state.collectionRefreshContext?.progressRefresh;
       if (!progress?.confirmed.size) return;
       for (const id of ids) {
@@ -9969,8 +9975,7 @@
     if (episodes.length !== episodeIds.length || episodes.some((ep, index) => ep.id !== episodeIds[index])) {
       throw new Error("章节列表已变化，请重新输入观看进度。");
     }
-    const cancelled = episodeIds.slice(count);
-    cancelPendingAutoWatch(cancelled);
+    cancelPendingAutoWatch(episodeIds.slice(count));
     const toDone = [];
     const toUndone = [];
 
@@ -9994,13 +9999,13 @@
     try {
       if (toDone.length) {
         setBusy(message, context);
-        if (!await patchEpisodes(toDone, 2, "", false, context, undefined, toUndone.length ? undefined : cancelled) || !active()) return;
+        if (!await patchEpisodes(toDone, 2, "", false, context, undefined, toUndone.length ? undefined : episodeIds) || !active()) return;
         commit(toDone, 2);
       }
       if (toUndone.length && queue.latest === context) {
         message = "正在取消多余章节...";
         setBusy(message, context);
-        if (!await patchEpisodes(toUndone, 0, "", false, context, undefined, cancelled) || !active()) return;
+        if (!await patchEpisodes(toUndone, 0, "", false, context, undefined, episodeIds) || !active()) return;
         commit(toUndone, 0);
       }
     } catch (error) {
@@ -10031,9 +10036,9 @@
     }
     if (!toDone.length && !toUndone.length) {
       if (queue.latest !== context) return;
-      // A manual reset also cancels earlier failed marks cooling down in
-      // another tab, even if the server already reports zero watched.
-      if (cancelled.length) state.notifyEpisodeChange?.(context, cancelled);
+      // An explicit count also cancels older retries in another tab,
+      // even if this page already shows the requested count.
+      if (episodeIds.length) state.notifyEpisodeChange?.(context, episodeIds);
       state.message = `章节进度已经是 ${count}/${episodes.length}。`;
       state.error = cleanupError;
       render();
@@ -10093,7 +10098,7 @@
   }
 
   async function patchEpisodes(episodeIds, type, message, reload = true,
-    context = captureCollectionOperationContext(), canContinue, cancelled) {
+    context = captureCollectionOperationContext(), canContinue, batchIds) {
     if (!isCollectionOperationContextCurrent(context) || state.collectionEditContext?.deleting) return false;
     if (!state.subjectId) throw new Error("请先绑定 Bangumi 条目");
     ensureCollectionForEpisodeSync();
@@ -10144,7 +10149,7 @@
     // or uncertain write retires that reply. A definite rejection does not.
     const replies = writes.pendingEpisodeReplies ??= new Set();
     const earlier = [...replies].filter(reply => episodeIds.includes(reply.id));
-    const reply = { id, superseded: false };
+    const reply = { id, superseded: false, waitingForRelay: false };
     if (episodeIds.length === 1) replies.add(reply);
     const retireEarlier = () => {
       for (const previous of earlier) previous.superseded = true;
@@ -10154,12 +10159,12 @@
       // click or playback mark before reserving the transport or announcing
       // an automatic write. The batch ahead of us may be on this very page.
       const locks = typeof navigator === "undefined" ? undefined : navigator.locks;
-      if ((reload || automatic) && locks?.request) {
+      if (reload || automatic) {
         const name = "biligumi-connector-progress-v1:" + context.subjectId;
         // Tabs may show opposite controls for the same episode. Acquire in
         // subject-then-episode order so a late mark cannot undo a newer
         // click, while different episodes can still proceed in parallel.
-        const acquire = () => new Promise((resolve, reject) => {
+        const acquire = !locks?.request ? null : () => new Promise((resolve, reject) => {
           locks.request(name, { mode: "shared" }, () =>
             locks.request(name + ":" + id, { mode: "exclusive" }, () => new Promise(unlock => resolve(unlock)))
           ).catch(reject);
@@ -10168,26 +10173,33 @@
           && isCollectionOperationContextCurrent(context) && !state.collectionEditContext?.deleting && hasCollection()
           && (!automatic || (state.autoEpisodeSyncing === context && !automatic.failureCancelled && (!canContinue || canContinue())
             && getEpisodeCollectionType(id) !== 2));
-        release = await acquire();
-        if (!current()) return false;
-        if (automatic) {
-          const marking = state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`)?.marking;
-          if (marking) for (const ids of marking.values()) if (ids.includes(id)) return false;
-        }
-        if (!getNormalEpisodes().some(ep => ep.id === id)) {
-          if (automatic) return false;
-          throw new Error("章节列表已变化，请重新选择章节。");
+        if (acquire) {
+          release = await acquire();
+          if (!current()) return false;
+          if (automatic) {
+            const marking = state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`)?.marking;
+            if (marking) for (const ids of marking.values()) if (ids.includes(id)) return false;
+          }
+          if (!getNormalEpisodes().some(ep => ep.id === id)) {
+            if (automatic) return false;
+            throw new Error("章节列表已变化，请重新选择章节。");
+          }
         }
         // The user can leave the relay prompt open indefinitely. Rejoin
         // the queue and validate the operation again before any replay.
         withoutProgressLock = async ask => {
+          reply.waitingForRelay = true;
           release?.();
           release = undefined;
           const choice = await ask();
           if (choice === "cancel" || !current()) return "cancel";
           // If the lock is unavailable the original PATCH is still uncertain.
-          release = await acquire().catch(() => undefined);
-          if (!release || !current() || !getNormalEpisodes().some(ep => ep.id === id)) return "cancel";
+          if (acquire) {
+            release = await acquire().catch(() => undefined);
+            if (!release || !current()) return "cancel";
+          }
+          if (!getNormalEpisodes().some(ep => ep.id === id)) return "cancel";
+          reply.waitingForRelay = false;
           return choice;
         };
       }
@@ -10214,7 +10226,7 @@
       if (automatic) await Promise.resolve(request).finally(() => automatic.trackingReady);
       else await request;
       if (reply.superseded || deletionVersion !== writes.deletionVersion) return false;
-      state.notifyEpisodeChange?.(context, episodeIds, type, cancelled);
+      state.notifyEpisodeChange?.(context, episodeIds, type, batchIds);
       retireEarlier();
     } catch (error) {
       if (reply.superseded || deletionVersion !== writes.deletionVersion) return false;
@@ -10237,6 +10249,12 @@
       release?.();
       replies.delete(reply);
       manualMark?.marking?.delete(context);
+      if (reply.superseded && state.busyOwner === context) {
+        state.busy = false;
+        state.busyOwner = null;
+        if (state.message === message) state.message = "";
+        render();
+      }
     }
     if (!isCollectionOperationContextCurrent(context) || !hasCollection() || deletionVersion !== writes.deletionVersion) return false;
     const pending = writes.unverifiedEpisodes;

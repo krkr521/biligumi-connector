@@ -56,7 +56,7 @@ export interface CollectionWriteState {
   count: number;
   version: number;
   idle: Promise<void> | null;
-  pendingEpisodeReplies?: Set<{ id: number; superseded: boolean }>;
+  pendingEpisodeReplies?: Set<{ id: number; superseded: boolean; waitingForRelay: boolean }>;
   unverifiedEpisodes?: Map<number, 0 | 2>;
   acknowledgedConflicts?: Set<number>;
   progressMissing?: boolean;
@@ -68,7 +68,7 @@ export interface CollectionWriteState {
 }
 
 export interface CollectionState {
-  notifyEpisodeChange?: (context: CollectionOperationContext, ids?: readonly number[], type?: 0 | 2, cancelled?: readonly number[]) => void;
+  notifyEpisodeChange?: (context: CollectionOperationContext, ids?: readonly number[], type?: 0 | 2, batchIds?: readonly number[]) => void;
   subjectId: number | null;
   username: string;
   accountId: number | null;
