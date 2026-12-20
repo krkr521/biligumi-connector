@@ -19,20 +19,14 @@
     return url.href;
   }
 
-  function aiEfforts() {
-    return ["", "none", "minimal", "low", "medium", "high", "xhigh", "max"];
+  function isAiEffort(value) {
+    return typeof value === "string" && /^[a-z0-9][a-z0-9_-]{0,31}$/i.test(value);
   }
 
-  function aiSettings(input, previous) {
+  function aiConnection(input, previous) {
     const value = input;
     if (!value || typeof value.endpoint !== "string") throw new Error("请先在设置中配置 AI 识别。");
     const endpoint = aiEndpoint(value.endpoint);
-    const model = typeof value.model === "string" ? value.model.trim() : "";
-    if (!model || model.length > 160 || /\s/.test(model)) throw new Error("请输入有效的模型 ID。");
-    const effort = value.effort;
-    const format = value.format;
-    if (typeof effort !== "string" || !aiEfforts().includes(effort)) throw new Error("请选择推理强度。");
-    if (format !== "json_schema" && format !== "json_object" && format !== "prompt") throw new Error("请选择输出格式。");
     let key = typeof value.key === "string" ? value.key.trim() : "";
     if (!key && previous?.key) {
       if (endpoint !== previous.endpoint) throw new Error("API 地址已更改，请重新输入对应的 API Key。");
@@ -40,6 +34,18 @@
     }
     if (key.length > 2048 || /[^\x21-\x7e]/.test(key)) throw new Error("API Key 格式不正确。");
     if (!key && new URL(endpoint).hostname === "api.openai.com") throw new Error("请填写 OpenAI API Key。");
+    return { endpoint, key };
+  }
+
+  function aiSettings(input, previous) {
+    const { endpoint, key } = aiConnection(input, previous);
+    const value = input;
+    const model = typeof value.model === "string" ? value.model.trim() : "";
+    if (!model || model.length > 160 || /\s/.test(model)) throw new Error("请输入有效的模型 ID。");
+    const effort = value.effort;
+    const format = value.format;
+    if (effort !== "" && !isAiEffort(effort)) throw new Error("请填写有效的推理强度。");
+    if (format !== "json_schema" && format !== "json_object" && format !== "prompt") throw new Error("请选择输出格式。");
     // Missing flags (including earlier, manual-only configurations) are off.
     return { enabled: value.enabled === true, endpoint, model, key, effort, format };
   }
@@ -227,14 +233,15 @@
     return url.protocol + "//" + url.hostname + "/*";
   }
 
-  async function fetchAiCompletion({ url, key, body }) {
+  async function fetchAiRequest({ url, key, body, method = "POST" }) {
+    const metadata = method === "GET";
     const controller = new AbortController();
     // MV3 workers may be terminated after 30 s without a fetch response.
-    const timer = setTimeout(() => controller.abort(), 28000);
+    const timer = setTimeout(() => controller.abort(), metadata ? 12000 : 28000);
     try {
       const response = await fetch(url, {
-        method: "POST", body, credentials: "omit", redirect: "error", referrerPolicy: "no-referrer",
-        headers: { "Content-Type": "application/json", ...(key ? { Authorization: "Bearer " + key } : {}) },
+        method, body, credentials: "omit", redirect: "error", referrerPolicy: "no-referrer", cache: "no-store",
+        headers: { [metadata ? "Accept" : "Content-Type"]: "application/json", ...(key ? { Authorization: "Bearer " + key } : {}) },
         signal: controller.signal,
       });
       if (response.status !== 200) return { status: response.status, text: "" };
@@ -247,17 +254,82 @@
         const { done, value } = await reader.read();
         if (done) return { status: response.status, text: text + decoder.decode() };
         size += value.byteLength;
-        if (size > 128 * 1024) {
+        if (size > (metadata ? 4 * 1024 * 1024 : 128 * 1024)) {
           await reader.cancel();
           return { status: 0, text: "" };
         }
         text += decoder.decode(value, { stream: true });
       }
     } catch {
-      throw new Error(controller.signal.aborted ? "AI 请求超时，请尝试较低的推理强度。" : "AI 请求失败，请检查网络、接口和站点权限。");
+      throw new Error(controller.signal.aborted ? (metadata ? "读取模型超时。" : "AI 请求超时，请尝试较低的推理强度。") : "AI 请求失败，请检查网络、接口和站点权限。");
     } finally {
       clearTimeout(timer);
     }
+  }
+
+// null means that no list of levels was advertised. An explicit empty
+// array (or a disabled capability) means the model does not offer a choice.
+
+  function aiModelEfforts(row, key) {
+    const object = (value) =>
+      value && typeof value === "object" && !Array.isArray(value) ? value : {};
+    const parameters = row.supported_parameters;
+    const descriptor = Array.isArray(parameters)
+      ? parameters.find(item => object(item).name === "reasoning_effort") : null;
+    const capabilities = object(row.capabilities);
+    if (capabilities.reasoning === false || row.supports_reasoning === false || row.reasoning_effort === false) return [];
+    // A boolean capability or a single default value does not imply any
+    // particular set of supported levels. Only use explicit enumerations.
+    for (const group of [row, capabilities, object(row.parameters), object(parameters), object(row.metadata)]) {
+      const reasoning = object(group.reasoning);
+      for (const raw of [group.supported_reasoning_efforts, group.supported_reasoning_levels,
+        group.reasoning_efforts, group.reasoning_effort, reasoning.supported_efforts,
+        reasoning.efforts, reasoning.effort, reasoning.levels, descriptor]) {
+        const option = object(raw);
+        const values = Array.isArray(raw) ? raw : option.enum ?? option.values ?? option.supported_values ?? option.options;
+        if (!Array.isArray(values)) continue;
+        const levels = new Set();
+        for (const item of values) {
+          const value = typeof item === "string" ? item : object(item).value ?? object(item).effort;
+          if (isAiEffort(value) && !(key && (key === value || (key.length >= 8 && value.includes(key))))) levels.add(value);
+          if (levels.size >= 32) break;
+        }
+        if (levels.size || !values.length) return [...levels];
+      }
+    }
+    return null;
+  }
+
+  // Use the same API prefix, even for nested gateways. Never follow links
+  // or pagination URLs from an untrusted response with the user's key.
+  async function readAiModels({ endpoint, key }, transport, id) {
+    const invalid = new Error("接口未返回可用的模型信息。");
+    if (!endpoint.endsWith("/chat/completions") || (id != null && (!id || id === "." || id === ".."))) throw invalid;
+    const url = endpoint.slice(0, -"/chat/completions".length) + "/models" + (id ? "/" + encodeURIComponent(id) : "");
+    const { status, text } = await transport({ url, key, method: "GET" });
+    if (status === 401 || status === 403) throw new Error("接口拒绝了请求，请检查 API Key 和模型权限。");
+    if (status === 404 || status === 405) throw new Error("接口不支持读取模型信息，或 API 地址有误。");
+    if (status === 429) throw new Error("服务暂时限流，请稍后刷新。");
+    if (status !== 200 || text.length > 4 * 1024 * 1024) throw invalid;
+    let result;
+    try {
+      result = JSON.parse(text);
+    } catch {
+      throw invalid;
+    }
+    const rows = id ? [result?.data ?? result] : result?.data ?? result?.models ?? result;
+    if (!Array.isArray(rows)) throw invalid;
+    const models = new Map();
+    for (const row of rows) {
+      const name = typeof row === "string" ? row : row?.id;
+      if (typeof name !== "string" || !name || name.length > 160 || name === "." || name === ".."
+        || /[\s\u0000-\u001f\u007f\ud800-\udfff]/u.test(name) || (id && id !== name)
+        || (key && (name === key || (key.length >= 8 && name.includes(key))))) continue;
+      if (models.get(name) == null) models.set(name, typeof row === "string" ? null : aiModelEfforts(row, key));
+      if (models.size >= 2000) break;
+    }
+    if (!models.size) throw invalid;
+    return models;
   }
 
   // In the userscript, keep the whole form (especially credentials and endpoint)
@@ -276,7 +348,9 @@
         #enabled {width:16px; height:16px; min-height:0; margin:0; accent-color:#b4385b}
         button {cursor:pointer; font-weight:550}
         button:hover {border-color:#bd4568}
-        button:disabled {opacity:.58; cursor:default}
+        button:disabled,select:disabled {opacity:.6; cursor:default}
+        .model-row {display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px; align-items:end}
+        #refresh {white-space:nowrap}
         #save {color:white; background:#b4385b; border-color:#b4385b}
         #clear {margin-left:auto}
         .pair {display:grid; grid-template-columns:repeat(auto-fit,minmax(min(160px,100%),1fr)); gap:10px}
@@ -285,34 +359,32 @@
         #confirm-clear {color:#a62e50}
         p {margin:0; color:#596980; font-size:12px; overflow-wrap:anywhere}
         #status {color:#176447}
-        #status.bad {color:#aa2645}
+        .bad, #status.bad {color:#aa2645}
       </style>
       <fieldset disabled>
         <label class="enable"><input id="enabled" type="checkbox">启用 AI 识别</label>
         <p>默认关闭。勾选并保存后，仅对白名单内的播放页生效。未绑定时用 AI 识别番名。已绑定时先在本地匹配 Bangumi 正片章节，有歧义才请 AI 选择。识别失败时使用本地规则。</p>
         <p>调用时发送标题、合集名、当前选集和前后各最多两个分 P 的标题与序号。整季分成两篇时，可能额外发送季号、分 P 总数、两个候选的中日文名称、话数和首播日期来判断篇序。章节匹配还会发送当前视频时长、绑定番名、章节数和最多 24 条候选的编号、标题与时长。测试只发送内置示例。调用 AI 可能计费。</p>
-        <label>API 地址<input id="endpoint" type="url" maxlength="1024" spellcheck="false" autocomplete="off" placeholder="https://api.openai.com/v1"></label>
-        <p>支持 API 基址或完整的 /chat/completions 地址，HTTP 仅限本机。</p>
+        <label>API 地址<input id="endpoint" type="url" maxlength="1024" spellcheck="false" autocomplete="off" placeholder="填写 API 基址或完整的对话接口地址"></label>
+        <p>支持兼容 Chat Completions 的服务。地址须以 HTTPS 开头，本机可用 HTTP。</p>
         <label>API Key<input id="key" type="password" maxlength="2048" autocomplete="new-password" spellcheck="false"></label>
-        <p>密钥保存在本机浏览器中。更换接口时请重新输入密钥。建议使用限额密钥或自有代理。</p>
-        <label>模型<select id="model">
-          <option>gpt-6-luna</option><option>gpt-5-mini</option><option>gpt-4.1-mini</option>
-          <option value="">自定义模型…</option>
-        </select></label>
+        <p>填写地址和密钥后会自动从该服务读取模型，免密服务可点「获取模型」。密钥仅保存在本机，更换接口需重新输入。</p>
+        <div class="model-row">
+          <label>模型<select id="model"></select></label>
+          <button type="button" id="refresh">获取模型</button>
+        </div>
+        <p id="models-status" role="status" hidden></p>
         <label id="custom" hidden>模型 ID<input id="model-id" maxlength="160" autocomplete="off" spellcheck="false" placeholder="填写服务提供的模型 ID"></label>
         <div class="pair">
-          <label>推理强度<select id="effort">
-            <option value="">模型默认</option><option value="none">关闭 · none</option>
-            <option value="minimal">极低 · minimal</option><option value="low">低 · low</option>
-            <option value="medium">中 · medium</option><option value="high">高 · high</option>
-            <option value="xhigh">极高 · xhigh</option><option value="max">最高 · max</option>
-          </select></label>
+          <label>推理强度<select id="effort"></select></label>
           <label>输出格式<select id="format">
             <option value="json_schema">严格 · JSON Schema</option>
             <option value="json_object">JSON 对象</option>
             <option value="prompt">兼容模式 · 仅提示词</option>
           </select></label>
         </div>
+        <label id="custom-effort" hidden>自定义推理强度<input id="effort-id" maxlength="32" autocomplete="off" spellcheck="false" placeholder="填写接口支持的 reasoning_effort 值"></label>
+        <p id="effort-note" hidden></p>
         <div class="actions">
           <button type="button" id="save">保存 AI 设置</button>
           <button type="button" id="test">测试识别</button>
@@ -334,34 +406,148 @@
       label.classList.toggle("bad", bad);
     };
     let saved;
+    const endpoint = field("endpoint");
+    const key = field("key");
     const model = root.querySelector("#model");
     const effort = root.querySelector("#effort");
-    function syncModel() {
-      root.querySelector("#custom").hidden = Boolean(model.value);
-      const supported = {
-        "gpt-6-luna": ["none", "low", "medium", "high", "xhigh", "max"],
-        "gpt-5-mini": ["minimal", "low", "medium", "high"],
-        "gpt-4.1-mini": [],
-      };
-      for (const option of Array.from(effort.options)) {
-        option.disabled = Boolean(model.value && option.value && !supported[model.value].includes(option.value));
-      }
-      if (effort.selectedOptions[0]?.disabled) effort.value = "";
+    const refresh = root.querySelector("#refresh");
+    const note = (name, text = "", bad = false) => {
+      const element = root.querySelector("#" + name);
+      element.textContent = text;
+      element.hidden = !text;
+      element.classList.toggle("bad", bad);
+    };
+    // Whitespace is not a valid model ID or effort value.
+    const manual = " ";
+    const selectedModel = () => model.value === manual ? field("model-id").value.trim() : model.value;
+    const selectedEffort = () => effort.value === manual ? field("effort-id").value.trim() : effort.value;
+    const connection = () => aiConnection({ endpoint: endpoint.value, key: key.value }, saved ?? undefined);
+    let models = new Map();
+    const checked = new Set();
+    let revision = 0;
+    let timer = 0;
+    let previousEndpoint = "";
+    let draftKeyEndpoint = "";
+    let readingDetails = false;
+
+    function invalidate() {
+      window.clearTimeout(timer);
+      if (readingDetails) showEfforts(selectedEffort());
+      else if (refresh.disabled) note("models-status");
+      readingDetails = false;
+      refresh.disabled = false;
+      refresh.textContent = models.size ? "刷新模型" : "获取模型";
+      return ++revision;
     }
-    model.addEventListener("change", syncModel);
+
+    function showEfforts(current = "") {
+      const id = selectedModel();
+      const levels = models.get(id);
+      effort.replaceChildren(new Option("模型默认", ""));
+      effort.disabled = !id || levels?.length === 0;
+      for (const level of levels ?? []) effort.add(new Option(level, level));
+      if (id && levels == null) {
+        if (current) effort.add(new Option(current, current));
+        effort.add(new Option("手动填写…", manual));
+      }
+      if (current && (levels == null || levels.includes(current))) effort.value = current;
+      field("effort-id").value = "";
+      root.querySelector("#custom-effort").hidden = true;
+      note("effort-note", !id || levels?.length ? "" : levels == null
+        ? "未获取到可选强度。默认不发送 reasoning_effort，也可按服务文档手动填写。"
+        : "该模型没有可选的推理强度。");
+    }
+
+    function showModels(id = "", current = "") {
+      const empty = new Option(models.size ? "请选择模型" : "等待获取模型", "");
+      empty.disabled = true;
+      model.replaceChildren(empty);
+      for (const name of models.keys()) model.add(new Option(name, name));
+      model.add(new Option("手动填写模型 ID…", manual));
+      model.value = id && !models.has(id) ? manual : id;
+      field("model-id").value = model.value === manual ? id : "";
+      root.querySelector("#custom").hidden = model.value !== manual;
+      showEfforts(current);
+    }
+
     function restore() {
+      invalidate();
       enabled.checked = saved?.enabled === true;
-      field("endpoint").value = saved?.endpoint ?? "https://api.openai.com/v1";
-      const id = saved?.model ?? "gpt-6-luna";
-      model.value = Array.from(model.options).some(option => option.value === id) ? id : "";
-      field("model-id").value = model.value ? "" : id;
-      effort.value = saved?.effort ?? "";
-      syncModel();
+      previousEndpoint = endpoint.value = saved?.endpoint ?? "";
+      draftKeyEndpoint = "";
+      key.value = "";
+      key.setAttribute("placeholder", saved?.key ? "已保存，留空保留原密钥" : "免密服务可留空");
+      if (!saved) {
+        models.clear();
+        checked.clear();
+      }
+      if (saved && !models.has(saved.model)) models.set(saved.model, null);
+      showModels(saved?.model, saved?.effort);
+      refresh.textContent = models.size ? "刷新模型" : "获取模型";
+      note("models-status");
       field("format").value = saved?.format ?? "json_schema";
-      field("key").value = "";
-      field("key").setAttribute("placeholder", saved?.key ? "已保存，留空保留原密钥" : "未设置，免密服务可留空");
       root.querySelector("#clear").disabled = !saved;
     }
+
+    // A permission prompt must originate in a user gesture. Automatic reads
+    // only use an existing grant. Check storage again before using a saved key.
+    async function getModels(seq, explicit, id) {
+      const live = () => seq === revision && host.isConnected && !fieldset.disabled;
+      if (!live()) return;
+      try {
+        const config = connection();
+        const allowed = explicit ? await adapter.allow(config.endpoint)
+          : !adapter.hasPermission || await adapter.hasPermission(config.endpoint);
+        if (!live()) return;
+        if (!allowed) {
+          refresh.textContent = "授权并获取";
+          note("models-status", "需要访问该接口的权限，请点击「授权并获取」。");
+          return;
+        }
+        refresh.disabled = true;
+        if (id) {
+          // Keep the selected value intact if the user saves during this read.
+          readingDetails = true;
+          effort.disabled = true;
+          note("effort-note", "正在读取推理强度…");
+        } else note("models-status", "正在获取模型…");
+        if (JSON.stringify(await adapter.load()) !== JSON.stringify(saved)) {
+          throw new Error("另一页已修改 AI 配置，请重新打开设置。");
+        }
+        if (!live()) return;
+        const result = await readAiModels(config, adapter.transport, id);
+        if (!live()) return;
+        if (id) {
+          checked.add(id);
+          models.set(id, result.get(id) ?? null);
+          showEfforts(selectedEffort());
+          return;
+        }
+        models = result;
+        checked.clear();
+        refresh.textContent = "刷新模型";
+        const selected = selectedModel();
+        showModels(selected, selectedEffort());
+        note("models-status", "已获取 " + models.size + " 个模型。" +
+          (selected && !models.has(selected) ? "原模型不在列表中，已保留为手动输入。" : ""));
+        if (selected && models.get(selected) === null) await getModels(seq, false, selected);
+      } catch (error) {
+        if (!live()) return;
+        if (id) {
+          // Model details are optional on compatible services.
+          showEfforts(selectedEffort());
+        } else {
+          const reason = error instanceof Error ? error.message : "无法读取模型列表。";
+          note("models-status", reason + " 可手动填写模型 ID。", true);
+        }
+      } finally {
+        if (live()) {
+          readingDetails = false;
+          refresh.disabled = false;
+        }
+      }
+    }
+
     try {
       saved = await adapter.load();
       restore();
@@ -373,13 +559,63 @@
     }
 
     const confirm = root.querySelector("#confirm");
-    root.addEventListener("input", () => {
+    root.addEventListener("input", event => {
+      if (!event.isTrusted || fieldset.disabled) return;
       confirm.hidden = true;
       status("尚未保存，关闭前请点击「保存 AI 设置」。");
+      if (event.target === field("model-id")) {
+        showEfforts();
+        return;
+      }
+      if (event.target !== endpoint && event.target !== key) return;
+      let nextEndpoint = "";
+      try { nextEndpoint = aiEndpoint(endpoint.value); } catch { /* still typing */ }
+      if (event.target === endpoint && nextEndpoint && nextEndpoint === previousEndpoint) return;
+      // Never reuse a draft key at a different host or gateway prefix.
+      if (event.target === endpoint && draftKeyEndpoint && draftKeyEndpoint !== nextEndpoint) key.value = "";
+      if (event.target === key || !key.value) draftKeyEndpoint = key.value ? nextEndpoint : "";
+      previousEndpoint = nextEndpoint;
+      const same = saved && nextEndpoint === saved.endpoint;
+      key.setAttribute("placeholder", saved?.key ? same ? "已保存，留空保留原密钥" : "请重新输入对应的 API Key" : "免密服务可留空");
+      models.clear();
+      checked.clear();
+      const seq = invalidate();
+      note("models-status");
+      if (same && saved && !key.value) {
+        models.set(saved.model, null);
+        showModels(saved.model, saved.effort);
+      } else showModels();
+      // When the key was entered first, don't send it to a partial hostname
+      // if the user pauses while typing the URL. Wait for the URL to be committed.
+      if (nextEndpoint && key.value.trim() && (event.target === key || (event).inputType === "insertFromPaste")) {
+        draftKeyEndpoint = nextEndpoint;
+        timer = window.setTimeout(() => void getModels(seq, false), 650);
+      }
+    });
+    endpoint.addEventListener("change", event => {
+      if (!event.isTrusted || fieldset.disabled || !previousEndpoint || !key.value.trim() || draftKeyEndpoint) return;
+      draftKeyEndpoint = previousEndpoint;
+      const seq = invalidate();
+      timer = window.setTimeout(() => void getModels(seq, false), 650);
+    });
+    model.addEventListener("change", event => {
+      if (fieldset.disabled) return;
+      const seq = invalidate();
+      root.querySelector("#custom").hidden = model.value !== manual;
+      showEfforts();
+      if (event.isTrusted && models.get(model.value) === null && !checked.has(model.value)) void getModels(seq, false, model.value);
+    });
+    effort.addEventListener("change", () => {
+      root.querySelector("#custom-effort").hidden = effort.value !== manual;
     });
     fieldset.addEventListener("click", async event => {
       if (!event.isTrusted || !(event.target instanceof HTMLButtonElement) || fieldset.disabled) return;
       const action = event.target.id;
+      if (action === "refresh") {
+        confirm.hidden = true;
+        await getModels(invalidate(), true);
+        return;
+      }
       if (action === "clear") {
         confirm.hidden = false;
         root.querySelector("#cancel").focus();
@@ -390,6 +626,7 @@
         root.querySelector("#clear").focus();
         return;
       }
+      invalidate();
       fieldset.disabled = true;
       try {
         let next = null;
@@ -397,7 +634,7 @@
           next = aiSettings({
             enabled: enabled.checked,
             endpoint: field("endpoint").value, key: field("key").value,
-            model: model.value || field("model-id").value, effort: effort.value, format: field("format").value,
+            model: selectedModel(), effort: selectedEffort(), format: field("format").value,
           }, saved ?? undefined);
           if ((action === "test" || next.enabled) && !await adapter.allow(next.endpoint)) {
             throw new Error("未获得接口的站点访问权限，未保存或发送。");
@@ -439,8 +676,9 @@
   function initAiOptions(host) {
     return mountAiForm(host, {
       load: loadAiOptions,
+      hasPermission: endpoint => chrome.permissions.contains({ origins: [aiHostPermission(endpoint)] }).catch(() => false),
       allow: endpoint => chrome.permissions.request({ origins: [aiHostPermission(endpoint)] }).catch(() => false),
-      transport: fetchAiCompletion,
+      transport: fetchAiRequest,
       async save(config, previous) {
         await navigator.locks.request("biligumi-ai-config", async () => {
           if (JSON.stringify(await loadAiOptions()) !== JSON.stringify(previous)) {

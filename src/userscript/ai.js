@@ -8,20 +8,22 @@
     }
   }
 
-  function sendAiRequest({ url, key, body }) {
+  function sendAiRequest({ url, key, body, method = "POST" }) {
+    const metadata = method === "GET";
     return new Promise((resolve, reject) => {
       const fail = () => reject(new Error("AI 请求失败，请检查接口、网络或脚本管理器的连接权限。"));
       try {
         GM_xmlhttpRequest({
-          url, method: "POST", data: body, responseType: "text", timeout: 28000,
+          url, method, data: body, responseType: "text", timeout: metadata ? 12000 : 28000,
           anonymous: true, redirect: "error",
-          headers: { "Content-Type": "application/json", ...(key ? { Authorization: "Bearer " + key } : {}) },
+          nocache: metadata,
+          headers: { [metadata ? "Accept" : "Content-Type"]: "application/json", ...(key ? { Authorization: "Bearer " + key } : {}) },
           onload: response => {
             if (response.finalUrl && response.finalUrl !== url) return fail();
             resolve({ status: response.status, text: response.status === 200 ? response.responseText || "" : "" });
           },
           onerror: fail, onabort: fail,
-          ontimeout: () => reject(new Error("AI 请求超时，请尝试较低的推理强度。")),
+          ontimeout: () => reject(new Error(metadata ? "读取模型超时。" : "AI 请求超时，请尝试较低的推理强度。")),
         });
       } catch {
         fail();

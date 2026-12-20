@@ -22,6 +22,8 @@
 
   // @shared ai-client.ts
 
+  // @shared ai-models.ts
+
   // @shared ai-form.ts
 
   state.opedSkipHotkey = normalizeHotkey(readValue(STORAGE.opedSkipHotkey, DEFAULT_OPED_SKIP_HOTKEY));

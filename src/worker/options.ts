@@ -2,7 +2,7 @@ import type { AiConfig } from "../shared/ai-client";
 declare const mountAiForm: typeof import("../shared/ai-form").mountAiForm;
 declare const aiSettings: typeof import("../shared/ai-client").aiSettings;
 declare const aiHostPermission: typeof import("./ai-fetch").aiHostPermission;
-declare const fetchAiCompletion: typeof import("./ai-fetch").fetchAiCompletion;
+declare const fetchAiRequest: typeof import("./ai-fetch").fetchAiRequest;
 
 (() => {
   "use strict";
@@ -10,6 +10,8 @@ declare const fetchAiCompletion: typeof import("./ai-fetch").fetchAiCompletion;
   // @shared ai-client.ts
 
   // @worker ai-fetch.ts
+
+  // @shared ai-models.ts
 
   // @shared ai-form.ts
 
@@ -21,8 +23,9 @@ declare const fetchAiCompletion: typeof import("./ai-fetch").fetchAiCompletion;
   function initAiOptions(host: HTMLElement) {
     return mountAiForm(host, {
       load: loadAiOptions,
+      hasPermission: endpoint => chrome.permissions.contains({ origins: [aiHostPermission(endpoint)] }).catch(() => false),
       allow: endpoint => chrome.permissions.request({ origins: [aiHostPermission(endpoint)] }).catch(() => false),
-      transport: fetchAiCompletion,
+      transport: fetchAiRequest,
       async save(config, previous) {
         await navigator.locks.request("biligumi-ai-config", async () => {
           if (JSON.stringify(await loadAiOptions()) !== JSON.stringify(previous)) {
