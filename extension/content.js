@@ -8943,6 +8943,7 @@
       writes.deletionVersion = (writes.deletionVersion || 0) + 1;
       writes.unverifiedEpisodes?.clear();
       writes.acknowledgedConflicts?.clear();
+      delete writes.progressStale;
       delete writes.recoveredProgress;
       writes.progressMissing = false;
       state.manualProgressWrites?.delete(`${context.accountVersion}:${subjectId}`);
@@ -9487,18 +9488,19 @@
     window.close();
   }
 
-  // Never copy credentials or watched states between players. Public IDs
-  // scope cancellations to the same account, subject and affected episodes.
-  // Read this page's own progress before its next batch diff.
+  // Acknowledgements are scoped by public account and episode IDs, never by
+  // credentials. Only a read with this page's account can update its display.
   function bindEpisodeProgressChanges() {
     const source = Math.random().toString(36).slice(2);
     let sequence = 0;
-    const invalidate = (ids) => {
+    const invalidate = (ids, type) => {
       if (!state.subjectId || !state.token) return;
       const writes = getCollectionWriteState(state.subjectId);
       const affected = writes.progressStale?.affected ?? new Set();
       ids?.forEach(id => affected.add(id));
-      const stale = writes.progressStale = { affected };
+      const acknowledged = writes.progressStale?.acknowledged ?? { confirmed: new Map(), createdAt: Date.now() };
+      if (type != null && ids?.length) confirmEpisodeProgress(acknowledged, ids, type);
+      const stale = writes.progressStale = { affected, acknowledged };
       if (!affected.size || !document.hasFocus?.()) return;
       const context = captureCollectionOperationContext();
       const accountId = state.accountId;
@@ -9530,23 +9532,34 @@
     };
     // Covers a suspended tab or an adapter without change listeners.
     window.addEventListener("focus", () => invalidate());
-    state.notifyEpisodeChange = (context, affected) => {
+    state.notifyEpisodeChange = (context, ids, type, cancelled) => {
       const signal = [context.subjectId, source, ++sequence];
-      if (affected?.length && state.accountId && context.accountVersion === state.accountVersion && context.token === state.token) {
-        signal.push(state.accountId, affected.join(","));
+      if (ids?.length && state.accountId && context.accountVersion === state.accountVersion && context.token === state.token) {
+        signal.push(state.accountId, ids.join(","));
+        if (type != null) {
+          const previous = getCollectionWriteState(context.subjectId).progressStale?.acknowledged?.confirmed;
+          if (previous?.size) for (const id of ids) previous.delete(id);
+          signal.push(type);
+          if (cancelled?.length) {
+            const changed = new Set(ids);
+            const extra = cancelled.filter(id => !changed.has(id));
+            if (extra.length) signal.push(extra.join(","));
+          }
+        }
       }
       // A storage failure cannot turn a successful PATCH into a retry.
       writeValueAsync(STORAGE.episodeChange, signal.join("|")).catch(() => {});
     };
     return value => {
       if (typeof value !== "string") return;
-      const [subject, sender, , account, affected] = value.split("|");
+      const [subject, sender, , account, affected, action, cancelled] = value.split("|");
       if (!sender || sender === source || subject !== String(state.subjectId) || !state.token) return;
       if (account && state.accountId && account !== String(state.accountId)) return;
       if (!affected || !state.accountId || account !== String(state.accountId)) return invalidate();
-      const ids = affected.split(",").map(Number).filter(id => Number.isSafeInteger(id) && id > 0);
-      invalidate(ids);
-      cancelPendingAutoWatch(ids);
+      const parseIds = (list) => list.split(",").map(Number).filter(id => Number.isSafeInteger(id) && id > 0);
+      const ids = parseIds(affected);
+      invalidate(ids, action === "2" ? 2 : action === "0" ? 0 : undefined);
+      cancelPendingAutoWatch(cancelled ? ids.concat(parseIds(cancelled)) : ids);
       const progress = state.collectionRefreshContext?.progressRefresh;
       if (!progress?.confirmed.size) return;
       for (const id of ids) {
@@ -9610,7 +9623,8 @@
         // A newer local target may supersede this one while waiting. It
         // must also recheck, even if the storage event hasn't arrived yet.
         if (isCollectionOperationContextCurrent(context)) {
-          getCollectionWriteState(context.subjectId, context.accountVersion).progressStale = {};
+          const writes = getCollectionWriteState(context.subjectId, context.accountVersion);
+          writes.progressStale = { ...writes.progressStale };
         }
         if (!currentTarget()) return;
         const waiting = "正在等待其他标签页保存章节进度...";
@@ -9877,6 +9891,17 @@
         // Keep an unacknowledged batch if the read could still predate it.
         // Only a new, explicit target may supersede those outstanding IDs.
         acknowledgeEpisodeWrites(writes, queue);
+        // A lock orders PATCHes but cannot make a replica catch up. An
+        // explicit target must cover a conflicting ID even if the old GET
+        // looks like a no-op. Never use the notification as a server read.
+        const external = stale?.acknowledged;
+        if (manual && external?.confirmed.size && !expireEpisodeAcknowledgements(external)) {
+          const reported = new Map(rows.map(row => [row.episode.id, row.type]));
+          for (const [id, type] of external.confirmed) {
+            const seen = reported.get(id) ?? 0;
+            if ((seen === 0 || seen === 2) && seen !== type) markEpisodeProgressConflict(writes, id, type);
+          }
+        }
         // A full refresh may already have recovered one watch while another
         // reply is still missing. An older empty replica cannot undo it or
         // justify repeating it. Keep explicit remote statuses and lost undos.
@@ -9947,8 +9972,7 @@
     try {
       if (toDone.length) {
         setBusy(message, context);
-        const affected = toUndone.length ? toDone : toDone.concat(cancelled);
-        if (!await patchEpisodes(toDone, 2, "", false, context, undefined, affected) || !active()) return;
+        if (!await patchEpisodes(toDone, 2, "", false, context, undefined, toUndone.length ? undefined : cancelled) || !active()) return;
         commit(toDone, 2);
       }
       if (toUndone.length && queue.latest === context) {
@@ -10047,7 +10071,7 @@
   }
 
   async function patchEpisodes(episodeIds, type, message, reload = true,
-    context = captureCollectionOperationContext(), canContinue, affected = episodeIds) {
+    context = captureCollectionOperationContext(), canContinue, cancelled) {
     if (!isCollectionOperationContextCurrent(context) || state.collectionEditContext?.deleting) return false;
     if (!state.subjectId) throw new Error("请先绑定 Bangumi 条目");
     ensureCollectionForEpisodeSync();
@@ -10162,8 +10186,8 @@
       // Validate the refreshed identity before accepting success or failure.
       if (automatic) await Promise.resolve(request).finally(() => automatic.trackingReady);
       else await request;
-      state.notifyEpisodeChange?.(context, affected);
-      if (reply.superseded) return false;
+      if (reply.superseded || deletionVersion !== writes.deletionVersion) return false;
+      state.notifyEpisodeChange?.(context, episodeIds, type, cancelled);
       retireEarlier();
     } catch (error) {
       if (reply.superseded || deletionVersion !== writes.deletionVersion) return false;

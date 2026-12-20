@@ -60,7 +60,7 @@ export interface CollectionWriteState {
   unverifiedEpisodes?: Map<number, 0 | 2>;
   acknowledgedConflicts?: Set<number>;
   progressMissing?: boolean;
-  progressStale?: { affected?: Set<number> };
+  progressStale?: { affected?: Set<number>; acknowledged?: EpisodeAcknowledgements };
   // Only another complete progress read can supersede a recovery.
   recoveredProgress?: { stale?: CollectionWriteState["progressStale"] };
   progressReadBarrier?: number;
@@ -68,7 +68,7 @@ export interface CollectionWriteState {
 }
 
 export interface CollectionState {
-  notifyEpisodeChange?: (context: CollectionOperationContext, affected?: readonly number[]) => void;
+  notifyEpisodeChange?: (context: CollectionOperationContext, ids?: readonly number[], type?: 0 | 2, cancelled?: readonly number[]) => void;
   subjectId: number | null;
   username: string;
   accountId: number | null;

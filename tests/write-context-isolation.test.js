@@ -1664,6 +1664,76 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a batch after another tab's PATCH cannot skip an undo or mark on a lagging replica", async () => {
+    for (const mode of ["reset", "undo", "mixed", "rejected reset", "repeated", "other account"]) {
+      const undo = mode === "undo", repeated = mode === "repeated";
+      const initial = undo ? [1001] : [];
+      const remote = new Set(initial), listeners = [], sent = [];
+      let cleaned = 0;
+      const tab = first => {
+        const scope = progressSandbox(source, extension, {
+          document: { querySelector: () => ({ value: first || repeated || undo ? "2" : mode === "mixed" ? "1" : "0" }) },
+          createBgmApiRelayScope: () => ({}), finishBgmApiRelayScope: noop,
+          clearCollectionSegmentProgressForSubject: async () => { cleaned++; },
+          writeValueAsync: async (_key, value) => { for (const notify of listeners) notify(value); },
+          bgmRequestPagedData: async () => ({
+            data: (repeated ? [...remote] : initial).map(id => ({ episode: { id }, type: 2 })),
+          }),
+          bgmRequest: async (_path, { body }) => {
+            sent.push([Array.from(body.episode_id), body.type]);
+            if (!first && mode === "rejected reset" && sent.length === 2) {
+              throw Object.assign(new Error("denied"), { status: 403 });
+            }
+            for (const id of body.episode_id) body.type === 2 ? remote.add(id) : remote.delete(id);
+          },
+        }, ["bindEpisodeProgressChanges"]);
+        scope.state.accountId = !first && mode === "other account" ? 88 : 77;
+        scope.window.addEventListener = noop;
+        listeners.push(scope.api.bindEpisodeProgressChanges());
+        for (const id of initial) scope.api.applySingleEpisodeProgress(id, 2);
+        return scope;
+      };
+      const a = tab(true), b = tab(false);
+      if (undo) await a.api.toggleEpisode(1001, true);
+      else await a.api.saveProgressFromInput();
+      assert.equal(b.api.getEpisodeCollectionType(1001), undo ? 2 : 0);
+      if (mode === "rejected reset") {
+        await assert.rejects(b.api.saveProgressFromInput(), /denied/);
+        assert.equal(cleaned, 0);
+      }
+      await b.api.saveProgressFromInput();
+      if (mode === "other account" || repeated) assert.equal(sent.length, 1, mode);
+      const expected = mode === "other account" || repeated || undo ? [1001, 1002] : mode === "mixed" ? [1001] : [];
+      assert.deepEqual([...remote].sort(), expected, mode);
+      assert.equal(cleaned, Number(!repeated && !undo && mode !== "mixed"), mode);
+    }
+  });
+
+  test(label + ": only recent, unsuperseded cross-tab writes can contradict an empty progress check", async () => {
+    for (const mode of ["fresh", "expired", "newer reset", "other status", "local undo"]) {
+      let clock = 100000, focus;
+      const patches = [];
+      const scope = progressSandbox(source, extension, {
+        Date: { now: () => clock },
+        document: { querySelector: () => ({ value: "0" }) },
+        window: { addEventListener: (_name, callback) => { focus = callback; }, setTimeout: noop },
+        createBgmApiRelayScope: () => ({}), finishBgmApiRelayScope: noop,
+        clearCollectionSegmentProgressForSubject: async () => {}, writeValueAsync: async () => {},
+        bgmRequestPagedData: async () => ({ data: mode === "other status" ? [{ episode: { id: 1001 }, type: 1 }] : [] }),
+        bgmRequest: async (_path, { body }) => { patches.push([Array.from(body.episode_id), body.type]); },
+      }, ["bindEpisodeProgressChanges"]);
+      scope.state.accountId = 77;
+      const receive = scope.api.bindEpisodeProgressChanges();
+      receive("101|a|1|77|1001|2");
+      if (mode === "newer reset") receive("101|a|2|77|1001|0");
+      if (mode === "local undo") await scope.api.toggleEpisode(1001, true);
+      clock += mode === "expired" ? 300001 : 500;
+      focus();
+      await scope.api.saveProgressFromInput();
+      assert.deepEqual(patches, ["fresh", "local undo"].includes(mode) ? [[[1001], 0]] : [], mode);
+    }
+  });
+
   test(label + ": a waiting shared lock cannot reserve a transport, deadlock a reset or outlive its episode", async () => {
     for (const mode of ["reset", "pause", "route", "token", "removed", "click first", "playback first"]) {
       const locks = progressLocks(), gate = deferred(), video = { duration: 100, currentTime: 79 };

@@ -284,6 +284,7 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
       writes.deletionVersion = (writes.deletionVersion || 0) + 1;
       writes.unverifiedEpisodes?.clear();
       writes.acknowledgedConflicts?.clear();
+      delete writes.progressStale;
       delete writes.recoveredProgress;
       writes.progressMissing = false;
       state.manualProgressWrites?.delete(`${context.accountVersion}:${subjectId}`);
