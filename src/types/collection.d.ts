@@ -58,8 +58,11 @@ export interface CollectionWriteState {
   idle: Promise<void> | null;
   pendingEpisodeReplies?: Set<{ id: number; superseded: boolean }>;
   unverifiedEpisodes?: Map<number, 0 | 2>;
+  acknowledgedConflicts?: Set<number>;
   progressMissing?: boolean;
   progressStale?: { affected?: Set<number> };
+  // Only another complete progress read can supersede a recovery.
+  recoveredProgress?: { stale?: CollectionWriteState["progressStale"] };
   progressReadBarrier?: number;
   deletionVersion?: number;
 }

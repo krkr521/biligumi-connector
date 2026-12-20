@@ -51,6 +51,7 @@
           }
           const readVersion = writes.version;
           const scheduled = context.progressRefresh && getPendingEpisodeProgress(writes);
+          const staleAtRead = writes.progressStale;
           const readSeq = ++writes.readSeq;
           if (scheduled) context.progressRefresh.readSeq = readSeq;
           // Only mutable user data needs refreshing after an edit. Bypass reads
@@ -88,6 +89,8 @@
             if (episodeCollections && currentProgress && !progressUnavailable
               && (collection || !state.collection || episodeCollections.data?.length)) {
               state.episodeCollections = episodeCollections.data || [];
+              writes.recoveredProgress = collection && (writes.progressMissing || writes.unverifiedEpisodes?.size)
+                ? { stale: staleAtRead } : undefined;
               writes.progressMissing = false;
               const queue = state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`);
               // Confirm lost episode replies from the complete server read

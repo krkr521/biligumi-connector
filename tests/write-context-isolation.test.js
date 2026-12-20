@@ -37,7 +37,7 @@ function sandbox(source, extension, names, extra = {}) {
   };
   const functions = [...new Set([
     "captureCollectionOperationContext", "isCollectionOperationContextCurrent", "setAccessTokenState", "resetAutoWatchObservationState", "getCollectionWriteState", "trackCollectionWrite",
-    "finishManualProgressQueue", "reconcileEpisodeProgress", "inheritPendingEpisodeProgress", "needsEpisodeProgressRecheck",
+    "finishManualProgressQueue", "reconcileEpisodeProgress", "markEpisodeProgressConflict", "inheritPendingEpisodeProgress", "needsEpisodeProgressRecheck",
     "expireEpisodeAcknowledgements", "confirmEpisodeProgress",
     "writeCollectionEdit", "handleCollectionOperationFailure", "cancelPendingAutoWatch", "getPendingEpisodeProgress", "applyProgressTarget", "ensureToken", "hasCollection", "getCollectionType", "ensureCollectionForEpisodeSync",
     "initialSyncEntry", "normalizeStoredMap", "initialNumber", "isInitialRecord",
@@ -795,6 +795,140 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       assert.equal(reads, missingRead + (mode === "partial" || mode === "batch-offline" ? 2 : 1), mode);
       assert.equal(scope.state.busy, false);
       assert.equal(scope.state.manualProgressWrites.size, 0);
+    }
+  });
+
+  test(label + ": a batch recheck cannot lose a watch recovered by a full refresh or repeat it for an unrelated lost reply", async () => {
+    for (const mode of ["lost", "lost keep", "missing", "missing keep", "focus", "focus first", "focus first keep",
+      "focus first missing keep", "focus after keep", "missing first", "editor", "rejected", "independent", "ignored", "lost undo"]) {
+      const keep = mode.endsWith("keep"), input = { value: keep ? "1" : "0" };
+      const restore = mode === "focus after keep";
+      const remote = new Set(mode === "missing first" ? [1001] : []), patches = [];
+      let histories = 0, cleaned = 0, phase = "lost", focused;
+      const scope = progressSandbox(source, extension, {
+        document: { querySelector: () => input },
+        window: { addEventListener: (name, callback) => { if (name === "focus") focused = callback; }, setTimeout: noop },
+        clearCollectionSegmentProgressForSubject: async () => { cleaned++; },
+        writeValueAsync: async () => {}, writeJsonValueAsync: async () => { histories++; },
+        bgmRequest: (path, { method, body }) => {
+          if (method !== "PATCH") return path.startsWith("/v0/subjects/") ? { id: 101 } : { type: 3, rate: 8 };
+          const write = async () => {
+            if (!body.episode_id) return;
+            patches.push([Array.from(body.episode_id), body.type]);
+            if (phase === "lost") {
+              // Only EP1 reached the server. Neither click got a reply.
+              if (body.type === 0) remote.delete(1001);
+              else if (body.episode_id[0] === 1001) remote.add(1001);
+              throw Object.assign(new Error("lost"), { transportKind: "ipc" });
+            }
+            if (phase === "rejected") throw Object.assign(new Error("denied"), { status: 403 });
+            for (const id of body.episode_id) body.type === 2 ? remote.add(id) : remote.delete(id);
+          };
+          return scope.api.trackCollectionWrite(write(), 101, scope.state.accountVersion);
+        },
+        bgmRequestPagedData: async path => {
+          if (path.startsWith("/v0/episodes?")) return { data: scope.state.episodes };
+          if (phase === "missing") return { data: [], notFound: true };
+          if (phase === "fresh") return { data: [...remote].map(id => ({ episode: { id }, type: 2 })) };
+          // A different replica can still predate the recovered watch.
+          return { data: mode === "ignored" ? [{ episode: { id: 1001 }, type: 3 }] : [] };
+        },
+      }, ["bindEpisodeProgressChanges", "refreshCollectionAfterSave"], true);
+      scope.state.accountId = 77;
+      scope.api.bindEpisodeProgressChanges();
+      const two = mode.startsWith("lost") || mode === "editor" || mode === "rejected";
+      if (mode === "missing first") {
+        phase = "missing";
+        await scope.api.loadSubjectBundle();
+      } else {
+        await assert.rejects(scope.api.toggleEpisode(1001, false), /lost/);
+        if (two) await assert.rejects(scope.api.toggleEpisode(1002, false), /lost/);
+      }
+      if (mode.startsWith("focus first")) focused();
+      phase = "fresh";
+      if (mode === "editor") {
+        const context = scope.api.captureCollectionOperationContext();
+        await scope.api.writeCollectionEdit(context, { rate: 8 }, "saving");
+        await scope.api.refreshCollectionAfterSave(context);
+      } else await scope.api.loadSubjectBundle();
+      assert.equal(scope.api.getEpisodeCollectionType(1001), 2);
+      await new Promise(setImmediate);
+      assert.equal(histories, mode === "missing first" ? 0 : 1);
+      if (mode === "independent") {
+        remote.clear();
+        await scope.api.loadSubjectBundle();
+        assert.equal(scope.api.getEpisodeCollectionType(1001), 0);
+      }
+      if (mode === "lost undo") {
+        phase = "lost";
+        await assert.rejects(scope.api.toggleEpisode(1001, true), /lost/);
+      }
+      if (restore) remote.clear();
+      if (restore || mode === "focus" || mode === "missing first") focused();
+      else if (!two && (!mode.startsWith("focus first") || mode === "focus first missing keep")) {
+        phase = "missing";
+        await scope.api.loadSubjectBundle();
+      }
+      if (mode === "ignored") remote.clear();
+      patches.length = 0;
+      if (mode === "rejected") {
+        phase = "rejected";
+        await assert.rejects(scope.api.saveProgressFromInput(), /denied/);
+        assert.deepEqual(patches.pop(), [[1001, 1002], 0]);
+        assert.equal(cleaned, 0);
+      }
+      phase = "lag";
+      await scope.api.saveProgressFromInput();
+      const ids = keep || ["ignored", "independent", "lost undo"].includes(mode) ? [] : [1001];
+      if (two) ids.push(1002);
+      const expected = restore ? [[[1001], 2]] : ids.length ? [[ids, 0]] : [];
+      assert.deepEqual(patches, expected, mode);
+      assert.deepEqual([...remote], keep ? [1001] : [], mode);
+      assert.equal(scope.api.getEpisodeCollectionType(1001), keep ? 2 : mode === "ignored" ? 3 : 0, mode);
+      assert.equal(cleaned, keep ? 0 : 1);
+      await scope.api.saveProgressFromInput();
+      assert.equal(patches.length, expected.length, "no repeat on the next identical target");
+      assert.equal(histories, restore ? 2 : mode === "missing first" ? 0 : 1, mode);
+      assert.equal(scope.state.manualProgressWrites.size, 0);
+    }
+  });
+
+  test(label + ": rechecking an already recorded watch after a rejected reset does not record it again", async () => {
+    for (const mode of ["manual", "automatic", "replacement", "delete"]) {
+      const input = { value: "1" };
+      let histories = 0, focused, stale = true, patches = 0;
+      const scope = progressSandbox(source, extension, {
+        document: { querySelector: () => input }, window: { addEventListener: (name, fn) => { if (name === "focus") focused = fn; }, setTimeout: noop },
+        getCurrentUsername: async () => "account_A", requestBangumiFirstPartyDelete: async () => {},
+        getCurrentNormalEpisode: () => scope.state.episodes[0], readValueFresh: async () => "TOKEN_A",
+        writeValueAsync: async () => {}, writeJsonValueAsync: async () => { histories++; },
+        bgmRequest: async (path, { method }) => {
+          if (method !== "PATCH") return path.startsWith("/v0/subjects/") ? { id: 101 } : { type: 3 };
+          if (++patches === 2) throw Object.assign(new Error("denied"), { status: 403 });
+          if (patches === 3) throw Object.assign(new Error("lost"), { transportKind: "ipc" });
+        },
+        bgmRequestPagedData: async path => ({ data: path.startsWith("/v0/episodes?") ? scope.state.episodes
+          : stale ? [] : [{ episode: { id: 1001 }, type: 2 }] }),
+      }, ["bindEpisodeProgressChanges", "deleteCollection"], true);
+      scope.api.bindEpisodeProgressChanges();
+      await scope.api.saveProgressFromInput();
+      focused();
+      input.value = "0";
+      await assert.rejects(scope.api.saveProgressFromInput(), /denied/);
+      assert.equal(histories, 1);
+      stale = false;
+      if (mode === "automatic") await scope.api.checkAutoWatchProgress();
+      else if (mode === "delete") await scope.api.deleteCollection(101);
+      else {
+        if (mode === "replacement") await assert.rejects(scope.api.toggleEpisode(1001, false), /lost/);
+        await scope.api.loadSubjectBundle();
+      }
+      await new Promise(setImmediate);
+      assert.equal(histories, mode === "replacement" ? 2 : 1, mode);
+      const writes = scope.api.getCollectionWriteState(101);
+      assert.equal(writes.unverifiedEpisodes.size, 0);
+      assert.equal(writes.acknowledgedConflicts?.size || 0, 0);
+      assert.equal(patches, mode === "replacement" ? 3 : 2);
     }
   });
 

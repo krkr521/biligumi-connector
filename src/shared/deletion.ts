@@ -544,6 +544,15 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     progress.createdAt = now;
   }
 
+  // A confirmed watch that conflicts with a later read still needs a
+  // decision, but seeing it again cannot create a second history entry.
+  function markEpisodeProgressConflict(writes: CollectionWriteState, id: number, type: WatchedStatus): void {
+    const unresolved = writes.unverifiedEpisodes ??= new Map();
+    if (unresolved.has(id)) return;
+    unresolved.set(id, type);
+    if (type === 2) (writes.acknowledgedConflicts ??= new Set()).add(id);
+  }
+
   // A stable full read can confirm a lost PATCH just as a direct reply can.
   // Never infer a sync from another episode that happened to be watched.
   function acknowledgeEpisodeWrites(writes: CollectionWriteState, queue?: ManualProgressQueue): void {
@@ -555,7 +564,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         const progress = queue.progress ??= { confirmed: new Map(), createdAt: Date.now() };
         confirmEpisodeProgress(progress, [id], type);
       }
-      if (type === 2) confirmed.push(id);
+      if (type === 2 && !writes.acknowledgedConflicts?.delete(id)) confirmed.push(id);
     });
     if (confirmed.length) recordEpisodeSync(confirmed);
   }
@@ -652,8 +661,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         // Follow the complete read for that episode only. A lagging replica
         // still needs an explicit target before we can forget the conflict.
         if (!snapshot?.changedElsewhere?.has(id) || scheduled !== snapshot.confirmed) continue;
-        const unresolved = writes.unverifiedEpisodes ??= new Map();
-        if (!unresolved.has(id)) unresolved.set(id, type);
+        markEpisodeProgressConflict(writes, id, type);
       } else verifiedEarlier?.set(id, type);
       pending.delete(id);
       queue?.progress?.confirmed.delete(id);
@@ -675,6 +683,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     ensureCollectionForEpisodeSync();
     const writes = getCollectionWriteState(context.subjectId, context.accountVersion);
     const progress = inheritPendingEpisodeProgress(queue, writes);
+    const wantedDone = new Set(episodeIds.slice(0, count));
     const deletionVersion = writes.deletionVersion;
     const active = () => isCollectionOperationContextCurrent(context) && hasCollection()
       && deletionVersion === writes.deletionVersion && !state.collectionEditContext?.deleting;
@@ -692,7 +701,11 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         if (!active() || queue.latest !== context) return false;
         if (writes.count || version !== writes.version || publishedRead !== writes.publishedRead || stale !== writes.progressStale
           || state.collectionRefreshContext !== context) return false;
+        const recovery = writes.recoveredProgress;
+        const previous = manual && (writes.progressMissing || writes.unverifiedEpisodes?.size || recovery)
+          ? state.episodeCollections : null;
         state.episodeCollections = rows;
+        delete writes.recoveredProgress;
         writes.progressMissing = false;
         delete writes.progressStale;
         writes.progressReadBarrier = writes.readSeq;
@@ -707,8 +720,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
             // behind. Keep this uncertainty across rejected or partial saves
             // until a read confirms the old write or a new one supersedes it.
             if (manual && stale) {
-              const unresolved = writes.unverifiedEpisodes ??= new Map();
-              if (!unresolved.has(id)) unresolved.set(id, type);
+              markEpisodeProgressConflict(writes, id, type);
               confirmed.delete(id);
             }
             return;
@@ -719,6 +731,19 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         // Keep an unacknowledged batch if the read could still predate it.
         // Only a new, explicit target may supersede those outstanding IDs.
         acknowledgeEpisodeWrites(writes, queue);
+        // A full refresh may already have recovered one watch while another
+        // reply is still missing. An older empty replica cannot undo it or
+        // justify repeating it. Keep explicit remote statuses and lost undos.
+        if (previous) {
+          const reported = new Set(rows.filter(row => row.type !== 0).map(row => row.episode.id));
+          for (const { episode, type } of previous) {
+            const id = episode.id;
+            if (type !== 2 || reported.has(id) || progress.confirmed.has(id) || writes.unverifiedEpisodes?.has(id)) continue;
+            // A change since recovery may really have undone this watch.
+            // Let an explicit mark restore it, or include it in the reset.
+            if (!stale || stale === recovery?.stale || !wantedDone.has(id)) progress.confirmed.set(id, 2);
+          }
+        }
         // A lagging read for one lost reply must not undo acknowledged
         // changes to other episodes in the same manual queue.
         applyLocalEpisodeProgress(progress.confirmed);
@@ -753,7 +778,6 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     }
     const cancelled = episodeIds.slice(count);
     cancelPendingAutoWatch(cancelled);
-    const wantedDone = new Set(episodes.slice(0, count).map((ep) => Number(ep.id)));
     const toDone: number[] = [];
     const toUndone: number[] = [];
 
@@ -912,7 +936,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
           writes.unverifiedEpisodes.delete(id);
           writes.progressReadBarrier = writes.readSeq;
           state.collectionRefreshContext = context;
-          if (type === 2) recordEpisodeSync(episodeIds);
+          if (type === 2 && !writes.acknowledgedConflicts?.delete(id)) recordEpisodeSync(episodeIds);
           return true;
         }
       } catch (error) {
@@ -965,6 +989,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         const queue = state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`);
         for (const id of episodeIds) {
           pending.set(id, type);
+          writes.acknowledgedConflicts?.delete(id);
           // Only a real read can resolve a newer ambiguous change to this ID.
           queue?.progress?.confirmed.delete(id);
         }
@@ -978,7 +1003,10 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     }
     if (!isCollectionOperationContextCurrent(context) || !hasCollection() || deletionVersion !== writes.deletionVersion) return false;
     const pending = writes.unverifiedEpisodes;
-    if (pending) for (const id of episodeIds) pending.delete(id);
+    if (pending) for (const id of episodeIds) {
+      pending.delete(id);
+      writes.acknowledgedConflicts?.delete(id);
+    }
     if (manualMark) cancelPendingAutoWatch(episodeIds);
     if (type === 2) recordEpisodeSync(episodeIds);
     if (reload) {

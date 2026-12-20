@@ -283,6 +283,8 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
       // been reopened or a replacement collection is created before they finish.
       writes.deletionVersion = (writes.deletionVersion || 0) + 1;
       writes.unverifiedEpisodes?.clear();
+      writes.acknowledgedConflicts?.clear();
+      delete writes.recoveredProgress;
       writes.progressMissing = false;
       state.manualProgressWrites?.delete(`${context.accountVersion}:${subjectId}`);
     } catch (error) {

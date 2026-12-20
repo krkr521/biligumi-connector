@@ -69,7 +69,7 @@ function createHarness(sourcePath, behavior = {}) {
     },
   };
   const names = [
-    "getPendingEpisodeProgress", "reconcileEpisodeProgress",
+    "getPendingEpisodeProgress", "reconcileEpisodeProgress", "markEpisodeProgressConflict",
     "expireEpisodeAcknowledgements",
     "getCollectionWriteState", "trackCollectionWrite", "writeCollectionEdit", "handleCollectionOperationFailure", "setBusy", "openCollectionEditor", "closeCollectionEditor", "saveCollectionEditor", "setCollectionEditorSaving", "refreshCollectionAfterSave", "collectionMatchesPatch", "mergePendingCollection",
     "captureCollectionOperationContext", "isCollectionOperationContextCurrent", "getCollectionReadPath", "getCurrentUsername",

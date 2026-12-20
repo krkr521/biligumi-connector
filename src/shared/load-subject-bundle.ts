@@ -152,6 +152,7 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
       const toggleRead = manual && manual.refreshOwner === collectionRefreshContext && manual.progress?.confirmed === snapshot?.confirmed;
       const pending = snapshot && getPendingEpisodeProgress(writes);
       const confirmed = uiContext.confirmedEpisodes ?? (preserveLocal || toggleRead ? pending : undefined);
+      const staleAtRead = writes.progressStale;
       const subjectRead = ++writes.readSeq;
       readSeq = subjectRead;
       // A failed request cannot retire a mark. A successful independent
@@ -265,6 +266,8 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
         if (progressMissing) writes.progressMissing = true;
         if (currentProgress && !progressUnavailable && (collection || !state.collection || episodeCollections?.data.length)) {
           state.episodeCollections = episodeCollections?.data ?? [];
+          writes.recoveredProgress = collection && (writes.progressMissing || writes.unverifiedEpisodes?.size)
+            ? { stale: staleAtRead } : undefined;
           writes.progressMissing = false;
           const queue = collection ? state.manualProgressWrites?.get(`${accountVersion}:${subjectId}`) : undefined;
           if (collection && episodeCollections && writes.unverifiedEpisodes?.size) acknowledgeEpisodeWrites(writes, queue);
