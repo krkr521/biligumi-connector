@@ -212,6 +212,11 @@ function mock({ isExt, store, scenario }) {
       if (scenario === "tabs" && p === "/v0/users/-/collections/101/episodes") {
         // Both players see the same simulated API. In GM each page has
         // its own fetch stub, whereas the extension shares a single worker.
+        if (method === "PATCH" && log.holdBatch) {
+          log.holdBatch = false;
+          await new Promise(resolve => { log.releaseBatch = resolve; });
+          delete log.releaseBatch;
+        }
         log.progress = (isExt ? log.progress : JSON.parse(localStorage.getItem("mockProgress"))) ?? [1001, 1002];
         if (method === "PATCH") {
           const done = new Set(log.progress);
@@ -817,13 +822,18 @@ async function tabs({ ctx, io, page, isExt, log }) {
   const auto = '[data-action="set-auto-progress-mode"][data-mode="auto"]';
   await second.goto(url + "?case=tabs");
   await second.locator(auto + ".active").waitFor();
-  const save = async (tab, value) => {
+  const submit = async (tab, value) => {
     await tab.bringToFront();
     const panel = tab.locator("#biligumi-connector-panel");
     await panel.locator("[data-role=progress]").fill(String(value));
     await panel.locator("[data-action=save-progress]").click();
+    return panel;
+  };
+  const readProgress = () => io.evaluate(ext => ext ? fixture.progress : JSON.parse(localStorage.getItem("mockProgress")), isExt);
+  const save = async (tab, value) => {
+    const panel = await submit(tab, value);
     await panel.getByText(/章节进度(?:已提交为|已经是)/).first().waitFor();
-    const remote = await io.evaluate(ext => ext ? fixture.progress : JSON.parse(localStorage.getItem("mockProgress")), isExt);
+    const remote = await readProgress();
     if (await panel.getByText(/章节进度已提交为/).count()) await panel.getByText("已同步 Bangumi 数据。").waitFor();
     return [remote, await panel.locator(".biligumi-episode.done").count()];
   };
@@ -831,6 +841,27 @@ async function tabs({ ctx, io, page, isExt, log }) {
   log("首页清空两集", [[], 0], await save(page, 0));
   log("另一页按原先显示的两集保存，补回已撤销的集数", [[1001, 1002], 2], await save(second, 2));
   log("首页再次清零，撤销另一页刚标记的两集", [[], 0], await save(page, 0));
+  // Starting with only EP2 watched, two independent diffs would cancel
+  // EP2 and mark only EP1. The queued save must see the completed reset.
+  await io.evaluate(ext => {
+    fixture.progress = [1002];
+    fixture.holdBatch = true;
+    if (!ext) localStorage.setItem("mockProgress", JSON.stringify(fixture.progress));
+  }, isExt);
+  for (const tab of [page, second]) {
+    await tab.locator('#biligumi-connector-panel [data-action="refresh"]').click();
+    await tab.locator(".biligumi-foot").filter({ hasText: "1/2 已看" }).waitFor();
+  }
+  const resetting = await submit(page, 0);
+  const deadline = Date.now() + 5000;
+  while (!(await io.evaluate(() => !!fixture.releaseBatch)) && Date.now() < deadline) await wait(30);
+  assert.ok(await io.evaluate(() => !!fixture.releaseBatch));
+  const marking = await submit(second, 2);
+  await marking.getByText(/正在等待其他标签页/).first().waitFor();
+  await io.evaluate(() => fixture.releaseBatch());
+  for (const panel of [resetting, marking]) await panel.getByText("已同步 Bangumi 数据。").waitFor();
+  log("两个页面同时提交清零和两集后，双方回读最后的目标", [[1001, 1002], 2, 2],
+    [await readProgress(), await resetting.locator(".biligumi-episode.done").count(), await marking.locator(".biligumi-episode.done").count()]);
   await page.bringToFront();
   await page.locator(pause).click();
   await second.locator(pause + ".active").waitFor();

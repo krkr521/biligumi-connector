@@ -26,6 +26,7 @@ export interface EpisodeAcknowledgements {
   createdAt: number;
   confirmed: Map<number, 0 | 2>;
   verifiedEarlier?: ReadonlyMap<number, 0 | 2>;
+  changedElsewhere?: Set<number>;
 }
 
 export interface CollectionOperationContext {
@@ -64,7 +65,7 @@ export interface CollectionWriteState {
 }
 
 export interface CollectionState {
-  notifyEpisodeChange?: (subjectId: number) => void;
+  notifyEpisodeChange?: (context: CollectionOperationContext, affected?: readonly number[]) => void;
   subjectId: number | null;
   username: string;
   accountId: number | null;

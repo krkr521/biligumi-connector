@@ -9500,9 +9500,9 @@
     window.close();
   }
 
-  // Notify other players that their snapshot may be old. Never copy account
-  // information or progress between pages; only the issuing page knows the
-  // outcome. Read the current account's own data before its next batch diff.
+  // Never copy credentials or watched states between players. Public IDs
+  // scope cancellations to the same account, subject and affected episodes.
+  // Read this page's own progress before its next batch diff.
   function bindEpisodeProgressChanges() {
     const source = Math.random().toString(36).slice(2);
     let sequence = 0;
@@ -9511,15 +9511,28 @@
     };
     // Covers a suspended tab or an adapter without change listeners.
     window.addEventListener("focus", invalidate);
-    state.notifyEpisodeChange = (subjectId) => {
-      const signal = [subjectId, source, ++sequence].join("|");
+    state.notifyEpisodeChange = (context, affected) => {
+      const signal = [context.subjectId, source, ++sequence];
+      if (affected?.length && state.accountId && context.accountVersion === state.accountVersion && context.token === state.token) {
+        signal.push(state.accountId, affected.join(","));
+      }
       // A storage failure cannot turn a successful PATCH into a retry.
-      writeValueAsync(STORAGE.episodeChange, signal).catch(() => {});
+      writeValueAsync(STORAGE.episodeChange, signal.join("|")).catch(() => {});
     };
     return value => {
       if (typeof value !== "string") return;
-      const [subject, sender] = value.split("|");
-      if (sender && sender !== source && subject === String(state.subjectId)) invalidate();
+      const [subject, sender, , account, affected] = value.split("|");
+      if (!sender || sender === source || subject !== String(state.subjectId) || !state.token) return;
+      if (account && state.accountId && account !== String(state.accountId)) return;
+      invalidate();
+      if (!affected || !state.accountId || account !== String(state.accountId)) return;
+      const ids = affected.split(",").map(Number).filter(id => Number.isSafeInteger(id) && id > 0);
+      cancelPendingAutoWatch(ids);
+      const progress = state.collectionRefreshContext?.progressRefresh;
+      if (!progress?.confirmed.size) return;
+      for (const id of ids) {
+        if (progress.confirmed.has(id)) (progress.changedElsewhere ??= new Set()).add(id);
+      }
     };
   }
 
@@ -9630,6 +9643,7 @@
     if (now - progress.createdAt <= 5 * 60 * 1000) return false;
     progress.confirmed.clear();
     progress.verifiedEarlier = undefined;
+    progress.changedElsewhere = undefined;
     return true;
   }
 
@@ -9638,7 +9652,10 @@
   function confirmEpisodeProgress(progress, ids, type) {
     const now = Date.now();
     expireEpisodeAcknowledgements(progress, now);
-    for (const id of ids) progress.confirmed.set(id, type);
+    for (const id of ids) {
+      progress.changedElsewhere?.delete(id);
+      progress.confirmed.set(id, type);
+    }
     progress.createdAt = now;
   }
 
@@ -9704,7 +9721,10 @@
       queue.progress = automatic.progress;
     } else {
       const snapshot = pending && state.collectionRefreshContext?.progressRefresh;
-      queue.progress = { confirmed: new Map(pending), createdAt: snapshot?.createdAt ?? Date.now(), verifiedEarlier: snapshot?.verifiedEarlier };
+      queue.progress = {
+        confirmed: new Map(pending), createdAt: snapshot?.createdAt ?? Date.now(),
+        verifiedEarlier: snapshot?.verifiedEarlier, changedElsewhere: snapshot?.changedElsewhere,
+      };
     }
     return queue.progress;
   }
@@ -9742,8 +9762,14 @@
       });
     }
     for (const [id, type] of pending) {
-      if ((remote.get(id) ?? 0) !== type) continue;
-      verifiedEarlier?.set(id, type);
+      if ((remote.get(id) ?? 0) !== type) {
+        // A later action in another tab can supersede our acknowledgement.
+        // Follow the complete read for that episode only. A lagging replica
+        // still needs an explicit target before we can forget the conflict.
+        if (!snapshot?.changedElsewhere?.has(id) || scheduled !== snapshot.confirmed) continue;
+        const unresolved = writes.unverifiedEpisodes ??= new Map();
+        if (!unresolved.has(id)) unresolved.set(id, type);
+      } else verifiedEarlier?.set(id, type);
       pending.delete(id);
       queue?.progress?.confirmed.delete(id);
     }
@@ -9840,7 +9866,8 @@
     if (episodes.length !== episodeIds.length || episodes.some((ep, index) => ep.id !== episodeIds[index])) {
       throw new Error("章节列表已变化，请重新输入观看进度。");
     }
-    cancelPendingAutoWatch(episodeIds.slice(count));
+    const cancelled = episodeIds.slice(count);
+    cancelPendingAutoWatch(cancelled);
     const wantedDone = new Set(episodes.slice(0, count).map((ep) => Number(ep.id)));
     const toDone = [];
     const toUndone = [];
@@ -9865,13 +9892,14 @@
     try {
       if (toDone.length) {
         setBusy(message, context);
-        if (!await patchEpisodes(toDone, 2, "", false, context) || !active()) return;
+        const affected = toUndone.length ? toDone : toDone.concat(cancelled);
+        if (!await patchEpisodes(toDone, 2, "", false, context, undefined, affected) || !active()) return;
         commit(toDone, 2);
       }
       if (toUndone.length && queue.latest === context) {
         message = "正在取消多余章节...";
         setBusy(message, context);
-        if (!await patchEpisodes(toUndone, 0, "", false, context) || !active()) return;
+        if (!await patchEpisodes(toUndone, 0, "", false, context, undefined, cancelled) || !active()) return;
         commit(toUndone, 0);
       }
     } catch (error) {
@@ -9902,6 +9930,9 @@
     }
     if (!toDone.length && !toUndone.length) {
       if (queue.latest !== context) return;
+      // A manual reset also cancels earlier failed marks cooling down in
+      // another tab, even if the server already reports zero watched.
+      if (cancelled.length) state.notifyEpisodeChange?.(context, cancelled);
       state.message = `章节进度已经是 ${count}/${episodes.length}。`;
       state.error = cleanupError;
       render();
@@ -9961,7 +9992,7 @@
   }
 
   async function patchEpisodes(episodeIds, type, message, reload = true,
-    context = captureCollectionOperationContext(), canContinue) {
+    context = captureCollectionOperationContext(), canContinue, affected = episodeIds) {
     if (!isCollectionOperationContextCurrent(context) || state.collectionEditContext?.deleting) return false;
     if (!state.subjectId) throw new Error("请先绑定 Bangumi 条目");
     ensureCollectionForEpisodeSync();
@@ -10037,13 +10068,13 @@
       // Validate the refreshed identity before accepting success or failure.
       if (automatic) await Promise.resolve(request).finally(() => automatic.trackingReady);
       else await request;
-      state.notifyEpisodeChange?.(context.subjectId);
+      state.notifyEpisodeChange?.(context, affected);
       if (reply.superseded) return false;
       retireEarlier();
     } catch (error) {
       if (reply.superseded || deletionVersion !== writes.deletionVersion) return false;
       if (isEpisodeWriteUncertain(error)) {
-        state.notifyEpisodeChange?.(context.subjectId);
+        state.notifyEpisodeChange?.(context);
         retireEarlier();
         const pending = writes.unverifiedEpisodes ??= new Map();
         const queue = state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`);
@@ -10553,6 +10584,7 @@
       confirmed: new Map(pending),
       createdAt: pending && previousRefresh ? previousRefresh.createdAt : Date.now(),
       verifiedEarlier: pending ? previousRefresh?.verifiedEarlier : undefined,
+      changedElsewhere: pending ? previousRefresh?.changedElsewhere : undefined,
     });
     context.progress = progress;
     const { confirmed } = progress;

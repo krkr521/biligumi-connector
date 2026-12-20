@@ -448,6 +448,7 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
       confirmed: new Map(pending),
       createdAt: pending && previousRefresh ? previousRefresh.createdAt : Date.now(),
       verifiedEarlier: pending ? previousRefresh?.verifiedEarlier : undefined,
+      changedElsewhere: pending ? previousRefresh?.changedElsewhere : undefined,
     });
     context.progress = progress;
     const { confirmed } = progress;

@@ -1543,6 +1543,88 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.deepEqual(writes, [2, 0, 2, 0].map(type => [[1001, 1002], type]));
   });
 
+  test(label + ": another tab can retire a rate-limited observation only for its own account and episodes", async () => {
+    for (const mode of ["reset", "already zero", "one", "single", "unrelated", "account", "failed"]) {
+      let clock = 100000, attempts = 0;
+      const video = { duration: 100, currentTime: 79 };
+      const player = progressSandbox(source, extension, {
+        ...extractConstants(source, ["AUTO_WATCH_RATE_LIMIT_MAX_SECONDS"]),
+        AUTO_WATCH_LARGE_FORWARD_JUMP_SECONDS: 300, Date: { now: () => clock },
+        writeValueAsync: async () => {},
+        getActiveVideoElement: () => video, getCurrentNormalEpisode: () => player.state.episodes[1],
+        bgmRequest: async () => {
+          if (++attempts === 1) throw Object.assign(new Error("limited"), { status: 429, retryAfterSeconds: 1 });
+        },
+      }, ["bindEpisodeProgressChanges", "updateAutoWatchJumpState", "isNaturalAutoWatchTimeAdvance",
+        "handleAutoWatchSyncFailure", "showAutoWatchSyncNotice"]);
+      player.window.addEventListener = noop;
+      player.state.accountId = 77;
+      const receive = player.api.bindEpisodeProgressChanges();
+      const sample = async time => {
+        video.currentTime = time;
+        await player.api.checkAutoWatchProgress();
+      };
+      await sample(79);
+      await sample(81);
+      assert.equal(attempts, 1);
+      assert.equal(player.state.autoWatchRateLimitRetryAt, clock + 1000);
+      const signals = [];
+      const other = progressSandbox(source, extension, {
+        document: { querySelector: () => ({ value: mode === "one" ? "1" : "0" }) },
+        clearCollectionSegmentProgressForSubject: async () => {},
+        writeValueAsync: async (_key, value) => { signals.push(value); receive(value); },
+        bgmRequest: async () => {
+          if (mode === "failed") throw Object.assign(new Error("denied"), { status: 403 });
+        },
+      }, ["bindEpisodeProgressChanges"]);
+      other.state.accountId = mode === "account" ? 88 : 77;
+      other.window.addEventListener = noop;
+      other.api.bindEpisodeProgressChanges();
+      if (mode === "reset") other.state.episodeCollections = [{ episode: other.state.episodes[0], type: 2 }];
+      if (mode === "unrelated") await other.api.toggleEpisode(1001, false);
+      else if (mode === "single") await other.api.toggleEpisode(1002, true);
+      else if (mode === "failed") await assert.rejects(other.api.toggleEpisode(1002, false), /denied/);
+      else await other.api.saveProgressFromInput();
+      assert.equal(signals.length, mode === "failed" ? 0 : 1, mode);
+      assert.doesNotMatch(signals.join(""), /TOKEN_A|account_A/);
+      clock += 2000;
+      await sample(81);
+      const cancelled = ["reset", "already zero", "one", "single"].includes(mode);
+      assert.equal(attempts, cancelled ? 1 : 2, mode);
+      if (cancelled) {
+        await sample(70);
+        await sample(81);
+        assert.equal(attempts, 2, "a new crossing may still mark the episode");
+      }
+    }
+  });
+
+  test(label + ": a delayed read yields only the acknowledgements touched in another tab", async () => {
+    for (const mode of ["same account", "other account", "other subject", "focus", "unknown result"]) {
+      let focus;
+      const scope = progressSandbox(source, extension, {
+        document: { querySelector: () => ({ value: "2" }) },
+        writeValueAsync: async () => {},
+        bgmRequest: async path => path.startsWith("/v0/subjects/") ? { id: 101 } : { type: 3 },
+        bgmRequestPagedData: async path => ({ data: path.startsWith("/v0/episodes?") ? scope.state.episodes : [] }),
+      }, ["bindEpisodeProgressChanges"], true);
+      scope.state.accountId = 77;
+      scope.window.addEventListener = (event, listener) => { if (event === "focus") focus = listener; };
+      const notify = scope.api.bindEpisodeProgressChanges();
+      await scope.api.saveProgressFromInput();
+      if (mode === "focus") focus();
+      else if (mode === "unknown result") notify("101|other|1");
+      else notify((mode === "other subject" ? "202" : "101") + "|other|1|" + (mode === "other account" ? 88 : 77) + "|1002");
+      assert.equal(scope.api.getEpisodeCollectionType(1002), 2, "never copy watched states from the notification");
+      for (const timer of scope.timers.splice(0)) await timer();
+      await new Promise(setImmediate);
+      assert.equal(scope.api.getEpisodeCollectionType(1001), 2, mode);
+      assert.equal(scope.api.getEpisodeCollectionType(1002), mode === "same account" ? 0 : 2, mode);
+      const writes = scope.api.getCollectionWriteState(101);
+      assert.equal(writes.unverifiedEpisodes?.get(1002), mode === "same account" ? 2 : undefined);
+    }
+  });
+
   test(label + ": rejecting a target after a conflicting tab read keeps the affected IDs for the next save", async () => {
     for (const initial of [0, 2]) {
       let target = initial, remote = initial ? 0 : 2, cleaned = 0;
