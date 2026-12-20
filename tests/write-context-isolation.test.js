@@ -1596,6 +1596,144 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(scope.state.busy, false);
   });
 
+  function progressLocks() {
+    const held = new Set();
+    return {
+      held,
+      async request(name, options, callback) {
+        const mode = options.mode || "exclusive";
+        const prior = [...held].filter(lock => lock.name === name && (mode === "exclusive" || lock.mode === "exclusive"));
+        if (options.ifAvailable && prior.length) return callback(null);
+        const lock = { name, mode, ...deferred() };
+        held.add(lock);
+        try {
+          if (prior.length) await Promise.all(prior.map(item => item.promise));
+          return await (callback || options)(lock);
+        } finally {
+          held.delete(lock);
+          lock.resolve();
+        }
+      },
+    };
+  }
+
+  test(label + ": a second tab's count waits for earlier clicks and automatic PATCHes, not their refresh or cleanup", async () => {
+    for (const mode of ["mark", "undo", "automatic", "reset", "rejected"]) {
+      const automatic = mode === "automatic" || mode === "reset";
+      const remote = new Set(mode === "undo" || mode === "reset" ? [1001] : []);
+      const target = mode === "undo" ? 2 : mode === "reset" ? 0 : 1;
+      const sent = deferred(), patch = deferred(), cleanup = deferred();
+      const events = [], locks = progressLocks();
+      const tab = first => progressSandbox(source, extension, {
+        navigator: { locks }, document: { querySelector: () => ({ value: String(target) }) },
+        createBgmApiRelayScope: () => ({}), finishBgmApiRelayScope: noop,
+        getCurrentNormalEpisode: () => a.state.episodes[1],
+        loadSubjectBundle: () => cleanup.promise, clearCurrentCollectionSegmentProgress: () => cleanup.promise,
+        bgmRequestPagedData: async () => {
+          events.push("read");
+          return { data: [...remote].map(id => ({ episode: { id }, type: 2 })) };
+        },
+        bgmRequest: async (_path, { body }) => {
+          events.push([Array.from(body.episode_id), body.type]);
+          if (first) {
+            sent.resolve();
+            await patch.promise;
+            if (mode === "rejected") throw Object.assign(new Error("rejected"), { status: 403 });
+          }
+          for (const id of body.episode_id) body.type === 2 ? remote.add(id) : remote.delete(id);
+        },
+      });
+      const a = tab(true), b = tab(false);
+      for (const id of remote) for (const scope of [a, b]) scope.api.applySingleEpisodeProgress(id, 2);
+      const earlier = automatic ? a.api.checkAutoWatchProgress()
+        : a.api.toggleEpisode(mode === "undo" ? 1001 : 1002, mode === "undo");
+      const first = mode === "rejected" ? assert.rejects(earlier, /rejected/) : earlier;
+      await sent.promise;
+      const last = b.api.saveProgressFromInput();
+      await new Promise(setImmediate);
+      assert.equal(events.length, 1, mode);
+      patch.resolve();
+      await last;
+      assert.equal(locks.held.size, 0, mode);
+      cleanup.resolve();
+      await first;
+      assert.equal(events[1], "read");
+      assert.deepEqual([...remote].sort(), [1001, 1002].slice(0, target), mode);
+      for (const id of [1001, 1002]) assert.equal(b.api.getEpisodeCollectionType(id), remote.has(id) ? 2 : 0);
+      assert.equal(b.state.busy, false);
+    }
+  });
+
+  test(label + ": a waiting shared lock cannot reserve a transport, deadlock a reset or outlive its episode", async () => {
+    for (const mode of ["reset", "pause", "route", "token", "removed", "click first", "playback first"]) {
+      const locks = progressLocks(), gate = deferred(), video = { duration: 100, currentTime: 79 };
+      const held = locks.request("biligumi-connector-progress-v1:101", () => gate.promise);
+      const patches = [];
+      const scope = progressSandbox(source, extension, {
+        navigator: { locks }, document: { querySelector: () => ({ value: "0" }) },
+        getCurrentNormalEpisode: () => scope.state.episodes[0],
+        getActiveVideoElement: () => video, AUTO_WATCH_LARGE_FORWARD_JUMP_SECONDS: 300,
+        createBgmApiRelayScope: () => ({}), finishBgmApiRelayScope: noop,
+        bgmRequestPagedData: async () => ({ data: [] }),
+        bgmRequest: async (_path, { body }) => patches.push(body),
+      }, ["updateAutoWatchJumpState", "isNaturalAutoWatchTimeAdvance"]);
+      await scope.api.checkAutoWatchProgress();
+      const reset = mode === "reset" ? scope.api.saveProgressFromInput() : null;
+      await new Promise(setImmediate);
+      video.currentTime = 81;
+      const mark = ["reset", "pause", "playback first"].includes(mode) ? scope.api.checkAutoWatchProgress()
+        : scope.api.toggleEpisode(1001, false);
+      await new Promise(setImmediate);
+      const overlap = mode === "click first" ? scope.api.checkAutoWatchProgress()
+        : mode === "playback first" ? scope.api.toggleEpisode(1001, false) : null;
+      await new Promise(setImmediate);
+      assert.equal([...locks.held].at(-1).mode, "shared");
+      assert.equal(!!scope.state.autoEpisodeSyncing?.writing, false);
+      assert.equal(scope.api.getCollectionWriteState(101).count, 0);
+      if (mode === "token" || mode === "route") changeContext(scope, mode);
+      if (mode === "pause") scope.isCurrentVideoAutoProgressDisabled = () => true;
+      if (mode === "removed") scope.state.episodes.shift();
+      gate.resolve();
+      await Promise.all([held, reset, overlap, mode === "removed" ? assert.rejects(mark, /章节列表已变化/) : mark]);
+      assert.deepEqual(patches.map(body => [Array.from(body.episode_id), body.type]), overlap ? [[[1001], 2]] : [], mode);
+      assert.equal(locks.held.size, 0);
+      assert.equal(scope.state.manualProgressWrites.size, 0);
+    }
+  });
+
+  test(label + ": a relay choice and a later local batch do not hold progress locks against each other", async () => {
+    for (const automatic of [true, false]) {
+      const locks = progressLocks(), asked = deferred(), choice = deferred(), attempts = [];
+      let watched = false;
+      const scope = progressSandbox(source, extension, {
+        navigator: { locks }, document: { querySelector: () => ({ value: "0" }) },
+        API_BASE: "https://api.bgm.tv", BGM_API_RELAYS: {}, getCurrentRouteSelectionKey: () => "page-A",
+        getCurrentNormalEpisode: () => scope.state.episodes[0],
+        createBgmApiRelayScope: () => ({}), finishBgmApiRelayScope: noop,
+        requestBgmApiFallbackChoice: () => { asked.resolve(); return choice.promise; },
+        bgmRequestWithRetry: async (_method, _url, data) => {
+          attempts.push([...locks.held].map(lock => lock.mode));
+          if (attempts.length === 1) throw Object.assign(new Error("lost"), { isTransportFailure: true, transportKind: "connection" });
+          watched = JSON.parse(data).type === 2;
+        },
+        bgmRequestPagedData: async () => ({ data: watched ? [{ episode: { id: 1001 }, type: 2 }] : [] }),
+      }, ["bgmRequest", "beginCollectionWrite", "buildBgmApiUrl", "isRelayEligibleTransportError", "isBgmApiRelayScopeActive",
+        "captureBgmApiRetryContext", "isBgmApiRetryContextCurrent", "applyBgmApiRequestScope"]);
+      const mark = automatic ? scope.api.checkAutoWatchProgress() : scope.api.toggleEpisode(1001, false);
+      await asked.promise;
+      scope.api.getCollectionWriteState(101).progressStale = {};
+      const reset = scope.api.saveProgressFromInput();
+      await new Promise(setImmediate);
+      assert.equal(locks.held.size, 0);
+      choice.resolve("official");
+      await Promise.all([mark, reset]);
+      assert.deepEqual(attempts, [["shared"], ["shared"], ["exclusive"]]);
+      assert.equal(watched, false);
+      assert.equal(locks.held.size, 0);
+      assert.equal(scope.state.manualProgressWrites.size, 0);
+    }
+  });
+
   test(label + ": a batch queued behind another tab rechecks its owner, list and target before writing", async () => {
     for (const mode of ["complete", "account", "page", "chapters", "newer", "failed read", "lock failure"]) {
       const gate = deferred(), waiting = deferred(), locks = [], patches = [];

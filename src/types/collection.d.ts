@@ -168,6 +168,7 @@ export type BgmRequestBody = CollectionBody | {
 };
 
 export interface BgmRequestOptions {
+  withoutProgressLock?: (ask: () => Promise<RelayDecision>) => Promise<RelayDecision>;
   canContinue?: () => boolean;
   revalidateBinding?: () => Promise<boolean>;
   method?: BgmMethod;

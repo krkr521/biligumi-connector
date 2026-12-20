@@ -403,7 +403,9 @@ declare const trackCollectionWrite: typeof import("./api").trackCollectionWrite;
       : bgmRequestWithRetry(method, url, data, officialRequestOptions)).catch(async (error: unknown) => {
       if (!isRelayEligibleTransportError(error) || forcedRetryChoice || writeScope?.closed) throw error;
       const automaticRelay = state.apiRelayAutoFallbackEnabled && await hasAutomaticRelayConsent();
-      const choice = automaticRelay ? "api.bgmapi.com" : await requestBgmApiFallbackChoice(request);
+      const ask = () => requestBgmApiFallbackChoice(request);
+      const choice = automaticRelay ? "api.bgmapi.com"
+        : options.withoutProgressLock ? await options.withoutProgressLock(ask) : await ask();
       if (choice === "cancel" || !request.consumers.some((item) => isBgmApiRelayScopeActive(item.relayScope))) throw error;
       const retryBase = choice === "official" ? API_BASE : BGM_API_RELAYS[choice];
       if (!retryBase) throw error;

@@ -9602,12 +9602,19 @@
     const episodeIds = episodes.map(ep => ep.id);
     const currentTarget = () => queues.get(key) === queue && queue.latest === context
       && isCollectionOperationContextCurrent(context) && !state.collectionEditContext?.deleting;
-    const run = async () => {
+    let pendingMark;
+    const run = async (lock) => {
       if (!currentTarget()) return;
       // An automatic mark can finish checking its binding and send a PATCH
       // while we wait for an earlier click. Include it before taking the diff.
       const automatic = state.autoEpisodeSyncing;
       if (automatic && automatic.writing && automatic.applied && isCollectionOperationContextCurrent(automatic)) {
+        // A relay decision can require the automatic write to reacquire
+        // a shared lock. Never wait for it inside our exclusive callback.
+        if (lock) {
+          pendingMark = automatic.applied;
+          return;
+        }
         await automatic.applied;
       }
       if (queues.get(key) === queue) return applyProgressTarget(count, context, queue, episodeIds);
@@ -9621,7 +9628,7 @@
       if (!locks?.request) return run();
       const name = "biligumi-connector-progress-v1:" + context.subjectId;
       await locks.request(name, { ifAvailable: true }, async lock => {
-        if (lock) return run();
+        if (lock) return run(lock);
         // A newer local target may supersede this one while waiting. It
         // must also recheck, even if the storage event hasn't arrived yet.
         if (isCollectionOperationContextCurrent(context)) {
@@ -9641,6 +9648,11 @@
           }
         }
       });
+      if (pendingMark) {
+        await pendingMark;
+        pendingMark = undefined;
+        return serialize();
+      }
     };
     // A batch depends on every earlier toggle. Snapshot the set now so later
     // clicks can wait for this batch without creating a circular dependency.
@@ -10068,10 +10080,6 @@
     const writes = getCollectionWriteState(context.subjectId, context.accountVersion);
     const deletionVersion = writes.deletionVersion;
     const manual = state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`);
-    if (manual && state.autoEpisodeSyncing !== context) {
-      manual.refreshOwner = context;
-      inheritPendingEpisodeProgress(manual, writes);
-    }
     // Automatic retries run in a new request after the cooldown. A lost
     // previous reply still needs verification, without blocking a manual save.
     const id = episodeIds[0];
@@ -10100,15 +10108,13 @@
         throw error;
       }
     }
-    if (manual && state.autoEpisodeSyncing === context && manual.progress === state.autoEpisodeSyncing.progress) {
-      manual.refreshOwner = context;
-    }
-    state.collectionRefreshContext = context;
-    if (message) setBusy(message, context);
     const automatic = state.autoEpisodeSyncing === context ? state.autoEpisodeSyncing : null;
-    if (automatic) automatic.writing = true;
     const manualMark = type === 2 && state.autoEpisodeSyncing !== context ? manual : undefined;
+    // A click can also be queued behind another tab's batch. Retain its
+    // priority over a threshold crossing for the same episode in either order.
     if (manualMark) (manualMark.marking ??= new Map()).set(context, episodeIds);
+    let release;
+    let withoutProgressLock;
     // The transport orders overlapping PATCHes, but an earlier single can
     // still be verifying its reply or waiting to retry. A newer accepted
     // or uncertain write retires that reply. A definite rejection does not.
@@ -10120,12 +10126,57 @@
       for (const previous of earlier) previous.superseded = true;
     };
     try {
+      // Batches already hold the exclusive lock. Take a shared lock for a
+      // click or playback mark before reserving the transport or announcing
+      // an automatic write. The batch ahead of us may be on this very page.
+      const locks = typeof navigator === "undefined" ? undefined : navigator.locks;
+      if ((reload || automatic) && locks?.request) {
+        const name = "biligumi-connector-progress-v1:" + context.subjectId;
+        const acquire = () => new Promise((resolve, reject) => {
+          locks.request(name, { mode: "shared" }, () => new Promise(unlock => resolve(unlock))).catch(reject);
+        });
+        const current = () => !reply.superseded && deletionVersion === writes.deletionVersion
+          && isCollectionOperationContextCurrent(context) && !state.collectionEditContext?.deleting && hasCollection()
+          && (!automatic || (state.autoEpisodeSyncing === context && !automatic.failureCancelled && (!canContinue || canContinue())
+            && getEpisodeCollectionType(id) !== 2));
+        release = await acquire();
+        if (!current()) return false;
+        if (automatic) {
+          const marking = state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`)?.marking;
+          if (marking) for (const ids of marking.values()) if (ids.includes(id)) return false;
+        }
+        if (!getNormalEpisodes().some(ep => ep.id === id)) {
+          if (automatic) return false;
+          throw new Error("章节列表已变化，请重新选择章节。");
+        }
+        // The user can leave the relay prompt open indefinitely. Rejoin
+        // the queue and validate the operation again before any replay.
+        withoutProgressLock = async ask => {
+          release?.();
+          release = undefined;
+          const choice = await ask();
+          if (choice === "cancel" || !current()) return "cancel";
+          // If the lock is unavailable the original PATCH is still uncertain.
+          release = await acquire().catch(() => undefined);
+          if (!release || !current() || !getNormalEpisodes().some(ep => ep.id === id)) return "cancel";
+          return choice;
+        };
+      }
+      if (manual && !automatic) {
+        manual.refreshOwner = context;
+        inheritPendingEpisodeProgress(manual, writes);
+      }
+      if (manual && automatic && manual.progress === automatic.progress) manual.refreshOwner = context;
+      state.collectionRefreshContext = context;
+      if (message) setBusy(message, context);
+      if (automatic) automatic.writing = true;
       const request = bgmRequest(`/v0/users/-/collections/${context.subjectId}/episodes`, {
         method: "PATCH",
         auth: true,
         authToken: context.token,
         body: { episode_id: episodeIds, type },
         canContinue,
+        withoutProgressLock,
         revalidateBinding: automatic?.revalidateBinding,
         expectNoContent: true,
       });
@@ -10154,6 +10205,7 @@
       if (message) return handleCollectionOperationFailure(context, message, error);
       throw error;
     } finally {
+      release?.();
       replies.delete(reply);
       manualMark?.marking?.delete(context);
     }
@@ -10624,7 +10676,9 @@
       }
       // Only an immediate first PATCH can reuse the threshold read. A
       // previous write or a verification GET can delay even that attempt.
-      let immediate = !writes.count && !writes.unverifiedEpisodes?.has(currentEpisode.id);
+      // A shared progress lock can delay the first send behind another tab.
+      let immediate = !writes.count && !writes.unverifiedEpisodes?.has(currentEpisode.id)
+        && (typeof navigator === "undefined" || !navigator.locks?.request);
       const binding = context.revalidateBinding;
       const current = () => state.autoEpisodeSyncing === context && canAutoMark();
       context.revalidateBinding = async () => {
@@ -14196,7 +14250,9 @@
       : bgmRequestWithRetry(method, url, data, officialRequestOptions)).catch(async (error) => {
       if (!isRelayEligibleTransportError(error) || forcedRetryChoice || writeScope?.closed) throw error;
       const automaticRelay = state.apiRelayAutoFallbackEnabled && await hasAutomaticRelayConsent();
-      const choice = automaticRelay ? "api.bgmapi.com" : await requestBgmApiFallbackChoice(request);
+      const ask = () => requestBgmApiFallbackChoice(request);
+      const choice = automaticRelay ? "api.bgmapi.com"
+        : options.withoutProgressLock ? await options.withoutProgressLock(ask) : await ask();
       if (choice === "cancel" || !request.consumers.some((item) => isBgmApiRelayScopeActive(item.relayScope))) throw error;
       const retryBase = choice === "official" ? API_BASE : BGM_API_RELAYS[choice];
       if (!retryBase) throw error;

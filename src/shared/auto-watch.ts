@@ -419,7 +419,9 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
       }
       // Only an immediate first PATCH can reuse the threshold read. A
       // previous write or a verification GET can delay even that attempt.
-      let immediate = !writes.count && !writes.unverifiedEpisodes?.has(currentEpisode.id);
+      // A shared progress lock can delay the first send behind another tab.
+      let immediate = !writes.count && !writes.unverifiedEpisodes?.has(currentEpisode.id)
+        && (typeof navigator === "undefined" || !navigator.locks?.request);
       const binding = context.revalidateBinding;
       const current = () => state.autoEpisodeSyncing === context && canAutoMark();
       context.revalidateBinding = async () => {
