@@ -1664,6 +1664,41 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": opposing clicks on one episode are ordered across tabs while other episodes can run independently", async () => {
+    for (const mode of ["watch", "undo", "automatic", "independent"]) {
+      const locks = progressLocks(), sent = deferred(), gate = deferred();
+      const watched = new Set(mode === "undo" ? [1001] : []);
+      const calls = [];
+      const makeTab = first => progressSandbox(source, extension, {
+        navigator: { locks },
+        getCurrentNormalEpisode: () => a.state.episodes[0],
+        bgmRequest: async (_path, { body }) => {
+          const id = body.episode_id[0];
+          calls.push([id, body.type]);
+          if (first) {
+            sent.resolve();
+            await gate.promise;
+          }
+          if (body.type === 2) watched.add(id);
+          else watched.delete(id);
+        },
+      });
+      const a = makeTab(true), b = makeTab(false);
+      if (mode === "undo") a.api.applySingleEpisodeProgress(1001, 2);
+      else if (mode !== "independent") b.api.applySingleEpisodeProgress(1001, 2);
+      const first = mode === "automatic" ? a.api.checkAutoWatchProgress() : a.api.toggleEpisode(1001, mode === "undo");
+      await sent.promise;
+      const next = mode === "independent" ? b.api.toggleEpisode(1002, false) : b.api.toggleEpisode(1001, mode !== "undo");
+      await new Promise(setImmediate);
+      const early = calls.length;
+      gate.resolve();
+      await Promise.all([first, next]);
+      assert.equal(early, mode === "independent" ? 2 : 1, mode);
+      assert.deepEqual([...watched].sort(), mode === "independent" ? [1001, 1002] : mode === "undo" ? [1001] : [], mode);
+      assert.equal(locks.held.size, 0);
+    }
+  });
+
   test(label + ": a batch after another tab's PATCH cannot skip an undo or mark on a lagging replica", async () => {
     for (const mode of ["reset", "undo", "mixed", "rejected reset", "repeated", "other account"]) {
       const undo = mode === "undo", repeated = mode === "repeated";
@@ -1797,7 +1832,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       assert.equal(locks.held.size, 0);
       choice.resolve("official");
       await Promise.all([mark, reset]);
-      assert.deepEqual(attempts, [["shared"], ["shared"], ["exclusive"]]);
+      assert.deepEqual(attempts, [["shared", "exclusive"], ["shared", "exclusive"], ["exclusive"]]);
       assert.equal(watched, false);
       assert.equal(locks.held.size, 0);
       assert.equal(scope.state.manualProgressWrites.size, 0);

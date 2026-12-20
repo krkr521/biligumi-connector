@@ -999,8 +999,13 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       const locks = typeof navigator === "undefined" ? undefined : navigator.locks;
       if ((reload || automatic) && locks?.request) {
         const name = "biligumi-connector-progress-v1:" + context.subjectId;
+        // Tabs may show opposite controls for the same episode. Acquire in
+        // subject-then-episode order so a late mark cannot undo a newer
+        // click, while different episodes can still proceed in parallel.
         const acquire = () => new Promise<() => void>((resolve, reject) => {
-          locks.request(name, { mode: "shared" }, () => new Promise<void>(unlock => resolve(unlock))).catch(reject);
+          locks.request(name, { mode: "shared" }, () =>
+            locks.request(name + ":" + id, { mode: "exclusive" }, () => new Promise<void>(unlock => resolve(unlock)))
+          ).catch(reject);
         });
         const current = () => !reply.superseded && deletionVersion === writes.deletionVersion
           && isCollectionOperationContextCurrent(context) && !state.collectionEditContext?.deleting && hasCollection()
