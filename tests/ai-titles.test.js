@@ -32,8 +32,33 @@ for (const [platform, source] of [["userscript", user], ["worker", worker]]) {
       const { messages } = JSON.parse(api.aiChatBody({ ...config, format }, { videoTitle }));
       assert.match(messages[0].content, /优先保留中文.*禁止.*日文原名/);
       assert.match(messages[0].content, /只有外文名时保留原文/);
+      assert.doesNotMatch(messages[0].content, /nearbyParts/);
       assert.equal(JSON.parse(messages[1].content).videoTitle, videoTitle);
     }
+  });
+
+  test(platform + ": send only adjacent P numbers and sanitized labels in the current request", () => {
+    const row = partNumber => ({ partNumber, partTitle: "(" + partNumber + ")" });
+    const fields = { videoTitle: "测试番剧", ...row(3), nearbyParts: [5, 1, 4, 2].map(n => ({
+      ...row(n), partTitle: "  (" + n + ")\nBV1wnUizLE8M https://example.org/private", cid: 123, extra: "private",
+    })) };
+    for (const format of ["json_schema", "json_object", "prompt"]) {
+      const { messages } = JSON.parse(api.aiChatBody({ ...config, format }, fields));
+      assert.match(messages[0].content, /nearbyParts.*仅用于判断编号规律/);
+      assert.match(messages[0].content, /采用当前标题中的数字作为集号/);
+      const sent = JSON.parse(messages[1].content);
+      assert.equal(sent.partTitle, "(3)");
+      assert.deepEqual(sent.nearbyParts, [1, 2, 4, 5].map(row));
+    }
+    const sanitize = (nearbyParts, partNumber = 3) => clone(api.aiTitleFields({ ...fields, partNumber, nearbyParts }));
+    assert.deepEqual(sanitize([row(1), row(1), row(3), row(6)]).nearbyParts, [row(1)]);
+    assert.deepEqual(sanitize([{ ...row(2), partTitle: "x".repeat(300) }]).nearbyParts,
+      [{ partNumber: 2, partTitle: "x".repeat(240) }]);
+    for (const rows of [[row(0), row("1"), null, row(2.1)], [row(3), row(9), { ...row(1), partTitle: " " }], {}]) {
+      assert.ok(!("nearbyParts" in sanitize(rows)));
+    }
+    assert.ok(!("nearbyParts" in sanitize([row(2)], null)));
+    assert.throws(() => api.aiTitleFields({ partNumber: 3, nearbyParts: [row(2)] }), /还未加载/);
   });
 
   test(platform + ": Chat Completions schema and both measured short / collaboration results", async () => {
@@ -226,7 +251,7 @@ for (const [platform, source] of [["userscript", user], ["extension", content]])
     let id = 0, enabled = true, raw = "[]", episode = "ep31", panel, changed, recheck, readFailed = false;
     const calls = [];
     const response = Promise.withResolvers();
-    const api = from(source, ["aiSearchTerms", "preserveAiTitleLanguage", "createAiTitles", "escapeHtml", "parseBangumiSubjectId"], {
+    const api = from(source, ["aiSearchTerms", "preserveAiTitleLanguage", "getAiPartEpisodeHint", "createAiTitles", "escapeHtml", "parseBangumiSubjectId"], {
       state, document, STORAGE: { whitelist: "list" },
       window: { setTimeout(callback) { timers.set(++id, callback); return id; }, clearTimeout(key) { timers.delete(key); } },
       watchAiSettings(reset, refresh) { changed = reset; recheck = refresh; },
@@ -329,7 +354,7 @@ for (const [platform, source] of [["userscript", user], ["extension", content]])
     const state = { pageKey: "series", accountVersion: 1, whitelist: ["bili:ss42"], routeSelectionKey: "/bangumi/play/ss42",
       officialBangumiPlayingSection: { episodeText: "特别篇", episodeId: "31" } };
     let calls = 0;
-    const api = from(source, ["collectAiTitleFields", "aiSearchTerms", "preserveAiTitleLanguage", "createAiTitles", "escapeHtml", "parseBangumiSubjectId"], {
+    const api = from(source, ["collectAiTitleFields", "aiSearchTerms", "preserveAiTitleLanguage", "getAiPartEpisodeHint", "createAiTitles", "escapeHtml", "parseBangumiSubjectId"], {
       state, routeRefreshSeq: 1, watchAiSettings() {}, render() {},
       isSupportedWatchPage: () => true, isWhitelistedPage: list => list.includes("bili:ss42"),
       STORAGE: { whitelist: "list" }, readValueFresh: async () => JSON.stringify(state.whitelist),
@@ -346,6 +371,7 @@ for (const [platform, source] of [["userscript", user], ["extension", content]])
         assert.equal(fields.collectionTitle, "番外");
         assert.equal(fields.episodeLabel, "第1话");
         assert.equal(fields.partNumber, null);
+        assert.ok(!("nearbyParts" in fields));
         assert.equal(JSON.stringify(fields).includes("episodeId"), false);
         return request.promise;
       },

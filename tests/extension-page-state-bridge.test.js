@@ -43,6 +43,7 @@ globalThis.api = { ${names.join(", ")} };`,
 
 test("MAIN-world collector returns only the public page-state allowlist", () => {
   const sandbox = {
+    URL,
     location: { href: "https://www.bilibili.com/video/BV1PUBLIC" },
     __INITIAL_STATE__: {
       token: "must-not-leak",
@@ -76,6 +77,42 @@ globalThis.collect = collectBilibiliPublicPageState;`, sandbox);
     Object.keys(result).sort(),
     ["durationSeconds", "href", "identity", "owner", "pageCount", "pageCountInferred", "schemaVersion", "titles"],
   );
+});
+
+test("only the current P and up to two adjacent titles per side cross the extension bridge", () => {
+  const bvid = "BV1wnUizLE8M";
+  const href = "https://www.bilibili.com/video/" + bvid + "/?from=?p=8&p=4#?p=8";
+  const pages = Array.from({ length: 9 }, (_, i) => ({ page: i + 1, part: "(" + (i + 1) + ")", cid: "private" }));
+  const location = { href };
+  const { api } = loadBackgroundApi({ location, __INITIAL_STATE__: { videoData: { bvid, pages } } });
+  const content = runInSandbox(extractFunction(contentSource, "toInitialStateCompat"), { URL });
+  const read = () => JSON.parse(JSON.stringify(api.collectBilibiliPublicPageState()));
+  const raw = read();
+  const expected = { 2: "(2)", 3: "(3)", 4: "(4)", 5: "(5)", 6: "(6)" };
+  assert.deepEqual(raw.titles.partTitles, expected);
+  assert.ok(!JSON.stringify(raw).includes("private"));
+  Object.assign(raw.titles.partTitles, { 1: "extra", 7: "extra", foo: "extra" });
+  const snapshot = api.normalizeBilibiliPublicPageState(raw);
+  const video = content.toInitialStateCompat(snapshot, href).videoData;
+  assert.deepEqual({ ...video.partTitles }, expected);
+  assert.equal(video.pages, undefined);
+  assert.equal(content.toInitialStateCompat(snapshot, href.replace("p=4", "p=5")).videoData, undefined);
+  assert.equal(content.toInitialStateCompat({ ...snapshot, identity: { bvid: "BV1OTHER" } }, href).videoData, undefined);
+  for (const partTitles of ["bad shape", ["wrong index"], null]) {
+    assert.equal(api.normalizeBilibiliPublicPageState({ ...raw, titles: { partTitles } }).titles.partTitles, undefined);
+  }
+  pages[1].part = " ";
+  pages[2].page = 4;
+  pages[4].part = "x".repeat(550);
+  assert.deepEqual({ ...api.normalizeBilibiliPublicPageState(read()).titles.partTitles },
+    { 4: "(4)", 5: "x".repeat(500), 6: "(6)" });
+  for (const invalid of ["10", "4.0", "4e0", "0", "-1"]) {
+    location.href = href.replace("p=4", "p=" + invalid);
+    assert.equal(read().titles.partTitles, undefined);
+    assert.equal(api.normalizeBilibiliPublicPageState({ ...raw, href: location.href }).titles.partTitles, undefined);
+  }
+  location.href = "https://www.bilibili.com/bangumi/play/ep42";
+  assert.equal(read().titles.partTitles, undefined);
 });
 
 test("background normalizes IDs, text, duration, and rejects foreign URLs", () => {

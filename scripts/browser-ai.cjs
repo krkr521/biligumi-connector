@@ -9,7 +9,14 @@ const languageCase = {
   expected: { title: workTitle, seriesTitle: null, season: null, episode: 12, episodeTitle: null, kind: "main" },
   modelTitle: "弱気MAX令嬢なのに、辣腕婚約者様の賭けに乗ってしまった",
 };
-const fixtures = [...measured, languageCase];
+// Replay the reported P3 selection with a missing episode in the model reply.
+const numberCase = {
+  bvid: "BV1wnUizLE8M",
+  fields: { ...measured[0].fields, videoTitle: "(3)", pageTitle: "(3)_哔哩哔哩_bilibili", partTitle: "(3)", partNumber: 3,
+    nearbyParts: [1, 2, 4, 5].map(n => ({ partNumber: n, partTitle: "(" + n + ")" })) },
+  expected: { title: "测试番名", seriesTitle: null, season: null, episode: null, episodeTitle: null, kind: "main" },
+};
+const fixtures = [...measured, languageCase, numberCase];
 
 // Expose only the test form to Playwright, without a test hook in the installed scripts.
 function inspectForm() {
@@ -208,6 +215,10 @@ module.exports = async function ai({ ctx, page, io, isExt, log, panel, action, r
         '<div class="video-pod__item simple" data-key="' + bvid + '"><div class="simple-base-item normal active"><div class="title">' +
         title + '</div></div></div></div></div>');
     }
+    if (item === numberCase) {
+      const pages = Array.from({ length: 13 }, (_, i) => ({ page: i + 1, part: i === 12 ? "(周更)" : "(" + (i + 1) + ")" }));
+      body = body.replace('"videos":1', '"videos":13,"pages":' + JSON.stringify(pages));
+    }
     if (!item) {
       body = body.replace('"videos":1', '"videos":2,"pages":[{"part":"第01话"},{"part":"第02话 重逢"}],"ugc_season":{"title":"选集"}');
     }
@@ -221,21 +232,22 @@ module.exports = async function ai({ ctx, page, io, isExt, log, panel, action, r
       body = body.replace("<script>", "<script>Object.assign(fixture.store," + JSON.stringify(data) + ");(" +
         mockAi + ")(" + JSON.stringify(fixtures) + ");");
     }
-    const target = url.replace(video, bvid) + (item ? "?spm_id_from=private" : "?p=2");
+    const target = url.replace(video, bvid) + (item === numberCase ? "?p=3" : item ? "?spm_id_from=private" : "?p=2");
     await page.route(target, route => route.fulfill({ contentType: "text/html; charset=utf-8", body }), { times: 1 });
     await page.goto(target);
     const input = panel.locator('[data-role="search-keyword"]');
-    const edited = item !== fixtures[0] && item !== languageCase;
+    const edited = item === fixtures[1] || !item;
     if (edited) await input.fill("保留草稿");
     await result.waitFor();
     const expectedFields = item?.fields || { ...fixtures[0].fields, pageTitle: "合集_哔哩哔哩_bilibili", videoTitle: "合集",
-      collectionTitle: "选集", partTitle: "第02话 重逢", partNumber: 2 };
-    log("只发送当前标题与选集 " + bvid,
+      collectionTitle: "选集", partTitle: "第02话 重逢", partNumber: 2, nearbyParts: [{ partNumber: 1, partTitle: "第01话" }] };
+    log("单次请求只发送当前标题、选集与相邻分 P " + bvid,
       [{ fields: expectedFields, authorized: true, model: config.model, effort: config.effort }], await calls());
     const term = item === fixtures[0] ? "猫猫的自言自语" : item?.expected.seriesTitle || item?.expected.title || "86";
+    const displayedEpisode = item === numberCase ? 3 : item?.expected.episode ?? 2;
     log("返回集数、更新默认词并保留已有草稿 " + bvid, [item?.expected.title || "86", edited ? "保留草稿" : term, true, false],
       [await result.textContent(), await input.inputValue(),
-        (await panel.locator(".biligumi-ai").textContent()).includes("第 " + (item?.expected.episode || 2) + " 集"),
+        (await panel.locator(".biligumi-ai").textContent()).includes("第 " + displayedEpisode + " 集"),
         (await panel.innerText()).includes("MCE汉化组")]);
     await panel.locator(".biligumi-lite-results").waitFor();
     const auto = (await requests()).filter(row => row.p === "/v0/search/subjects");
@@ -244,6 +256,11 @@ module.exports = async function ai({ ctx, page, io, isExt, log, panel, action, r
     if (item === languageCase) {
       log("模型擅自改为日文时，保留中文番名和第 12 集，不追加请求", [false, [workTitle], 1], [
         (await panel.innerText()).includes(item.modelTitle), await action("ai-search").allTextContents(), (await calls()).length,
+      ]);
+    }
+    if (item === numberCase) {
+      log("模型漏报集号时根据连续分 P 标题提示第 3 集，不追加请求", [true, 1], [
+        (await panel.locator(".biligumi-ai").textContent()).includes("第 3 集（根据分 P 标题）"), (await calls()).length,
       ]);
     }
     if (item === fixtures[0]) {
@@ -267,7 +284,10 @@ module.exports = async function ai({ ctx, page, io, isExt, log, panel, action, r
       await io.evaluate(() => { fixture.aiFail = false; });
       await recognize.click();
       await result.waitFor();
-      log("失败后可手动重试", 3, (await calls()).length);
+      const retried = await calls();
+      const neighbors = [{ partNumber: 2, partTitle: "第02话 重逢" }];
+      log("切 P 与手动重试均使用更新后的邻集", [3, neighbors, neighbors],
+        [retried.length, retried[1].fields.nearbyParts, retried[2].fields.nearbyParts]);
     }
     await setStorage(key, stored);
     await result.waitFor({ state: "detached" });

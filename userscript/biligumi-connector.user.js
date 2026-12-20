@@ -3425,10 +3425,25 @@
     if (!Object.values(fields).some(value => typeof value === "string" && value)) {
       throw new Error("页面标题还未加载，请稍后再试。");
     }
+    // Rebuild the bounded window at the transport boundary. Never forward
+    // the page's list, arbitrary row properties or the current P twice.
+    if (fields.partNumber && Array.isArray(input.nearbyParts)) {
+      const nearby = new Map();
+      for (const row of input.nearbyParts.slice(0, 4)) {
+        const n = row?.partNumber;
+        if (!Number.isSafeInteger(n) || n < 1 || n > 10000 || n === fields.partNumber
+          || Math.abs(n - fields.partNumber) > 2) continue;
+        const title = clean(row.partTitle);
+        if (title && !nearby.has(n)) nearby.set(n, title);
+      }
+      if (nearby.size) fields.nearbyParts = Array.from(nearby, ([partNumber, partTitle]) => ({ partNumber, partTitle }))
+        .sort((a, b) => a.partNumber - b.partNumber);
+    }
     return fields;
   }
 
   function aiChatBody(config, fields) {
+    const data = aiTitleFields(fields);
     const nullableText = { type: ["string", "null"] };
     const properties = {
       title: { type: "string" }, seriesTitle: nullableText, season: { type: ["integer", "null"] },
@@ -3443,6 +3458,10 @@
       "season 为季号整数。episode 为当前作品的集号数字，允许 0 和小数。episodeTitle 为该集副标题。未知用 null，不编造。",
       "kind 只选 main 正片、short 迷你动画、special 特别篇或联动、preview 预告、clip 片段、compilation 多集、other 其他、unknown 不明。",
       "以当前选中视频和分 P 标题为准，用页面标题和合集名补充。P 序号、月份、年份、时长、总集数不等于集号。多集范围或冲突不明时 episode 为 null。",
+      ...(data.nearbyParts ? [
+        "nearbyParts 是同一视频的相邻分 P，仅用于判断编号规律，不要把邻集的番名、集号或副标题当作当前集。",
+        "当前 partTitle 是纯数字或括号数字，且相邻分 P 标题连续递增时，采用当前标题中的数字作为集号。例如 P3 标题为 (15)，相邻标题为 (13)、(14)、(16)、(17)，则 episode 为 15。当前为周更等占位标题时 episode 为 null。",
+      ] : []),
       "嵌在主系列后的独立短篇名优先作为 title。迷你动画末尾的连续编号是短篇自身集号，不能归入主线。联动不是正片。",
     ].join("\n");
     return JSON.stringify({
@@ -3450,7 +3469,7 @@
       ...(config.effort ? { reasoning_effort: config.effort } : {}),
       messages: [
         { role: "system", content: instructions },
-        { role: "user", content: JSON.stringify(aiTitleFields(fields)) },
+        { role: "user", content: JSON.stringify(data) },
       ],
       ...(config.format === "prompt" ? {} : {
         response_format: config.format === "json_object" ? { type: "json_object" }
@@ -3529,7 +3548,7 @@
       </style>
       <fieldset disabled>
         <label class="enable"><input id="enabled" type="checkbox">启用 AI 识别</label>
-        <p>默认关闭。勾选并保存后，仅对白名单内的播放页生效。进入视频、切换选集或分 P 时会自动发送标题、合集名和当前选集信息。识别失败时使用本地规则。测试只发送内置示例。自动识别、手动重试和测试都可能计费。</p>
+        <p>默认关闭。勾选并保存后，仅对白名单内的播放页生效。进入视频、切换选集或分 P 时会发送标题、合集名、当前选集信息，以及同一视频前后各最多两个分 P 的标题和序号。识别失败时使用本地规则。测试只发送内置示例。自动识别、手动重试和测试都可能计费。</p>
         <label>API 地址<input id="endpoint" type="url" maxlength="1024" spellcheck="false" autocomplete="off" placeholder="https://api.openai.com/v1"></label>
         <p>支持 API 基址或完整的 /chat/completions 地址，HTTP 仅限本机。</p>
         <label>API Key<input id="key" type="password" maxlength="2048" autocomplete="new-password" spellcheck="false"></label>
@@ -6730,13 +6749,8 @@
   }
 
   function collectAiTitleFields() {
-    const official = isOfficialBangumiPage();
-    const part = official ? null : getCurrentVideoPartContext() || getCurrentAvEpisodePart();
-    const initial = getPageInitialState();
-    const video = initial.videoData || initial.videoInfo || {};
-    const current = part?.bvid && String(video.bvid || initial.bvid || "").toUpperCase() === part.bvid;
     const videoTitle = getPageTitle();
-    if (official) {
+    if (isOfficialBangumiPage()) {
       const collectionTitle = getOfficialBangumiPlayingSectionTitle();
       const playing = state.officialBangumiPlayingSection;
       return {
@@ -6745,15 +6759,52 @@
         episodeLabel: getActiveEpisodeText(),
       };
     }
+    // Use the same archive-scoped, P-ordered menu as episode detection.
+    // Neighboring BV entries in a collection are separate uploads.
+    const bvid = getBvIdFromUrl();
+    const av = bvid ? null : getCurrentAvEpisodePart();
+    const archive = bvid || av?.bvid;
+    const nodes = archive ? getVideoPartListNodes(archive) : [];
+    const part = bvid ? getCurrentVideoPartContext(nodes) : av;
+    const initial = getPageInitialState();
+    const video = initial.videoData || initial.videoInfo || {};
+    const current = part?.bvid && String(video.bvid || initial.bvid || "").toUpperCase() === part.bvid;
     const header = document.querySelector(".video-pod__header a[href*='/channel/collectiondetail'], #multi_page a[href*='/channel/collectiondetail']");
     const text = value => typeof value === "string" ? value.trim() : "";
-    const partTitle = part?.title || (current && text(video.pages?.[part.partNo - 1]?.part || video.selectedPartTitle))
+    const pageTitleAt = n => {
+      if (!current) return "";
+      const page = Array.isArray(video.pages) && video.pages[n - 1];
+      if (page?.page != null && Number(page.page) !== n) return "";
+      return text(page?.part) || text(video.partTitles?.[n]);
+    };
+    const partTitle = part?.title || (part && pageTitleAt(part.partNo))
       || (part?.partCount === 1 ? videoTitle : "");
+    const nearbyParts = [];
+    if (part?.bvid) {
+      for (const offset of [-2, -1, 1, 2]) {
+        const n = part.partNo + offset;
+        if (n < 1 || n > 10000) continue;
+        const title = getVideoPartNodeTitle(nodes[n - 1]) || pageTitleAt(n);
+        if (title) nearbyParts.push({ partNumber: n, partTitle: title });
+      }
+    }
     return {
       pageTitle: document.title, videoTitle, seriesTitle: getSeriesTitle(),
       collectionTitle: (header && getElementTitleText(header)) || (current && text(video.ugc_season?.title)) || getBilibiliCollectionTitle(),
       selectedVideo: getAiSelectedVideo(part?.bvid), partTitle, partNumber: part?.partNo || null, episodeLabel: "",
+      ...(nearbyParts.length ? { nearbyParts } : {}),
     };
+  }
+
+  // A missing model field must not turn P3 into episode 3 by itself.
+  // Reuse the regular consecutive-label check for a display-only hint.
+  function getAiPartEpisodeHint(fields) {
+    if (!fields.nearbyParts?.length || !fields.partTitle) return null;
+    const rows = [...fields.nearbyParts, fields].map(({ partNumber, partTitle }) => ({
+      partNo: partNumber, title: partTitle, bareNumeric: true, parsed: parseBareCollectionEpisodeTitle(partTitle),
+    })).sort((a, b) => a.partNo - b.partNo);
+    const current = getQualifiedCollectionPartRows(rows).find(row => row.partNo === fields.partNumber);
+    return current?.parsed.episodeNo ?? null;
   }
 
   function getAiSelectedVideo(bvid) {
@@ -6945,6 +6996,9 @@
         const fields = collectAiTitleFields();
         const result = await requestAiTitle(fields, raw);
         request.result = preserveAiTitleLanguage(result, fields);
+        if (result.episode == null && (result.kind === "main" || result.kind === "unknown")) {
+          request.partEpisodeHint = getAiPartEpisodeHint(fields);
+        }
       } catch (error) {
         request.error = error?.message || "AI 识别失败，请重试。";
       }
@@ -6987,8 +7041,10 @@
       const button = `<button class="biligumi-button" data-action="ai-recognize" title="将当前标题和选集发送到配置的 AI 服务，可能产生费用"${active?.pending ? " disabled" : ""}>${label}</button>`;
       if (!active || active.collapsed) return `<div class="biligumi-ai">${button}
         ${active ? '<button class="biligumi-button" data-action="ai-expand">展开结果</button>' : ""}</div>`;
+      const episodeLabel = result?.episode != null ? `第 ${result.episode} 集`
+        : active.partEpisodeHint != null ? `第 ${active.partEpisodeHint} 集（根据分 P 标题）` : "集数未知";
       const meta = result && [kinds[result.kind], result.season && `第 ${result.season} 季`,
-        result.episode == null ? "集数未知" : `第 ${result.episode} 集`, result.episodeTitle].filter(Boolean).join(" · ");
+        episodeLabel, result.episodeTitle].filter(Boolean).join(" · ");
       return `<div class="biligumi-ai expanded" role="status">
         <div class="biligumi-ai-row">
           ${button}

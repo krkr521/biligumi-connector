@@ -13,13 +13,13 @@ type PageSnapshot = {
   schemaVersion?: number;
   href?: string;
   identity?: { bvid?: string; avMatched?: boolean; episodeId?: string; seasonId?: string; mediaId?: string };
-  titles?: { videoTitle?: string; mediaTitle?: string; seasonTitle?: string; episodeTitle?: string; episodeLongTitle?: string; shareCopy?: string; collectionTitle?: string; selectedPartTitle?: string };
+  titles?: { videoTitle?: string; mediaTitle?: string; seasonTitle?: string; episodeTitle?: string; episodeLongTitle?: string; shareCopy?: string; collectionTitle?: string; partTitles?: Record<number, string> };
   owner?: Partial<PageOwner>;
   durationSeconds?: number;
   pageCount?: number;
   pageCountInferred?: boolean;
 };
-type BridgedVideo = { bvid: string; aid?: string; title: string; duration: number; videos: number; owner: PageOwner; selectedPartTitle?: string; ugc_season?: { title: string } };
+type BridgedVideo = { bvid: string; aid?: string; title: string; duration: number; videos: number; owner: PageOwner; partTitles?: Record<number, string>; ugc_season?: { title: string } };
 type BridgedPageState = BilibiliPageState & {
   bvid?: string;
   duration?: number;
@@ -328,7 +328,7 @@ declare let cancelBridgedInitialState: (() => void) | null;
     const videoData = {
       bvid: String(identity.bvid || ""),
       title: String(titles.videoTitle || ""),
-      ...(titles.selectedPartTitle ? { selectedPartTitle: String(titles.selectedPartTitle) } : {}),
+      ...(titles.partTitles ? { partTitles: titles.partTitles } : {}),
       ...(titles.collectionTitle ? { ugc_season: { title: String(titles.collectionTitle) } } : {}),
       ...(aid ? { aid } : {}),
       duration: Number(snapshot.durationSeconds) || 0,

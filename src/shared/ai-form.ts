@@ -40,7 +40,7 @@ type AiFormAdapter = {
       </style>
       <fieldset disabled>
         <label class="enable"><input id="enabled" type="checkbox">启用 AI 识别</label>
-        <p>默认关闭。勾选并保存后，仅对白名单内的播放页生效。进入视频、切换选集或分 P 时会自动发送标题、合集名和当前选集信息。识别失败时使用本地规则。测试只发送内置示例。自动识别、手动重试和测试都可能计费。</p>
+        <p>默认关闭。勾选并保存后，仅对白名单内的播放页生效。进入视频、切换选集或分 P 时会发送标题、合集名、当前选集信息，以及同一视频前后各最多两个分 P 的标题和序号。识别失败时使用本地规则。测试只发送内置示例。自动识别、手动重试和测试都可能计费。</p>
         <label>API 地址<input id="endpoint" type="url" maxlength="1024" spellcheck="false" autocomplete="off" placeholder="https://api.openai.com/v1"></label>
         <p>支持 API 基址或完整的 /chat/completions 地址，HTTP 仅限本机。</p>
         <label>API Key<input id="key" type="password" maxlength="2048" autocomplete="new-password" spellcheck="false"></label>

@@ -64,10 +64,25 @@
     if (!Object.values(fields).some(value => typeof value === "string" && value)) {
       throw new Error("页面标题还未加载，请稍后再试。");
     }
+    // Rebuild the bounded window at the transport boundary. Never forward
+    // the page's list, arbitrary row properties or the current P twice.
+    if (fields.partNumber && Array.isArray(input.nearbyParts)) {
+      const nearby = new Map();
+      for (const row of input.nearbyParts.slice(0, 4)) {
+        const n = row?.partNumber;
+        if (!Number.isSafeInteger(n) || n < 1 || n > 10000 || n === fields.partNumber
+          || Math.abs(n - fields.partNumber) > 2) continue;
+        const title = clean(row.partTitle);
+        if (title && !nearby.has(n)) nearby.set(n, title);
+      }
+      if (nearby.size) fields.nearbyParts = Array.from(nearby, ([partNumber, partTitle]) => ({ partNumber, partTitle }))
+        .sort((a, b) => a.partNumber - b.partNumber);
+    }
     return fields;
   }
 
   function aiChatBody(config, fields) {
+    const data = aiTitleFields(fields);
     const nullableText = { type: ["string", "null"] };
     const properties = {
       title: { type: "string" }, seriesTitle: nullableText, season: { type: ["integer", "null"] },
@@ -82,6 +97,10 @@
       "season 为季号整数。episode 为当前作品的集号数字，允许 0 和小数。episodeTitle 为该集副标题。未知用 null，不编造。",
       "kind 只选 main 正片、short 迷你动画、special 特别篇或联动、preview 预告、clip 片段、compilation 多集、other 其他、unknown 不明。",
       "以当前选中视频和分 P 标题为准，用页面标题和合集名补充。P 序号、月份、年份、时长、总集数不等于集号。多集范围或冲突不明时 episode 为 null。",
+      ...(data.nearbyParts ? [
+        "nearbyParts 是同一视频的相邻分 P，仅用于判断编号规律，不要把邻集的番名、集号或副标题当作当前集。",
+        "当前 partTitle 是纯数字或括号数字，且相邻分 P 标题连续递增时，采用当前标题中的数字作为集号。例如 P3 标题为 (15)，相邻标题为 (13)、(14)、(16)、(17)，则 episode 为 15。当前为周更等占位标题时 episode 为 null。",
+      ] : []),
       "嵌在主系列后的独立短篇名优先作为 title。迷你动画末尾的连续编号是短篇自身集号，不能归入主线。联动不是正片。",
     ].join("\n");
     return JSON.stringify({
@@ -89,7 +108,7 @@
       ...(config.effort ? { reasoning_effort: config.effort } : {}),
       messages: [
         { role: "system", content: instructions },
-        { role: "user", content: JSON.stringify(aiTitleFields(fields)) },
+        { role: "user", content: JSON.stringify(data) },
       ],
       ...(config.format === "prompt" ? {} : {
         response_format: config.format === "json_object" ? { type: "json_object" }
@@ -426,9 +445,20 @@
     const pages = Array.isArray(videoData.pages) ? videoData.pages.length : 0;
     const declaredCount = Number.isInteger(declared) && declared > 0 && declared <= 500 ? declared : 0;
     const pageCount = Math.max(pages <= 500 ? pages : 0, declaredCount);
-    // Only the selected P label and the collection name cross the bridge.
-    const partNo = Number(/[?&]p=(\d+)(?:&|#|$)/.exec(location.href)?.[1] || 1);
-    const selectedPartTitle = Array.isArray(videoData.pages) && videoData.pages[partNo - 1]?.part;
+    // Only send titles for the current P and its two closest rows on
+    // either side. Keep absolute indices so missing rows never shift labels.
+    const url = new URL(location.href);
+    const rawPart = url.searchParams.get("p") || "1";
+    const partNo = /^\d+$/.test(rawPart) ? Number(rawPart) : 0;
+    const partTitles = {};
+    if (url.pathname.startsWith("/video/")
+      && Array.isArray(videoData.pages) && partNo >= 1 && partNo <= pageCount) {
+      for (let n = Math.max(1, partNo - 2); n <= Math.min(partNo + 2, pageCount); n++) {
+        const row = videoData.pages[n - 1];
+        if (typeof row?.part !== "string" || (row.page != null && Number(row.page) !== n)) continue;
+        partTitles[n] = row.part.slice(0, 500);
+      }
+    }
     const collectionTitle = videoData.ugc_season?.title;
     // Merging IDs and counts below would hide conflicting AV part metadata.
     // A partial pages array is fine when the declared total is larger.
@@ -461,7 +491,7 @@
       },
       titles: {
         videoTitle: videoData.title || "",
-        ...(typeof selectedPartTitle === "string" ? { selectedPartTitle: selectedPartTitle.slice(0, 500) } : {}),
+        ...(Object.keys(partTitles).length ? { partTitles } : {}),
         ...(typeof collectionTitle === "string" ? { collectionTitle: collectionTitle.slice(0, 500) } : {}),
         mediaTitle: mediaInfo.title || mediaInfo.name || "",
         seasonTitle: mediaInfo.season_title || mediaInfo.seasonTitle || initial.season_title || initial.seasonTitle || epInfo.season_title || epInfo.seasonTitle || "",
@@ -490,6 +520,18 @@
     const owner = input.owner && typeof input.owner === "object" ? input.owner : {};
     const duration = Number(input.durationSeconds);
     const pageCount = Number(input.pageCount);
+    const url = new URL(href);
+    const rawPart = url.searchParams.get("p") || "1";
+    const partNo = /^\d+$/.test(rawPart) ? Number(rawPart) : 0;
+    const partTitles = {};
+    if (titles.partTitles && typeof titles.partTitles === "object" && !Array.isArray(titles.partTitles)
+      && url.pathname.startsWith("/video/") && Number.isInteger(pageCount) && pageCount <= 500
+      && partNo >= 1 && partNo <= pageCount) {
+      for (let n = Math.max(1, partNo - 2); n <= Math.min(partNo + 2, pageCount); n++) {
+        const title = titles.partTitles[n];
+        if (typeof title === "string" && title.trim()) partTitles[n] = normalizePublicText(title, 500);
+      }
+    }
     return {
       schemaVersion: 1,
       href,
@@ -503,7 +545,7 @@
       },
       titles: {
         videoTitle: normalizePublicText(titles.videoTitle, 500),
-        ...(typeof titles.selectedPartTitle === "string" ? { selectedPartTitle: normalizePublicText(titles.selectedPartTitle, 500) } : {}),
+        ...(Object.keys(partTitles).length ? { partTitles } : {}),
         ...(typeof titles.collectionTitle === "string" ? { collectionTitle: normalizePublicText(titles.collectionTitle, 500) } : {}),
         mediaTitle: normalizePublicText(titles.mediaTitle, 500),
         seasonTitle: normalizePublicText(titles.seasonTitle, 500),

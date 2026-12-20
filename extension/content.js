@@ -6353,7 +6353,7 @@
 
   function bindAiOptions(host) {
     host.innerHTML = `
-      <div class="biligumi-settings-help">默认关闭。在扩展选项中勾选「启用 AI 识别」并保存后，仅在白名单内自动识别视频和选集。识别失败会使用本地规则。调用 AI 可能产生费用。</div>
+      <div class="biligumi-settings-help">默认关闭。在扩展选项中勾选「启用 AI 识别」并保存后，仅在白名单内自动识别视频和选集。请求会附上同一视频前后各最多两个分 P 的标题和序号。识别失败会使用本地规则。调用 AI 可能产生费用。</div>
       <button type="button" class="biligumi-button" data-action="noop">配置 AI 识别 ↗</button>
       <div class="biligumi-settings-help warning" role="status"></div>`;
     host.querySelector("button").addEventListener("click", event => {
@@ -6379,13 +6379,8 @@
   }
 
   function collectAiTitleFields() {
-    const official = isOfficialBangumiPage();
-    const part = official ? null : getCurrentVideoPartContext() || getCurrentAvEpisodePart();
-    const initial = getPageInitialState();
-    const video = initial.videoData || initial.videoInfo || {};
-    const current = part?.bvid && String(video.bvid || initial.bvid || "").toUpperCase() === part.bvid;
     const videoTitle = getPageTitle();
-    if (official) {
+    if (isOfficialBangumiPage()) {
       const collectionTitle = getOfficialBangumiPlayingSectionTitle();
       const playing = state.officialBangumiPlayingSection;
       return {
@@ -6394,15 +6389,52 @@
         episodeLabel: getActiveEpisodeText(),
       };
     }
+    // Use the same archive-scoped, P-ordered menu as episode detection.
+    // Neighboring BV entries in a collection are separate uploads.
+    const bvid = getBvIdFromUrl();
+    const av = bvid ? null : getCurrentAvEpisodePart();
+    const archive = bvid || av?.bvid;
+    const nodes = archive ? getVideoPartListNodes(archive) : [];
+    const part = bvid ? getCurrentVideoPartContext(nodes) : av;
+    const initial = getPageInitialState();
+    const video = initial.videoData || initial.videoInfo || {};
+    const current = part?.bvid && String(video.bvid || initial.bvid || "").toUpperCase() === part.bvid;
     const header = document.querySelector(".video-pod__header a[href*='/channel/collectiondetail'], #multi_page a[href*='/channel/collectiondetail']");
     const text = value => typeof value === "string" ? value.trim() : "";
-    const partTitle = part?.title || (current && text(video.pages?.[part.partNo - 1]?.part || video.selectedPartTitle))
+    const pageTitleAt = n => {
+      if (!current) return "";
+      const page = Array.isArray(video.pages) && video.pages[n - 1];
+      if (page?.page != null && Number(page.page) !== n) return "";
+      return text(page?.part) || text(video.partTitles?.[n]);
+    };
+    const partTitle = part?.title || (part && pageTitleAt(part.partNo))
       || (part?.partCount === 1 ? videoTitle : "");
+    const nearbyParts = [];
+    if (part?.bvid) {
+      for (const offset of [-2, -1, 1, 2]) {
+        const n = part.partNo + offset;
+        if (n < 1 || n > 10000) continue;
+        const title = getVideoPartNodeTitle(nodes[n - 1]) || pageTitleAt(n);
+        if (title) nearbyParts.push({ partNumber: n, partTitle: title });
+      }
+    }
     return {
       pageTitle: document.title, videoTitle, seriesTitle: getSeriesTitle(),
       collectionTitle: (header && getElementTitleText(header)) || (current && text(video.ugc_season?.title)) || getBilibiliCollectionTitle(),
       selectedVideo: getAiSelectedVideo(part?.bvid), partTitle, partNumber: part?.partNo || null, episodeLabel: "",
+      ...(nearbyParts.length ? { nearbyParts } : {}),
     };
+  }
+
+  // A missing model field must not turn P3 into episode 3 by itself.
+  // Reuse the regular consecutive-label check for a display-only hint.
+  function getAiPartEpisodeHint(fields) {
+    if (!fields.nearbyParts?.length || !fields.partTitle) return null;
+    const rows = [...fields.nearbyParts, fields].map(({ partNumber, partTitle }) => ({
+      partNo: partNumber, title: partTitle, bareNumeric: true, parsed: parseBareCollectionEpisodeTitle(partTitle),
+    })).sort((a, b) => a.partNo - b.partNo);
+    const current = getQualifiedCollectionPartRows(rows).find(row => row.partNo === fields.partNumber);
+    return current?.parsed.episodeNo ?? null;
   }
 
   function getAiSelectedVideo(bvid) {
@@ -6594,6 +6626,9 @@
         const fields = collectAiTitleFields();
         const result = await requestAiTitle(fields, raw);
         request.result = preserveAiTitleLanguage(result, fields);
+        if (result.episode == null && (result.kind === "main" || result.kind === "unknown")) {
+          request.partEpisodeHint = getAiPartEpisodeHint(fields);
+        }
       } catch (error) {
         request.error = error?.message || "AI 识别失败，请重试。";
       }
@@ -6636,8 +6671,10 @@
       const button = `<button class="biligumi-button" data-action="ai-recognize" title="将当前标题和选集发送到配置的 AI 服务，可能产生费用"${active?.pending ? " disabled" : ""}>${label}</button>`;
       if (!active || active.collapsed) return `<div class="biligumi-ai">${button}
         ${active ? '<button class="biligumi-button" data-action="ai-expand">展开结果</button>' : ""}</div>`;
+      const episodeLabel = result?.episode != null ? `第 ${result.episode} 集`
+        : active.partEpisodeHint != null ? `第 ${active.partEpisodeHint} 集（根据分 P 标题）` : "集数未知";
       const meta = result && [kinds[result.kind], result.season && `第 ${result.season} 季`,
-        result.episode == null ? "集数未知" : `第 ${result.episode} 集`, result.episodeTitle].filter(Boolean).join(" · ");
+        episodeLabel, result.episodeTitle].filter(Boolean).join(" · ");
       return `<div class="biligumi-ai expanded" role="status">
         <div class="biligumi-ai-row">
           ${button}
@@ -21355,7 +21392,7 @@
     const videoData = {
       bvid: String(identity.bvid || ""),
       title: String(titles.videoTitle || ""),
-      ...(titles.selectedPartTitle ? { selectedPartTitle: String(titles.selectedPartTitle) } : {}),
+      ...(titles.partTitles ? { partTitles: titles.partTitles } : {}),
       ...(titles.collectionTitle ? { ugc_season: { title: String(titles.collectionTitle) } } : {}),
       ...(aid ? { aid } : {}),
       duration: Number(snapshot.durationSeconds) || 0,

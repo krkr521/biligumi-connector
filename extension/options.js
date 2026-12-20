@@ -64,10 +64,25 @@
     if (!Object.values(fields).some(value => typeof value === "string" && value)) {
       throw new Error("页面标题还未加载，请稍后再试。");
     }
+    // Rebuild the bounded window at the transport boundary. Never forward
+    // the page's list, arbitrary row properties or the current P twice.
+    if (fields.partNumber && Array.isArray(input.nearbyParts)) {
+      const nearby = new Map();
+      for (const row of input.nearbyParts.slice(0, 4)) {
+        const n = row?.partNumber;
+        if (!Number.isSafeInteger(n) || n < 1 || n > 10000 || n === fields.partNumber
+          || Math.abs(n - fields.partNumber) > 2) continue;
+        const title = clean(row.partTitle);
+        if (title && !nearby.has(n)) nearby.set(n, title);
+      }
+      if (nearby.size) fields.nearbyParts = Array.from(nearby, ([partNumber, partTitle]) => ({ partNumber, partTitle }))
+        .sort((a, b) => a.partNumber - b.partNumber);
+    }
     return fields;
   }
 
   function aiChatBody(config, fields) {
+    const data = aiTitleFields(fields);
     const nullableText = { type: ["string", "null"] };
     const properties = {
       title: { type: "string" }, seriesTitle: nullableText, season: { type: ["integer", "null"] },
@@ -82,6 +97,10 @@
       "season 为季号整数。episode 为当前作品的集号数字，允许 0 和小数。episodeTitle 为该集副标题。未知用 null，不编造。",
       "kind 只选 main 正片、short 迷你动画、special 特别篇或联动、preview 预告、clip 片段、compilation 多集、other 其他、unknown 不明。",
       "以当前选中视频和分 P 标题为准，用页面标题和合集名补充。P 序号、月份、年份、时长、总集数不等于集号。多集范围或冲突不明时 episode 为 null。",
+      ...(data.nearbyParts ? [
+        "nearbyParts 是同一视频的相邻分 P，仅用于判断编号规律，不要把邻集的番名、集号或副标题当作当前集。",
+        "当前 partTitle 是纯数字或括号数字，且相邻分 P 标题连续递增时，采用当前标题中的数字作为集号。例如 P3 标题为 (15)，相邻标题为 (13)、(14)、(16)、(17)，则 episode 为 15。当前为周更等占位标题时 episode 为 null。",
+      ] : []),
       "嵌在主系列后的独立短篇名优先作为 title。迷你动画末尾的连续编号是短篇自身集号，不能归入主线。联动不是正片。",
     ].join("\n");
     return JSON.stringify({
@@ -89,7 +108,7 @@
       ...(config.effort ? { reasoning_effort: config.effort } : {}),
       messages: [
         { role: "system", content: instructions },
-        { role: "user", content: JSON.stringify(aiTitleFields(fields)) },
+        { role: "user", content: JSON.stringify(data) },
       ],
       ...(config.format === "prompt" ? {} : {
         response_format: config.format === "json_object" ? { type: "json_object" }
@@ -206,7 +225,7 @@
       </style>
       <fieldset disabled>
         <label class="enable"><input id="enabled" type="checkbox">启用 AI 识别</label>
-        <p>默认关闭。勾选并保存后，仅对白名单内的播放页生效。进入视频、切换选集或分 P 时会自动发送标题、合集名和当前选集信息。识别失败时使用本地规则。测试只发送内置示例。自动识别、手动重试和测试都可能计费。</p>
+        <p>默认关闭。勾选并保存后，仅对白名单内的播放页生效。进入视频、切换选集或分 P 时会发送标题、合集名、当前选集信息，以及同一视频前后各最多两个分 P 的标题和序号。识别失败时使用本地规则。测试只发送内置示例。自动识别、手动重试和测试都可能计费。</p>
         <label>API 地址<input id="endpoint" type="url" maxlength="1024" spellcheck="false" autocomplete="off" placeholder="https://api.openai.com/v1"></label>
         <p>支持 API 基址或完整的 /chat/completions 地址，HTTP 仅限本机。</p>
         <label>API Key<input id="key" type="password" maxlength="2048" autocomplete="new-password" spellcheck="false"></label>

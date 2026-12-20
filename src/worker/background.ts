@@ -101,7 +101,8 @@ declare const fetchAiCompletion: typeof import("./ai-fetch").fetchAiCompletion;
     schemaVersion: 1;
     href: string;
     identity?: Partial<Record<"bvid" | "seasonId" | "mediaId" | "episodeId", unknown>> & { avMatched?: boolean };
-    titles?: Partial<Record<"videoTitle" | "mediaTitle" | "seasonTitle" | "episodeTitle" | "episodeLongTitle" | "shareCopy" | "selectedPartTitle" | "collectionTitle", unknown>>;
+    titles?: Partial<Record<"videoTitle" | "mediaTitle" | "seasonTitle" | "episodeTitle" | "episodeLongTitle" | "shareCopy" | "collectionTitle", unknown>>
+      & { partTitles?: Record<number, string> };
     owner?: PageOwner;
     durationSeconds?: unknown;
     pageCount?: number;
@@ -374,9 +375,20 @@ declare const fetchAiCompletion: typeof import("./ai-fetch").fetchAiCompletion;
     const pages = Array.isArray(videoData.pages) ? videoData.pages.length : 0;
     const declaredCount = Number.isInteger(declared) && declared > 0 && declared <= 500 ? declared : 0;
     const pageCount = Math.max(pages <= 500 ? pages : 0, declaredCount);
-    // Only the selected P label and the collection name cross the bridge.
-    const partNo = Number(/[?&]p=(\d+)(?:&|#|$)/.exec(location.href)?.[1] || 1);
-    const selectedPartTitle = Array.isArray(videoData.pages) && videoData.pages[partNo - 1]?.part;
+    // Only send titles for the current P and its two closest rows on
+    // either side. Keep absolute indices so missing rows never shift labels.
+    const url = new URL(location.href);
+    const rawPart = url.searchParams.get("p") || "1";
+    const partNo = /^\d+$/.test(rawPart) ? Number(rawPart) : 0;
+    const partTitles: Record<number, string> = {};
+    if (url.pathname.startsWith("/video/")
+      && Array.isArray(videoData.pages) && partNo >= 1 && partNo <= pageCount) {
+      for (let n = Math.max(1, partNo - 2); n <= Math.min(partNo + 2, pageCount); n++) {
+        const row = videoData.pages[n - 1];
+        if (typeof row?.part !== "string" || (row.page != null && Number(row.page) !== n)) continue;
+        partTitles[n] = row.part.slice(0, 500);
+      }
+    }
     const collectionTitle = videoData.ugc_season?.title;
     // Merging IDs and counts below would hide conflicting AV part metadata.
     // A partial pages array is fine when the declared total is larger.
@@ -409,7 +421,7 @@ declare const fetchAiCompletion: typeof import("./ai-fetch").fetchAiCompletion;
       },
       titles: {
         videoTitle: videoData.title || "",
-        ...(typeof selectedPartTitle === "string" ? { selectedPartTitle: selectedPartTitle.slice(0, 500) } : {}),
+        ...(Object.keys(partTitles).length ? { partTitles } : {}),
         ...(typeof collectionTitle === "string" ? { collectionTitle: collectionTitle.slice(0, 500) } : {}),
         mediaTitle: mediaInfo.title || mediaInfo.name || "",
         seasonTitle: mediaInfo.season_title || mediaInfo.seasonTitle || initial.season_title || initial.seasonTitle || epInfo.season_title || epInfo.seasonTitle || "",
@@ -438,6 +450,18 @@ declare const fetchAiCompletion: typeof import("./ai-fetch").fetchAiCompletion;
     const owner = input.owner && typeof input.owner === "object" ? input.owner : {};
     const duration = Number(input.durationSeconds);
     const pageCount = Number(input.pageCount);
+    const url = new URL(href);
+    const rawPart = url.searchParams.get("p") || "1";
+    const partNo = /^\d+$/.test(rawPart) ? Number(rawPart) : 0;
+    const partTitles: Record<number, string> = {};
+    if (titles.partTitles && typeof titles.partTitles === "object" && !Array.isArray(titles.partTitles)
+      && url.pathname.startsWith("/video/") && Number.isInteger(pageCount) && pageCount <= 500
+      && partNo >= 1 && partNo <= pageCount) {
+      for (let n = Math.max(1, partNo - 2); n <= Math.min(partNo + 2, pageCount); n++) {
+        const title = titles.partTitles[n];
+        if (typeof title === "string" && title.trim()) partTitles[n] = normalizePublicText(title, 500);
+      }
+    }
     return {
       schemaVersion: 1,
       href,
@@ -451,7 +475,7 @@ declare const fetchAiCompletion: typeof import("./ai-fetch").fetchAiCompletion;
       },
       titles: {
         videoTitle: normalizePublicText(titles.videoTitle, 500),
-        ...(typeof titles.selectedPartTitle === "string" ? { selectedPartTitle: normalizePublicText(titles.selectedPartTitle, 500) } : {}),
+        ...(Object.keys(partTitles).length ? { partTitles } : {}),
         ...(typeof titles.collectionTitle === "string" ? { collectionTitle: normalizePublicText(titles.collectionTitle, 500) } : {}),
         mediaTitle: normalizePublicText(titles.mediaTitle, 500),
         seasonTitle: normalizePublicText(titles.seasonTitle, 500),

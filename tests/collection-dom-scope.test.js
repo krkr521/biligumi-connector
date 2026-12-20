@@ -220,6 +220,58 @@ function setup(source, document, { titles = [CURRENT_TITLE], urlPart = null, leg
 for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
   const source = readSource(path);
 
+  function aiFixture(titles, urlPart, document) {
+    const api = setup(source, document, { titles, urlPart });
+    loadParsingFixture(source, ["collectAiTitleFields", "getAiSelectedVideo", "getAiPartEpisodeHint"], api, []);
+    Object.assign(api, {
+      getPageTitle: () => titles[urlPart - 1], getSeriesTitle: () => "", getBilibiliCollectionTitle: () => "",
+      isOfficialBangumiPage: () => false,
+    });
+    return api;
+  }
+
+  test(label + ": AI gets a bounded ordered window of the selected BV, including reversed menus", () => {
+    const titles = Array.from({ length: 12 }, (_, i) => "(" + (i + 1) + ")").concat("(周更)");
+    const links = titles.map((_, i) => "/video/" + CURRENT_BVID + "/?p=" + (i + 1));
+    for (const [p, numbers] of [[1, [2, 3]], [3, [1, 2, 4, 5]], [12, [10, 11, 13]], [13, [11, 12]]]) {
+      const nested = ugcFixture(partList(titles, p - 1, true));
+      const reversed = linkedVideoPod([...titles].reverse(), [...links].reverse(), titles.length - p);
+      for (const { document } of [nested, reversed]) {
+        const api = aiFixture(titles, p, document);
+        // A complete, live menu takes precedence over stale initial titles.
+        api.getPageInitialState().videoData.pages.forEach(row => { row.part = "stale"; });
+        const fields = api.collectAiTitleFields();
+        assert.equal(fields.partNumber, p);
+        assert.equal(fields.partTitle, titles[p - 1]);
+        assert.deepEqual(JSON.parse(JSON.stringify(fields.nearbyParts)),
+          numbers.map(n => ({ partNumber: n, partTitle: titles[n - 1] })));
+        if (p === 3) assert.equal(api.getAiPartEpisodeHint(fields), 3);
+        if (p === 13) assert.equal(api.getAiPartEpisodeHint(fields), null);
+      }
+    }
+  });
+
+  test(label + ": AI title hints require consecutive labels and never rely on the P index alone", () => {
+    const read = titles => {
+      const api = aiFixture(titles, 3, ugcFixture().document);
+      const fields = api.collectAiTitleFields();
+      return { api, fields, hint: api.getAiPartEpisodeHint(fields) };
+    };
+    const { api, fields, hint } = read(["(13)", "(14)", "(15)", "(16)", "(17)"]);
+    assert.equal(fields.partTitle, "(15)");
+    assert.equal(hint, 15);
+    for (const titles of [["1", "2", "3"], ["1", "2", "3", "5", "6"], ["1", "2", "(周更)", "3", "4"]]) {
+      assert.equal(read(titles).hint, null);
+    }
+    const initial = api.getPageInitialState();
+    initial.videoData.pages[1].page = 1;
+    assert.deepEqual(Array.from(api.collectAiTitleFields().nearbyParts, row => row.partNumber), [1, 4, 5]);
+    initial.videoData.bvid = initial.bvid = FIRST_BVID;
+    const switched = api.collectAiTitleFields();
+    assert.equal(switched.nearbyParts, undefined);
+    assert.equal(switched.partTitle, "");
+  });
+
   function savedRangeFixture(count, total, autoProgress = true) {
     const titles = Array.from({ length: count }, (_, index) => "(" + (index + 1) + ")");
     const list = partList(titles, 2);

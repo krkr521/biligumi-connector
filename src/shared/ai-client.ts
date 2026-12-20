@@ -8,6 +8,7 @@ type AiFields = {
   selectedVideo: string;
   partTitle: string;
   partNumber: number | null;
+  nearbyParts?: { partNumber: number; partTitle: string }[];
   episodeLabel: string;
 };
 type AiConfig = {
@@ -81,7 +82,7 @@ type AiResult = {
   function aiTitleFields(input: Partial<AiFields>): AiFields {
     const clean = (value: unknown) => typeof value === "string"
       ? value.replace(/https?:\/\/\S+|BV[a-z0-9]{10}/gi, "").replace(/[\s\u0000-\u001f]+/g, " ").trim().slice(0, 240) : "";
-    const fields = {
+    const fields: AiFields = {
       pageTitle: clean(input.pageTitle), videoTitle: clean(input.videoTitle),
       seriesTitle: clean(input.seriesTitle), collectionTitle: clean(input.collectionTitle),
       selectedVideo: clean(input.selectedVideo), partTitle: clean(input.partTitle),
@@ -92,10 +93,25 @@ type AiResult = {
     if (!Object.values(fields).some(value => typeof value === "string" && value)) {
       throw new Error("页面标题还未加载，请稍后再试。");
     }
+    // Rebuild the bounded window at the transport boundary. Never forward
+    // the page's list, arbitrary row properties or the current P twice.
+    if (fields.partNumber && Array.isArray(input.nearbyParts)) {
+      const nearby = new Map<number, string>();
+      for (const row of input.nearbyParts.slice(0, 4)) {
+        const n = row?.partNumber;
+        if (!Number.isSafeInteger(n) || n < 1 || n > 10000 || n === fields.partNumber
+          || Math.abs(n - fields.partNumber) > 2) continue;
+        const title = clean(row.partTitle);
+        if (title && !nearby.has(n)) nearby.set(n, title);
+      }
+      if (nearby.size) fields.nearbyParts = Array.from(nearby, ([partNumber, partTitle]) => ({ partNumber, partTitle }))
+        .sort((a, b) => a.partNumber - b.partNumber);
+    }
     return fields;
   }
 
   function aiChatBody(config: AiConfig, fields: Partial<AiFields>): string {
+    const data = aiTitleFields(fields);
     const nullableText = { type: ["string", "null"] };
     const properties = {
       title: { type: "string" }, seriesTitle: nullableText, season: { type: ["integer", "null"] },
@@ -110,6 +126,10 @@ type AiResult = {
       "season 为季号整数。episode 为当前作品的集号数字，允许 0 和小数。episodeTitle 为该集副标题。未知用 null，不编造。",
       "kind 只选 main 正片、short 迷你动画、special 特别篇或联动、preview 预告、clip 片段、compilation 多集、other 其他、unknown 不明。",
       "以当前选中视频和分 P 标题为准，用页面标题和合集名补充。P 序号、月份、年份、时长、总集数不等于集号。多集范围或冲突不明时 episode 为 null。",
+      ...(data.nearbyParts ? [
+        "nearbyParts 是同一视频的相邻分 P，仅用于判断编号规律，不要把邻集的番名、集号或副标题当作当前集。",
+        "当前 partTitle 是纯数字或括号数字，且相邻分 P 标题连续递增时，采用当前标题中的数字作为集号。例如 P3 标题为 (15)，相邻标题为 (13)、(14)、(16)、(17)，则 episode 为 15。当前为周更等占位标题时 episode 为 null。",
+      ] : []),
       "嵌在主系列后的独立短篇名优先作为 title。迷你动画末尾的连续编号是短篇自身集号，不能归入主线。联动不是正片。",
     ].join("\n");
     return JSON.stringify({
@@ -117,7 +137,7 @@ type AiResult = {
       ...(config.effort ? { reasoning_effort: config.effort } : {}),
       messages: [
         { role: "system", content: instructions },
-        { role: "user", content: JSON.stringify(aiTitleFields(fields)) },
+        { role: "user", content: JSON.stringify(data) },
       ],
       ...(config.format === "prompt" ? {} : {
         response_format: config.format === "json_object" ? { type: "json_object" }
