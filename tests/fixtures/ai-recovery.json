@@ -1,0 +1,78 @@
+{
+  "title": "【无-转第二季】全25季 4K超清修复无删减完整版",
+  "keyword": "无 转 第2季",
+  "hits": [
+    {"id": 325585, "type": 2, "name": "無職転生 ～異世界行ったら本気だす～ 第2クール", "name_cn": "无职转生～到了异世界就拿出真本事～ 第2部分", "eps": 12, "total_episodes": 12, "date": "2021-10-03", "platform": "TV"},
+    {"id": 8249, "type": 2, "name": "無責任艦長タイラー", "name_cn": "无责任舰长", "eps": 26, "total_episodes": 26, "date": "1993-01-25", "platform": "TV"},
+    {"id": 10595, "type": 2, "name": "無敵看板娘", "name_cn": "无敌看板娘", "eps": 12, "total_episodes": 12, "date": "2006-07-04", "platform": "TV"},
+    {"id": 116150, "type": 2, "name": "无不想", "name_cn": "", "eps": 52, "total_episodes": 52, "date": null, "platform": "TV"},
+    {"id": 152955, "type": 2, "name": "无英雄不联盟", "name_cn": "无英雄不联盟", "eps": 10, "total_episodes": 10, "date": "2015-07-09", "platform": "WEB"},
+    {"id": 168106, "type": 2, "name": "無花果", "name_cn": "无花果", "eps": 0, "total_episodes": 0, "date": "2006-01-01", "platform": "其他"},
+    {"id": 216995, "type": 2, "name": "無責任ギャラクシー☆タイラー", "name_cn": "无责任银河☆泰勒", "eps": 12, "total_episodes": 12, "date": "2017-07-11", "platform": "TV"},
+    {"id": 277554, "type": 2, "name": "無職転生 ～異世界行ったら本気だす～", "name_cn": "无职转生～到了异世界就拿出真本事～", "eps": 11, "total_episodes": 11, "date": "2021-01-10", "platform": "TV"}
+  ],
+  "links": [
+    {"id": 277554, "type": 2, "name": "無職転生 ～異世界行ったら本気だす～", "name_cn": "无职转生～到了异世界就拿出真本事～", "relation": "前传"},
+    {"id": 373247, "type": 2, "name": "無職転生Ⅱ ～異世界行ったら本気だす～", "name_cn": "无职转生 第二季 ～到了异世界就拿出真本事～", "relation": "续集"}
+  ],
+  "related": [
+    {
+      "id": 373247,
+      "type": 2,
+      "name": "無職転生Ⅱ ～異世界行ったら本気だす～",
+      "name_cn": "无职转生 第二季 ～到了异世界就拿出真本事～",
+      "eps": 13,
+      "total_episodes": 13,
+      "date": "2023-07-02",
+      "platform": "TV",
+      "relations": [
+        {"id": 325585, "type": 2, "name": "無職転生 ～異世界行ったら本気だす～ 第2クール", "name_cn": "无职转生～到了异世界就拿出真本事～ 第2部分", "relation": "前传"},
+        {"id": 444557, "type": 2, "name": "無職転生Ⅱ ～異世界行ったら本気だす～ 第2クール", "name_cn": "无职转生 第二季 ～到了异世界就拿出真本事～ 第2部分", "relation": "续集"}
+      ],
+      "episodes": [
+        {"id": 1212094, "type": 0, "sort": 0, "ep": 1, "subject_id": 373247, "duration": "00:23:40", "airdate": "2023-07-02"},
+        {"id": 1212095, "type": 0, "sort": 1, "ep": 2, "subject_id": 373247, "duration": "00:23:40", "airdate": "2023-07-09"},
+        {"id": 1212096, "type": 0, "sort": 2, "ep": 3, "subject_id": 373247, "duration": "00:23:40", "airdate": "2023-07-16"},
+        {"id": 1212097, "type": 0, "sort": 3, "ep": 4, "subject_id": 373247, "duration": "00:23:40", "airdate": "2023-07-23"},
+        {"id": 1212098, "type": 0, "sort": 4, "ep": 5, "subject_id": 373247, "duration": "00:23:40", "airdate": "2023-07-30"},
+        {"id": 1212099, "type": 0, "sort": 5, "ep": 6, "subject_id": 373247, "duration": "00:23:40", "airdate": "2023-08-06"},
+        {"id": 1212100, "type": 0, "sort": 6, "ep": 7, "subject_id": 373247, "duration": "00:23:40", "airdate": "2023-08-13"},
+        {"id": 1212101, "type": 0, "sort": 7, "ep": 8, "subject_id": 373247, "duration": "00:23:40", "airdate": "2023-08-20"},
+        {"id": 1212102, "type": 0, "sort": 8, "ep": 9, "subject_id": 373247, "duration": "00:23:40", "airdate": "2023-08-27"},
+        {"id": 1212103, "type": 0, "sort": 9, "ep": 10, "subject_id": 373247, "duration": "00:23:40", "airdate": "2023-09-03"},
+        {"id": 1212104, "type": 0, "sort": 10, "ep": 11, "subject_id": 373247, "duration": "00:23:40", "airdate": "2023-09-10"},
+        {"id": 1212105, "type": 0, "sort": 11, "ep": 12, "subject_id": 373247, "duration": "00:23:40", "airdate": "2023-09-17"},
+        {"id": 1233193, "type": 0, "sort": 12, "ep": 13, "subject_id": 373247, "duration": "00:23:40", "airdate": "2023-09-24"}
+      ]
+    },
+    {
+      "id": 444557,
+      "type": 2,
+      "name": "無職転生Ⅱ ～異世界行ったら本気だす～ 第2クール",
+      "name_cn": "无职转生 第二季 ～到了异世界就拿出真本事～ 第2部分",
+      "eps": 12,
+      "total_episodes": 13,
+      "date": "2024-04-07",
+      "platform": "TV",
+      "relations": [
+        {"id": 373247, "type": 2, "name": "無職転生Ⅱ ～異世界行ったら本気だす～", "name_cn": "无职转生 第二季 ～到了异世界就拿出真本事～", "relation": "前传"},
+        {"id": 501963, "type": 2, "name": "無職転生Ⅲ ～異世界行ったら本気だす～", "name_cn": "无职转生 第三季 ～到了异世界就拿出真本事～", "relation": "续集"}
+      ],
+      "episodes": [
+        {"id": 1233194, "type": 0, "sort": 13, "ep": 1, "subject_id": 444557, "duration": "00:23:40", "airdate": "2024-04-07"},
+        {"id": 1233195, "type": 0, "sort": 14, "ep": 2, "subject_id": 444557, "duration": "00:23:40", "airdate": "2024-04-14"},
+        {"id": 1233196, "type": 0, "sort": 15, "ep": 3, "subject_id": 444557, "duration": "00:23:40", "airdate": "2024-04-21"},
+        {"id": 1233197, "type": 0, "sort": 16, "ep": 4, "subject_id": 444557, "duration": "00:23:40", "airdate": "2024-04-28"},
+        {"id": 1233198, "type": 0, "sort": 17, "ep": 5, "subject_id": 444557, "duration": "00:23:40", "airdate": "2024-05-05"},
+        {"id": 1233199, "type": 0, "sort": 18, "ep": 6, "subject_id": 444557, "duration": "00:23:40", "airdate": "2024-05-12"},
+        {"id": 1233200, "type": 0, "sort": 19, "ep": 7, "subject_id": 444557, "duration": "00:23:40", "airdate": "2024-05-26"},
+        {"id": 1233201, "type": 0, "sort": 20, "ep": 8, "subject_id": 444557, "duration": "00:23:40", "airdate": "2024-06-02"},
+        {"id": 1233202, "type": 0, "sort": 21, "ep": 9, "subject_id": 444557, "duration": "00:23:40", "airdate": "2024-06-09"},
+        {"id": 1233203, "type": 0, "sort": 22, "ep": 10, "subject_id": 444557, "duration": "00:23:40", "airdate": "2024-06-16"},
+        {"id": 1233204, "type": 0, "sort": 23, "ep": 11, "subject_id": 444557, "duration": "00:23:40", "airdate": "2024-06-23"},
+        {"id": 1233205, "type": 0, "sort": 24, "ep": 12, "subject_id": 444557, "duration": "00:23:40", "airdate": "2024-06-30"},
+        {"id": 1347148, "type": 1, "sort": 18.5, "ep": 0, "subject_id": 444557, "duration": "", "airdate": "2024-05-19"}
+      ]
+    }
+  ]
+}

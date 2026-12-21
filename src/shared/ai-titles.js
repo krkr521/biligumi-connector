@@ -4,6 +4,8 @@
 
   // @shared ai-playlist.ts
 
+  // @shared ai-title-recovery.js
+
   // @shared playlist-binding.js
 
   // Only the ordered sidebar used by playback can establish a complete
@@ -363,6 +365,8 @@
             if (manual) forgetAnalysis();
             const result = await requestAiTitle(fields, raw);
             request.result = preserveAiTitleLanguage(result, fields);
+            const recovery = getAiEchoRecovery(request.result);
+            if (recovery) request.result = { ...request.result, title: recovery.keyword, recovery };
           }
           const result = request.result;
           if (!reusable && result.episode == null && (result.kind === "main" || result.kind === "unknown")
@@ -372,6 +376,10 @@
         }
       } catch (error) {
         request.error = error?.message || "AI 识别失败，请重试。";
+        if (error?.errorKind === "unrecognized-title" && active === request && !request.index && current()) {
+          const recovery = getAiTitleRecovery();
+          if (recovery) request.result = { title: recovery.keyword, kind: "unknown", recovery };
+        }
       }
       if (active !== request) return;
       request.pending = false;
@@ -507,7 +515,7 @@
     // only public labels; candidate positions resolve against this snapshot.
     async function preparePreview(manual = false) {
       const request = active;
-      const results = state.nonMainResults;
+      let results = state.nonMainResults;
       if (!request?.result || !current() || state.subjectId || document.hidden
         || state.nonMainKeyword !== keyword() || !results?.length || results.length > 8
         || new Set(results.map(row => row.id)).size !== results.length) return;
@@ -517,15 +525,17 @@
       const duration = video ? Math.round(getLongVideoDurationSeconds(getActiveVideoElement())) || null : null;
       const long = duration > LONG_VIDEO_MIN_DURATION_SECONDS;
       const before = request.preview;
+      const recovery = request.result.recovery;
+      if (recovery && before && !manual && !before.ranges) return;
       if (before?.results === results && (before.pending || (!manual && before.snapshot === snapshot))) return;
       // Sidebar edits can fire repeatedly without a selection change.
       // Only a completed menu or an appended tail warrants another call.
       if (!manual && (state.searchResults?.length || (before?.source && (!source
         || before.source.scope !== source.scope || before.source.parts.length >= source.parts.length
         || !before.source.parts.every((title, i) => title === source.parts[i]))))) return;
-      if (!source && results.length === 1 && !long) return;
-      const candidates = aiPlaylistCandidates(results);
-      const identity = JSON.stringify([results.map(row => row.id), candidates]);
+      if (!source && results.length === 1 && !long && !recovery) return;
+      let candidates = aiPlaylistCandidates(results);
+      let identity = JSON.stringify([results.map(row => row.id), candidates]);
       const item = { results, source, snapshot, identity, pending: true };
       request.preview = item;
       const live = () => active === request && preview() === item;
@@ -560,12 +570,30 @@
             request.preview = null;
             return;
           }
+          const partCount = parts.length || (video && getCurrentVideoPartContext()?.partCount) || playing;
+          const stamp = video && videoStamp();
+          if (recovery && !previous) {
+            const pool = await expandAiTitleCandidates(results, recovery, partCount, () => !document.hidden && live());
+            if (!live() || (video && stamp !== videoStamp())) {
+              item.stale = true;
+              return;
+            }
+            if (document.hidden) {
+              request.preview = null;
+              return;
+            }
+            if (pool !== results) {
+              results = pool;
+              candidates = aiPlaylistCandidates(results);
+              identity = JSON.stringify([results.map(row => row.id), candidates]);
+            }
+          }
           const firstPart = oldLength && parts.length > oldLength ? Math.max(1, oldLength - 1) : 1;
           const playlistMatch = {
+            ...(recovery ? { recovery } : {}),
             candidates, parts: oldLength && parts.length === oldLength ? [] : parts.slice(firstPart - 1),
-            firstPart, partCount: parts.length || (video && getCurrentVideoPartContext()?.partCount) || playing, videoDurationSeconds: duration,
+            firstPart, partCount, videoDurationSeconds: duration,
           };
-          const stamp = video && videoStamp();
           const reply = await requestAiTitle({ ...fields, playlistMatch }, raw);
           if (!live() || (video && stamp !== videoStamp())) {
             item.stale = true;
@@ -573,6 +601,11 @@
           }
           choice = reply.choice;
           videoKind = reply.videoKind;
+          if (recovery && (!aiRecoveryChoiceAllowed(results[choice - 1], recovery)
+            || reply.ranges.some(row => !aiRecoveryChoiceAllowed(results[row.choice - 1], recovery)))) {
+            item.error = "未识别番名，候选与当前季号不符或证据不足。";
+            return;
+          }
           ranges = mergeAiPlaylistTail(ranges, reply.ranges, oldLength);
           if (!ranges || !validateAiPlaylistLabels(parts, ranges, results)) {
             item.issue = "未识别分篇";
@@ -587,11 +620,20 @@
           item.issue = "未识别分篇";
           return;
         }
+        // Keep the original local preview untouched on failures, including
+        // when only one candidate was returned by the initial search.
+        if (results !== item.results) {
+          state.nonMainResults = item.results = results;
+          item.identity = identity;
+        }
         if (ranges.length) {
           item.ranges = ranges;
           if (live()) playlist = { ...source, result: request.result, results, identity, ranges };
         }
         if (choice) item.preferred = results[choice - 1];
+        if (recovery && item.preferred) {
+          item.correctedTitle = item.preferred.name_cn || (/\p{Script=Han}/u.test(recovery.keyword) ? recovery.keyword : item.preferred.name);
+        }
         if (!row && source && !aiPlaylistExtra(parts[playing - 1]) && !["multi", "commentary", "movie"].includes(videoKind)) {
           item.issue = "未识别集数";
         } else if (!source && !["multi", "commentary", "movie"].includes(videoKind)) item.issue = request.issue;
@@ -610,8 +652,8 @@
       if (key === null) return undefined;
       if (!key) return "";
       if (!current(key)) return lastAttempt === key ? undefined : "";
-      if (active.error) return undefined;
-      return active.result ? aiSearchTerms(active.result)[0] : "";
+      if (active.result) return aiSearchTerms(active.result)[0];
+      return active.error ? undefined : "";
     }
 
     function episodeId() {
@@ -626,7 +668,7 @@
     function inputKeyword() {
       // Numeric titles still get literal preview searches. Never prefill a
       // binding command that Enter would execute without a user edit.
-      const term = keyword();
+      const term = preview()?.correctedTitle || keyword();
       return term && parseBangumiSubjectId(term) ? "" : term;
     }
 
@@ -656,6 +698,13 @@
 
     function retry() {
       const item = preview();
+      if (!item && active?.error && !state.subjectId && current() && state.nonMainResults?.length) {
+        const recovery = getAiTitleRecovery();
+        if (recovery?.season && recovery.keyword === state.nonMainKeyword) {
+          active.result = { title: recovery.keyword, kind: "unknown", recovery };
+          return preparePreview(true);
+        }
+      }
       if (!item) return recognize(true);
       if (item.error || item.issue) {
         preparePreview(true);

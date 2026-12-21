@@ -189,7 +189,8 @@ declare const fetchAiRequest: typeof import("./ai-fetch").fetchAiRequest;
       const task = message.type === "biligumi-ai-settings"
         ? chrome.runtime.openOptionsPage() : recognizeAiTitle(message.fields, message.whitelist);
       task.then(recognition => sendResponse({ ok: true, recognition: recognition || undefined }),
-        (error: Error) => sendResponse({ ok: false, error: error.message }));
+        (error: Error & { errorKind?: string }) => sendResponse({ ok: false, error: error.message,
+          ...(error.errorKind === "unrecognized-title" ? { errorKind: error.errorKind } : {}) }));
       return true;
     }
     if (message && message.type === MSG_OPEN_DELETE_BRIDGE) {

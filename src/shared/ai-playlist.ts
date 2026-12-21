@@ -101,7 +101,8 @@ declare const getEpisodeSortValue: typeof import("./episodes").getEpisodeSortVal
   // Reject a suggested shift that contradicts an explicit local or
   // cumulative chapter number. Unknown cumulative offsets still require
   // review of the displayed ranges before the playlist can be saved.
-  function aiPlaylistNumbersAgree(parts: string[], ranges: PlaylistRange[], chapters: Pick<Episode, "ep" | "sort">[]): boolean {
+  function aiPlaylistNumbersAgree(parts: string[], ranges: PlaylistRange[], chapters: Pick<Episode, "ep" | "sort">[],
+    requireZeroBasedLabels = false): boolean {
     const ordinals = new Map<number, Set<number>>();
     chapters.forEach((chapter, i) => {
       for (const label of [i + 1, Number(chapter.sort), Number(chapter.ep)]) {
@@ -113,9 +114,15 @@ declare const getEpisodeSortValue: typeof import("./episodes").getEpisodeSortVal
     for (const range of ranges) {
       for (let p = range.first; p <= range.last; p++) {
         const number = aiPlaylistNumber(parts[p - 1]);
+        const position = range.episode + Math.floor((p - range.first) / range.segments);
+        // In a zero-based entry, label 1 can be the second chapter. A
+        // one-based upload must pass the whole-list check before saving.
+        if (requireZeroBasedLabels) {
+          if (number !== Number(chapters[position - 1]?.sort)) return false;
+          continue;
+        }
         if (number == null) continue;
         const options = ordinals.get(number);
-        const position = range.episode + Math.floor((p - range.first) / range.segments);
         if (options && !options.has(position)) return false;
       }
     }
@@ -124,11 +131,23 @@ declare const getEpisodeSortValue: typeof import("./episodes").getEpisodeSortVal
 
   // Require a real, complete, ordinally unambiguous chapter list before
   // converting an AI suggestion into a confirmed local mapping.
-  function verifyAiPlaylistChapters(expected: PlaylistSubject, subject: PlaylistSubject, chapters: Episode[], total: number): boolean {
+  function verifyAiPlaylistChapters(expected: PlaylistSubject, subject: PlaylistSubject, chapters: Episode[], total: number,
+    all?: Episode[]): boolean {
     if (!subject || subject.id !== expected.id || subject.type !== 2 || !Array.isArray(chapters)
-      || !total || chapters.length !== total || (subject.total_episodes && subject.total_episodes !== total)
-      || (expected.eps && expected.eps !== total) || (expected.total_episodes && expected.total_episodes !== total)
+      || !total || chapters.length !== total || (expected.eps && expected.eps !== total)
+      || (subject.eps && subject.eps !== total)
       || ![expected.name_cn, expected.name].some(name => name && (name === subject.name_cn || name === subject.name))) return false;
+    // Some entries count specials in total_episodes. Only accept the
+    // difference when the complete listing accounts for every extra row.
+    if ([subject, expected].some(row => row.total_episodes && row.total_episodes !== total)) {
+      if (!Array.isArray(all) || all.length <= total || all.length !== subject.total_episodes
+        || (expected.total_episodes && expected.total_episodes !== all.length)
+        || all.some(row => !row || !Number.isSafeInteger(row.id) || row.id <= 0
+          || !Number.isSafeInteger(row.type) || row.type < 0 || row.type > 6 || row.subject_id !== subject.id)
+        || new Set(all.map(row => row.id)).size !== all.length) return false;
+      const main = all.filter(row => row.type === 0);
+      if (main.length !== total || !main.every(row => chapters.some(ep => ep?.id === row.id && ep.sort === row.sort && ep.ep === row.ep))) return false;
+    }
     const ids = new Set<number>();
     const numbers: number[] = [];
     for (const episode of chapters) {
@@ -138,5 +157,5 @@ declare const getEpisodeSortValue: typeof import("./episodes").getEpisodeSortVal
       numbers.push(getEpisodeSortValue(episode));
     }
     numbers.sort((a, b) => a - b);
-    return numbers.every((n, i) => Number.isSafeInteger(n) && n > 0 && n === numbers[0] + i);
+    return numbers.every((n, i) => Number.isSafeInteger(n) && n >= 0 && n === numbers[0] + i);
   }

@@ -5770,7 +5770,8 @@
       if (state.subjectId || state.subject || state.nonMainKeyword !== aiKeyword) return "";
       const preview = state.aiTitles.preview?.();
       const preferred = preview?.preferred;
-      const ordered = preferred ? [preferred, ...state.nonMainResults.filter(row => row !== preferred)] : state.nonMainResults;
+      const related = preview?.correctedTitle && preview.ranges ? preview.ranges.map(row => preview.results[row.choice - 1]) : [];
+      const ordered = preferred ? [...new Set([preferred, ...related, ...state.nonMainResults])] : state.nonMainResults;
       const rows = ordered.slice(0, 2).map(subject => {
         const ranges = preview?.ranges?.filter(row => preview.results[row.choice - 1] === subject);
         const current = ranges?.length && aiPlaylistRangeAt(ranges, preview.source.partNo);
@@ -5779,7 +5780,7 @@
         return renderNonMainCandidate(subject, { canBind: true, canOpen: true, range, bindingPending: preview?.pending });
       }).join("");
       return `<div class="biligumi-row">
-        <div class="biligumi-lite-note">下面是按「${escapeHtml(aiKeyword)}」自动匹配的候选。</div>
+        <div class="biligumi-lite-note">下面是按「${escapeHtml(preview?.correctedTitle || aiKeyword)}」自动匹配的候选。</div>
         ${renderNonMainPreviewStatus(rows, aiKeyword)}
       </div>`;
     }
@@ -6369,7 +6370,8 @@
       try {
         chrome.runtime.sendMessage(message, reply => {
           if (chrome.runtime.lastError || !reply) return fail();
-          if (!reply.ok) return reject(new Error(reply.error || "AI 识别失败，请检查扩展设置。"));
+          if (!reply.ok) return reject(Object.assign(new Error(reply.error || "AI 识别失败，请检查扩展设置。"),
+            { errorKind: reply.errorKind }));
           resolve(reply.enabled ?? reply.recognition);
         });
       } catch {
@@ -6380,7 +6382,7 @@
 
   function bindAiOptions(host) {
     host.innerHTML = `
-      <div class="biligumi-settings-help">默认关闭。在扩展选项中启用并保存，仅对白名单内的播放页生效。AI 可推荐候选、分析播放列表和长视频，绑定由你确认。已绑定时跳过番名识别。可能发送标题、当前选集、同一视频最多 200 个分 P 标题、时长、最多 8 个条目或 24 条正片的公开信息。模型调用可能计费。</div>
+      <div class="biligumi-settings-help">默认关闭。在扩展选项中启用并保存，仅对白名单内的播放页生效。AI 可推荐候选、分析播放列表和长视频，绑定由你确认。番名不明时，可结合本地清洗词和季号再核对一次。已绑定时跳过番名识别。可能发送标题、当前选集、同一视频最多 200 个分 P 标题、时长、最多 8 个条目或 24 条正片的公开信息。模型调用可能计费。</div>
       <button type="button" class="biligumi-button" data-action="noop">配置 AI 识别 ↗</button>
       <div class="biligumi-settings-help warning" role="status"></div>`;
     host.querySelector("button").addEventListener("click", event => {
@@ -6568,7 +6570,8 @@
   // Reject a suggested shift that contradicts an explicit local or
   // cumulative chapter number. Unknown cumulative offsets still require
   // review of the displayed ranges before the playlist can be saved.
-  function aiPlaylistNumbersAgree(parts, ranges, chapters) {
+  function aiPlaylistNumbersAgree(parts, ranges, chapters,
+    requireZeroBasedLabels = false) {
     const ordinals = new Map();
     chapters.forEach((chapter, i) => {
       for (const label of [i + 1, Number(chapter.sort), Number(chapter.ep)]) {
@@ -6580,9 +6583,15 @@
     for (const range of ranges) {
       for (let p = range.first; p <= range.last; p++) {
         const number = aiPlaylistNumber(parts[p - 1]);
+        const position = range.episode + Math.floor((p - range.first) / range.segments);
+        // In a zero-based entry, label 1 can be the second chapter. A
+        // one-based upload must pass the whole-list check before saving.
+        if (requireZeroBasedLabels) {
+          if (number !== Number(chapters[position - 1]?.sort)) return false;
+          continue;
+        }
         if (number == null) continue;
         const options = ordinals.get(number);
-        const position = range.episode + Math.floor((p - range.first) / range.segments);
         if (options && !options.has(position)) return false;
       }
     }
@@ -6591,11 +6600,23 @@
 
   // Require a real, complete, ordinally unambiguous chapter list before
   // converting an AI suggestion into a confirmed local mapping.
-  function verifyAiPlaylistChapters(expected, subject, chapters, total) {
+  function verifyAiPlaylistChapters(expected, subject, chapters, total,
+    all) {
     if (!subject || subject.id !== expected.id || subject.type !== 2 || !Array.isArray(chapters)
-      || !total || chapters.length !== total || (subject.total_episodes && subject.total_episodes !== total)
-      || (expected.eps && expected.eps !== total) || (expected.total_episodes && expected.total_episodes !== total)
+      || !total || chapters.length !== total || (expected.eps && expected.eps !== total)
+      || (subject.eps && subject.eps !== total)
       || ![expected.name_cn, expected.name].some(name => name && (name === subject.name_cn || name === subject.name))) return false;
+    // Some entries count specials in total_episodes. Only accept the
+    // difference when the complete listing accounts for every extra row.
+    if ([subject, expected].some(row => row.total_episodes && row.total_episodes !== total)) {
+      if (!Array.isArray(all) || all.length <= total || all.length !== subject.total_episodes
+        || (expected.total_episodes && expected.total_episodes !== all.length)
+        || all.some(row => !row || !Number.isSafeInteger(row.id) || row.id <= 0
+          || !Number.isSafeInteger(row.type) || row.type < 0 || row.type > 6 || row.subject_id !== subject.id)
+        || new Set(all.map(row => row.id)).size !== all.length) return false;
+      const main = all.filter(row => row.type === 0);
+      if (main.length !== total || !main.every(row => chapters.some(ep => ep?.id === row.id && ep.sort === row.sort && ep.ep === row.ep))) return false;
+    }
     const ids = new Set();
     const numbers = [];
     for (const episode of chapters) {
@@ -6605,7 +6626,88 @@
       numbers.push(getEpisodeSortValue(episode));
     }
     numbers.sort((a, b) => a - b);
-    return numbers.every((n, i) => Number.isSafeInteger(n) && n > 0 && n === numbers[0] + i);
+    return numbers.every((n, i) => Number.isSafeInteger(n) && n >= 0 && n === numbers[0] + i);
+  }
+
+  // Reuse the ordinary local query. A corrected title comes from a public
+  // candidate and is never automatically submitted as a second search.
+  function getAiTitleRecovery() {
+    const keyword = getInlineAutoPreviewKeyword().trim();
+    if (!keyword || parseBangumiSubjectId(keyword) || !/[\p{L}\p{N}]/u.test(keyword)) return null;
+    return { keyword, season: getTitleSeasonNumber(keyword) || null };
+  }
+
+  function aiRecoveryStem(value) {
+    return String(value || "").normalize("NFKC").toLowerCase()
+      .split(/第\s*[\d一二两兩三四五六七八九十]+\s*[季期]|(?:season|s)\s*\d+/i)[0].replace(/[^\p{L}\p{N}]/gu, "");
+  }
+
+  // A title reply can be well-formed but contain only the same masked
+  // abbreviation or an uploader's generic label for the episodes.
+  function getAiEchoRecovery(result) {
+    const stem = aiRecoveryStem(result.title);
+    const placeholder = /^(?:学习资料|學習資料|学习材料|學習材料)$/.test(stem);
+    if (!placeholder && !/^\p{Script=Han}{2,3}$/u.test(stem)) return null;
+    const recovery = getAiTitleRecovery();
+    if (!recovery) return null;
+    if (placeholder && aiRecoveryStem(recovery.keyword) !== stem) return recovery;
+    const season = getTitleSeasonNumber(result.title) || result.season;
+    return recovery.season > 1 && (!season || season === recovery.season)
+      && aiRecoveryStem(recovery.keyword) === stem ? recovery : null;
+  }
+
+  function aiRecoveryChoiceAllowed(subject, recovery) {
+    if (!subject || subject.type !== 2) return false;
+    if (!recovery.season) return true;
+    const seasons = [subject.name_cn, subject.name].map(value => getTitleSeasonEvidence(value || "")).filter(n => n !== 0);
+    return seasons.length ? seasons.every(season => season === recovery.season) : recovery.season === 1;
+  }
+
+  // A short title can retrieve an earlier cour but miss the correct season
+  // entirely. Follow at most two unambiguous anime sequel links. The model
+  // never supplies the ID, URL, or a new search term.
+  async function expandAiTitleCandidates(results, recovery, partCount, live) {
+    if (!(recovery.season > 1)) return results;
+    const compact = text => String(text || "").normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+    const stem = aiRecoveryStem(recovery.keyword);
+    if (stem.length < 2) return results;
+    const matches = subject => subject.type === 2 && [subject.name_cn, subject.name].some(name => {
+      const title = compact(name);
+      if (title.includes(stem)) return true;
+      // A censored title can have omitted characters between those left.
+      if (stem.length > 6 || !title.startsWith(stem[0])) return false;
+      let i = 0;
+      for (const char of title.slice(0, stem.length + 4)) if (char === stem[i]) i++;
+      return i === stem.length;
+    });
+    const same = results.filter(matches);
+    const found = same.filter(row => aiRecoveryChoiceAllowed(row, recovery));
+    if (found.length > 1 || (found.length && !(partCount > found[0].eps))) return results;
+    let anchor = found[0] || same[0];
+    if (!anchor) return results;
+    const added = [];
+    const seen = new Set(results.map(row => row.id));
+    const options = { relayMode: "preview", relayKeyword: recovery.keyword, maxRetries: 0 };
+    for (let hop = 0; hop < 2 && live(); hop++) {
+      try {
+        const links = await bgmRequest("/v0/subjects/" + anchor.id + "/subjects", options);
+        if (!live() || !Array.isArray(links)) break;
+        const edges = links.filter(row => row?.type === 2 && row.relation === "续集");
+        const next = edges[0];
+        if (edges.length !== 1 || !Number.isSafeInteger(next.id) || next.id <= 0 || seen.has(next.id)
+          || !matches(next) || !aiRecoveryChoiceAllowed(next, recovery)) break;
+        const subject = await bgmRequest("/v0/subjects/" + next.id, options);
+        if (!live() || subject?.id !== next.id || !matches(subject) || !aiRecoveryChoiceAllowed(subject, recovery)) break;
+        added.push(subject);
+        seen.add(subject.id);
+        anchor = subject;
+        if (found.length || !(partCount > subject.eps)) break;
+      } catch {
+        // Supplementary public metadata must not hide the local candidates.
+        break;
+      }
+    }
+    return added.length ? [...results.slice(0, 8 - added.length), ...added] : results;
   }
 
   // Remove already bound episodes without splitting an episode into pieces.
@@ -6636,6 +6738,9 @@
     // Check actual type-0 chapters for every selected entry, in sequence.
     // Require reciprocal sequel links before spanning multiple subjects.
     let previous = null;
+    let numbersAgree = true;
+    let completeZeroRun = choices.length === ranges.length && ranges.at(-1)?.last === parts.length
+      && ranges.every((row, i) => row.episode === 1 && row.segments === 1 && row.first === (i ? ranges[i - 1].last + 1 : 1));
     for (const choice of choices) {
       if (!isCurrent()) return false;
       const expected = results[choice - 1];
@@ -6646,10 +6751,22 @@
         choices.length > 1 ? bgmRequest(path + "/subjects") : [],
       ]);
       const spans = ranges.filter(row => row.choice === choice);
-      if (!isCurrent() || !verifyAiPlaylistChapters(expected, subject, page?.data, page?.total)
+      if (!isCurrent()) return false;
+      const all = subject?.total_episodes > page?.total && subject.eps === page.total
+        ? await bgmRequestPagedData("/v0/episodes?subject_id=" + expected.id, { pageSize: 200 }) : null;
+      if (!isCurrent() || !verifyAiPlaylistChapters(expected, subject, page?.data, page?.total, all?.data)
         || spans.some(row => row.episode + (row.last - row.first + 1) / row.segments - 1 > page.total)
-        || !aiPlaylistNumbersAgree(parts, spans, [...page.data].sort((a, b) => a.sort - b.sort))
         || !Array.isArray(links)) return false;
+      const chapters = [...page.data].sort((a, b) => a.sort - b.sort);
+      const zero = getEpisodeSortValue(chapters[0]) === 0;
+      for (const span of spans) span.targetEpisodeZero = zero;
+      // A complete EP0–EP24 season may be uploaded as 1–25. Require every
+      // source label, chapter and boundary to agree before accepting +1.
+      const start = spans[0].first;
+      completeZeroRun = completeZeroRun && page.total === spans[0].last - start + 1
+        && chapters.every((ep, i) => getEpisodeSortValue(ep) === start + i - 1
+          && aiPlaylistNumber(parts[start + i - 1]) === start + i);
+      numbersAgree = numbersAgree && aiPlaylistNumbersAgree(parts, spans, chapters, zero);
       const linked = (rows, relation, id) => {
         const edges = rows.filter(item => item?.relation === relation && item.type === 2);
         return edges.length === 1 && edges[0].id === id;
@@ -6657,7 +6774,7 @@
       if (previous && (!linked(previous.links, "续集", expected.id) || !linked(links, "前传", previous.id))) return false;
       previous = { id: expected.id, links };
     }
-    return true;
+    return numbersAgree || completeZeroRun;
   }
 
   function formatPlaylistBindingPrompt(source, results, ranges) {
@@ -6665,12 +6782,13 @@
     let count = 0;
     for (const range of ranges) {
       const { first, last, choice, episode, segments } = range;
-      const end = episode + (last - first + 1) / segments - 1;
-      const span = episode === end ? episode : episode + "–" + end;
+      const display = episode - (range.targetEpisodeZero ? 1 : 0);
+      const end = display + (last - first + 1) / segments - 1;
+      const span = display === end ? display : display + "–" + end;
       const split = segments > 1 ? " · 每集 " + segments + " 段" : "";
       const name = displaySubjectName(results[choice - 1]);
       const current = first <= source.partNo && source.partNo <= last
-        ? "（当前第 " + (episode + Math.floor((source.partNo - first) / segments)) + " 集）" : "";
+        ? "（当前第 " + (display + Math.floor((source.partNo - first) / segments)) + " 集）" : "";
       rows.push(aiPlaylistPartLabel(range) + "　" + name + " · 第 " + span + " 集" + split + current);
       count += last - first + 1;
     }
@@ -6743,7 +6861,7 @@
         const rule = {
           bvid: source.bvid, id: "playlist:" + first + "-" + last + ":" + savedAt, seasonKey: "playlist",
           sourceStart: first, sourceEnd: first + (last - first + 1) / segments - 1,
-          targetStart: episode, subjectId: results[choice - 1].id, targetEpisodeZero: false,
+          targetStart: episode, subjectId: results[choice - 1].id, targetEpisodeZero: row.targetEpisodeZero === true,
           partTitles: source.parts.slice(first - 1, last), segmentCount: segments, autoProgress: true,
         };
         validateCollectionRangeBindingWrite(mappings, { rule }, bindings);
@@ -7144,6 +7262,8 @@
             if (manual) forgetAnalysis();
             const result = await requestAiTitle(fields, raw);
             request.result = preserveAiTitleLanguage(result, fields);
+            const recovery = getAiEchoRecovery(request.result);
+            if (recovery) request.result = { ...request.result, title: recovery.keyword, recovery };
           }
           const result = request.result;
           if (!reusable && result.episode == null && (result.kind === "main" || result.kind === "unknown")
@@ -7153,6 +7273,10 @@
         }
       } catch (error) {
         request.error = error?.message || "AI 识别失败，请重试。";
+        if (error?.errorKind === "unrecognized-title" && active === request && !request.index && current()) {
+          const recovery = getAiTitleRecovery();
+          if (recovery) request.result = { title: recovery.keyword, kind: "unknown", recovery };
+        }
       }
       if (active !== request) return;
       request.pending = false;
@@ -7288,7 +7412,7 @@
     // only public labels; candidate positions resolve against this snapshot.
     async function preparePreview(manual = false) {
       const request = active;
-      const results = state.nonMainResults;
+      let results = state.nonMainResults;
       if (!request?.result || !current() || state.subjectId || document.hidden
         || state.nonMainKeyword !== keyword() || !results?.length || results.length > 8
         || new Set(results.map(row => row.id)).size !== results.length) return;
@@ -7298,15 +7422,17 @@
       const duration = video ? Math.round(getLongVideoDurationSeconds(getActiveVideoElement())) || null : null;
       const long = duration > LONG_VIDEO_MIN_DURATION_SECONDS;
       const before = request.preview;
+      const recovery = request.result.recovery;
+      if (recovery && before && !manual && !before.ranges) return;
       if (before?.results === results && (before.pending || (!manual && before.snapshot === snapshot))) return;
       // Sidebar edits can fire repeatedly without a selection change.
       // Only a completed menu or an appended tail warrants another call.
       if (!manual && (state.searchResults?.length || (before?.source && (!source
         || before.source.scope !== source.scope || before.source.parts.length >= source.parts.length
         || !before.source.parts.every((title, i) => title === source.parts[i]))))) return;
-      if (!source && results.length === 1 && !long) return;
-      const candidates = aiPlaylistCandidates(results);
-      const identity = JSON.stringify([results.map(row => row.id), candidates]);
+      if (!source && results.length === 1 && !long && !recovery) return;
+      let candidates = aiPlaylistCandidates(results);
+      let identity = JSON.stringify([results.map(row => row.id), candidates]);
       const item = { results, source, snapshot, identity, pending: true };
       request.preview = item;
       const live = () => active === request && preview() === item;
@@ -7341,12 +7467,30 @@
             request.preview = null;
             return;
           }
+          const partCount = parts.length || (video && getCurrentVideoPartContext()?.partCount) || playing;
+          const stamp = video && videoStamp();
+          if (recovery && !previous) {
+            const pool = await expandAiTitleCandidates(results, recovery, partCount, () => !document.hidden && live());
+            if (!live() || (video && stamp !== videoStamp())) {
+              item.stale = true;
+              return;
+            }
+            if (document.hidden) {
+              request.preview = null;
+              return;
+            }
+            if (pool !== results) {
+              results = pool;
+              candidates = aiPlaylistCandidates(results);
+              identity = JSON.stringify([results.map(row => row.id), candidates]);
+            }
+          }
           const firstPart = oldLength && parts.length > oldLength ? Math.max(1, oldLength - 1) : 1;
           const playlistMatch = {
+            ...(recovery ? { recovery } : {}),
             candidates, parts: oldLength && parts.length === oldLength ? [] : parts.slice(firstPart - 1),
-            firstPart, partCount: parts.length || (video && getCurrentVideoPartContext()?.partCount) || playing, videoDurationSeconds: duration,
+            firstPart, partCount, videoDurationSeconds: duration,
           };
-          const stamp = video && videoStamp();
           const reply = await requestAiTitle({ ...fields, playlistMatch }, raw);
           if (!live() || (video && stamp !== videoStamp())) {
             item.stale = true;
@@ -7354,6 +7498,11 @@
           }
           choice = reply.choice;
           videoKind = reply.videoKind;
+          if (recovery && (!aiRecoveryChoiceAllowed(results[choice - 1], recovery)
+            || reply.ranges.some(row => !aiRecoveryChoiceAllowed(results[row.choice - 1], recovery)))) {
+            item.error = "未识别番名，候选与当前季号不符或证据不足。";
+            return;
+          }
           ranges = mergeAiPlaylistTail(ranges, reply.ranges, oldLength);
           if (!ranges || !validateAiPlaylistLabels(parts, ranges, results)) {
             item.issue = "未识别分篇";
@@ -7368,11 +7517,20 @@
           item.issue = "未识别分篇";
           return;
         }
+        // Keep the original local preview untouched on failures, including
+        // when only one candidate was returned by the initial search.
+        if (results !== item.results) {
+          state.nonMainResults = item.results = results;
+          item.identity = identity;
+        }
         if (ranges.length) {
           item.ranges = ranges;
           if (live()) playlist = { ...source, result: request.result, results, identity, ranges };
         }
         if (choice) item.preferred = results[choice - 1];
+        if (recovery && item.preferred) {
+          item.correctedTitle = item.preferred.name_cn || (/\p{Script=Han}/u.test(recovery.keyword) ? recovery.keyword : item.preferred.name);
+        }
         if (!row && source && !aiPlaylistExtra(parts[playing - 1]) && !["multi", "commentary", "movie"].includes(videoKind)) {
           item.issue = "未识别集数";
         } else if (!source && !["multi", "commentary", "movie"].includes(videoKind)) item.issue = request.issue;
@@ -7391,8 +7549,8 @@
       if (key === null) return undefined;
       if (!key) return "";
       if (!current(key)) return lastAttempt === key ? undefined : "";
-      if (active.error) return undefined;
-      return active.result ? aiSearchTerms(active.result)[0] : "";
+      if (active.result) return aiSearchTerms(active.result)[0];
+      return active.error ? undefined : "";
     }
 
     function episodeId() {
@@ -7407,7 +7565,7 @@
     function inputKeyword() {
       // Numeric titles still get literal preview searches. Never prefill a
       // binding command that Enter would execute without a user edit.
-      const term = keyword();
+      const term = preview()?.correctedTitle || keyword();
       return term && parseBangumiSubjectId(term) ? "" : term;
     }
 
@@ -7437,6 +7595,13 @@
 
     function retry() {
       const item = preview();
+      if (!item && active?.error && !state.subjectId && current() && state.nonMainResults?.length) {
+        const recovery = getAiTitleRecovery();
+        if (recovery?.season && recovery.keyword === state.nonMainKeyword) {
+          active.result = { title: recovery.keyword, kind: "unknown", recovery };
+          return preparePreview(true);
+        }
+      }
       if (!item) return recognize(true);
       if (item.error || item.issue) {
         preparePreview(true);

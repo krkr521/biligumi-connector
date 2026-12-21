@@ -4,7 +4,8 @@
       try {
         chrome.runtime.sendMessage(message, reply => {
           if (chrome.runtime.lastError || !reply) return fail();
-          if (!reply.ok) return reject(new Error(reply.error || "AI 识别失败，请检查扩展设置。"));
+          if (!reply.ok) return reject(Object.assign(new Error(reply.error || "AI 识别失败，请检查扩展设置。"),
+            { errorKind: reply.errorKind }));
           resolve(reply.enabled ?? reply.recognition);
         });
       } catch {
@@ -15,7 +16,7 @@
 
   function bindAiOptions(host) {
     host.innerHTML = `
-      <div class="biligumi-settings-help">默认关闭。在扩展选项中启用并保存，仅对白名单内的播放页生效。AI 可推荐候选、分析播放列表和长视频，绑定由你确认。已绑定时跳过番名识别。可能发送标题、当前选集、同一视频最多 200 个分 P 标题、时长、最多 8 个条目或 24 条正片的公开信息。模型调用可能计费。</div>
+      <div class="biligumi-settings-help">默认关闭。在扩展选项中启用并保存，仅对白名单内的播放页生效。AI 可推荐候选、分析播放列表和长视频，绑定由你确认。番名不明时，可结合本地清洗词和季号再核对一次。已绑定时跳过番名识别。可能发送标题、当前选集、同一视频最多 200 个分 P 标题、时长、最多 8 个条目或 24 条正片的公开信息。模型调用可能计费。</div>
       <button type="button" class="biligumi-button" data-action="noop">配置 AI 识别 ↗</button>
       <div class="biligumi-settings-help warning" role="status"></div>`;
     host.querySelector("button").addEventListener("click", event => {

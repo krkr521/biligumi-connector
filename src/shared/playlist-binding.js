@@ -26,6 +26,9 @@
     // Check actual type-0 chapters for every selected entry, in sequence.
     // Require reciprocal sequel links before spanning multiple subjects.
     let previous = null;
+    let numbersAgree = true;
+    let completeZeroRun = choices.length === ranges.length && ranges.at(-1)?.last === parts.length
+      && ranges.every((row, i) => row.episode === 1 && row.segments === 1 && row.first === (i ? ranges[i - 1].last + 1 : 1));
     for (const choice of choices) {
       if (!isCurrent()) return false;
       const expected = results[choice - 1];
@@ -36,10 +39,22 @@
         choices.length > 1 ? bgmRequest(path + "/subjects") : [],
       ]);
       const spans = ranges.filter(row => row.choice === choice);
-      if (!isCurrent() || !verifyAiPlaylistChapters(expected, subject, page?.data, page?.total)
+      if (!isCurrent()) return false;
+      const all = subject?.total_episodes > page?.total && subject.eps === page.total
+        ? await bgmRequestPagedData("/v0/episodes?subject_id=" + expected.id, { pageSize: 200 }) : null;
+      if (!isCurrent() || !verifyAiPlaylistChapters(expected, subject, page?.data, page?.total, all?.data)
         || spans.some(row => row.episode + (row.last - row.first + 1) / row.segments - 1 > page.total)
-        || !aiPlaylistNumbersAgree(parts, spans, [...page.data].sort((a, b) => a.sort - b.sort))
         || !Array.isArray(links)) return false;
+      const chapters = [...page.data].sort((a, b) => a.sort - b.sort);
+      const zero = getEpisodeSortValue(chapters[0]) === 0;
+      for (const span of spans) span.targetEpisodeZero = zero;
+      // A complete EP0–EP24 season may be uploaded as 1–25. Require every
+      // source label, chapter and boundary to agree before accepting +1.
+      const start = spans[0].first;
+      completeZeroRun = completeZeroRun && page.total === spans[0].last - start + 1
+        && chapters.every((ep, i) => getEpisodeSortValue(ep) === start + i - 1
+          && aiPlaylistNumber(parts[start + i - 1]) === start + i);
+      numbersAgree = numbersAgree && aiPlaylistNumbersAgree(parts, spans, chapters, zero);
       const linked = (rows, relation, id) => {
         const edges = rows.filter(item => item?.relation === relation && item.type === 2);
         return edges.length === 1 && edges[0].id === id;
@@ -47,7 +62,7 @@
       if (previous && (!linked(previous.links, "续集", expected.id) || !linked(links, "前传", previous.id))) return false;
       previous = { id: expected.id, links };
     }
-    return true;
+    return numbersAgree || completeZeroRun;
   }
 
   function formatPlaylistBindingPrompt(source, results, ranges) {
@@ -55,12 +70,13 @@
     let count = 0;
     for (const range of ranges) {
       const { first, last, choice, episode, segments } = range;
-      const end = episode + (last - first + 1) / segments - 1;
-      const span = episode === end ? episode : episode + "–" + end;
+      const display = episode - (range.targetEpisodeZero ? 1 : 0);
+      const end = display + (last - first + 1) / segments - 1;
+      const span = display === end ? display : display + "–" + end;
       const split = segments > 1 ? " · 每集 " + segments + " 段" : "";
       const name = displaySubjectName(results[choice - 1]);
       const current = first <= source.partNo && source.partNo <= last
-        ? "（当前第 " + (episode + Math.floor((source.partNo - first) / segments)) + " 集）" : "";
+        ? "（当前第 " + (display + Math.floor((source.partNo - first) / segments)) + " 集）" : "";
       rows.push(aiPlaylistPartLabel(range) + "　" + name + " · 第 " + span + " 集" + split + current);
       count += last - first + 1;
     }
@@ -133,7 +149,7 @@
         const rule = {
           bvid: source.bvid, id: "playlist:" + first + "-" + last + ":" + savedAt, seasonKey: "playlist",
           sourceStart: first, sourceEnd: first + (last - first + 1) / segments - 1,
-          targetStart: episode, subjectId: results[choice - 1].id, targetEpisodeZero: false,
+          targetStart: episode, subjectId: results[choice - 1].id, targetEpisodeZero: row.targetEpisodeZero === true,
           partTitles: source.parts.slice(first - 1, last), segmentCount: segments, autoProgress: true,
         };
         validateCollectionRangeBindingWrite(mappings, { rule }, bindings);

@@ -65,8 +65,8 @@ function mockAi(results) {
       // Deliberately put the second part first in the search response.
       if (pathname === "/v0/search/subjects") {
         (fixture.searches ||= []).push([JSON.parse(init.body).keyword, Number(searchParams.get("limit"))]);
-        const data = subjects.map(({ episodes, relations, ...subject }) => subject).reverse();
-        return Response.json({ data, total: data.length });
+        const data = fixture.splitSeason.hits || subjects.map(({ episodes, relations, ...subject }) => subject).reverse();
+        return Response.json({ data: data.slice(0, Number(searchParams.get("limit")) || data.length), total: data.length });
       }
       if (!init?.method || init.method === "GET") {
         for (const { episodes, relations, ...subject } of subjects) {
@@ -75,7 +75,8 @@ function mockAi(results) {
           if (pathname === "/v0/subjects/" + id + "/subjects") return Response.json(relations);
           if (pathname === "/v0/episodes" && searchParams.get("subject_id") === id) {
             const limit = Number(searchParams.get("limit")) || 200;
-            return Response.json({ data: episodes.slice(0, limit), total: episodes.length, limit, offset: 0 });
+            const rows = searchParams.get("type") === "0" ? episodes.filter(ep => ep.type === 0) : episodes;
+            return Response.json({ data: rows.slice(0, limit), total: rows.length, limit, offset: 0 });
           }
           if (pathname.endsWith("/collections/" + id)) return Response.json({ type: 1, tags: [], private: false });
           if (pathname.endsWith("/collections/" + id + "/episodes")) return Response.json({ data: [], total: 0 });

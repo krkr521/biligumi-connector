@@ -69,6 +69,49 @@ for (const [platform, path] of [["userscript", USERSCRIPT_PATH], ["extension", E
     assert.equal(valid(chapters, { ...show, name: "Other", name_cn: "" }), false);
   });
 
+  test(platform + ": EP0 and one special need a complete normal chapter list and matching numbering", async () => {
+    const { related } = require("./fixtures/ai-recovery.json");
+    const [front, back] = related;
+    const main = back.episodes.filter(ep => ep.type === 0);
+    const valid = all => api.verifyAiPlaylistChapters(back, back, main, main.length, all);
+    assert.equal(valid(back.episodes), true);
+    assert.equal(valid(), false);
+    assert.equal(valid(main), false);
+    for (const bad of [{ subject_id: 0 }, { type: 0 }, { id: main[0].id }, { id: -1 }, { type: -1 }]) {
+      assert.equal(valid(back.episodes.with(-1, { ...back.episodes.at(-1), ...bad })), false);
+    }
+    for (const bad of [{ id: 999 }, { ep: 0 }, { sort: 0 }]) {
+      assert.equal(valid(back.episodes.with(0, { ...main[0], ...bad })), false);
+    }
+    assert.ok(api.verifyAiPlaylistChapters(front, front, front.episodes, 13));
+    // A bound, title-only chapter hint is not a request to save a mapping.
+    assert.equal(api.aiPlaylistNumbersAgree(["序章"], [range(1, 1, 1)], front.episodes), true);
+    assert.equal(api.aiPlaylistNumbersAgree(["序章"], [range(1, 1, 1)], front.episodes, true), false);
+    assert.equal(api.aiPlaylistNumbersAgree(["序章"], [range(1, 1, 1)], [{ sort: null }]), true);
+    const entries = new Map(related.map(row => [row.id, row]));
+    const validator = runInSandbox(extractFunction(source, "verifyPlaylistBinding", { async: true }), {
+      ...api, bgmRequest: async path => {
+        const subject = entries.get(Number(path.split("/")[3]));
+        return path.endsWith("/subjects") ? subject.relations : subject;
+      },
+      bgmRequestPagedData: async path => {
+        const params = new URL(path, "https://example.org").searchParams;
+        const data = entries.get(Number(params.get("subject_id"))).episodes.filter(ep => !params.has("type") || ep.type === 0);
+        return { data, total: data.length };
+      },
+    });
+    const labels = Array.from({ length: 25 }, (_, i) => "学习资料第二季-" + (i + 1));
+    const plan = [range(1, 13, 1), range(14, 25, 1, 1, 2)];
+    const verify = (titles, rows = plan) => validator.verifyPlaylistBinding(titles, related, rows, () => true);
+    assert.ok(await verify(labels));
+    assert.deepEqual(plan.map(row => row.targetEpisodeZero), [true, false]);
+    assert.equal(await verify(labels.with(13, "15")), false);
+    assert.equal(await verify(labels.with(0, "前言")), false);
+    assert.equal(await verify(labels.slice(0, 12), [range(1, 12, 1)]), false);
+    assert.ok(await verify(["0", "1"], [range(1, 2, 1)]));
+    assert.ok(await verify(["1", "2"], [range(1, 2, 2)]));
+  });
+
   test(platform + ": changing a manual binding or source during approval retires the entire playlist draft", async () => {
     const bvid = "BV123";
     const item = { results: [show], preferred: show, source: { bvid, parts, partNo: 1 }, ranges };

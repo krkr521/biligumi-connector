@@ -33,6 +33,7 @@ for (const [platform, source] of [["userscript", user], ["worker", worker]]) {
       assert.match(messages[0].content, /优先保留中文.*禁止.*日文原名/);
       assert.match(messages[0].content, /只有外文名时保留原文/);
       assert.match(messages[0].content, /多季正片.*共同作品名.*单季合集仍保留季名/);
+      assert.match(messages[0].content, /缩写不要猜全名.*title 填空字符串/);
       assert.doesNotMatch(messages[0].content, /nearbyParts/);
       assert.equal(JSON.parse(messages[1].content).videoTitle, videoTitle);
     }
@@ -184,6 +185,38 @@ for (const [platform, source] of [["userscript", user], ["worker", worker]]) {
     })));
   });
 
+  test(platform + ": title recovery sends only the cleaned query and season with the ordinary candidate schema", () => {
+    const { title, keyword, related } = require("./fixtures/ai-recovery.json");
+    const candidates = related.map(row => ({ title: row.name, titleCn: row.name_cn, episodes: row.eps }));
+    const body = recovery => api.aiChatBody(config, { videoTitle: title, partNumber: 1,
+      playlistMatch: { firstPart: 1, partCount: 25, parts: [], candidates, recovery } });
+    const request = JSON.parse(body({ keyword: keyword + " BV1wnUizLE8M https://example.org/private", season: 2,
+      id: 325585, progress: "private" }));
+    assert.deepEqual(JSON.parse(request.messages[1].content).playlistMatch.recovery, { keyword, season: 2 });
+    assert.doesNotMatch(request.messages[1].content, /325585|private|BV1wnUizLE8M/);
+    assert.match(request.messages[0].content, /第2部分.*不表示第二季/);
+    assert.match(request.messages[0].content, /学习资料.*连续集号.*同季各篇/);
+    assert.doesNotMatch(JSON.parse(body(undefined)).messages[0].content, /番名纠正/);
+    assert.deepEqual(request.response_format.json_schema.schema.properties.choice.enum, [1, 2, null]);
+    for (const bad of [null, { keyword, season: 0 }, { keyword, season: "2" }, { keyword, season: 100 },
+      { keyword: "https://example.org", season: 2 }]) assert.throws(() => body(bad), /无效/);
+  });
+
+  test(platform + ": only a completed but unusable title answer permits fallback candidate review", () => {
+    const recover = err => err.errorKind === "unrecognized-title";
+    for (const title of ["", null, "未知", "unknown"]) {
+      assert.throws(() => api.parseAiResponse(reply({ ...examples[0].expected, kind: "unknown", title })), recover);
+    }
+    assert.throws(() => api.parseAiResponse(reply({})), recover);
+    assert.throws(() => api.parseAiResponse(reply({}), 2), err => !recover(err));
+    assert.throws(() => api.parseAiResponse(reply({}), 0, { episodes: [12] }), err => !recover(err));
+    for (const failure of ["", "{}", reply({}).replace('"stop"', '"length"'),
+      JSON.stringify({ choices: [{ message: { refusal: "refused", content: "{}" } }] })]) {
+      assert.throws(() => api.parseAiResponse(failure), err => !recover(err));
+    }
+    assert.equal(api.parseAiResponse(reply({ ...examples[0].expected, kind: "main", title: "Unknown" })).title, "Unknown");
+  });
+
   test(platform + ": playlist cannot silently renumber missing parts or accept excess input", () => {
     const row = { title: "某番", episodes: 12 };
     const playlistMatch = { candidates: [row], firstPart: 1, partCount: 2, parts: ["01", "02"] };
@@ -284,7 +317,7 @@ for (const [platform, source] of [["userscript", user], ["worker", worker]]) {
       await assert.rejects(api.runAiRecognition(config, examples[0].fields, async () => {
         attempts++;
         return { status, text: reply({ ...examples[0].expected, title: config.key }) };
-      }), error => !error.message.includes(config.key));
+      }), error => !error.errorKind && !error.message.includes(config.key));
       assert.equal(attempts, 1);
     }
   });
@@ -369,6 +402,47 @@ test("extension preload and storage mirror keep the AI key out of the page cache
 });
 
 for (const [platform, source] of [["userscript", user], ["extension", content]]) {
+  test(platform + ": a censored title can use at most two unambiguous sequels and never supplies a model-generated ID", async () => {
+    const { keyword, hits, links, related } = require("./fixtures/ai-recovery.json");
+    const calls = [];
+    const responses = new Map([
+      ["/v0/subjects/325585/subjects", links], ["/v0/subjects/373247", related[0]],
+      ["/v0/subjects/373247/subjects", related[0].relations], ["/v0/subjects/444557", related[1]],
+    ]);
+    const api = from(source, ["getAiTitleRecovery", "getAiEchoRecovery", "aiRecoveryStem", "aiRecoveryChoiceAllowed",
+      "expandAiTitleCandidates", "getTitleSeasonNumber", "getTitleSeasonEvidence", "parseChineseTitleNumber",
+      "parseChineseNumber", "parseBangumiSubjectId"], {
+      getInlineAutoPreviewKeyword: () => keyword,
+      bgmRequest: async path => { calls.push(path); return responses.get(path); },
+    });
+    const recovery = api.getAiTitleRecovery();
+    assert.deepEqual(clone(recovery), { keyword, season: 2 });
+    for (const title of ["无-转第二季", "无转", "学习资料第二季", "无转 S2"]) {
+      assert.deepEqual(clone(api.getAiEchoRecovery({ title })), clone(recovery));
+    }
+    assert.equal(api.getAiEchoRecovery({ title: "无职转生 第二季" }), null);
+    assert.equal(api.getAiEchoRecovery({ title: "无转 第三季" }), null);
+    assert.equal(api.aiRecoveryChoiceAllowed(hits[0], recovery), false);
+    assert.equal(api.aiRecoveryChoiceAllowed({ ...related[0], name: "Example S3" }, recovery), false);
+    const expand = (list, live = () => true) => api.expandAiTitleCandidates(list, recovery, 25, live);
+    const pool = await expand(hits);
+    assert.deepEqual(calls, [...responses.keys()]);
+    assert.deepEqual(clone(pool).map(row => row.id), [...hits.slice(0, 6), ...related].map(row => row.id));
+    calls.length = 0;
+    assert.equal(await expand(pool), pool);
+    const unrelated = [hits[1]];
+    assert.equal(await expand(unrelated), unrelated);
+    assert.equal(await expand(hits, () => false), hits);
+    assert.equal(calls.length, 0);
+    assert.equal(await expand(hits, () => !calls.length), hits);
+    assert.equal(calls.length, 1);
+    for (const ambiguous of [[], [...links, links[1]], [{ ...links[1], id: "373247" }],
+      [{ ...links[1], name: "", name_cn: "其他 第二季" }], [{ ...links[1], id: hits[0].id }]]) {
+      responses.set("/v0/subjects/325585/subjects", ambiguous);
+      assert.equal(await expand(hits), hits);
+    }
+  });
+
   test(platform + ": split season retries only the candidate order and rejects stale lists, permissions and dates", async () => {
     const { bvid, title, pages, subjects } = require("./fixtures/ai-split-season.json");
     const keyword = "从零开始的异世界生活 第四季";
@@ -379,7 +453,7 @@ for (const [platform, source] of [["userscript", user], ["extension", content]])
       sourceEpisodes: pages.map(({ page, part }) => ({ partNo: page, episodeNo: page, title: part })) };
     const tasks = new Set(), calls = [], submitted = [];
     let panel, failure = true, choice = 2, raw = JSON.stringify([bvid]);
-    const scope = from(source, ["createAiTitles", "aiSearchTerms", "preserveAiTitleLanguage", "escapeHtml",
+    const scope = from(source, ["createAiTitles", "aiSearchTerms", "preserveAiTitleLanguage", "escapeHtml", "getAiEchoRecovery", "aiRecoveryStem",
       "getAiPlaylistSource", "aiPlaylistRangeAt", "aiPlaylistCandidates", "mergeAiPlaylistTail", "validateAiPlaylistLabels", "aiPlaylistNumber",
       "getCollectionInferenceSeasonInfo", "getCollectionInferenceAirDay", "parseChineseNumber"], {
       getVideoPartListNodes: () => context.sourceEpisodes, getVideoPartNodeTitle: row => row.title,
@@ -495,7 +569,7 @@ for (const [platform, source] of [["userscript", user], ["extension", content]])
     let id = 0, enabled = true, raw = "[]", episode = "ep31", panel, changed, recheck, readFailed = false;
     const calls = [];
     const response = Promise.withResolvers();
-    const api = from(source, ["aiSearchTerms", "preserveAiTitleLanguage", "getAiPartEpisodeHint", "createAiTitles", "escapeHtml", "parseBangumiSubjectId"], {
+    const api = from(source, ["aiSearchTerms", "preserveAiTitleLanguage", "getAiPartEpisodeHint", "createAiTitles", "escapeHtml", "parseBangumiSubjectId", "getAiEchoRecovery", "aiRecoveryStem"], {
       state, document, STORAGE: { whitelist: "list" },
       window: { setTimeout(callback) { timers.set(++id, callback); return id; }, clearTimeout(key) { timers.delete(key); } },
       watchAiSettings(reset, refresh) { changed = reset; recheck = refresh; },
@@ -606,7 +680,7 @@ for (const [platform, source] of [["userscript", user], ["extension", content]])
     const state = { pageKey: "series", accountVersion: 1, whitelist: ["bili:ss42"], routeSelectionKey: "/bangumi/play/ss42",
       officialBangumiPlayingSection: { episodeText: "特别篇", episodeId: "31" } };
     let calls = 0;
-    const api = from(source, ["collectAiTitleFields", "aiSearchTerms", "preserveAiTitleLanguage", "getAiPartEpisodeHint", "createAiTitles", "escapeHtml", "parseBangumiSubjectId"], {
+    const api = from(source, ["collectAiTitleFields", "aiSearchTerms", "preserveAiTitleLanguage", "getAiPartEpisodeHint", "createAiTitles", "escapeHtml", "parseBangumiSubjectId", "getAiEchoRecovery", "aiRecoveryStem"], {
       state, routeRefreshSeq: 1, watchAiSettings() {}, render() {},
       isSupportedWatchPage: () => true, isWhitelistedPage: list => list.includes("bili:ss42"),
       STORAGE: { whitelist: "list" }, readValueFresh: async () => JSON.stringify(state.whitelist),

@@ -228,4 +228,86 @@ module.exports = async function playlist({ page, io, isExt, log, panel, action, 
   await change(4);
   await selected(30604);
   log("显式季号保存后切到末尾不重复分析", [1, 2], [(await mappings()).length, await count()]);
+
+  const { title: censored, keyword, hits, links, related } = require("../tests/fixtures/ai-recovery.json");
+  const censoredParts = Array.from({ length: 25 }, (_, i) => "学习资料第二季-" + (i + 1));
+  const recovery = {
+    ...initial, splitSeason: { hits, subjects: [{ ...hits[0], relations: links }, ...related] },
+    titleReply: { ...initial.titleReply, title: "", kind: "unknown" },
+    playlistReply: { choice: 7, videoKind: "single", ranges: [
+      { first: 1, last: 13, choice: 7, episode: 1, segments: 1 },
+      { first: 14, last: 25, choice: 8, episode: 1, segments: 1 },
+    ] },
+  };
+  const ids = () => buttons.evaluateAll(els => els.map(el => Number(el.dataset.subjectId)));
+  await open(censored, censoredParts, recovery, saved, 2370);
+  await enabled.waitFor();
+  const match = await io.evaluate(() => fixture.ai[1]?.fields.playlistMatch);
+  log("首次无番名时复用本地搜索，补入两篇续集再核对一次", [
+    [[keyword, 8]], 2, { keyword, season: 2 }, [13, 12], censoredParts, false,
+  ], [
+    await io.evaluate(() => fixture.searches), await count(), match?.recovery, match?.candidates.slice(-2).map(c => c.episodes),
+    match?.parts, /373247|444557|https?:/.test(JSON.stringify(match)),
+  ]);
+  log("纠正后推荐第二季两篇，保留手动确认", [[373247, 444557], related[0].name_cn, [], "{}"],
+    [await ids(), await input.inputValue(), await mappings(), await readStorage("biligumi.bindings")]);
+  await change(14);
+  await panel.getByText(/当前 · P14–P25/).waitFor();
+  log("确认前切至 P14 复用原分析，后篇置顶", [2, [444557, 373247], related[1].name_cn, []],
+    [await count(), await ids(), await input.inputValue(), await mappings()]);
+  await change(1);
+  await panel.getByText(/当前 · P1–P13/).waitFor();
+  await buttons.first().click();
+  await confirm.waitFor();
+  const prompt = await panel.locator(".biligumi-inline-confirm-text").innerText();
+  log("零话计入正片，后篇特别篇不占分 P", [true, true, []], [
+    /P1–P13.*第 0–12 集/.test(prompt), /P14–P25.*第 1–12 集/.test(prompt), await mappings(),
+  ]);
+  await confirm.click();
+  await selected(1212094);
+  for (const [p, ep] of [[13, 1233193], [14, 1233194], [25, 1233205]]) {
+    await change(p);
+    await selected(ep);
+  }
+  log("跨越 EP0 和分篇边界，按已确认范围定位，未重复调用或写入进度", [2, 2, []],
+    [(await mappings()).length, await count(), (await requests()).filter(row => row.method === "PATCH")]);
+
+  const wrong = { ...recovery, titleReply: { ...recovery.titleReply, title: "无转 第二季", season: 2 },
+    playlistReply: { choice: 1, videoKind: "single", ranges: [] } };
+  await open(censored, censoredParts, wrong, saved, 2370);
+  await enabled.waitFor();
+  await action("ai-recognize").waitFor();
+  log("模型照抄缩写再错选第一季第 2 部分时保留本地结果，不循环识别", [
+    [325585, 8249], keyword, true, 2, [], "{}",
+  ], [await ids(), await input.inputValue(), (await panel.innerText()).includes("未识别番名"),
+    await count(), await mappings(), await readStorage("biligumi.bindings")]);
+
+  await open(censored, censoredParts, { ...recovery, splitSeason: { hits: [], subjects: [] } }, saved);
+  await panel.getByText(/没有找到自动候选/).waitFor();
+  log("首次失败且本地搜索无结果时不重搜也不再次调用模型", [[[keyword, 8]], 1], [
+    await io.evaluate(() => fixture.searches), await count(),
+  ]);
+
+  const single = { ...recovery, splitSeason: { hits: [hits[7]], subjects: [hits[7]] },
+    playlistReply: { choice: 1, videoKind: "single", ranges: [] } };
+  await open("【无-转】 4K超清修复无删减完整版", [], single, saved);
+  await enabled.waitFor();
+  log("没有季号且只有一个候选也能复核番名", [2, hits[7].name_cn, "{}"],
+    [await count(), await input.inputValue(), await readStorage("biligumi.bindings")]);
+
+  await open(censored, censoredParts, { ...recovery, aiFail: 504 }, saved, 2370);
+  await enabled.waitFor();
+  log("接口超时直接回退到本地规则", [1, [[keyword, 2]], true], [
+    await count(), await io.evaluate(() => fixture.searches), (await panel.innerText()).includes("AI 超时"),
+  ]);
+  await io.evaluate(() => {
+    fixture.aiFail = 0;
+    fixture.playlistReply.choice = 3;
+    for (const row of fixture.playlistReply.ranges) row.choice -= 4;
+  });
+  await action("ai-recognize").click();
+  await panel.getByText(/当前 · P1–P13/).waitFor();
+  log("手动重试复用现有候选，确认前不写入", [2, [[keyword, 2]], [373247, 444557], 0, []], [
+    await count(), await io.evaluate(() => fixture.searches), await ids(), await action("ai-recognize").count(), await mappings(),
+  ]);
 };

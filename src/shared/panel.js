@@ -293,7 +293,8 @@
       if (state.subjectId || state.subject || state.nonMainKeyword !== aiKeyword) return "";
       const preview = state.aiTitles.preview?.();
       const preferred = preview?.preferred;
-      const ordered = preferred ? [preferred, ...state.nonMainResults.filter(row => row !== preferred)] : state.nonMainResults;
+      const related = preview?.correctedTitle && preview.ranges ? preview.ranges.map(row => preview.results[row.choice - 1]) : [];
+      const ordered = preferred ? [...new Set([preferred, ...related, ...state.nonMainResults])] : state.nonMainResults;
       const rows = ordered.slice(0, 2).map(subject => {
         const ranges = preview?.ranges?.filter(row => preview.results[row.choice - 1] === subject);
         const current = ranges?.length && aiPlaylistRangeAt(ranges, preview.source.partNo);
@@ -302,7 +303,7 @@
         return renderNonMainCandidate(subject, { canBind: true, canOpen: true, range, bindingPending: preview?.pending });
       }).join("");
       return `<div class="biligumi-row">
-        <div class="biligumi-lite-note">下面是按「${escapeHtml(aiKeyword)}」自动匹配的候选。</div>
+        <div class="biligumi-lite-note">下面是按「${escapeHtml(preview?.correctedTitle || aiKeyword)}」自动匹配的候选。</div>
         ${renderNonMainPreviewStatus(rows, aiKeyword)}
       </div>`;
     }

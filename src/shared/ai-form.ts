@@ -48,7 +48,7 @@ type AiFormAdapter = {
       </style>
       <fieldset disabled>
         <label class="enable"><input id="enabled" type="checkbox">启用 AI 识别</label>
-        <p>默认关闭。开启并保存后，仅对白名单内的播放页生效。未绑定时可推荐候选和分 P 范围，由你确认后绑定。已绑定时跳过番名识别。长视频会结合标题与章节判断，识别失败时沿用本地规则。</p>
+        <p>默认关闭。开启并保存后，仅对白名单内的播放页生效。未绑定时可推荐候选和分 P 范围，由你确认后绑定。番名不明时，可将本地清洗词、季号和搜索候选交给模型再核对一次。已绑定时跳过番名识别。长视频会结合标题与章节判断，识别失败时沿用本地规则。</p>
         <p>请求包含公开标题、合集名、选集和相邻分 P。分析列表或长视频时可能额外发送同一视频最多 200 个分 P 标题、视频时长，以及最多 8 个候选的名称、话数、首播日期和平台。章节匹配最多发送 24 条正片的编号、标题与时长。测试只发送内置示例。模型调用可能计费。</p>
         <label>API 地址<input id="endpoint" type="url" maxlength="1024" spellcheck="false" autocomplete="off" placeholder="填写 API 基址或完整的对话接口地址"></label>
         <p>支持兼容 Chat Completions 的服务。地址须以 HTTPS 开头，本机可用 HTTP。</p>
