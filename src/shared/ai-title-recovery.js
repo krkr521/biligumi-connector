@@ -32,6 +32,51 @@
     return seasons.length ? seasons.every(season => season === recovery.season) : recovery.season === 1;
   }
 
+  // A popular series can fill the first page with earlier seasons and
+  // specials. Supplement a full page only when the menu shows an actual
+  // gap. Send one season number with the existing keyword, never a P title.
+  async function supplementAiPlaylistSeasons(results, keyword, source, live) {
+    const stem = aiRecoveryStem(keyword);
+    if (stem.length < 2 || getTitleSeasonNumber(keyword)) return results;
+    const seasons = new Set([source.parts[source.partNo - 1], ...source.parts].map(getTitleSeasonNumber).filter(Boolean));
+    if (seasons.size < 2) return results;
+    const seasonOf = subject => {
+      if (subject.type !== 2) return 0;
+      const names = [subject.name_cn, subject.name].filter(Boolean);
+      if (!names.some(name => aiRecoveryStem(name).includes(stem))) return 0;
+      return names.map(getTitleSeasonNumber).find(Boolean) || 1;
+    };
+    const known = results.map(seasonOf);
+    // A franchise indexed by arc names only needs the model's judgment.
+    if (!known.some(n => n > 1)) return results;
+    const missing = [...seasons].find(n => n > 1 && !known.includes(n));
+    if (!missing || !live()) return results;
+    try {
+      const suffix = "〇一二三四五六七八九十"[missing] || missing;
+      const response = await bgmRequest("/v0/search/subjects?limit=8", {
+        relayMode: "preview", relayKeyword: keyword, method: "POST", dedup: true, maxRetries: 0,
+        body: { keyword: keyword + " 第" + suffix + "季", sort: "match", filter: { type: [2] } },
+      });
+      if (!live()) return results;
+      const seen = new Set(results.map(row => row.id));
+      const extra = [];
+      for (const row of parseSubjectSearchResults(response)) {
+        if (seen.has(row.id) || seasonOf(row) !== missing) continue;
+        seen.add(row.id);
+        extra.push(row);
+      }
+      if (!extra.length) return results;
+      // Retain the original order, protecting entries for all labeled
+      // seasons before using any remaining slots for other candidates.
+      const keep = new Set(results.filter((_, i) => seasons.has(known[i])));
+      const added = extra.slice(0, 8 - keep.size);
+      for (const row of results) if (keep.size + added.length < 8) keep.add(row);
+      return added.length ? [...results.filter(row => keep.has(row)), ...added] : results;
+    } catch {
+      return results;
+    }
+  }
+
   // A short title can retrieve an earlier cour but miss the correct season
   // entirely. Follow at most two unambiguous anime sequel links. The model
   // never supplies the ID, URL, or a new search term.

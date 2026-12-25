@@ -147,7 +147,8 @@ declare const getOfficialBangumiProgressEpisodeNo: typeof import("./episodes").g
     const duration = getLongVideoDurationSeconds(video);
     const aiKind = state.subjectId && state.aiTitles?.longVideoKind && duration > LONG_VIDEO_MIN_DURATION_SECONDS
       ? state.aiTitles.longVideoKind(state.subjectId) : null;
-    const aiKey = aiKind ? JSON.stringify([aiKind, getPageTitle(), state.longVideoEpisodeGuessEnabled]) : "";
+    const span = aiKind === "multi" && state.subjectId ? state.aiTitles?.longVideoSpan?.(state.subjectId) : null;
+    const aiKey = aiKind ? JSON.stringify([aiKind, span, getPageTitle(), state.longVideoEpisodeGuessEnabled]) : "";
     const cheapKey = [
       state.pageKey,
       partKey,

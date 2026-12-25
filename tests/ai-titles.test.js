@@ -33,7 +33,8 @@ for (const [platform, source] of [["userscript", user], ["worker", worker]]) {
       assert.match(messages[0].content, /优先保留中文.*禁止.*日文原名/);
       assert.match(messages[0].content, /只有外文名时保留原文/);
       assert.match(messages[0].content, /多季正片.*共同作品名.*单季合集仍保留季名/);
-      assert.match(messages[0].content, /缩写不要猜全名.*title 填空字符串/);
+      assert.match(messages[0].content, /典型台词.*谐音或缩写.*高置信.*正式番名.*title 填空字符串/);
+      assert.match(messages[0].content, /season 只填当前分 P.*横跨多季或不明填 null/);
       assert.doesNotMatch(messages[0].content, /nearbyParts/);
       assert.equal(JSON.parse(messages[1].content).videoTitle, videoTitle);
     }
@@ -146,7 +147,8 @@ for (const [platform, source] of [["userscript", user], ["worker", worker]]) {
         assert.doesNotMatch(body, /private|BV1wnUizLE8M|547888|633836/);
         assert.match(request.messages[0].content, /高置信.*唯一匹配/);
         assert.match(request.messages[0].content, /不得仅凭时长判断/);
-        assert.match(request.messages[0].content, /中日文篇名.*首播日期.*整季总话数/);
+        assert.match(request.messages[0].content, /中日文篇名.*首播日期.*跳季和倒序.*按各篇话数/);
+        assert.match(request.messages[0].content, /横跨多个独立条目.*choice 填 null/);
         if (format === "json_schema") {
           const { name, strict, schema } = request.response_format.json_schema;
           assert.equal(name, "anime_playlist");
@@ -183,6 +185,63 @@ for (const [platform, source] of [["userscript", user], ["worker", worker]]) {
     await assert.rejects(api.runAiRecognition(config, input, async () => ({
       status: 200, text: reply({ choice: 1, videoKind: null, ranges }),
     })));
+  });
+
+  test(platform + ": long videos describe episodes within the current P separately from playlist mappings", async () => {
+    const videoTitle = "【租借女友 第1-5季】4K超清未删减完整版 reaction";
+    const candidates = [{ titleCn: "租借女友 第三季", episodes: 12 }];
+    const fields = { videoTitle, collectionTitle: videoTitle, partTitle: "第三季1-12", partNumber: 3,
+      playlistMatch: { candidates, parts: [], firstPart: 1, partCount: 5, videoDurationSeconds: 21232, includeEpisodeSpan: true } };
+    // Measured replies. The normal test suite never sends a paid request.
+    const multi = { choice: 1, videoKind: "multi", episodeSpan: { start: 1, end: 12, evidence: "第三季1-12" }, ranges: [] };
+    for (const format of ["json_schema", "json_object", "prompt"]) {
+      const result = await api.runAiRecognition({ ...config, format }, fields, async ({ body }) => {
+        const request = JSON.parse(body);
+        const [instructions, user] = request.messages;
+        const sent = JSON.parse(user.content);
+        assert.equal(sent.videoTitle, videoTitle, "keep unfamiliar tags for the model");
+        assert.equal(sent.collectionTitle, "", "the same heading is not independent evidence");
+        assert.equal(sent.partTitle, fields.partTitle);
+        assert.match(instructions.content, /观看方式.*按普通视频判断/);
+        assert.match(instructions.content, /取代了正片时才填 commentary/);
+        assert.match(instructions.content, /episodeSpan.*当前 P/);
+        if (format === "json_schema") {
+          const schema = request.response_format.json_schema.schema;
+          assert.ok(schema.required.includes("episodeSpan"));
+          const [span, empty] = schema.properties.episodeSpan.anyOf;
+          assert.equal(span.additionalProperties, false);
+          assert.deepEqual(span.required, ["start", "end", "evidence"]);
+          assert.equal(empty.type, "null");
+        }
+        return { status: 200, text: reply(multi) };
+      });
+      assert.deepEqual(clone(result), multi);
+    }
+    const run = (sample, expected) => api.runAiRecognition(config, sample, async () => ({ status: 200, text: reply(expected) }));
+    const seasons = { ...fields, playlistMatch: { ...fields.playlistMatch, partCount: 3,
+      parts: ["第一季1-12", "第二季1-12", fields.partTitle] } };
+    const mistaken = { first: 3, last: 3, choice: 1, episode: 1, segments: 1 };
+    assert.deepEqual(clone(await run(seasons, { ...multi, ranges: [mistaken] })), multi);
+    await assert.rejects(run(seasons, { ...multi, ranges: [{ ...mistaken, episode: 13 }] }));
+    await assert.rejects(run(seasons, { ...multi, ranges: [mistaken], episodeSpan: null }));
+    const tail = { ...multi, episodeSpan: { start: 7, end: 12, evidence: "第七回一路看到季终" } };
+    const last = { ...fields, partTitle: "下半场 · 第七回一路看到季终" };
+    assert.deepEqual(clone(await run(last, tail)), tail);
+    const single = { ...multi, videoKind: "single", episodeSpan: null };
+    assert.deepEqual(clone(await run({ ...fields, partTitle: "第7话 reaction" }, single)), single);
+    const legacy = { choice: 1, videoKind: "multi", ranges: [] };
+    assert.deepEqual(clone(await run(fields, legacy)), legacy);
+    for (const change of [{ start: 0 }, { start: 1.5 }, { start: 12 }, { end: 13 }, { end: "12" },
+      { evidence: "" }, { evidence: "第1-5季" }, { evidence: "1~12" }, { id: 42 }]) {
+      await assert.rejects(run(fields, { ...multi, episodeSpan: { ...multi.episodeSpan, ...change } }), { errorKind: "invalid-video" });
+    }
+    for (const change of [{ choice: null }, { videoKind: "commentary" }, { videoKind: "single" }, { extra: true }]) {
+      await assert.rejects(run(fields, { ...multi, ...change }));
+    }
+    await assert.rejects(run({ ...fields, playlistMatch: { ...fields.playlistMatch, includeEpisodeSpan: false } }, multi));
+    const one = { ...fields, videoTitle: "第三季1-12", partTitle: "", partNumber: 1,
+      playlistMatch: { ...fields.playlistMatch, partCount: 1 } };
+    assert.deepEqual(clone(await run(one, multi)), multi);
   });
 
   test(platform + ": title recovery sends only the cleaned query and season with the ordinary candidate schema", () => {
@@ -441,6 +500,33 @@ for (const [platform, source] of [["userscript", user], ["extension", content]])
       responses.set("/v0/subjects/325585/subjects", ambiguous);
       assert.equal(await expand(hits), hits);
     }
+  });
+
+  test(platform + ": fill a missing season without leaking part titles or displacing either half of a covered season", async () => {
+    const calls = [];
+    const series = "示例动画";
+    const row = (id, name) => ({ id, type: 2, name_cn: name });
+    const results = [row(1, series), row(2, series + " 第二季"), row(3, series + " 第二季 后篇"),
+      row(4, series + " 第三季 前篇"), row(5, series + " 第三季 后篇"),
+      row(6, series + " 剧场版"), row(7, "另一部动画 第四季"), row(8, "剪辑版")];
+    const first = row(9, series + " 第四季 上篇"), second = row(10, series + " 第四季 下篇");
+    const menu = { partNo: 1, parts: ["第三季1", "第四季1", "第四季12 私有备注", "第二季1"] };
+    const api = from(source, ["supplementAiPlaylistSeasons", "aiRecoveryStem", "getTitleSeasonNumber", "getTitleSeasonEvidence",
+      "parseChineseTitleNumber", "parseChineseNumber", "parseSubjectSearchResults"], {
+      bgmRequest: async (path, options) => {
+        calls.push([path, options.body.keyword]);
+        return { data: [row(11, "其他作品 第四季"), first, first, second, results[0]] };
+      },
+    });
+    const expand = (list, live = () => true) => api.supplementAiPlaylistSeasons(list, series, menu, live);
+    const pool = await expand(results);
+    assert.deepEqual(clone(pool).map(item => item.id), [1, 2, 3, 4, 5, 6, 9, 10]);
+    assert.deepEqual(calls, [["/v0/search/subjects?limit=8", series + " 第四季"]]);
+    assert.equal(await expand(pool), pool);
+    assert.equal(await expand(results, () => false), results);
+    assert.equal(calls.length, 1);
+    assert.equal(await expand(results, () => calls.length === 1), results);
+    assert.equal(calls.length, 2);
   });
 
   test(platform + ": split season retries only the candidate order and rejects stale lists, permissions and dates", async () => {

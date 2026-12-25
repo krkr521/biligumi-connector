@@ -6167,7 +6167,9 @@
     const subjectText = pending.subjectName ? `${isIdentify ? "已绑定" : "准备绑定"}「${pending.subjectName}」。` : "";
     const partText = pending.partTitle ? `当前分P为「${pending.partTitle}」。` : "";
     const phase = pending.phase || "prompt";
-    const settingsHint = "勾选设置中的「遇到长视频时自动识别」后，将不再询问并直接按多集处理。";
+    const settingsHint = phase === "prompt" && state.aiTitles?.longVideoKind?.(pending.subjectId)
+      ? "AI 判断未能通过本地校验，请核对当前分 P 和绑定的季度。"
+      : "勾选设置中的「遇到长视频时自动识别」后，将默认按多集处理。";
     if (phase === "waiting") {
       return `
       <div class="biligumi-row biligumi-long-video-bind-prompt">
@@ -6496,6 +6498,8 @@
 
   function aiPlaylistExtra(title) {
     return isNonMainEpisodeTitle(title) || hasEpisodeRangeMarker(title)
+      || isExplicitLongVideoPartRange(parseLongVideoPartTitle(title))
+      || (/全集|整季|[全共]\s*[\d零〇一二两兩三四五六七八九十百]+\s*[集话話]/.test(title) && aiPlaylistNumber(title) == null)
       || /特别篇|特別篇|番外|总集篇|總集篇|片段|剪辑|解说|解說|速看|周更|週更|待更新|占位|预留|預留|敬请期待|(?:^|[^a-z])(?:ova|oad|sp|pv)(?![a-z])/i.test(title);
   }
 
@@ -6532,25 +6536,24 @@
   // The transport checks shape, bounds and divisibility. Check the actual
   // source labels separately, including split markers and numbering offsets.
   function validateAiPlaylistLabels(parts, ranges, subjects) {
+    if (ranges.length && parts.length < 2) return false;
+    // An uploader can skip a season or append an earlier one later. Check
+    // numbering within each entry independently of the release dates.
     const progress = new Map();
     let previous;
     for (const { first, last, choice, episode, segments } of ranges) {
       const subject = subjects[choice - 1];
       if (!subject || subject.type !== 2 || !parts[first - 1] || !parts[last - 1]) return false;
       const current = progress.get(choice);
-      if (current && (previous !== subject || current.episode >= episode)) return false;
-      if (previous && previous !== subject) {
-        const before = getCollectionInferenceAirDay(previous.date);
-        const after = getCollectionInferenceAirDay(subject.date);
-        if (before != null && after != null && after < before) return false;
-      }
-      const season = [subject.name_cn, subject.name].map(name => getCollectionInferenceSeasonInfo(name || "")?.seasonNo).find(Boolean);
+      if (current && current.episode >= episode) return false;
+      let season = current?.season ?? [subject.name_cn, subject.name].map(name => getCollectionInferenceSeasonInfo(name || "")?.seasonNo).find(Boolean);
       let offset = current?.offset;
       for (let p = first; p <= last; p++) {
         const title = parts[p - 1];
         if (aiPlaylistExtra(title)) return false;
         const parsed = parseCollectionPartTitle(title);
         if (season && parsed?.seasonNo && parsed.seasonNo !== season) return false;
+        if (parsed?.seasonNo) season = parsed.seasonNo;
         if (parsed?.explicitFragment && (segments < 2 || parsed.fragmentIndex !== (p - first) % segments + 1)) return false;
         // A list can use cumulative numbers (38,39...) or local numbers
         // (1,2...). A missing P must not silently shift the remaining rows.
@@ -6561,8 +6564,21 @@
         if (offset != null && difference !== offset) return false;
         offset = difference;
       }
-      progress.set(choice, { episode: episode + (last - first + 1) / segments - 1, offset });
-      previous = subject;
+      // A continuous run of identical labels within one season gives no
+      // evidence for reversing two arcs. A title change or reset can.
+      if (season && previous?.season === season && previous.subject !== subject && previous.last + 1 === first) {
+        const before = getCollectionInferenceAirDay(previous.subject.date);
+        const after = getCollectionInferenceAirDay(subject.date);
+        if (before != null && after != null && after < before) {
+          const left = parts[first - 2], right = parts[first - 1];
+          const number = aiPlaylistNumber(left);
+          const label = (title) => title.normalize("NFKC").toLowerCase().replace(/\s+/g, "")
+            .replace(/[\d零〇一二两兩三四五六七八九十百]+(?=[^\d零〇一二两兩三四五六七八九十百]*$)/, "#");
+          if (number != null && aiPlaylistNumber(right) === number + 1 && label(left) === label(right)) return false;
+        }
+      }
+      progress.set(choice, { episode: episode + (last - first + 1) / segments - 1, offset, season });
+      previous = { subject, season, last };
     }
     return true;
   }
@@ -6606,11 +6622,12 @@
       || !total || chapters.length !== total || (expected.eps && expected.eps !== total)
       || (subject.eps && subject.eps !== total)
       || ![expected.name_cn, expected.name].some(name => name && (name === subject.name_cn || name === subject.name))) return false;
-    // Some entries count specials in total_episodes. Only accept the
-    // difference when the complete listing accounts for every extra row.
-    if ([subject, expected].some(row => row.total_episodes && row.total_episodes !== total)) {
-      if (!Array.isArray(all) || all.length <= total || all.length !== subject.total_episodes
-        || (expected.total_episodes && expected.total_episodes !== all.length)
+    // Search and detail may count specials differently. Both totals must
+    // match either the main chapters or the verified complete listing.
+    const counts = [subject.total_episodes, expected.total_episodes];
+    if (counts.some(count => count && count !== total)) {
+      if (!Array.isArray(all) || all.length <= total
+        || counts.some(count => count && count !== total && count !== all.length)
         || all.some(row => !row || !Number.isSafeInteger(row.id) || row.id <= 0
           || !Number.isSafeInteger(row.type) || row.type < 0 || row.type > 6 || row.subject_id !== subject.id)
         || new Set(all.map(row => row.id)).size !== all.length) return false;
@@ -6661,6 +6678,51 @@
     if (!recovery.season) return true;
     const seasons = [subject.name_cn, subject.name].map(value => getTitleSeasonEvidence(value || "")).filter(n => n !== 0);
     return seasons.length ? seasons.every(season => season === recovery.season) : recovery.season === 1;
+  }
+
+  // A popular series can fill the first page with earlier seasons and
+  // specials. Supplement a full page only when the menu shows an actual
+  // gap. Send one season number with the existing keyword, never a P title.
+  async function supplementAiPlaylistSeasons(results, keyword, source, live) {
+    const stem = aiRecoveryStem(keyword);
+    if (stem.length < 2 || getTitleSeasonNumber(keyword)) return results;
+    const seasons = new Set([source.parts[source.partNo - 1], ...source.parts].map(getTitleSeasonNumber).filter(Boolean));
+    if (seasons.size < 2) return results;
+    const seasonOf = subject => {
+      if (subject.type !== 2) return 0;
+      const names = [subject.name_cn, subject.name].filter(Boolean);
+      if (!names.some(name => aiRecoveryStem(name).includes(stem))) return 0;
+      return names.map(getTitleSeasonNumber).find(Boolean) || 1;
+    };
+    const known = results.map(seasonOf);
+    // A franchise indexed by arc names only needs the model's judgment.
+    if (!known.some(n => n > 1)) return results;
+    const missing = [...seasons].find(n => n > 1 && !known.includes(n));
+    if (!missing || !live()) return results;
+    try {
+      const suffix = "〇一二三四五六七八九十"[missing] || missing;
+      const response = await bgmRequest("/v0/search/subjects?limit=8", {
+        relayMode: "preview", relayKeyword: keyword, method: "POST", dedup: true, maxRetries: 0,
+        body: { keyword: keyword + " 第" + suffix + "季", sort: "match", filter: { type: [2] } },
+      });
+      if (!live()) return results;
+      const seen = new Set(results.map(row => row.id));
+      const extra = [];
+      for (const row of parseSubjectSearchResults(response)) {
+        if (seen.has(row.id) || seasonOf(row) !== missing) continue;
+        seen.add(row.id);
+        extra.push(row);
+      }
+      if (!extra.length) return results;
+      // Retain the original order, protecting entries for all labeled
+      // seasons before using any remaining slots for other candidates.
+      const keep = new Set(results.filter((_, i) => seasons.has(known[i])));
+      const added = extra.slice(0, 8 - keep.size);
+      for (const row of results) if (keep.size + added.length < 8) keep.add(row);
+      return added.length ? [...results.filter(row => keep.has(row)), ...added] : results;
+    } catch {
+      return results;
+    }
   }
 
   // A short title can retrieve an earlier cour but miss the correct season
@@ -6733,11 +6795,51 @@
     return available;
   }
 
+  // Playlist order need not follow the story. Connect selected entries
+  // through reciprocal anime links, including omitted seasons if needed.
+  async function verifyAiPlaylistRelations(relations, isCurrent, options) {
+    const selected = [...relations.keys()];
+    if (selected.length < 2) return selected.length === 1;
+    const connected = new Set([selected[0]]);
+    const animeLinks = rows => rows.filter(row => row?.type === 2 && Number.isSafeInteger(row.id) && row.id > 0
+      && (row.relation === "前传" || row.relation === "续集"));
+    for (const [id, rows] of relations) relations.set(id, animeLinks(rows));
+    // First exhaust the known graph. Only fetch a missing neighbor when
+    // the selected entries alone are insufficient, at most eight times.
+    for (let remaining = 8; ; remaining--) {
+      const pending = new Set();
+      for (const id of connected) {
+        for (const edge of relations.get(id)) {
+          if (connected.has(edge.id)) continue;
+          const links = relations.get(edge.id);
+          if (!links) {
+            pending.add(edge.id);
+            continue;
+          }
+          const reverse = edge.relation === "前传" ? "续集" : "前传";
+          if (links.some(link => link.id === id && link.relation === reverse)) connected.add(edge.id);
+        }
+      }
+      if (selected.every(id => connected.has(id))) return true;
+      if (!remaining || !pending.size || !isCurrent()) return false;
+      // Prefer a neighbor already mentioned by another selected entry.
+      const next = [...pending].find(id => selected.some(other => !connected.has(other)
+        && relations.get(other).some(link => link.id === id))) ?? pending.values().next().value;
+      const links = await bgmRequest("/v0/subjects/" + next + "/subjects", options);
+      if (!isCurrent() || !Array.isArray(links)) return false;
+      relations.set(next, animeLinks(links));
+    }
+  }
+
   async function verifyPlaylistBinding(parts, results, ranges, isCurrent) {
+    if (!validateAiPlaylistLabels(parts, ranges, results)) return false;
     const choices = [...new Set(ranges.map(range => range.choice))];
     // Check actual type-0 chapters for every selected entry, in sequence.
-    // Require reciprocal sequel links before spanning multiple subjects.
-    let previous = null;
+    const relations = new Map();
+    // Some complete chapter lists take longer than the normal 4 s probe.
+    // Allow a slower public read and retry only once, without changing writes.
+    const options = { requestTimeoutMs: 15000, maxRetries: 1 };
+    const pageOptions = { ...options, pageSize: 200 };
     let numbersAgree = true;
     let completeZeroRun = choices.length === ranges.length && ranges.at(-1)?.last === parts.length
       && ranges.every((row, i) => row.episode === 1 && row.segments === 1 && row.first === (i ? ranges[i - 1].last + 1 : 1));
@@ -6746,15 +6848,16 @@
       const expected = results[choice - 1];
       const path = "/v0/subjects/" + expected.id;
       const [subject, page, links] = await Promise.all([
-        bgmRequest(path),
-        bgmRequestPagedData("/v0/episodes?subject_id=" + expected.id + "&type=0", { pageSize: 200 }),
-        choices.length > 1 ? bgmRequest(path + "/subjects") : [],
+        bgmRequest(path, options),
+        bgmRequestPagedData("/v0/episodes?subject_id=" + expected.id + "&type=0", pageOptions),
+        choices.length > 1 ? bgmRequest(path + "/subjects", options) : [],
       ]);
       const spans = ranges.filter(row => row.choice === choice);
       if (!isCurrent()) return false;
-      const all = subject?.total_episodes > page?.total && subject.eps === page.total
-        ? await bgmRequestPagedData("/v0/episodes?subject_id=" + expected.id, { pageSize: 200 }) : null;
-      if (!isCurrent() || !verifyAiPlaylistChapters(expected, subject, page?.data, page?.total, all?.data)
+      const all = [subject?.total_episodes, expected.total_episodes].some(count => count > page?.total)
+        ? await bgmRequestPagedData("/v0/episodes?subject_id=" + expected.id, pageOptions) : null;
+      if (!isCurrent() || (all && all.total !== all.data?.length)
+        || !verifyAiPlaylistChapters(expected, subject, page?.data, page?.total, all?.data)
         || spans.some(row => row.episode + (row.last - row.first + 1) / row.segments - 1 > page.total)
         || !Array.isArray(links)) return false;
       const chapters = [...page.data].sort((a, b) => a.sort - b.sort);
@@ -6767,14 +6870,9 @@
         && chapters.every((ep, i) => getEpisodeSortValue(ep) === start + i - 1
           && aiPlaylistNumber(parts[start + i - 1]) === start + i);
       numbersAgree = numbersAgree && aiPlaylistNumbersAgree(parts, spans, chapters, zero);
-      const linked = (rows, relation, id) => {
-        const edges = rows.filter(item => item?.relation === relation && item.type === 2);
-        return edges.length === 1 && edges[0].id === id;
-      };
-      if (previous && (!linked(previous.links, "续集", expected.id) || !linked(links, "前传", previous.id))) return false;
-      previous = { id: expected.id, links };
+      relations.set(expected.id, links);
     }
-    return numbersAgree || completeZeroRun;
+    return (numbersAgree || completeZeroRun) && verifyAiPlaylistRelations(relations, isCurrent, options);
   }
 
   function formatPlaylistBindingPrompt(source, results, ranges) {
@@ -6826,7 +6924,15 @@
     const ensureLive = () => {
       if (!live()) throw new Error("播放列表或候选已变化，请重新确认绑定。");
     };
-    const verified = await verifyPlaylistBinding(source.parts, results, available, live).catch(() => false);
+    let verified;
+    try {
+      verified = await verifyPlaylistBinding(source.parts, results, available, live);
+    } catch (error) {
+      if (!live()) return false;
+      if (error?.transportKind === "timeout") throw new Error("Bangumi 章节或关联条目请求超时，未保存映射。可重新点击绑定。");
+      if (error?.transportKind) throw new Error("无法连接 Bangumi 核对播放列表，未保存映射。请稍后重试。");
+      verified = false;
+    }
     if (!isCurrent()) return false;
     ensureLive();
     if (!verified) {
@@ -7248,10 +7354,13 @@
           const reusable = source && playlist.scope === source.scope && playlist.parts.length <= source.parts.length
             && playlist.parts.every((title, i) => source.parts[i] === title)
             && (aiPlaylistRangeAt(playlist.ranges, source.partNo) || source.partNo > playlist.parts.length
-              || aiPlaylistExtra(source.parts[source.partNo - 1]));
+              || (aiPlaylistExtra(source.parts[source.partNo - 1])
+                && getLongVideoDurationSeconds(getActiveVideoElement()) <= LONG_VIDEO_MIN_DURATION_SECONDS
+                && !getTitleSeasonNumber(fields.partTitle)));
           if (reusable) {
             // Do not carry an episode number or video kind from the last P.
             request.result = { ...playlist.result, episode: null, episodeTitle: null };
+            request.reused = true;
             if (!state.nonMainBusy && !state.nonMainKeyword) {
               state.nonMainResults = playlist.results;
               state.nonMainKeyword = keyword();
@@ -7303,19 +7412,21 @@
           const stamp = videoStamp();
           const duration = Math.round(getLongVideoDurationSeconds(getActiveVideoElement()));
           const playlistMatch = {
-            candidates: aiPlaylistCandidates([state.subject]), parts: [], firstPart: 1,
+            candidates: aiPlaylistCandidates([state.subject]), parts: [], firstPart: 1, includeEpisodeSpan: true,
             partCount: getCurrentVideoPartContext()?.partCount || fields.partNumber || 1, videoDurationSeconds: duration,
           };
           try {
             const reply = await requestAiTitle({ ...fields, playlistMatch }, raw);
             if (active !== request || !current() || stamp !== videoStamp()) return;
-            videoDecision = { stamp, id, kind: reply.choice === 1 || reply.videoKind === "commentary" ? reply.videoKind : null };
+            rememberVideoDecision(stamp, id, reply);
           } catch (error) {
-            if (active === request && current() && stamp === videoStamp()) videoDecision = { stamp, id, kind: null };
+            if (active === request && current() && stamp === videoStamp()) {
+              videoDecision = { stamp, id, kind: error?.errorKind === "invalid-video" ? "unverified" : null };
+            }
             throw error;
           }
         }
-        if (["multi", "commentary", "movie"].includes(longVideoKind(id))) {
+        if (["multi", "commentary", "movie", "unverified"].includes(longVideoKind(id))) {
           request.fixed = true;
           return;
         }
@@ -7377,14 +7488,49 @@
       return JSON.stringify([state.accountVersion, state.routeSelectionKey, getPageTitle(true), part?.partNo, part?.title]);
     }
 
+    function rememberVideoDecision(stamp, id, reply, position = null) {
+      // A rejected or inconclusive answer must not count as "AI off" and
+      // silently save the automatic multi-episode default.
+      const kind = reply.choice != null || reply.videoKind === "commentary" ? reply.videoKind : null;
+      videoDecision = { stamp, id, kind: kind ?? "unverified", span: kind === "multi" ? reply.episodeSpan ?? null : null,
+        position: kind === "single" ? position : null };
+    }
+
     function hasVideoDecision(id) {
       return videoDecision != null && (videoDecision.id === id || videoDecision.kind === "commentary")
         && videoDecision.stamp === videoStamp();
     }
 
+    // A user-confirmed playlist already identifies one chapter per row.
+    // Validate the live P labels and saved binding again after a reload.
+    function confirmedSingle(id) {
+      if (!id || id !== state.subjectId || !state.collectionMappings || state.currentEpisodeNumberSource !== "ordinal"
+        || !Number.isSafeInteger(state.currentEpisodeNo) || state.currentEpisodeNo < 1) return null;
+      const context = getCurrentCollectionPartContext();
+      if (context?.seasonKey !== "playlist" || context.segmentCount !== 1) return null;
+      const rule = getCollectionMappingRule(context);
+      return rule?.subjectId === id && getCollectionMappedEpisodeNo(context, rule) === state.currentEpisodeNo
+        ? state.currentEpisodeNo : null;
+    }
+
     function longVideoKind(id) {
-      return enabled && videoDecision?.kind && allowed() && settled()
-        && hasVideoDecision(id) ? videoDecision.kind : null;
+      if (!enabled || !allowed() || !settled()) return null;
+      // A failed preview has no selected candidate. Require confirmation
+      // for this part, but allow a new match once the subject is bound.
+      if (videoDecision?.kind && videoDecision.stamp === videoStamp()) {
+        if (videoDecision.kind === "commentary" || videoDecision.id === id) return videoDecision.kind;
+        return "unverified";
+      }
+      return confirmedSingle(id) != null ? "single" : null;
+    }
+
+    function longVideoSingle(id) {
+      if (longVideoKind(id) !== "single") return null;
+      return (hasVideoDecision(id) ? videoDecision.position : null) ?? confirmedSingle(id);
+    }
+
+    function longVideoSpan(id) {
+      return videoDecision?.span && longVideoKind(id) === "multi" ? videoDecision.span : null;
     }
 
     function longVideoPending(id) {
@@ -7436,10 +7582,11 @@
       const item = { results, source, snapshot, identity, pending: true };
       request.preview = item;
       const live = () => active === request && preview() === item;
+      const stamp = video && videoStamp();
       try {
         const fields = collectAiTitleFields();
         const parts = source?.parts || [];
-        const previous = !manual && source && playlist?.scope === source.scope && playlist.identity === identity
+        const previous = !manual && source && (request.reused || before?.ranges) && playlist?.scope === source.scope && playlist.identity === identity
           && playlist.parts.length <= parts.length && playlist.parts.every((title, i) => title === parts[i]) ? playlist : null;
         const oldLength = previous?.parts.length || 0;
         const playing = source?.partNo || fields.partNumber || 1;
@@ -7468,9 +7615,10 @@
             return;
           }
           const partCount = parts.length || (video && getCurrentVideoPartContext()?.partCount) || playing;
-          const stamp = video && videoStamp();
-          if (recovery && !previous) {
-            const pool = await expandAiTitleCandidates(results, recovery, partCount, () => !document.hidden && live());
+          if (!previous && (recovery || (source && results.length === 8))) {
+            const canExpand = () => !document.hidden && live() && (!video || stamp === videoStamp());
+            const pool = recovery ? await expandAiTitleCandidates(results, recovery, partCount, canExpand)
+              : await supplementAiPlaylistSeasons(results, keyword(), source, canExpand);
             if (!live() || (video && stamp !== videoStamp())) {
               item.stale = true;
               return;
@@ -7485,10 +7633,12 @@
               identity = JSON.stringify([results.map(row => row.id), candidates]);
             }
           }
-          const firstPart = oldLength && parts.length > oldLength ? Math.max(1, oldLength - 1) : 1;
+          const mapParts = parts.length !== oldLength && !parts.every(aiPlaylistExtra);
+          const firstPart = mapParts && oldLength ? Math.max(1, oldLength - 1) : 1;
           const playlistMatch = {
             ...(recovery ? { recovery } : {}),
-            candidates, parts: oldLength && parts.length === oldLength ? [] : parts.slice(firstPart - 1),
+            ...(long || (video && !duration) ? { includeEpisodeSpan: true } : {}),
+            candidates, parts: mapParts ? parts.slice(firstPart - 1) : [],
             firstPart, partCount, videoDurationSeconds: duration,
           };
           const reply = await requestAiTitle({ ...fields, playlistMatch }, raw);
@@ -7498,8 +7648,11 @@
           }
           choice = reply.choice;
           videoKind = reply.videoKind;
+          const decide = stamp && (long || !duration || videoKind === "commentary");
+          if (decide) rememberVideoDecision(stamp, null, { choice: null, videoKind });
           if (recovery && (!aiRecoveryChoiceAllowed(results[choice - 1], recovery)
-            || reply.ranges.some(row => !aiRecoveryChoiceAllowed(results[row.choice - 1], recovery)))) {
+            || reply.ranges.some(row => !aiRecoveryChoiceAllowed(results[row.choice - 1],
+              { season: getTitleSeasonNumber(parts[row.first - 1]) || recovery.season })))) {
             item.error = "未识别番名，候选与当前季号不符或证据不足。";
             return;
           }
@@ -7508,15 +7661,19 @@
             item.issue = "未识别分篇";
             return;
           }
-          if (stamp && ((choice && (long || !duration)) || videoKind === "commentary")) {
-            videoDecision = { stamp, id: choice ? results[choice - 1].id : null, kind: videoKind };
+          const currentRow = aiPlaylistRangeAt(ranges, playing);
+          if (currentRow && (["multi", "commentary", "movie"].includes(videoKind)
+            || (choice && currentRow.choice !== choice))) {
+            item.issue = "未识别分篇";
+            return;
+          }
+          if (decide) {
+            const position = currentRow?.segments === 1 && currentRow.choice === choice
+              ? currentRow.episode + playing - currentRow.first : null;
+            rememberVideoDecision(stamp, choice ? results[choice - 1].id : null, reply, position);
           }
         }
         const row = aiPlaylistRangeAt(ranges, playing);
-        if (row && ["multi", "commentary", "movie"].includes(videoKind)) {
-          item.issue = "未识别分篇";
-          return;
-        }
         // Keep the original local preview untouched on failures, including
         // when only one candidate was returned by the initial search.
         if (results !== item.results) {
@@ -7535,6 +7692,9 @@
           item.issue = "未识别集数";
         } else if (!source && !["multi", "commentary", "movie"].includes(videoKind)) item.issue = request.issue;
       } catch (error) {
+        if (error?.errorKind === "invalid-video" && stamp && live() && stamp === videoStamp()) {
+          videoDecision = { stamp, id: null, kind: "unverified" };
+        }
         item.error = error?.message || "AI 识别失败，请重试。";
       } finally {
         item.pending = false;
@@ -7608,7 +7768,7 @@
       }
     }
     return { footer, inputKeyword, retry, sync, observe, keyword, episodeId, refreshSettings,
-      preparePreview, preview, bindingPending, longVideoKind, longVideoPending };
+      preparePreview, preview, bindingPending, longVideoKind, longVideoSpan, longVideoSingle, longVideoPending };
   }
 
   function renderScoreBox() {
@@ -11994,6 +12154,13 @@
     // classification after every asynchronous step until the write.
     const videoKind = () => state.subjectId ? state.aiTitles?.longVideoKind?.(state.subjectId) : null;
     const sampledKind = videoKind();
+    const videoPosition = () => {
+      if (!state.subjectId) return null;
+      if (sampledKind === "single") return state.aiTitles?.longVideoSingle?.(state.subjectId);
+      if (sampledKind === "multi") return state.aiTitles?.longVideoSpan?.(state.subjectId);
+      return null;
+    };
+    const sampledPosition = videoPosition();
     if (maybeOfferLongVideoAutoIdentify(video) || sampledKind === "commentary") {
       state.autoWatchBoundary = null;
       return;
@@ -12050,7 +12217,8 @@
     let episodeReadFailed = false;
     // A reused player can change its selected P or title before the URL
     // changes, including while a fragment write or network retry is waiting.
-    const canAutoMark = () => generation === state.autoWatchGeneration && !isCurrentVideoAutoProgressDisabled() && videoKind() === sampledKind
+    const canAutoMark = () => generation === state.autoWatchGeneration && !isCurrentVideoAutoProgressDisabled()
+      && videoKind() === sampledKind && videoPosition() === sampledPosition
       && (!directId || (!episodeReadFailed && state.routeSelectionKey === getCurrentRouteSelectionKey()
         && video.isConnected !== false && video.currentSrc === src && getActiveVideoElement() === video && !video.seeking))
       && !state.routeRefreshPending && !state.unconfirmedVideoTitle && !isVideoCollectionSelectionAheadOfRoute() && !isOfficialExtra()
@@ -20512,8 +20680,15 @@
     if (getStoredLongVideoEpisodeModeDecision(modes) !== mode) return false;
     // A temporary compilation decision has no saved mode. Its offsets
     // still have to agree with the timeline used for the progress sample.
-    if (getLongVideoEpisodeModeDecision() !== true) return !state.longVideoEpisodeGuess?.active;
-    if (mode === null && (!state.longVideoEpisodeGuessEnabled
+    const decision = getLongVideoEpisodeModeDecision();
+    if (decision !== true) {
+      // A newly conflicting playlist position can invalidate a single
+      // episode while its progress write waits for the binding lock.
+      if (decision === null && state.subjectId && state.aiTitles?.longVideoSingle?.(state.subjectId) != null
+        && getLongVideoDurationSeconds(getActiveVideoElement()) > LONG_VIDEO_MIN_DURATION_SECONDS) return false;
+      return !state.longVideoEpisodeGuess?.active;
+    }
+    if (mode === null && (state.longVideoEpisodeGuess?.autoMarkSafe === false || !state.longVideoEpisodeGuessEnabled
       || await readValueFresh(STORAGE.longVideoEpisodeGuess, "0") !== "1")) return false;
 
     const start = state.longVideoEpisodeGuess?.timeline.startTime;
@@ -20716,20 +20891,40 @@
     return null;
   }
 
+  function hasLongVideoSeasonConflict(subject, part = getCurrentVideoPartContext()) {
+    if (!part) return false;
+    // A short work name can still have a reliable season marker, even
+    // when it is too short for the collection matching heuristic.
+    const seasonOf = (text) => parseLongVideoPartTitle(text)?.seasonNo || getCollectionInferenceSeasonInfo(text)?.seasonNo;
+    const season = part.partCount > 1 ? part.seasonNo || seasonOf(part.title) : seasonOf(getPageTitle(true));
+    if (!season) return false;
+    const bound = seasonOf(subject.name_cn || "") || seasonOf(subject.name || "");
+    return !!bound && bound !== season;
+  }
+
   // A model verdict only applies to this selection. Never put it into the
   // user's BV-wide mode map, or use the upload duration to choose episodes.
   function getAiLongVideoAdvice(kind, subjectId, duration) {
     if (!(duration > LONG_VIDEO_MIN_DURATION_SECONDS) || !/^\/video\/BV/i.test(location.pathname)) return null;
+    if (kind === "unverified") return null;
     if (kind === "commentary") return { kind };
     const part = getCurrentVideoPartContext();
     if (!part) return null;
     // A multi-P heading often describes an entire season even when each
     // part contains a single episode. Only its own label can support a range.
-    const title = normalizeEpisodeSeparators(part.partCount > 1 ? part.title : getPageTitle(true)).trim();
-    if (!title || isNonMainEpisodeTitle(title) || /解[说說]|速看|混剪|[盘盤][点點]|[讲講]解|切片|片段|剪[辑輯]/.test(title)) return null;
+    const label = part.partCount > 1 ? part.title : getPageTitle(true);
+    const title = normalizeEpisodeSeparators(label).trim();
+    if (!title || isNonMainEpisodeTitle(title)) return null;
+    // A word describing editing or narration can be negated or refer to an
+    // extra layer. A grounded span can still be previewed, never auto-marked.
+    const ambiguous = /解[说說]|速看|混剪|[盘盤][点點]|[讲講]解|切片|片段|剪[辑輯]/.test(title);
+    const span = kind === "multi" ? state.aiTitles?.longVideoSpan?.(subjectId) : null;
+    if (ambiguous && !span) return null;
     const subject = state.subjectId === subjectId && state.subject?.id === subjectId
       ? state.subject : resolveLongVideoBindingSubject(subjectId);
     if (!subject || (subject.type != null && subject.type !== 2)) return null;
+    const parsed = part.partCount > 1 ? part : parseLongVideoPartTitle(title);
+    if (hasLongVideoSeasonConflict(subject, part)) return null;
     const episodes = state.subjectId === subjectId ? getNormalEpisodes() : [];
     const declared = Number(subject.total_episodes) || Number(subject.eps);
     const count = episodes.length || declared;
@@ -20741,13 +20936,33 @@
     const total = title.match(/[全共]\s*([\d零〇一二两兩三四五六七八九十百]+)\s*[集话話]/);
     const ranges = [...title.matchAll(/(?<![a-z\d.])(?:(?:第|ep?\.?)\s*)?(\d{1,3})\s*[集话話]?\s*[-~至到]\s*(?:第|ep?\.?)?\s*(\d{1,3})(?![a-z\d.季年月日])/gi)];
     if (kind === "single") {
-      if (ranges.length || total || /全集|[连連]播/.test(title)) return null;
+      if (ranges.length || total || /全集|[连連]播/.test(title) || hasEpisodeRangeMarker(title)
+        || (parsed?.episodeStart != null && parsed.episodeStart !== parsed.episodeEnd)) return null;
       const label = detectEpisodeNo(title, { allowBare: part.partCount > 1, allowZero: true });
-      if (label == null || (episodes.length && getEpisodeLabelLocalNo(label, episodes) == null)) return null;
+      const position = state.aiTitles?.longVideoSingle?.(subjectId);
+      if (position == null) {
+        if (label == null || (episodes.length && getEpisodeLabelLocalNo(label, episodes) == null)) return null;
+        return { kind };
+      }
+      // A validated one-P episode can resolve the video type even when the
+      // label is opaque. Never turn this suggestion into a progress source.
+      if (part.partCount <= 1 || !Number.isSafeInteger(position) || position < 1 || !(position <= count)) return null;
+      const local = parseCollectionPartTitle(title);
+      if (local && local.fragmentCount > 1) return null;
+      // Before binding, a high label can be cumulative across seasons.
+      // Once loaded, require the real chapter list and playback to agree.
+      const conflicts = (value) => value != null && (episodes.length
+        ? getEpisodeLabelLocalNo(value, episodes) !== position
+        : value > 0 && value <= count && value !== position);
+      if (conflicts(label) || conflicts(parsed?.episodeStart) || conflicts(local?.episodeNo)) return null;
+      if (episodes.length && state.currentEpisodeNo != null && !state.longVideoEpisodeGuess?.active
+        && (state.currentEpisodeNumberSource === "ordinal" ? state.currentEpisodeNo !== position : conflicts(state.currentEpisodeNo))) return null;
       return { kind };
     }
     if (kind !== "multi" || !(count > 1) || ranges.length > 1) return null;
-    const parsed = part.partCount > 1 ? part : parseLongVideoPartTitle(title);
+    if (span && (!Number.isSafeInteger(span.start) || !Number.isSafeInteger(span.end)
+      || span.start < 1 || span.end <= span.start || span.end > count
+      || !span.evidence.trim() || !label.replace(/\s+/g, " ").includes(span.evidence))) return null;
     const range = ranges[0];
     if (range) {
       const tail = title.slice(range.index + range[0].length).replace(/^\s*[集话話]/, "");
@@ -20755,15 +20970,35 @@
     }
     const start = range ? Number(range[1]) : parsed?.episodeStart;
     const end = range ? Number(range[2]) : parsed?.episodeEnd;
-    if (start == null || end == null) {
-      // A generic "合集" alone does not establish a run of full episodes.
-      if ((!total && !/全集/.test(title)) || detectEpisodeNo(title) != null || count < 4
-        || (total && parseChineseNumber(total[1]) !== count) || (declared > 0 && declared !== count)) return null;
+    if (start == null || end == null || (!range && start === end)) {
+      const whole = !!total || /全集/.test(title);
+      if (declared > 0 && declared !== count) return null;
+      // One explicit episode can be the start or end of a run. Require
+      // more evidence than the number itself and never override a conflict.
+      const known = start ?? detectEpisodeNo(title, { allowBare: !whole, allowZero: true });
+      if (known != null) {
+        if (whole || !span) return null;
+        const position = episodes.length ? getEpisodeLabelLocalNo(known, episodes) : known;
+        const evidence = normalizeEpisodeSeparators(span.evidence);
+        if ((position !== span.start && position !== span.end)
+          || detectEpisodeNo(evidence, { allowBare: true, allowZero: true }) !== known) return null;
+        const marker = EPISODE_PATTERNS.find(pattern => pattern.test(evidence));
+        if (!marker || !/\p{L}/u.test(evidence.replace(marker, ""))) return null;
+      }
+      if (whole && (count < 4 || (total && parseChineseNumber(total[1]) !== count)
+        || (span && (span.start !== 1 || span.end !== count)))) return null;
+      // An unfamiliar expression can describe a continuous run. It must
+      // come from this part, and cannot override a known label or a gap.
+      if (!whole && (!span || hasMultipleEpisodeLabels(title))) return null;
       if (episodes.length) {
         const first = getEpisodeSortValue(episodes[0]);
         if (!Number.isSafeInteger(first) || episodes.some((ep, i) => getEpisodeSortValue(ep) !== first + i)) return null;
       }
-      return { kind };
+      if (!span || whole) return { kind, inferredSpan: ambiguous };
+      return { kind, inferredSpan: true, segment: {
+        episodes: episodes.slice(span.start - 1, span.end), firstEpisodeNo: span.start, part,
+        rangeApplied: true, rangeFallback: false, rangeLabel: `AI 推测第${span.start}–${span.end}集`,
+      } };
     }
     if (end <= start || end - start + 1 > count || (parsed?.episodeStart != null && parsed.episodeStart !== start)
       || (parsed?.episodeEnd != null && parsed.episodeEnd !== end)) return null;
@@ -20773,7 +21008,9 @@
     const segment = selectLongVideoEpisodeSegment(episodes, {
       ...part, episodeStart: start, episodeEnd: end, rangeLabel: "第" + start + "–" + end + "集",
     });
-    return segment.rangeApplied ? { kind, segment } : null;
+    if (!segment.rangeApplied || (span && (span.start !== segment.firstEpisodeNo
+      || span.end !== segment.firstEpisodeNo + segment.episodes.length - 1))) return null;
+    return { kind, segment, inferredSpan: ambiguous };
   }
 
   function getLongVideoEpisodeModeDecision() {
@@ -21004,7 +21241,10 @@
       if (kind && getAiLongVideoAdvice(kind, safeSubjectId, duration)) {
         return { action: "bind", reason: "recognized_video", durationSeconds: duration };
       }
-      if (state.longVideoEpisodeGuessEnabled) {
+      // An unverified AI verdict (e.g. a different season) must not turn
+      // into a permanent multi-episode preference via the automatic default.
+      if (!kind && state.longVideoEpisodeGuessEnabled
+        && (!(subject?.name_cn || subject?.name) || !hasLongVideoSeasonConflict(subject))) {
         return {
           action: "auto",
           reason: "auto_identify",
@@ -21117,7 +21357,7 @@
     const trailingOverflowSeconds = Math.max(0, duration - timeline.endTime);
     const timelineCoverageMismatch = !segment.rangeApplied
       && trailingOverflowSeconds > LONG_VIDEO_DISPLAY_OVERFLOW_TOLERANCE_SECONDS;
-    const previewOnly = advice && !state.longVideoEpisodeGuessEnabled;
+    const previewOnly = advice && (advice.inferredSpan || !state.longVideoEpisodeGuessEnabled);
     const autoMarkSafe = !previewOnly && !segment.rangeFallback
       && !rangeTimingMismatch
       && !timelineCoverageMismatch
@@ -21125,7 +21365,9 @@
       && overflowSeconds <= LONG_VIDEO_AUTO_MARK_OVERFLOW_TOLERANCE_SECONDS;
     return {
       active: true,
-      reason: previewOnly
+      reason: advice?.inferredSpan
+        ? "当前分 P 的范围仅由 AI 推测，不会自动标记。"
+        : previewOnly
         ? "已识别为多集长视频。开启长视频自动识别后，满足时间线条件时可自动标记。"
         : segment.rangeFallback
         ? `分P标注的 ${segment.rangeLabel || "章节范围"} 与当前 Bangumi 条目或视频时长不吻合，已按整季显示推测且不会自动标记。`
@@ -21246,7 +21488,8 @@
     const duration = getLongVideoDurationSeconds(video);
     const aiKind = state.subjectId && state.aiTitles?.longVideoKind && duration > LONG_VIDEO_MIN_DURATION_SECONDS
       ? state.aiTitles.longVideoKind(state.subjectId) : null;
-    const aiKey = aiKind ? JSON.stringify([aiKind, getPageTitle(), state.longVideoEpisodeGuessEnabled]) : "";
+    const span = aiKind === "multi" && state.subjectId ? state.aiTitles?.longVideoSpan?.(state.subjectId) : null;
+    const aiKey = aiKind ? JSON.stringify([aiKind, span, getPageTitle(), state.longVideoEpisodeGuessEnabled]) : "";
     const cheapKey = [
       state.pageKey,
       partKey,

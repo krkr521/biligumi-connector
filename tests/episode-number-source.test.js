@@ -134,19 +134,217 @@ function setupAiVideo(source, title, kind) {
   api.state.longVideoEpisodeGuessEnabled = false;
   api.state.aiTitles = {
     longVideoKind: id => id === 111 ? api.kind : null,
+    longVideoSingle: id => id === 111 ? api.single ?? null : null,
+    longVideoSpan: id => id === 111 ? api.span ?? null : null,
     longVideoPending: () => api.pending,
     episodeId: () => undefined,
   };
   api.resolveLongVideoBindingSubject = id => id === 111 ? api.state.subject : null;
   api.state.subject = { id: 111, type: 2, platform: "TV", total_episodes: 6 };
   api.LONG_VIDEO_DETECTION_KEY_MEMO_MS = 2500;
-  runInSandbox(["getAiLongVideoAdvice", "getLongVideoDetectionCacheKey", "showLongVideoBindingPrompt", "resetLongVideoEpisodeGuess"]
+  runInSandbox(["getAiLongVideoAdvice", "hasLongVideoSeasonConflict", "getCollectionInferenceSeasonInfo", "getLongVideoDetectionCacheKey",
+    "showLongVideoBindingPrompt", "resetLongVideoEpisodeGuess"]
     .map(name => extractFunction(source, name)).join("\n"), api);
   return fixture;
 }
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
   const source = readSource(file);
+  test(label + ": a reaction with a season range uses the current P, checks the season and keeps timing safeguards", async () => {
+    const { api, marked, sample } = setupAiVideo(source, "【租借女友 第1-5季】4K超清未删减完整版 reaction", "multi");
+    const title = "第三季1-12";
+    Object.assign(api.part, { partNo: 3, partCount: 5, title }, api.parseLongVideoPartTitle(title));
+    api.span = { start: 1, end: 12, evidence: "1-12" };
+    api.state.episodes = episodes(Array.from({ length: 12 }, (_, i) => i + 1));
+    Object.assign(api.state.subject, { name_cn: "租借女友 第二季", total_episodes: 12 });
+    const video = api.getActiveVideoElement();
+    video.duration = 21232;
+    assert.equal(api.getLongVideoEpisodeModeDecision(), null, "another season with the same episode count");
+    api.state.longVideoEpisodeGuessEnabled = true;
+    assert.equal(api.getLongVideoBindReadiness(video).action, "prompt", "automatic defaults cannot accept a season conflict");
+    api.state.subject.name_cn = "银魂 第二季";
+    assert.equal(api.getLongVideoBindReadiness(video).action, "prompt", "short series names also have season markers");
+    api.kind = null;
+    assert.equal(api.getLongVideoBindReadiness(video).action, "prompt", "a missing verdict cannot bypass a visible season conflict");
+    api.state.subject.name_cn = "租借女友 第三季";
+    api.kind = "multi";
+    assert.equal(api.getLongVideoBindReadiness(video).reason, "recognized_video");
+    const padded = api.getLongVideoDetection(video);
+    assert.equal(padded.segment.episodes.length, 12);
+    assert.equal(padded.autoMarkSafe, false);
+    video.duration = 12 * 1440;
+    await sample(1145);
+    await sample(1165);
+    assert.deepEqual(marked, [1000], "the explicit range and timeline agree");
+    api.part.title = "第三季1-12 无剪辑";
+    await sample(1440 + 1145);
+    await sample(1440 + 1165);
+    assert.equal(api.state.longVideoEpisodeGuess.episodeNo, 2);
+    assert.equal(api.state.longVideoEpisodeGuess.autoMarkSafe, false);
+    assert.deepEqual(marked, [1000], "ambiguous wording permits a preview only");
+  });
+
+  test(label + ": unverified AI responses remain pending confirmation even with automatic identification enabled", async () => {
+    const { api, marked, saves, sample } = setupAiVideo(source, "第二季 从开篇连播到终幕", "unverified");
+    api.state.longVideoEpisodeGuessEnabled = true;
+    assert.equal(api.getLongVideoBindReadiness(api.getActiveVideoElement()).action, "prompt");
+    await sample(1145);
+    await sample(1165);
+    assert.equal(saves.length, 0);
+    assert.deepEqual(marked, []);
+  });
+
+  test(label + ": a locally recognized endpoint can corroborate a semantic span, but a bare single cannot", () => {
+    const { api } = setupAiVideo(source, "租借女友", "multi");
+    api.state.episodes = episodes(Array.from({ length: 12 }, (_, i) => i + 13));
+    api.state.subject.total_episodes = 12;
+    for (const [title, evidence, expected] of [
+      ["下半场 · 第七集一路看到季终", "第七集一路看到季终", true],
+      ["第二季第七集一路看到季终", "第七集一路看到季终", true],
+      ["从EP7刷到最后", "从EP7刷到最后", true],
+      ["从EP19刷到最后", "从EP19刷到最后", true],
+      ["第7集", "第7集", null],
+      ["第8集一路看到季终", "第8集一路看到季终", null],
+      ["从EP7刷到最后", "刷到最后", null],
+    ]) {
+      api.part = { bvid: "BVTEST", partNo: 2, partCount: 2, title, ...api.parseLongVideoPartTitle(title) };
+      api.span = { start: 7, end: 12, evidence };
+      assert.equal(api.getLongVideoEpisodeModeDecision(), expected, title);
+      if (expected) {
+        const detection = api.getLongVideoDetection(api.getActiveVideoElement());
+        assert.equal(detection.segment.firstEpisodeNo, 7);
+        assert.equal(detection.autoMarkSafe, false);
+      }
+    }
+  });
+
+  test(label + ": a single reaction follows ordinary episode progress while a recap earns none", async () => {
+    for (const [kind, title, expected] of [
+      ["single", "租借女友 第3集 reaction", [1002]],
+      ["commentary", "租借女友 第3集 速看解说", []],
+    ]) {
+      const { api, sample, marked } = setupAiVideo(source, title, kind);
+      assert.equal(currentSort(api, title), 3);
+      assert.equal(api.getLongVideoEpisodeModeDecision(), false);
+      await sample(6900);
+      await sample(6930);
+      assert.deepEqual(marked, expected, title);
+    }
+  });
+
+  test(label + ": a verified playlist row identifies a padded single P without supplying progress", async () => {
+    const { api, sample, marked, saves } = setupAiVideo(source, "【测试动画 第一至三季】reaction", "single");
+    api.state.subject.name_cn = "测试动画 第三季";
+    api.state.longVideoEpisodeGuessEnabled = true;
+    const video = api.getActiveVideoElement();
+    const title = "第三季1";
+    api.part = { bvid: "BVTEST", partNo: 13, partCount: 18, title, ...api.parseLongVideoPartTitle(title) };
+    assert.equal(currentSort(api, api.rawTitle), null);
+    assert.equal(api.getLongVideoBindReadiness(video).action, "prompt", "the classification alone is insufficient");
+    api.single = 1;
+    api.state.subjectId = null;
+    assert.equal(api.getLongVideoBindReadiness(video, 111).reason, "recognized_video", "before binding");
+    api.state.subjectId = 111;
+    assert.equal(api.getLongVideoEpisodeModeDecision(), false);
+    await sample(6900);
+    await sample(6930);
+    assert.ok(!api.state.longVideoBindingPrompt);
+    assert.equal(api.state.currentEpisodeNo, null);
+    assert.deepEqual(marked, []);
+    assert.equal(saves.length, 0);
+
+    api.collection = { ...api.part, episodeNo: 13 };
+    api.rule = { sourceStart: 13, targetStart: 1, subjectId: 111 };
+    assert.equal(currentSort(api, api.rawTitle), 1, "the confirmed collection provides the ordinal");
+    await sample(6900);
+    await sample(6930);
+    assert.deepEqual(marked, [1000]);
+    assert.equal(saves.length, 0);
+    api.state.longVideoEpisodeModes = { "bvid:BVTEST:p13": true };
+    assert.equal(api.getLongVideoEpisodeModeDecision(), true, "a saved choice still wins");
+    assert.equal(api.getLongVideoBindReadiness(video).reason, "decision_known");
+  });
+
+  test(label + ": a proposed single cannot override a conflicting label, season or playback position", async () => {
+    const { api, sample, marked, saves } = setupAiVideo(source, "测试动画", "single");
+    const video = api.getActiveVideoElement();
+    api.state.longVideoEpisodeGuessEnabled = true;
+    api.state.subject.name_cn = "测试动画 第三季";
+    api.state.currentEpisodeNo = null;
+    for (const [title, position] of [
+      ["第三季1", 2], ["第三季第2集", 1], ["第二季1", 1], ["第三季1-6", 1], ["第三季1、3", 1],
+      ["第三季1 上", 1], ["初见", 0], ["初见", 1.5], ["初见", 7],
+    ]) {
+      api.part = { bvid: "BVTEST", partNo: 13, partCount: 18, title, ...api.parseLongVideoPartTitle(title) };
+      api.single = position;
+      assert.equal(api.getLongVideoBindReadiness(video).action, "prompt", title + " / " + position);
+    }
+    api.single = 1;
+    assert.equal(api.getLongVideoEpisodeModeDecision(), false, "the row also works with a subtitle alone");
+    runInSandbox(extractFunction(source, "isAutoWatchLongVideoContextCurrent", { async: true }), api);
+    api.state.currentEpisodeNo = 2;
+    for (const sourceName of ["label", "ordinal"]) {
+      api.state.currentEpisodeNumberSource = sourceName;
+      assert.equal(api.getLongVideoBindReadiness(video).action, "prompt");
+      assert.equal(await api.isAutoWatchLongVideoContextCurrent(), false, "revalidate before a queued write");
+    }
+    await sample(6900);
+    await sample(6930);
+    assert.deepEqual(marked, []);
+    assert.equal(saves.length, 0);
+    api.state.currentEpisodeNo = null;
+    api.state.episodes = episodes([13, 14, 15, 16, 17, 18]);
+    const title = "第三季 第13集";
+    api.part = { ...api.part, title, ...api.parseLongVideoPartTitle(title) };
+    assert.equal(api.getLongVideoEpisodeModeDecision(), false, "global episode 13 is the first local chapter");
+  });
+
+  test(label + ": a range understood only by AI previews consecutive chapters without recording progress", async () => {
+    const { api, sample, marked, saves } = setupAiVideo(source, "租借女友 全季连映 reaction", "multi");
+    const title = "第二季 · 从开篇连播到终幕";
+    Object.assign(api.part, { partNo: 2, partCount: 5, title }, api.parseLongVideoPartTitle(title));
+    Object.assign(api.state.subject, { name_cn: "租借女友 第二季", total_episodes: 12 });
+    api.state.episodes = episodes(Array.from({ length: 12 }, (_, i) => i + 13));
+    const video = api.getActiveVideoElement();
+    video.duration = 12 * 1440;
+    const span = { start: 1, end: 12, evidence: "从开篇连播到终幕" };
+    for (const invalid of [null, { ...span, evidence: "" }, { ...span, evidence: "全季连映" }, { ...span, end: 13 }]) {
+      api.span = invalid;
+      assert.equal(api.getLongVideoEpisodeModeDecision(), null, JSON.stringify(invalid));
+    }
+    api.span = span;
+    assert.equal(api.getLongVideoBindReadiness(video).reason, "recognized_video");
+    for (const [index, enabled] of [false, true].entries()) {
+      api.state.longVideoEpisodeGuessEnabled = enabled;
+      await sample(index * 1440 + 1145);
+      await sample(index * 1440 + 1165);
+      assert.equal(api.state.longVideoEpisodeGuess.episode.sort, 13 + index);
+      assert.equal(api.state.longVideoEpisodeGuess.autoMarkSafe, false);
+    }
+    assert.deepEqual(marked, []);
+    assert.equal(saves.length, 0);
+    const key = api.getLongVideoDetectionCacheKey(video);
+    api.span = { ...span, start: 7 };
+    assert.notEqual(api.getLongVideoDetectionCacheKey(video), key, "a revised AI span invalidates the same P's timeline");
+    api.span = span;
+    api.state.longVideoEpisodeModes = { "bvid:BVTEST:p2": false };
+    assert.equal(api.getLongVideoEpisodeModeDecision(), false);
+    api.state.longVideoEpisodeModes = {};
+    api.state.episodes.at(-1).sort = 25;
+    assert.equal(api.getLongVideoEpisodeModeDecision(), null, "episode 24 is missing");
+    api.state.episodes.at(-1).sort = 24;
+    api.part = { bvid: "BVTEST", partNo: 2, partCount: 2, title: "下半场 · 第七回一路看到季终" };
+    api.span = { start: 7, end: 12, evidence: "第七回一路看到季终" };
+    video.duration = 6 * 1440;
+    await sample(1145);
+    await sample(1165);
+    const guess = api.state.longVideoEpisodeGuess;
+    assert.equal(guess.episodeNo, 7);
+    assert.deepEqual(Array.from(guess.segment.episodes, ep => ep.sort), [19, 20, 21, 22, 23, 24]);
+    assert.equal(guess.autoMarkSafe, false);
+    assert.deepEqual(marked, []);
+  });
+
   test(label + ": AI long-video ranges use actual chapters, preserve offsets and stay preview-only by default", async () => {
     const { api, saves, marked, sample } = setupAiVideo(source, "动画 第三季下半部 07–12 一口气看完", "multi");
     api.state.episodes = episodes(Array.from({ length: 12 }, (_, i) => i + 1));

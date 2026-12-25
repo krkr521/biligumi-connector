@@ -159,6 +159,28 @@ module.exports = async function playlist({ page, io, isExt, log, panel, action, 
   await page.waitForTimeout(1100);
   log("明确的长视频范围免去多集询问，保留用户选择绑定，不新增模型请求", [0, 2],
     [await panel.locator(".biligumi-long-video-bind-prompt").count(), await count()]);
+  const tail = { ...initial, splitSeason: { subjects: [subject(306, 3, 12, 1)] },
+    playlistReply: { choice: 1, videoKind: "multi", ranges: [],
+      episodeSpan: { start: 7, end: 12, evidence: "第七回一路看到季终" } } };
+  await open("测试动画 第三季 下半场 · 第七回一路看到季终 reaction", [], tail, { ...saved,
+    "biligumi.longVideoEpisodeOffsets": JSON.stringify({ "mid:123456": 0 }),
+    "biligumi.longVideoEpisodeGuess": "1", "biligumi.longVideoEpisodeModes": "{}" }, 8640);
+  await enabled.click();
+  await selected(30607);
+  const hint = await panel.locator(".biligumi-long-video-hint-text").innerText();
+  log("单 P 内的语义范围从第七集开始，仅预览且不保存播放列表或模式", [true, true, [], "{}", 2], [
+    hint.includes("7–12"), hint.includes("不会自动标记"), await mappings(),
+    await readStorage("biligumi.longVideoEpisodeModes"), await count(),
+  ]);
+  const third = tail.splitSeason.subjects[0];
+  await open("测试动画 第三季 从开篇连播到终幕", [], tail, { ...saved,
+    "biligumi.bindings": JSON.stringify({ [video]: third.id }),
+    "biligumi.bindingSubjects": JSON.stringify({ [third.id]: { names: [third.name, third.name_cn], totalEpisodes: 12 } }),
+    "biligumi.longVideoEpisodeGuess": "1", "biligumi.longVideoEpisodeModes": "{}" }, 17280);
+  await panel.getByText(/AI 判断未能通过本地校验/).waitFor();
+  log("模型引用其他标题时保留多集询问，自动识别不保存模式", ["{}", 1], [
+    await readStorage("biligumi.longVideoEpisodeModes"), await count(),
+  ]);
   const existing = subject(304, 1, 3, 1);
   const labels = ["第一夜", "第二夜", "第三夜"];
   const bound = { ...initial, splitSeason: { subjects: [existing] },

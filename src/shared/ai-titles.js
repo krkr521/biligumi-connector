@@ -351,10 +351,13 @@
           const reusable = source && playlist.scope === source.scope && playlist.parts.length <= source.parts.length
             && playlist.parts.every((title, i) => source.parts[i] === title)
             && (aiPlaylistRangeAt(playlist.ranges, source.partNo) || source.partNo > playlist.parts.length
-              || aiPlaylistExtra(source.parts[source.partNo - 1]));
+              || (aiPlaylistExtra(source.parts[source.partNo - 1])
+                && getLongVideoDurationSeconds(getActiveVideoElement()) <= LONG_VIDEO_MIN_DURATION_SECONDS
+                && !getTitleSeasonNumber(fields.partTitle)));
           if (reusable) {
             // Do not carry an episode number or video kind from the last P.
             request.result = { ...playlist.result, episode: null, episodeTitle: null };
+            request.reused = true;
             if (!state.nonMainBusy && !state.nonMainKeyword) {
               state.nonMainResults = playlist.results;
               state.nonMainKeyword = keyword();
@@ -406,19 +409,21 @@
           const stamp = videoStamp();
           const duration = Math.round(getLongVideoDurationSeconds(getActiveVideoElement()));
           const playlistMatch = {
-            candidates: aiPlaylistCandidates([state.subject]), parts: [], firstPart: 1,
+            candidates: aiPlaylistCandidates([state.subject]), parts: [], firstPart: 1, includeEpisodeSpan: true,
             partCount: getCurrentVideoPartContext()?.partCount || fields.partNumber || 1, videoDurationSeconds: duration,
           };
           try {
             const reply = await requestAiTitle({ ...fields, playlistMatch }, raw);
             if (active !== request || !current() || stamp !== videoStamp()) return;
-            videoDecision = { stamp, id, kind: reply.choice === 1 || reply.videoKind === "commentary" ? reply.videoKind : null };
+            rememberVideoDecision(stamp, id, reply);
           } catch (error) {
-            if (active === request && current() && stamp === videoStamp()) videoDecision = { stamp, id, kind: null };
+            if (active === request && current() && stamp === videoStamp()) {
+              videoDecision = { stamp, id, kind: error?.errorKind === "invalid-video" ? "unverified" : null };
+            }
             throw error;
           }
         }
-        if (["multi", "commentary", "movie"].includes(longVideoKind(id))) {
+        if (["multi", "commentary", "movie", "unverified"].includes(longVideoKind(id))) {
           request.fixed = true;
           return;
         }
@@ -480,14 +485,49 @@
       return JSON.stringify([state.accountVersion, state.routeSelectionKey, getPageTitle(true), part?.partNo, part?.title]);
     }
 
+    function rememberVideoDecision(stamp, id, reply, position = null) {
+      // A rejected or inconclusive answer must not count as "AI off" and
+      // silently save the automatic multi-episode default.
+      const kind = reply.choice != null || reply.videoKind === "commentary" ? reply.videoKind : null;
+      videoDecision = { stamp, id, kind: kind ?? "unverified", span: kind === "multi" ? reply.episodeSpan ?? null : null,
+        position: kind === "single" ? position : null };
+    }
+
     function hasVideoDecision(id) {
       return videoDecision != null && (videoDecision.id === id || videoDecision.kind === "commentary")
         && videoDecision.stamp === videoStamp();
     }
 
+    // A user-confirmed playlist already identifies one chapter per row.
+    // Validate the live P labels and saved binding again after a reload.
+    function confirmedSingle(id) {
+      if (!id || id !== state.subjectId || !state.collectionMappings || state.currentEpisodeNumberSource !== "ordinal"
+        || !Number.isSafeInteger(state.currentEpisodeNo) || state.currentEpisodeNo < 1) return null;
+      const context = getCurrentCollectionPartContext();
+      if (context?.seasonKey !== "playlist" || context.segmentCount !== 1) return null;
+      const rule = getCollectionMappingRule(context);
+      return rule?.subjectId === id && getCollectionMappedEpisodeNo(context, rule) === state.currentEpisodeNo
+        ? state.currentEpisodeNo : null;
+    }
+
     function longVideoKind(id) {
-      return enabled && videoDecision?.kind && allowed() && settled()
-        && hasVideoDecision(id) ? videoDecision.kind : null;
+      if (!enabled || !allowed() || !settled()) return null;
+      // A failed preview has no selected candidate. Require confirmation
+      // for this part, but allow a new match once the subject is bound.
+      if (videoDecision?.kind && videoDecision.stamp === videoStamp()) {
+        if (videoDecision.kind === "commentary" || videoDecision.id === id) return videoDecision.kind;
+        return "unverified";
+      }
+      return confirmedSingle(id) != null ? "single" : null;
+    }
+
+    function longVideoSingle(id) {
+      if (longVideoKind(id) !== "single") return null;
+      return (hasVideoDecision(id) ? videoDecision.position : null) ?? confirmedSingle(id);
+    }
+
+    function longVideoSpan(id) {
+      return videoDecision?.span && longVideoKind(id) === "multi" ? videoDecision.span : null;
     }
 
     function longVideoPending(id) {
@@ -539,10 +579,11 @@
       const item = { results, source, snapshot, identity, pending: true };
       request.preview = item;
       const live = () => active === request && preview() === item;
+      const stamp = video && videoStamp();
       try {
         const fields = collectAiTitleFields();
         const parts = source?.parts || [];
-        const previous = !manual && source && playlist?.scope === source.scope && playlist.identity === identity
+        const previous = !manual && source && (request.reused || before?.ranges) && playlist?.scope === source.scope && playlist.identity === identity
           && playlist.parts.length <= parts.length && playlist.parts.every((title, i) => title === parts[i]) ? playlist : null;
         const oldLength = previous?.parts.length || 0;
         const playing = source?.partNo || fields.partNumber || 1;
@@ -571,9 +612,10 @@
             return;
           }
           const partCount = parts.length || (video && getCurrentVideoPartContext()?.partCount) || playing;
-          const stamp = video && videoStamp();
-          if (recovery && !previous) {
-            const pool = await expandAiTitleCandidates(results, recovery, partCount, () => !document.hidden && live());
+          if (!previous && (recovery || (source && results.length === 8))) {
+            const canExpand = () => !document.hidden && live() && (!video || stamp === videoStamp());
+            const pool = recovery ? await expandAiTitleCandidates(results, recovery, partCount, canExpand)
+              : await supplementAiPlaylistSeasons(results, keyword(), source, canExpand);
             if (!live() || (video && stamp !== videoStamp())) {
               item.stale = true;
               return;
@@ -588,10 +630,12 @@
               identity = JSON.stringify([results.map(row => row.id), candidates]);
             }
           }
-          const firstPart = oldLength && parts.length > oldLength ? Math.max(1, oldLength - 1) : 1;
+          const mapParts = parts.length !== oldLength && !parts.every(aiPlaylistExtra);
+          const firstPart = mapParts && oldLength ? Math.max(1, oldLength - 1) : 1;
           const playlistMatch = {
             ...(recovery ? { recovery } : {}),
-            candidates, parts: oldLength && parts.length === oldLength ? [] : parts.slice(firstPart - 1),
+            ...(long || (video && !duration) ? { includeEpisodeSpan: true } : {}),
+            candidates, parts: mapParts ? parts.slice(firstPart - 1) : [],
             firstPart, partCount, videoDurationSeconds: duration,
           };
           const reply = await requestAiTitle({ ...fields, playlistMatch }, raw);
@@ -601,8 +645,11 @@
           }
           choice = reply.choice;
           videoKind = reply.videoKind;
+          const decide = stamp && (long || !duration || videoKind === "commentary");
+          if (decide) rememberVideoDecision(stamp, null, { choice: null, videoKind });
           if (recovery && (!aiRecoveryChoiceAllowed(results[choice - 1], recovery)
-            || reply.ranges.some(row => !aiRecoveryChoiceAllowed(results[row.choice - 1], recovery)))) {
+            || reply.ranges.some(row => !aiRecoveryChoiceAllowed(results[row.choice - 1],
+              { season: getTitleSeasonNumber(parts[row.first - 1]) || recovery.season })))) {
             item.error = "未识别番名，候选与当前季号不符或证据不足。";
             return;
           }
@@ -611,15 +658,19 @@
             item.issue = "未识别分篇";
             return;
           }
-          if (stamp && ((choice && (long || !duration)) || videoKind === "commentary")) {
-            videoDecision = { stamp, id: choice ? results[choice - 1].id : null, kind: videoKind };
+          const currentRow = aiPlaylistRangeAt(ranges, playing);
+          if (currentRow && (["multi", "commentary", "movie"].includes(videoKind)
+            || (choice && currentRow.choice !== choice))) {
+            item.issue = "未识别分篇";
+            return;
+          }
+          if (decide) {
+            const position = currentRow?.segments === 1 && currentRow.choice === choice
+              ? currentRow.episode + playing - currentRow.first : null;
+            rememberVideoDecision(stamp, choice ? results[choice - 1].id : null, reply, position);
           }
         }
         const row = aiPlaylistRangeAt(ranges, playing);
-        if (row && ["multi", "commentary", "movie"].includes(videoKind)) {
-          item.issue = "未识别分篇";
-          return;
-        }
         // Keep the original local preview untouched on failures, including
         // when only one candidate was returned by the initial search.
         if (results !== item.results) {
@@ -638,6 +689,9 @@
           item.issue = "未识别集数";
         } else if (!source && !["multi", "commentary", "movie"].includes(videoKind)) item.issue = request.issue;
       } catch (error) {
+        if (error?.errorKind === "invalid-video" && stamp && live() && stamp === videoStamp()) {
+          videoDecision = { stamp, id: null, kind: "unverified" };
+        }
         item.error = error?.message || "AI 识别失败，请重试。";
       } finally {
         item.pending = false;
@@ -711,5 +765,5 @@
       }
     }
     return { footer, inputKeyword, retry, sync, observe, keyword, episodeId, refreshSettings,
-      preparePreview, preview, bindingPending, longVideoKind, longVideoPending };
+      preparePreview, preview, bindingPending, longVideoKind, longVideoSpan, longVideoSingle, longVideoPending };
   }

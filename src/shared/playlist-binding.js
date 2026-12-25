@@ -21,11 +21,51 @@
     return available;
   }
 
+  // Playlist order need not follow the story. Connect selected entries
+  // through reciprocal anime links, including omitted seasons if needed.
+  async function verifyAiPlaylistRelations(relations, isCurrent, options) {
+    const selected = [...relations.keys()];
+    if (selected.length < 2) return selected.length === 1;
+    const connected = new Set([selected[0]]);
+    const animeLinks = rows => rows.filter(row => row?.type === 2 && Number.isSafeInteger(row.id) && row.id > 0
+      && (row.relation === "前传" || row.relation === "续集"));
+    for (const [id, rows] of relations) relations.set(id, animeLinks(rows));
+    // First exhaust the known graph. Only fetch a missing neighbor when
+    // the selected entries alone are insufficient, at most eight times.
+    for (let remaining = 8; ; remaining--) {
+      const pending = new Set();
+      for (const id of connected) {
+        for (const edge of relations.get(id)) {
+          if (connected.has(edge.id)) continue;
+          const links = relations.get(edge.id);
+          if (!links) {
+            pending.add(edge.id);
+            continue;
+          }
+          const reverse = edge.relation === "前传" ? "续集" : "前传";
+          if (links.some(link => link.id === id && link.relation === reverse)) connected.add(edge.id);
+        }
+      }
+      if (selected.every(id => connected.has(id))) return true;
+      if (!remaining || !pending.size || !isCurrent()) return false;
+      // Prefer a neighbor already mentioned by another selected entry.
+      const next = [...pending].find(id => selected.some(other => !connected.has(other)
+        && relations.get(other).some(link => link.id === id))) ?? pending.values().next().value;
+      const links = await bgmRequest("/v0/subjects/" + next + "/subjects", options);
+      if (!isCurrent() || !Array.isArray(links)) return false;
+      relations.set(next, animeLinks(links));
+    }
+  }
+
   async function verifyPlaylistBinding(parts, results, ranges, isCurrent) {
+    if (!validateAiPlaylistLabels(parts, ranges, results)) return false;
     const choices = [...new Set(ranges.map(range => range.choice))];
     // Check actual type-0 chapters for every selected entry, in sequence.
-    // Require reciprocal sequel links before spanning multiple subjects.
-    let previous = null;
+    const relations = new Map();
+    // Some complete chapter lists take longer than the normal 4 s probe.
+    // Allow a slower public read and retry only once, without changing writes.
+    const options = { requestTimeoutMs: 15000, maxRetries: 1 };
+    const pageOptions = { ...options, pageSize: 200 };
     let numbersAgree = true;
     let completeZeroRun = choices.length === ranges.length && ranges.at(-1)?.last === parts.length
       && ranges.every((row, i) => row.episode === 1 && row.segments === 1 && row.first === (i ? ranges[i - 1].last + 1 : 1));
@@ -34,15 +74,16 @@
       const expected = results[choice - 1];
       const path = "/v0/subjects/" + expected.id;
       const [subject, page, links] = await Promise.all([
-        bgmRequest(path),
-        bgmRequestPagedData("/v0/episodes?subject_id=" + expected.id + "&type=0", { pageSize: 200 }),
-        choices.length > 1 ? bgmRequest(path + "/subjects") : [],
+        bgmRequest(path, options),
+        bgmRequestPagedData("/v0/episodes?subject_id=" + expected.id + "&type=0", pageOptions),
+        choices.length > 1 ? bgmRequest(path + "/subjects", options) : [],
       ]);
       const spans = ranges.filter(row => row.choice === choice);
       if (!isCurrent()) return false;
-      const all = subject?.total_episodes > page?.total && subject.eps === page.total
-        ? await bgmRequestPagedData("/v0/episodes?subject_id=" + expected.id, { pageSize: 200 }) : null;
-      if (!isCurrent() || !verifyAiPlaylistChapters(expected, subject, page?.data, page?.total, all?.data)
+      const all = [subject?.total_episodes, expected.total_episodes].some(count => count > page?.total)
+        ? await bgmRequestPagedData("/v0/episodes?subject_id=" + expected.id, pageOptions) : null;
+      if (!isCurrent() || (all && all.total !== all.data?.length)
+        || !verifyAiPlaylistChapters(expected, subject, page?.data, page?.total, all?.data)
         || spans.some(row => row.episode + (row.last - row.first + 1) / row.segments - 1 > page.total)
         || !Array.isArray(links)) return false;
       const chapters = [...page.data].sort((a, b) => a.sort - b.sort);
@@ -55,14 +96,9 @@
         && chapters.every((ep, i) => getEpisodeSortValue(ep) === start + i - 1
           && aiPlaylistNumber(parts[start + i - 1]) === start + i);
       numbersAgree = numbersAgree && aiPlaylistNumbersAgree(parts, spans, chapters, zero);
-      const linked = (rows, relation, id) => {
-        const edges = rows.filter(item => item?.relation === relation && item.type === 2);
-        return edges.length === 1 && edges[0].id === id;
-      };
-      if (previous && (!linked(previous.links, "续集", expected.id) || !linked(links, "前传", previous.id))) return false;
-      previous = { id: expected.id, links };
+      relations.set(expected.id, links);
     }
-    return numbersAgree || completeZeroRun;
+    return (numbersAgree || completeZeroRun) && verifyAiPlaylistRelations(relations, isCurrent, options);
   }
 
   function formatPlaylistBindingPrompt(source, results, ranges) {
@@ -114,7 +150,15 @@
     const ensureLive = () => {
       if (!live()) throw new Error("播放列表或候选已变化，请重新确认绑定。");
     };
-    const verified = await verifyPlaylistBinding(source.parts, results, available, live).catch(() => false);
+    let verified;
+    try {
+      verified = await verifyPlaylistBinding(source.parts, results, available, live);
+    } catch (error) {
+      if (!live()) return false;
+      if (error?.transportKind === "timeout") throw new Error("Bangumi 章节或关联条目请求超时，未保存映射。可重新点击绑定。");
+      if (error?.transportKind) throw new Error("无法连接 Bangumi 核对播放列表，未保存映射。请稍后重试。");
+      verified = false;
+    }
     if (!isCurrent()) return false;
     ensureLive();
     if (!verified) {

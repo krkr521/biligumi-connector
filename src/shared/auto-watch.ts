@@ -307,6 +307,13 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     // classification after every asynchronous step until the write.
     const videoKind = () => state.subjectId ? state.aiTitles?.longVideoKind?.(state.subjectId) : null;
     const sampledKind = videoKind();
+    const videoPosition = () => {
+      if (!state.subjectId) return null;
+      if (sampledKind === "single") return state.aiTitles?.longVideoSingle?.(state.subjectId);
+      if (sampledKind === "multi") return state.aiTitles?.longVideoSpan?.(state.subjectId);
+      return null;
+    };
+    const sampledPosition = videoPosition();
     if (maybeOfferLongVideoAutoIdentify(video) || sampledKind === "commentary") {
       state.autoWatchBoundary = null;
       return;
@@ -363,7 +370,8 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     let episodeReadFailed = false;
     // A reused player can change its selected P or title before the URL
     // changes, including while a fragment write or network retry is waiting.
-    const canAutoMark = () => generation === state.autoWatchGeneration && !isCurrentVideoAutoProgressDisabled() && videoKind() === sampledKind
+    const canAutoMark = () => generation === state.autoWatchGeneration && !isCurrentVideoAutoProgressDisabled()
+      && videoKind() === sampledKind && videoPosition() === sampledPosition
       && (!directId || (!episodeReadFailed && state.routeSelectionKey === getCurrentRouteSelectionKey()
         && video.isConnected !== false && video.currentSrc === src && getActiveVideoElement() === video && !video.seeking))
       && !state.routeRefreshPending && !state.unconfirmedVideoTitle && !isVideoCollectionSelectionAheadOfRoute() && !isOfficialExtra()

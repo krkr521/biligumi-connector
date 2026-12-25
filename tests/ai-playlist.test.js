@@ -12,6 +12,17 @@ const chapters = Array.from({ length: 4 }, (_, i) => ({ id: 1001 + i, subject_id
 const parts = ["38上", "38下", "39", "幕后花絮", "40（补档）", "第41话预告", "41"];
 const ranges = [range(1, 2, 1, 2), range(3, 3, 2), range(5, 5, 3), range(7, 7, 4)];
 
+function seasons(length) {
+  return Array.from({ length }, (_, i) => ({
+    id: i + 1, name_cn: "测试动画 第" + (i + 1) + "季", type: 2, eps: 2, date: (2020 + i) + "-01-01",
+    episodes: [1, 2].map(ep => ({ id: 100 + i * 2 + ep, subject_id: i + 1, type: 0, ep, sort: i * 2 + ep })),
+    relations: [
+      ...(i > 0 ? [{ id: i, relation: "前传", type: 2 }] : []),
+      ...(i + 1 < length ? [{ id: i + 2, relation: "续集", type: 2 }] : []),
+    ],
+  }));
+}
+
 for (const [platform, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
   const source = readSource(path);
   const api = loadParsingFixture(source, [
@@ -19,6 +30,7 @@ for (const [platform, path] of [["userscript", USERSCRIPT_PATH], ["extension", E
     "parseCollectionFragment", "normalizeEpisodeSeparators", "hasMultipleEpisodeLabels", "hasEpisodeRangeMarker",
     "parseCollectionPartTitle", "detectEpisodeNo", "isTotalEpisodeCountMatch", "isEpisodeRangeMatch",
     "isCommonResolutionNumber", "getEpisodeSortValue", "getCollectionInferenceAirDay", "getCollectionInferenceSeasonInfo",
+    "parseLongVideoPartTitle", "isExplicitLongVideoPartRange",
     "aiPlaylistExtra", "aiPlaylistNumber", "validateAiPlaylistLabels", "aiPlaylistNumbersAgree", "verifyAiPlaylistChapters",
     "mergeAiPlaylistTail", "getUnboundPlaylistRanges",
   ], {}, [
@@ -26,6 +38,24 @@ for (const [platform, path] of [["userscript", USERSCRIPT_PATH], ["extension", E
     "EPISODE_PATTERNS", "EPISODE_NUMBER_SOURCE", "EPISODE_MARKER_SOURCE", "EPISODE_RANGE_MARKER_SOURCE",
     "LABELED_EPISODE_RANGE_SOURCE", "COMMON_RESOLUTIONS",
   ]);
+
+  function playlistValidator(related, onRelations = () => {}) {
+    const entries = new Map(related.map(row => [row.id, row]));
+    return runInSandbox(["verifyAiPlaylistRelations", "verifyPlaylistBinding"]
+      .map(name => extractFunction(source, name, { async: true })).join("\n"), {
+      ...api, bgmRequest: async path => {
+        const subject = entries.get(Number(path.split("/")[3]));
+        if (!path.endsWith("/subjects")) return subject;
+        onRelations(subject.id);
+        return subject.relations;
+      },
+      bgmRequestPagedData: async path => {
+        const params = new URL(path, "https://example.org").searchParams;
+        const data = entries.get(Number(params.get("subject_id"))).episodes.filter(ep => !params.has("type") || ep.type === 0);
+        return { data, total: data.length };
+      },
+    });
+  }
 
   test(platform + ": playlist checks real labels, offsets, fragments and partial-season numbering", () => {
     assert.equal(api.validateAiPlaylistLabels(parts, ranges, [show]), true);
@@ -69,6 +99,85 @@ for (const [platform, path] of [["userscript", USERSCRIPT_PATH], ["extension", E
     assert.equal(valid(chapters, { ...show, name: "Other", name_cn: "" }), false);
   });
 
+  test(platform + ": search may count only 24 main episodes when the detail includes a verified special", async () => {
+    const main = Array.from({ length: 24 }, (_, i) => ({ id: 100 + i, type: 0, subject_id: 1, sort: i + 1, ep: i + 1 }));
+    const special = { id: 124, subject_id: 1, type: 1, sort: 1 };
+    const subject = { id: 1, type: 2, name_cn: "测试动画", eps: 24, total_episodes: 25, episodes: [...main, special] };
+    const candidate = { ...subject, total_episodes: 24 };
+    const labels = main.map(row => "第一季-" + row.ep);
+    const verify = (search, detail) => playlistValidator([detail]).verifyPlaylistBinding(labels, [search], [range(1, 24, 1)], () => true);
+    assert.ok(await verify(candidate, subject));
+    assert.ok(await verify(subject, candidate));
+    assert.equal(await verify({ ...candidate, total_episodes: 26 }, subject), false);
+    assert.equal(await verify({ ...candidate, eps: 25 }, subject), false);
+    assert.equal(await verify(candidate, { ...subject, episodes: main }), false);
+    assert.equal(await verify(candidate, { ...subject, episodes: [...main, { ...special, subject_id: 2 }] }), false);
+  });
+
+  test(platform + ": verify skipped, branched and out-of-order seasons without assigning whole-season parts", async () => {
+    const series = seasons(4);
+    series[0].relations.unshift({ id: 99, relation: "续集", type: 2 });
+    const requests = [];
+    const validator = playlistValidator(series, id => requests.push(id));
+    const labels = ["第一季-1", "第一季-2", "第二季1-13", "第三季1", "第三季2", "第四季1", "周更"];
+    const plan = [range(1, 2, 1), range(4, 5, 1, 1, 3), range(6, 6, 1, 1, 4)];
+    const verify = (parts, rows) => validator.verifyPlaylistBinding(parts, series, rows, () => true);
+    assert.ok(await verify(labels, plan));
+    assert.deepEqual(requests.splice(0), [1, 3, 4, 2]);
+    for (const bad of ["第二季1-13", "第二季全13集", "S2E1-E13", "第二季 全集"]) {
+      assert.equal(await verify(labels.with(2, bad), [range(3, 3, 1, 1, 2)]), false, bad);
+    }
+    assert.equal(await verify(["全四季"], [range(1, 1, 1)]), false);
+    assert.equal(await verify(labels.with(3, "第二季1"), plan), false);
+    assert.equal(await verify(labels.with(4, "第三季3"), plan), false);
+    const order = [3, 4, 2];
+    assert.ok(await verify(order.flatMap(s => ["第" + s + "季1", "第" + s + "季2"]),
+      order.map((s, i) => range(2 * i + 1, 2 * i + 2, 1, 1, s))));
+    assert.deepEqual(requests.splice(0), order, "all links are already available");
+    series[0].relations.shift();
+    assert.ok(await verify(["第一季1", "第四季1"], [range(1, 1, 1), range(2, 2, 1, 1, 4)]));
+    assert.deepEqual(requests, [1, 4, 2, 3]);
+  });
+
+  test(platform + ": only a continuous same-season run without an arc boundary needs release order", () => {
+    const arcs = seasons(2);
+    arcs[0].name_cn = "测试动画 第四季 起始篇";
+    arcs[1].name_cn = "测试动画 第四季 终结篇";
+    const reversed = [range(1, 2, 1, 1, 2), range(3, 4, 1)];
+    const valid = labels => api.validateAiPlaylistLabels(labels, reversed, arcs);
+    assert.equal(valid(["1", "2", "3", "4"]), false);
+    assert.equal(valid(["第四季1", "第四季2", "第四季3", "第四季4"]), false);
+    assert.ok(valid(["第四季1", "第四季2", "第四季1", "第四季2"]));
+    assert.ok(valid(["第1集 终结篇", "第2集 终结篇", "第3集 起始篇", "第4集 起始篇"]));
+    arcs[1].name_cn = "测试动画 第五季";
+    assert.ok(valid(["1", "2", "3", "4"]));
+  });
+
+  test(platform + ": reject unrelated series, one-way or non-anime links and stale or excessive lookups", async () => {
+    const check = (series, cancel = false) => {
+      const requests = [];
+      const validator = playlistValidator(series, id => requests.push(id));
+      const choices = [series[0], series.at(-1)];
+      const run = validator.verifyPlaylistBinding(["1", "1"], choices, [range(1, 1, 1), range(2, 2, 1, 1, 2)],
+        () => !cancel || requests.length < 3);
+      return { run, requests };
+    };
+    for (const patch of [{ type: 1 }, { relation: "番外篇" }, { id: 3 }, { relation: "续集" }]) {
+      const series = seasons(3);
+      Object.assign(series[1].relations[0], patch);
+      assert.equal(await check(series).run, false);
+    }
+    const disconnected = seasons(3);
+    disconnected[2].relations = [];
+    assert.equal(await check(disconnected).run, false);
+    const stale = check(seasons(3), true);
+    assert.equal(await stale.run, false);
+    assert.deepEqual(stale.requests, [1, 3, 2]);
+    const far = check(seasons(20));
+    assert.equal(await far.run, false);
+    assert.equal(far.requests.length, 10, "two chosen entries and eight extra lookups");
+  });
+
   test(platform + ": EP0 and one special need a complete normal chapter list and matching numbering", async () => {
     const { related } = require("./fixtures/ai-recovery.json");
     const [front, back] = related;
@@ -88,18 +197,7 @@ for (const [platform, path] of [["userscript", USERSCRIPT_PATH], ["extension", E
     assert.equal(api.aiPlaylistNumbersAgree(["序章"], [range(1, 1, 1)], front.episodes), true);
     assert.equal(api.aiPlaylistNumbersAgree(["序章"], [range(1, 1, 1)], front.episodes, true), false);
     assert.equal(api.aiPlaylistNumbersAgree(["序章"], [range(1, 1, 1)], [{ sort: null }]), true);
-    const entries = new Map(related.map(row => [row.id, row]));
-    const validator = runInSandbox(extractFunction(source, "verifyPlaylistBinding", { async: true }), {
-      ...api, bgmRequest: async path => {
-        const subject = entries.get(Number(path.split("/")[3]));
-        return path.endsWith("/subjects") ? subject.relations : subject;
-      },
-      bgmRequestPagedData: async path => {
-        const params = new URL(path, "https://example.org").searchParams;
-        const data = entries.get(Number(params.get("subject_id"))).episodes.filter(ep => !params.has("type") || ep.type === 0);
-        return { data, total: data.length };
-      },
-    });
+    const validator = playlistValidator(related);
     const labels = Array.from({ length: 25 }, (_, i) => "学习资料第二季-" + (i + 1));
     const plan = [range(1, 13, 1), range(14, 25, 1, 1, 2)];
     const verify = (titles, rows = plan) => validator.verifyPlaylistBinding(titles, related, rows, () => true);
@@ -145,6 +243,12 @@ for (const [platform, path] of [["userscript", USERSCRIPT_PATH], ["extension", E
     scope.getCompleteSeasonSource = () => null;
     scope.detectEpisodeNo = title => Number(title.at(-1));
     assert.equal(await save(), true, "an explicit season still offers the reviewed range even when numbered 1 to N");
+    assert.equal(writes.length, 1);
+    let prompts = 0;
+    scope.requestInlineConfirm = async () => { prompts++; return true; };
+    scope.verifyPlaylistBinding = async () => { throw Object.assign(new Error(), { transportKind: "timeout" }); };
+    await assert.rejects(save(), /请求超时.*未保存映射/);
+    assert.equal(prompts, 0, "a timeout must not suggest binding the whole BV instead");
     assert.equal(writes.length, 1);
   });
 }

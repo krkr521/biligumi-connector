@@ -190,7 +190,7 @@ declare const fetchAiRequest: typeof import("./ai-fetch").fetchAiRequest;
         ? chrome.runtime.openOptionsPage() : recognizeAiTitle(message.fields, message.whitelist);
       task.then(recognition => sendResponse({ ok: true, recognition: recognition || undefined }),
         (error: Error & { errorKind?: string }) => sendResponse({ ok: false, error: error.message,
-          ...(error.errorKind === "unrecognized-title" ? { errorKind: error.errorKind } : {}) }));
+          ...(error.errorKind === "unrecognized-title" || error.errorKind === "invalid-video" ? { errorKind: error.errorKind } : {}) }));
       return true;
     }
     if (message && message.type === MSG_OPEN_DELETE_BRIDGE) {

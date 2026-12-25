@@ -9,6 +9,8 @@ type PlaylistMatch = NonNullable<AiFields["playlistMatch"]>;
 declare const isNonMainEpisodeTitle: typeof import("./titles").isNonMainEpisodeTitle;
 declare const hasEpisodeRangeMarker: typeof import("./titles").hasEpisodeRangeMarker;
 declare const detectEpisodeNo: typeof import("./titles").detectEpisodeNo;
+declare const parseLongVideoPartTitle: typeof import("./parts").parseLongVideoPartTitle;
+declare const isExplicitLongVideoPartRange: typeof import("./parts").isExplicitLongVideoPartRange;
 declare const getCollectionInferenceSeasonInfo: typeof import("./collection-layout").getCollectionInferenceSeasonInfo;
 declare const getCollectionInferenceAirDay: typeof import("./inference").getCollectionInferenceAirDay;
 declare const parseCollectionPartTitle: typeof import("./collection-layout").parseCollectionPartTitle;
@@ -27,6 +29,8 @@ declare const getEpisodeSortValue: typeof import("./episodes").getEpisodeSortVal
 
   function aiPlaylistExtra(title: string): boolean {
     return isNonMainEpisodeTitle(title) || hasEpisodeRangeMarker(title)
+      || isExplicitLongVideoPartRange(parseLongVideoPartTitle(title))
+      || (/全集|整季|[全共]\s*[\d零〇一二两兩三四五六七八九十百]+\s*[集话話]/.test(title) && aiPlaylistNumber(title) == null)
       || /特别篇|特別篇|番外|总集篇|總集篇|片段|剪辑|解说|解說|速看|周更|週更|待更新|占位|预留|預留|敬请期待|(?:^|[^a-z])(?:ova|oad|sp|pv)(?![a-z])/i.test(title);
   }
 
@@ -63,25 +67,24 @@ declare const getEpisodeSortValue: typeof import("./episodes").getEpisodeSortVal
   // The transport checks shape, bounds and divisibility. Check the actual
   // source labels separately, including split markers and numbering offsets.
   function validateAiPlaylistLabels(parts: string[], ranges: PlaylistRange[], subjects: PlaylistSubject[]): boolean {
-    const progress = new Map<number, { episode: number; offset?: number }>();
-    let previous: PlaylistSubject | undefined;
+    if (ranges.length && parts.length < 2) return false;
+    // An uploader can skip a season or append an earlier one later. Check
+    // numbering within each entry independently of the release dates.
+    const progress = new Map<number, { episode: number; offset?: number; season?: number }>();
+    let previous: { subject: PlaylistSubject; season?: number; last: number } | undefined;
     for (const { first, last, choice, episode, segments } of ranges) {
       const subject = subjects[choice - 1];
       if (!subject || subject.type !== 2 || !parts[first - 1] || !parts[last - 1]) return false;
       const current = progress.get(choice);
-      if (current && (previous !== subject || current.episode >= episode)) return false;
-      if (previous && previous !== subject) {
-        const before = getCollectionInferenceAirDay(previous.date);
-        const after = getCollectionInferenceAirDay(subject.date);
-        if (before != null && after != null && after < before) return false;
-      }
-      const season = [subject.name_cn, subject.name].map(name => getCollectionInferenceSeasonInfo(name || "")?.seasonNo).find(Boolean);
+      if (current && current.episode >= episode) return false;
+      let season = current?.season ?? [subject.name_cn, subject.name].map(name => getCollectionInferenceSeasonInfo(name || "")?.seasonNo).find(Boolean);
       let offset = current?.offset;
       for (let p = first; p <= last; p++) {
         const title = parts[p - 1];
         if (aiPlaylistExtra(title)) return false;
         const parsed = parseCollectionPartTitle(title);
         if (season && parsed?.seasonNo && parsed.seasonNo !== season) return false;
+        if (parsed?.seasonNo) season = parsed.seasonNo;
         if (parsed?.explicitFragment && (segments < 2 || parsed.fragmentIndex !== (p - first) % segments + 1)) return false;
         // A list can use cumulative numbers (38,39...) or local numbers
         // (1,2...). A missing P must not silently shift the remaining rows.
@@ -92,8 +95,21 @@ declare const getEpisodeSortValue: typeof import("./episodes").getEpisodeSortVal
         if (offset != null && difference !== offset) return false;
         offset = difference;
       }
-      progress.set(choice, { episode: episode + (last - first + 1) / segments - 1, offset });
-      previous = subject;
+      // A continuous run of identical labels within one season gives no
+      // evidence for reversing two arcs. A title change or reset can.
+      if (season && previous?.season === season && previous.subject !== subject && previous.last + 1 === first) {
+        const before = getCollectionInferenceAirDay(previous.subject.date);
+        const after = getCollectionInferenceAirDay(subject.date);
+        if (before != null && after != null && after < before) {
+          const left = parts[first - 2], right = parts[first - 1];
+          const number = aiPlaylistNumber(left);
+          const label = (title: string) => title.normalize("NFKC").toLowerCase().replace(/\s+/g, "")
+            .replace(/[\d零〇一二两兩三四五六七八九十百]+(?=[^\d零〇一二两兩三四五六七八九十百]*$)/, "#");
+          if (number != null && aiPlaylistNumber(right) === number + 1 && label(left) === label(right)) return false;
+        }
+      }
+      progress.set(choice, { episode: episode + (last - first + 1) / segments - 1, offset, season });
+      previous = { subject, season, last };
     }
     return true;
   }
@@ -137,11 +153,12 @@ declare const getEpisodeSortValue: typeof import("./episodes").getEpisodeSortVal
       || !total || chapters.length !== total || (expected.eps && expected.eps !== total)
       || (subject.eps && subject.eps !== total)
       || ![expected.name_cn, expected.name].some(name => name && (name === subject.name_cn || name === subject.name))) return false;
-    // Some entries count specials in total_episodes. Only accept the
-    // difference when the complete listing accounts for every extra row.
-    if ([subject, expected].some(row => row.total_episodes && row.total_episodes !== total)) {
-      if (!Array.isArray(all) || all.length <= total || all.length !== subject.total_episodes
-        || (expected.total_episodes && expected.total_episodes !== all.length)
+    // Search and detail may count specials differently. Both totals must
+    // match either the main chapters or the verified complete listing.
+    const counts = [subject.total_episodes, expected.total_episodes];
+    if (counts.some(count => count && count !== total)) {
+      if (!Array.isArray(all) || all.length <= total
+        || counts.some(count => count && count !== total && count !== all.length)
         || all.some(row => !row || !Number.isSafeInteger(row.id) || row.id <= 0
           || !Number.isSafeInteger(row.type) || row.type < 0 || row.type > 6 || row.subject_id !== subject.id)
         || new Set(all.map(row => row.id)).size !== all.length) return false;
