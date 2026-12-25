@@ -27,14 +27,28 @@ declare const getEpisodeSortValue: typeof import("./episodes").getEpisodeSortVal
     });
   }
 
-  function aiPlaylistExtra(title: string): boolean {
+  function aiPlaylistMedia(value = ""): "ova" | "movie" | null {
+    const text = String(value || "").normalize("NFKC");
+    if (/(?<![a-z])(?:ova|oad)(?![a-z])/i.test(text)) return "ova";
+    if (/[剧劇][场場]版|[电電]影|(?<![a-z])movie(?![a-z])/i.test(text)) return "movie";
+    return null;
+  }
+
+  // A separate OVA can have its own main chapters. Keep its marker for
+  // matching, but still exclude trailers, clips and compilations of it.
+  function aiPlaylistExtra(value: string): boolean {
+    const title = value.normalize("NFKC").replace(/(?<![a-z])(?:ova|oad)(?![a-z])/gi, " ");
     return isNonMainEpisodeTitle(title) || hasEpisodeRangeMarker(title)
       || isExplicitLongVideoPartRange(parseLongVideoPartTitle(title))
       || (/全集|整季|[全共]\s*[\d零〇一二两兩三四五六七八九十百]+\s*[集话話]/.test(title) && aiPlaylistNumber(title) == null)
-      || /特别篇|特別篇|番外|总集篇|總集篇|片段|剪辑|解说|解說|速看|周更|週更|待更新|占位|预留|預留|敬请期待|(?:^|[^a-z])(?:ova|oad|sp|pv)(?![a-z])/i.test(title);
+      || /特别篇|特別篇|番外|总集篇|總集篇|片段|剪辑|解说|解說|速看|周更|週更|待更新|占位|预留|預留|敬请期待|(?:^|[^a-z])(?:sp|pv)(?![a-z])/i.test(title);
   }
 
   function aiPlaylistNumber(title: string, parsed = parseCollectionPartTitle(title)): number | null {
+    if (aiPlaylistMedia(title) === "ova") {
+      const suffix = /(?:ova|oad|[\]】」』])\s*[-.:]?\s*(?:第|ep)?\s*(\d{1,4})\s*[集话話]?$/i.exec(title.normalize("NFKC"));
+      if (suffix) return Number(suffix[1]);
+    }
     const bare = /^\(?(\d{1,4})\)?(?:\s*[（(【\[]?(?:补档|補檔)[）)】\]]?)?$/.exec(title.normalize("NFKC").trim());
     return parsed?.episodeNo ?? (bare ? Number(bare[1]) : detectEpisodeNo(title, { allowZero: true }));
   }
@@ -82,6 +96,22 @@ declare const getEpisodeSortValue: typeof import("./episodes").getEpisodeSortVal
       for (let p = first; p <= last; p++) {
         const title = parts[p - 1];
         if (aiPlaylistExtra(title)) return false;
+        const media = aiPlaylistMedia(title);
+        if (media) {
+          if (aiPlaylistMedia(subject.platform) !== media) return false;
+          if (media === "movie" && (first !== last || episode !== 1 || segments !== 1
+            || (subject.eps || subject.total_episodes) !== 1)) return false;
+          // A generic "OVA" cannot distinguish multiple releases. Match
+          // against the supplied titles, without any franchise dictionary.
+          const alternatives = subjects.filter(row => aiPlaylistMedia(row.platform) === media);
+          if (alternatives.length > 1) {
+            const compact = (value = "") => String(value || "").normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+            const label = compact(title);
+            const matches = alternatives.filter(row => [row.name_cn, row.name].map(compact)
+              .some(name => name.length >= 2 && label.includes(name)));
+            if (matches.length !== 1 || matches[0].id !== subject.id) return false;
+          }
+        }
         const parsed = parseCollectionPartTitle(title);
         if (season && parsed?.seasonNo && parsed.seasonNo !== season) return false;
         if (parsed?.seasonNo) season = parsed.seasonNo;

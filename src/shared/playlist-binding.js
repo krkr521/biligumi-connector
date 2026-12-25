@@ -23,10 +23,21 @@
 
   // Playlist order need not follow the story. Connect selected entries
   // through reciprocal anime links, including omitted seasons if needed.
-  async function verifyAiPlaylistRelations(relations, isCurrent, options) {
+  async function verifyAiPlaylistRelations(relations, isCurrent, options, standalone = new Map()) {
     const selected = [...relations.keys()];
     if (selected.length < 2) return selected.length === 1;
-    const connected = new Set([selected[0]]);
+    const connected = new Set([selected.find(id => !standalone.has(id)) ?? selected[0]]);
+    // An explicitly labeled movie or OVA may be a recap or side story
+    // instead of a sequel. Require the inverse link on a selected parent.
+    // These links can only attach that entry, never bridge two TV series.
+    const parents = new Map();
+    for (const [id, media] of standalone) {
+      const [toParent, fromParent] = media === "movie" ? ["全集", "总集篇"] : ["主线故事", "番外篇"];
+      const ids = relations.get(id).filter(edge => edge?.type === 2 && edge.relation === toParent
+        && relations.get(edge.id)?.some(back => back?.type === 2 && back.id === id && back.relation === fromParent))
+        .map(edge => edge.id);
+      if (ids.length) parents.set(id, ids);
+    }
     const animeLinks = rows => rows.filter(row => row?.type === 2 && Number.isSafeInteger(row.id) && row.id > 0
       && (row.relation === "前传" || row.relation === "续集"));
     for (const [id, rows] of relations) relations.set(id, animeLinks(rows));
@@ -46,7 +57,7 @@
           if (links.some(link => link.id === id && link.relation === reverse)) connected.add(edge.id);
         }
       }
-      if (selected.every(id => connected.has(id))) return true;
+      if (selected.every(id => connected.has(id) || parents.get(id)?.some(parent => connected.has(parent)))) return true;
       if (!remaining || !pending.size || !isCurrent()) return false;
       // Prefer a neighbor already mentioned by another selected entry.
       const next = [...pending].find(id => selected.some(other => !connected.has(other)
@@ -62,6 +73,7 @@
     const choices = [...new Set(ranges.map(range => range.choice))];
     // Check actual type-0 chapters for every selected entry, in sequence.
     const relations = new Map();
+    const standalone = new Map();
     // Some complete chapter lists take longer than the normal 4 s probe.
     // Allow a slower public read and retry only once, without changing writes.
     const options = { requestTimeoutMs: 15000, maxRetries: 1 };
@@ -80,6 +92,11 @@
       ]);
       const spans = ranges.filter(row => row.choice === choice);
       if (!isCurrent()) return false;
+      const media = aiPlaylistMedia(expected.platform);
+      if (media && spans.every(row => aiPlaylistMedia(parts[row.first - 1]) === media)) {
+        if (aiPlaylistMedia(subject?.platform) !== media) return false;
+        standalone.set(expected.id, media);
+      }
       const all = [subject?.total_episodes, expected.total_episodes].some(count => count > page?.total)
         ? await bgmRequestPagedData("/v0/episodes?subject_id=" + expected.id, pageOptions) : null;
       if (!isCurrent() || (all && all.total !== all.data?.length)
@@ -98,7 +115,7 @@
       numbersAgree = numbersAgree && aiPlaylistNumbersAgree(parts, spans, chapters, zero);
       relations.set(expected.id, links);
     }
-    return (numbersAgree || completeZeroRun) && verifyAiPlaylistRelations(relations, isCurrent, options);
+    return (numbersAgree || completeZeroRun) && verifyAiPlaylistRelations(relations, isCurrent, options, standalone);
   }
 
   function formatPlaylistBindingPrompt(source, results, ranges) {

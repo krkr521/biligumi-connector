@@ -647,19 +647,28 @@
           videoKind = reply.videoKind;
           const decide = stamp && (long || !duration || videoKind === "commentary");
           if (decide) rememberVideoDecision(stamp, null, { choice: null, videoKind });
+          // Drop an ambiguous standalone entry as a whole, preserving
+          // absolute P positions. Never compact or renumber a mixed row.
+          const proposed = reply.ranges.filter(row => {
+            if (!aiPlaylistMedia(parts[row.first - 1])) return true;
+            if (!parts.slice(row.first - 1, row.last).every(title => aiPlaylistMedia(title))) return true;
+            return validateAiPlaylistLabels(parts, [row], results);
+          });
+          if (aiPlaylistRangeAt(reply.ranges, playing) && !aiPlaylistRangeAt(proposed, playing)) choice = null;
           if (recovery && (!aiRecoveryChoiceAllowed(results[choice - 1], recovery)
-            || reply.ranges.some(row => !aiRecoveryChoiceAllowed(results[row.choice - 1],
+            || proposed.some(row => !aiRecoveryChoiceAllowed(results[row.choice - 1],
               { season: getTitleSeasonNumber(parts[row.first - 1]) || recovery.season })))) {
             item.error = "未识别番名，候选与当前季号不符或证据不足。";
             return;
           }
-          ranges = mergeAiPlaylistTail(ranges, reply.ranges, oldLength);
+          ranges = mergeAiPlaylistTail(ranges, proposed, oldLength);
           if (!ranges || !validateAiPlaylistLabels(parts, ranges, results)) {
             item.issue = "未识别分篇";
             return;
           }
           const currentRow = aiPlaylistRangeAt(ranges, playing);
-          if (currentRow && (["multi", "commentary", "movie"].includes(videoKind)
+          if (currentRow && (["multi", "commentary"].includes(videoKind)
+            || (videoKind === "movie" && (aiPlaylistMedia(parts[playing - 1]) !== "movie" || currentRow.first !== currentRow.last))
             || (choice && currentRow.choice !== choice))) {
             item.issue = "未识别分篇";
             return;
@@ -667,7 +676,7 @@
           if (decide) {
             const position = currentRow?.segments === 1 && currentRow.choice === choice
               ? currentRow.episode + playing - currentRow.first : null;
-            rememberVideoDecision(stamp, choice ? results[choice - 1].id : null, reply, position);
+            rememberVideoDecision(stamp, choice ? results[choice - 1].id : null, { ...reply, choice }, position);
           }
         }
         const row = aiPlaylistRangeAt(ranges, playing);

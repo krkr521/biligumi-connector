@@ -540,7 +540,7 @@ for (const [platform, source] of [["userscript", user], ["extension", content]])
     const tasks = new Set(), calls = [], submitted = [];
     let panel, failure = true, choice = 2, raw = JSON.stringify([bvid]);
     const scope = from(source, ["createAiTitles", "aiSearchTerms", "preserveAiTitleLanguage", "escapeHtml", "getAiEchoRecovery", "aiRecoveryStem",
-      "getAiPlaylistSource", "aiPlaylistRangeAt", "aiPlaylistCandidates", "mergeAiPlaylistTail", "validateAiPlaylistLabels", "aiPlaylistNumber",
+      "getAiPlaylistSource", "aiPlaylistRangeAt", "aiPlaylistCandidates", "mergeAiPlaylistTail", "validateAiPlaylistLabels", "aiPlaylistNumber", "aiPlaylistMedia",
       "getCollectionInferenceSeasonInfo", "getCollectionInferenceAirDay", "parseChineseNumber"], {
       getVideoPartListNodes: () => context.sourceEpisodes, getVideoPartNodeTitle: row => row.title,
       getActiveVideoElement: () => null, getLongVideoDurationSeconds: () => 1440, LONG_VIDEO_MIN_DURATION_SECONDS: 7200,

@@ -8,10 +8,10 @@ const { loadParsingFixture } = require("./_parsing-fixture");
 const span = { start: 1, end: 12, evidence: "从开篇连播到终幕" };
 const multi = choice => ({ choice, videoKind: "multi", ranges: [], episodeSpan: { ...span } });
 
-function fixture(source, bound = false) {
+function fixture(source, bound = false, partTitle = "第二季 " + span.evidence) {
   const title = "测试动画 reaction";
   const subjects = [101, 202].map((id, i) => ({ id, type: 2, name_cn: "测试动画 第" + (i + 1) + "季", eps: 12 }));
-  const parts = ["第一季", "第二季 " + span.evidence, "第二季重播 " + span.evidence, "第二季速看"];
+  const parts = ["第一季", partTitle, "第二季重播 " + span.evidence, "第二季速看"];
   const part = { bvid: "BVTEST", partCount: parts.length, partNo: 2, title: parts[1] };
   const state = { whitelist: [part.bvid], accountVersion: 1, routeSelectionKey: "/video/BVTEST:p2",
     ...(bound ? { subjectId: 202, subject: subjects[1], episodes: Array.from({ length: 12 }, (_, i) => ({ sort: i + 1 })) }
@@ -19,7 +19,7 @@ function fixture(source, bound = false) {
   const calls = [];
   const model = { reply: multi(bound ? 1 : 2), duration: 22936 };
   const api = loadParsingFixture(source, ["createAiTitles", "aiSearchTerms", "preserveAiTitleLanguage",
-    "getAiPlaylistSource", "aiPlaylistCandidates", "mergeAiPlaylistTail", "validateAiPlaylistLabels", "aiPlaylistRangeAt"], {
+    "getAiPlaylistSource", "aiPlaylistCandidates", "mergeAiPlaylistTail", "validateAiPlaylistLabels", "aiPlaylistRangeAt", "aiPlaylistMedia"], {
     state, document: { hidden: false, addEventListener() {} },
     window: { setTimeout(fn) { queueMicrotask(fn); return 1; }, clearTimeout() {} },
     render() {}, watchAiSettings() {}, readAiEnabled: () => true,
@@ -110,6 +110,24 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       assert.equal(panel.longVideoKind(101), "unverified");
       state.accountVersion++;
       assert.equal(panel.longVideoSingle(202), null);
+    }
+  });
+
+  test(label + ": a movie can be the active range, an ambiguous OVA must not displace a valid TV range", async () => {
+    for (const [title, kind, platform] of [["【剧场版】", "movie", "剧场版"], ["【OVA】", "single", "OVA"]]) {
+      const { panel, state, model, flush } = fixture(source, false, title);
+      Object.assign(state.nonMainResults[1], { platform, eps: 1 });
+      state.nonMainResults.push({ id: 303, type: 2, name_cn: "其他篇", platform: "OVA", eps: 4 });
+      model.reply = { choice: 2, videoKind: kind, ranges: [
+        { first: 1, last: 1, episode: 1, segments: 1, choice: 1 },
+        { first: 2, last: 2, episode: 1, segments: 1, choice: 2 },
+      ] };
+      await flush();
+      const preview = panel.preview();
+      assert.equal(preview.ranges[0].first, 1);
+      assert.equal(preview.ranges.length, kind === "movie" ? 2 : 1);
+      assert.equal(preview.preferred?.id, kind === "movie" ? 202 : undefined);
+      assert.equal(panel.longVideoKind(202), kind === "movie" ? "movie" : "unverified");
     }
   });
 

@@ -31,7 +31,7 @@ for (const [platform, path] of [["userscript", USERSCRIPT_PATH], ["extension", E
     "parseCollectionPartTitle", "detectEpisodeNo", "isTotalEpisodeCountMatch", "isEpisodeRangeMatch",
     "isCommonResolutionNumber", "getEpisodeSortValue", "getCollectionInferenceAirDay", "getCollectionInferenceSeasonInfo",
     "parseLongVideoPartTitle", "isExplicitLongVideoPartRange",
-    "aiPlaylistExtra", "aiPlaylistNumber", "validateAiPlaylistLabels", "aiPlaylistNumbersAgree", "verifyAiPlaylistChapters",
+    "aiPlaylistMedia", "aiPlaylistExtra", "aiPlaylistNumber", "validateAiPlaylistLabels", "aiPlaylistNumbersAgree", "verifyAiPlaylistChapters",
     "mergeAiPlaylistTail", "getUnboundPlaylistRanges",
   ], {}, [
     "MAX_COLLECTION_SEGMENTS", "NON_MAIN_EPISODE_PATTERN", "NON_MAIN_KEYWORD_PATTERN",
@@ -151,6 +151,42 @@ for (const [platform, path] of [["userscript", USERSCRIPT_PATH], ["extension", E
     assert.ok(valid(["第1集 终结篇", "第2集 终结篇", "第3集 起始篇", "第4集 起始篇"]));
     arcs[1].name_cn = "测试动画 第五季";
     assert.ok(valid(["1", "2", "3", "4"]));
+  });
+
+  test(platform + ": a 78-part menu can interleave three seasons, a movie and a separately numbered OVA", async () => {
+    const episodes = n => Array.from({ length: n }, (_, i) => String(i + 1).padStart(2, "0"));
+    const parts = [...episodes(24), "【OVA】", "【剧场版】", ...episodes(24).map(n => "【S2】" + n),
+      ...episodes(4).map(n => "【OVA：测试动画S】" + n), ...episodes(24).map(n => "【S3】" + n)];
+    const items = seasons(4);
+    const rename = (id, name_cn, platform, eps, relations) => ({
+      id, type: 2, name_cn, platform, eps, total_episodes: eps, relations,
+      episodes: episodes(eps).map(n => ({ id: id * 100 + Number(n), subject_id: id, type: 0, sort: Number(n), ep: Number(n) })),
+    });
+    const [s1, s2, ova, s3] = items.map(({ id, relations }, i) => rename(id,
+      ["测试动画", "测试动画II", "测试动画S", "测试动画III"][i], i === 2 ? "OVA" : "TV", i === 2 ? 4 : 24, relations));
+    const movie = rename(5, "测试动画 剧场版", "剧场版", 1, [{ type: 2, id: 1, relation: "全集" }]);
+    s1.relations.push({ type: 2, id: 5, relation: "总集篇" });
+    const unnamed = rename(6, "测试动画 温泉篇", "OVA", 1, [{ type: 2, id: 1, relation: "主线故事" }]);
+    const entries = [s1, s2, movie, unnamed, ova, s3];
+    const plan = [range(1, 24, 1), range(26, 26, 1, 1, 3), range(27, 50, 1, 1, 2),
+      range(51, 54, 1, 1, 5), range(55, 78, 1, 1, 6)];
+    const verify = (labels, rows = plan) => playlistValidator(entries).verifyPlaylistBinding(labels, entries, rows, () => true);
+    assert.equal(api.aiPlaylistNumber(parts[53]), 4);
+    assert.ok(await verify(parts));
+    assert.ok(await verify(parts, plan.filter(row => row.first !== 26)));
+    assert.equal(api.validateAiPlaylistLabels(parts, [range(25, 25, 1, 1, 4)], entries), false);
+    assert.equal(api.validateAiPlaylistLabels(parts, [range(51, 54, 1)], entries), false);
+    assert.equal(api.validateAiPlaylistLabels(parts, [range(26, 26, 1)], entries), false);
+    for (const bad of ["【OVA：测试动画S】03", "【OVA：测试动画S】预告", "【OVA：其他作品】02"]) {
+      assert.equal(await verify(parts.with(51, bad)), false, bad);
+    }
+    movie.relations.length = 0;
+    assert.equal(await verify(parts), false, "a one-way recap link does not qualify");
+    s1.relations.push({ type: 2, id: 6, relation: "番外篇" });
+    const side = [plan[0], range(25, 25, 1, 1, 4)];
+    assert.ok(await verify(parts.with(24, "【OAD】测试动画 温泉篇"), side));
+    unnamed.relations.length = 0;
+    assert.equal(await verify(parts.with(24, "【OAD】测试动画 温泉篇"), side), false);
   });
 
   test(platform + ": reject unrelated series, one-way or non-anime links and stale or excessive lookups", async () => {
