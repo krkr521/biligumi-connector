@@ -391,9 +391,13 @@ module.exports = async function ai({ ctx, page, io, isExt, log, panel, action, r
     const edited = item === fixtures[1];
     if (edited) await input.fill("保留草稿");
     await panel.locator(".biligumi-lite-results").waitFor();
-    const expectedFields = item?.fields || { ...fixtures[0].fields, pageTitle: "合集_哔哩哔哩_bilibili", videoTitle: "合集",
+    const expectedFields = item ? { ...item.fields } : { ...fixtures[0].fields, pageTitle: "合集_哔哩哔哩_bilibili", videoTitle: "合集",
       collectionTitle: "选集", partTitle: "第02话 重逢", partNumber: 2, nearbyParts: [{ partNumber: 1, partTitle: "第01话" }] };
-    log("单次请求只发送当前标题、选集与相邻分 P " + bvid,
+    if (expectedFields.selectedVideo) {
+      expectedFields.collectionUploads = { currentTitle: expectedFields.selectedVideo, otherTitles: ["预告片"], currentPartCount: 1 };
+      delete expectedFields.selectedVideo;
+    }
+    log("单次请求区分同合集投稿和内部分 P " + bvid,
       [{ fields: expectedFields, authorized: true, model: config.model, effort: config.effort }], await calls());
     const term = item === fixtures[0] ? "猫猫的自言自语" : item?.expected.title || "86";
     log("静默更新默认词并保留已有草稿 " + bvid, [edited ? "保留草稿" : item ? term : "", 0, false],

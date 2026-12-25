@@ -40,7 +40,7 @@ type ChapterDecision = { issue?: string; chapter?: IndexedChapter; candidates?: 
     const multi = (fields.partNumber || 0) > 1 || !!fields.nearbyParts?.length;
     if (multi && !fields.partTitle) return { issue: "缺少分 P 标题" };
     const texts = [...new Set((multi ? [fields.partTitle]
-      : [fields.partTitle, fields.selectedVideo, fields.episodeLabel, fields.videoTitle]).filter(Boolean))];
+      : [fields.partTitle, fields.selectedVideo || "", fields.episodeLabel, fields.videoTitle]).filter(Boolean))];
     const extra = (text: string) => isNonMainEpisodeTitle(text)
       || /特别篇|特別篇|番外|联动|聯動|迷你动画|迷你動畫|片段|(?:^|[^a-z])(?:ova|oad|sp|pv)(?![a-z])/i.test(text);
     if (extra(fields.videoTitle) || texts.some(text => extra(text) || hasEpisodeRangeMarker(text)

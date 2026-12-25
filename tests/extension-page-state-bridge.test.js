@@ -115,6 +115,78 @@ test("only the current P and up to two adjacent titles per side cross the extens
   assert.equal(read().titles.partTitles, undefined);
 });
 
+test("the bridge separates the current upload and sibling uploads from internal P titles", () => {
+  const bvid = "BV1HXTf64EtJ";
+  const location = new URL("https://www.bilibili.com/video/" + bvid + "/?p=3");
+  const current = { bvid, title: "神威 第1话", arc: { title: "神威 周更 全12话" }, pages: [{ part: "private" }] };
+  const season = { title: "神威", sections: [{ episodes: [
+    current, { bvid: "BV1BkNs6EEp8", title: "  神威\n第2话  ", owner: "private" },
+    { bvid: "BV1bZNo6tErd", title: "", arc: { title: "神威 第3话" } },
+  ] }, { episodes: [
+    { bvid: "BV1mtGK6hEYL", title: "神威 第5话 https://example.org/private" },
+    { bvid: "BV1iPuK6TEeT", title: "神威 第6话 BV1mtGK6hEYL" },
+    { bvid: "BV1mtGK6hEYL", title: "duplicate upload" },
+    { bvid: "BV1234567890", title: "神威 第2话" },
+    { bvid: bvid.toUpperCase(), title: "duplicate current" },
+    { title: "unidentified" }, { bvid: "bad", title: "invalid" }, null,
+  ] }] };
+  const videoData = { bvid, ugc_season: season, videos: 12, pages: [{}, {}, { page: 3, part: "(3)" }] };
+  const initial = { bvid, videoData };
+  const { api } = loadBackgroundApi({ location, __INITIAL_STATE__: initial });
+  const content = runInSandbox(extractFunction(contentSource, "toInitialStateCompat"), { URL });
+  const read = () => JSON.parse(JSON.stringify(api.collectBilibiliPublicPageState()));
+  const raw = read();
+  const expected = { currentTitle: "神威 第1话", otherTitles: ["神威 第2话", "神威 第3话", "神威 第5话", "神威 第6话"] };
+  assert.deepEqual(raw.titles.collectionUploads, expected);
+  assert.doesNotMatch(JSON.stringify(raw), /private|BV1BkNs6EEp8|BV1mtGK6hEYL|example\.org/);
+  const snapshot = api.normalizeBilibiliPublicPageState(raw);
+  const video = content.toInitialStateCompat(snapshot, location.href).videoData;
+  assert.deepEqual(JSON.parse(JSON.stringify(video.collectionUploads)), expected);
+  assert.deepEqual({ ...video.partTitles }, { 3: "(3)" });
+  assert.equal(video.ugc_season.sections, undefined);
+  assert.equal(content.toInitialStateCompat(snapshot, location.href.replace(bvid, "BV1BkNs6EEp8")).videoData, undefined);
+
+  initial.bvid = "BV1BkNs6EEp8";
+  assert.equal(read().titles.collectionUploads, undefined);
+  initial.bvid = bvid;
+  location.pathname = "/video/BV1BkNs6EEp8";
+  assert.equal(read().titles.collectionUploads, undefined);
+  assert.equal(api.normalizeBilibiliPublicPageState({ ...raw, href: location.href }).titles.collectionUploads, undefined);
+  location.pathname = "/bangumi/play/ep123";
+  assert.equal(read().titles.collectionUploads, undefined);
+  location.pathname = "/video/av123";
+  assert.equal(read().titles.collectionUploads, undefined);
+  videoData.aid = 123;
+  assert.deepEqual(read().titles.collectionUploads, expected);
+  season.sections = [{ episodes: [{ bvid: "BV1BkNs6EEp8", title: "another upload" }] }];
+  assert.equal(read().titles.collectionUploads, undefined, "membership in the outer collection is required");
+});
+
+test("both sides of the MAIN bridge bound and whitelist public collection titles", () => {
+  const bvid = "BV1HXTf64EtJ";
+  const href = "https://www.bilibili.com/video/" + bvid;
+  const current = { bvid, title: "x".repeat(300) };
+  const others = Array.from({ length: 24 }, (_, i) => ({ bvid: "BV" + String(i).padStart(10, "0"), title: "话" + i }));
+  const season = { sections: [{ episodes: [...others, current] }] };
+  const { api } = loadBackgroundApi({ location: new URL(href), __INITIAL_STATE__: { videoData: { bvid, ugc_season: season } } });
+  const raw = api.collectBilibiliPublicPageState();
+  assert.equal(raw.titles.collectionUploads.currentTitle, "x".repeat(240));
+  assert.deepEqual(Array.from(raw.titles.collectionUploads.otherTitles), others.slice(0, 12).map(e => e.title));
+  const normalize = collectionUploads =>
+    api.normalizeBilibiliPublicPageState({ ...raw, titles: { collectionUploads } }).titles.collectionUploads;
+  const clean = normalize({ currentTitle: current.title, otherTitles: others.map(e => e.title), private: true });
+  assert.deepEqual(JSON.parse(JSON.stringify(clean)), JSON.parse(JSON.stringify(raw.titles.collectionUploads)));
+  const extra = normalize({ currentTitle: "正片", otherTitles: [
+    { private: true }, null, "正片", "预告", " 预告 ", "BV1BkNs6EEp8", "//example.org/private", "y".repeat(300),
+  ] });
+  assert.deepEqual(Array.from(extra.otherTitles), ["预告", "y".repeat(240)]);
+  for (const invalid of [null, {}, { otherTitles: ["private"] }, { currentTitle: "正片", otherTitles: "bad" }]) {
+    assert.equal(normalize(invalid), undefined);
+  }
+  season.sections = [{ episodes: Array(500).fill(null) }, { episodes: [current] }];
+  assert.equal(api.collectBilibiliPublicPageState().titles.collectionUploads, undefined);
+});
+
 test("background normalizes IDs, text, duration, and rejects foreign URLs", () => {
   const sandbox = loadBackgroundApi();
   const normalized = sandbox.api.normalizeBilibiliPublicPageState({

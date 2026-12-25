@@ -92,11 +92,12 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
   });
 
   test(label + ": ordinary playlists do not request a long-video span at the two-hour threshold", async () => {
-    const { calls, model, flush } = fixture(source);
+    const { calls, model, panel, flush } = fixture(source);
     model.duration = 7200;
     model.reply = { choice: 2, videoKind: "single", ranges: [] };
     await flush();
     assert.notEqual(calls[1].playlistMatch.includeEpisodeSpan, true);
+    assert.equal(panel.preview().issue, "未识别集数");
   });
 
   test(label + ": only a validated one-part-per-episode row supports a long single episode", async () => {

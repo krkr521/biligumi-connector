@@ -1,4 +1,6 @@
 import type { AiFields, AiResult } from "../shared/ai-client";
+import type { PublicCollectionSeason, PublicCollectionUploads } from "../shared/collection-uploads";
+declare const collectPublicCollectionUploads: typeof import("../shared/collection-uploads").collectPublicCollectionUploads;
 declare const aiSettings: typeof import("../shared/ai-client").aiSettings;
 declare const runAiRecognition: typeof import("../shared/ai-client").runAiRecognition;
 declare const aiHostPermission: typeof import("./ai-fetch").aiHostPermission;
@@ -74,7 +76,7 @@ declare const fetchAiRequest: typeof import("./ai-fetch").fetchAiRequest;
     | { type: "biligumi-delete-bridge-closed"; tabId: number };
 
   type PageOwner = Partial<Record<"mid" | "uid" | "name" | "username", unknown>>;
-  type PageVideo = { owner?: PageOwner; bvid?: unknown; aid?: unknown; title?: unknown; duration?: unknown; videos?: unknown; pages?: unknown; ugc_season?: { title?: unknown } };
+  type PageVideo = { owner?: PageOwner; bvid?: unknown; aid?: unknown; title?: unknown; duration?: unknown; videos?: unknown; pages?: unknown; ugc_season?: PublicCollectionSeason };
   type MediaInfo = Partial<Record<
     "season_id" | "seasonId" | "season_id_str" | "media_id" | "mediaId" | "media_id_str"
     | "title" | "name" | "season_title" | "seasonTitle", unknown
@@ -102,7 +104,7 @@ declare const fetchAiRequest: typeof import("./ai-fetch").fetchAiRequest;
     href: string;
     identity?: Partial<Record<"bvid" | "seasonId" | "mediaId" | "episodeId", unknown>> & { avMatched?: boolean };
     titles?: Partial<Record<"videoTitle" | "mediaTitle" | "seasonTitle" | "episodeTitle" | "episodeLongTitle" | "shareCopy" | "collectionTitle", unknown>>
-      & { partTitles?: Record<number, string> };
+      & { partTitles?: Record<number, string>; collectionUploads?: PublicCollectionUploads };
     owner?: PageOwner;
     durationSeconds?: unknown;
     pageCount?: number;
@@ -360,6 +362,8 @@ declare const fetchAiRequest: typeof import("./ai-fetch").fetchAiRequest;
 
   function collectBilibiliPublicPageState(): RawPageState {
     // This function runs in MAIN via scripting.executeScript, not in the worker.
+  // @shared collection-uploads.ts
+
     const initial = (globalThis as typeof globalThis & { __INITIAL_STATE__?: PageInitialState }).__INITIAL_STATE__;
     if (!initial || typeof initial !== "object") {
       return { schemaVersion: 1, href: location.href };
@@ -398,6 +402,13 @@ declare const fetchAiRequest: typeof import("./ai-fetch").fetchAiRequest;
         && /^(?:av)?0*([1-9]\d*)$/i.exec(String(id))?.[1] === pathAid))
       && (!videoData.bvid || !initial.bvid || String(videoData.bvid).toUpperCase() === String(initial.bvid).toUpperCase())
       && (!declared || pages <= declared);
+    // During SPA navigation the URL and the two public video IDs can disagree.
+    // In that case the collection may still belong to the previous upload.
+    const pathBvid = /^\/video\/(BV[a-z0-9]{10})(?:\/|$)/i.exec(url.pathname)?.[1];
+    const bvid = typeof videoData.bvid === "string" ? videoData.bvid.toUpperCase() : "";
+    const collectionUploads = bvid && (pathBvid?.toUpperCase() === bvid || avMatched)
+      && (!initial.bvid || String(initial.bvid).toUpperCase() === bvid)
+      ? collectPublicCollectionUploads(videoData.ugc_season, bvid) : undefined;
     const ownerCandidates = [
       videoData.owner,
       initial.owner,
@@ -424,6 +435,7 @@ declare const fetchAiRequest: typeof import("./ai-fetch").fetchAiRequest;
         videoTitle: videoData.title || "",
         ...(Object.keys(partTitles).length ? { partTitles } : {}),
         ...(typeof collectionTitle === "string" ? { collectionTitle: collectionTitle.slice(0, 500) } : {}),
+        ...(collectionUploads ? { collectionUploads } : {}),
         mediaTitle: mediaInfo.title || mediaInfo.name || "",
         seasonTitle: mediaInfo.season_title || mediaInfo.seasonTitle || initial.season_title || initial.seasonTitle || epInfo.season_title || epInfo.seasonTitle || "",
         episodeTitle: epInfo.title || "",
@@ -463,6 +475,21 @@ declare const fetchAiRequest: typeof import("./ai-fetch").fetchAiRequest;
         if (typeof title === "string" && title.trim()) partTitles[n] = normalizePublicText(title, 500);
       }
     }
+    const uploads = titles.collectionUploads;
+    const pathBvid = /^\/video\/(BV[a-z0-9]{10})(?:\/|$)/i.exec(url.pathname)?.[1];
+    const avMatched = identity.avMatched === true && /^\/video\/av0*[1-9]\d*(?:\/|$)/i.test(url.pathname);
+    let collectionUploads: PublicCollectionUploads | undefined;
+    if (uploads && typeof identity.bvid === "string" && /^BV[a-z0-9]{10}$/i.test(identity.bvid)
+      && (pathBvid?.toUpperCase() === identity.bvid.toUpperCase() || avMatched)
+      && Array.isArray(uploads.otherTitles)) {
+      const clean = (value: unknown) => typeof value === "string"
+        ? normalizePublicText(value.slice(0, 500).replace(/(?:https?:)?\/\/\S+|BV[a-z0-9]{10}/gi, "").replace(/[\u0000-\u001f]/g, " "), 240) : "";
+      const currentTitle = clean(uploads.currentTitle);
+      const otherTitles = new Set(uploads.otherTitles.slice(0, 12).map(clean));
+      otherTitles.delete("");
+      otherTitles.delete(currentTitle);
+      if (currentTitle) collectionUploads = { currentTitle, otherTitles: [...otherTitles] };
+    }
     return {
       schemaVersion: 1,
       href,
@@ -478,6 +505,7 @@ declare const fetchAiRequest: typeof import("./ai-fetch").fetchAiRequest;
         videoTitle: normalizePublicText(titles.videoTitle, 500),
         ...(Object.keys(partTitles).length ? { partTitles } : {}),
         ...(typeof titles.collectionTitle === "string" ? { collectionTitle: normalizePublicText(titles.collectionTitle, 500) } : {}),
+        ...(collectionUploads ? { collectionUploads } : {}),
         mediaTitle: normalizePublicText(titles.mediaTitle, 500),
         seasonTitle: normalizePublicText(titles.seasonTitle, 500),
         episodeTitle: normalizePublicText(titles.episodeTitle, 500),

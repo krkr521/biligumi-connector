@@ -33,10 +33,10 @@ module.exports = async function playlist({ page, io, isExt, log, panel, action, 
     titleReply: { title: "测试动画", seriesTitle: null, season: null, episode: null, episodeTitle: null, kind: "compilation" },
     playlistReply: { choice: 3, videoKind: "single", ranges },
   };
-  const target = url + "?p=1";
-  const open = async (title, labels, values, storage, seconds = 1440) => {
+  const open = async (title, labels, values, storage, seconds = 1440, current = 1) => {
+    const target = url + "?p=" + current;
     const pages = labels.map((part, i) => ({ page: i + 1, part, duration: seconds }));
-    const menu = pages.map(({ page, part }) => '<div class="page-item' + (page === 1 ? " active" : "") + '">' + part + '</div>').join("");
+    const menu = pages.map(({ page, part }) => '<div class="page-item' + (page === current ? " active" : "") + '">' + part + '</div>').join("");
     let body = html(isExt, video).replaceAll("测试动画 第1集", title)
       .replace('"videos":1,"duration":1440', '"videos":' + (pages.length || 1) + ',"duration":' + seconds
         + (pages.length ? ',"pages":' + JSON.stringify(pages) : ""))
@@ -293,6 +293,44 @@ module.exports = async function playlist({ page, io, isExt, log, panel, action, 
   await change(4);
   await selected(30604);
   log("显式季号保存后切到末尾不重复分析", [1, 2], [(await mappings()).length, await count()]);
+
+  const numbered = async (current, total, season, ranges) => {
+    const labels = Array.from({ length: total }, (_, i) => season === 1 ? "(" + (i + 1) + ")" : "0" + (i + 1));
+    const hits = [subject(310 + season, season, total, 1)];
+    if (season === 2) hits.unshift(subject(311, 1, 13, 1));
+    await open(season === 1 ? "测试动画 周更 全12话" : "【测试动画 第二季】01-09话", labels, {
+      ...initial, splitSeason: { subjects: hits },
+      titleReply: { ...initial.titleReply, title: season === 1 ? "测试动画" : hits.at(-1).name_cn,
+        kind: season === 1 ? "main" : "compilation", season: season === 1 ? null : season, episode: current },
+      playlistReply: { choice: 1, videoKind: season === 1 ? "single" : null, ranges },
+    }, saved, 1759, current);
+    await enabled.waitFor();
+    const calls = await io.evaluate(() => fixture.ai);
+    log("数字标题 P" + current + " 仍提交完整列表，不自动绑定", [
+      ["anime_episode", "anime_playlist"], labels, current, [], "{}",
+    ], [
+      calls.map(row => row.schema), calls[1]?.fields.playlistMatch.parts, calls[1]?.fields.partNumber,
+      await mappings(), await readStorage("biligumi.bindings"),
+    ]);
+  };
+  // A shifted or empty response must not be replaced with a synthetic whole season.
+  await numbered(3, 12, 1, [{ first: 3, last: 3, choice: 1, episode: 1, segments: 1 }]);
+  log("模型只返回 P3 时不扩展为整季", [true, false], [
+    (await panel.innerText()).includes("当前 · P3"), (await panel.innerText()).includes("当前 · P1–P12"),
+  ]);
+  await buttons.first().click();
+  await confirm.waitFor();
+  log("P3 对第 1 集与章节编号冲突，保留常规绑定选择", [true, []], [
+    (await panel.locator(".biligumi-inline-confirm-text").innerText()).includes("未保存播放列表映射"), await mappings(),
+  ]);
+  await action("inline-confirm-cancel").click();
+  await numbered(5, 9, 2, []);
+  log("第二季唯一同名但 AI 返回空范围时提示重试", [true, false, "312"], [
+    (await panel.innerText()).includes("未识别集数"), (await panel.innerText()).includes("当前 · P1–P9"),
+    await buttons.first().getAttribute("data-subject-id"),
+  ]);
+  await numbered(5, 9, 2, [{ first: 1, last: 9, choice: 1, episode: 1, segments: 1 }]);
+  log("完整的第二轮回复正常显示整季", true, (await panel.innerText()).includes("当前 · P1–P9"));
 
   const { title: censored, keyword, hits, links, related } = require("../tests/fixtures/ai-recovery.json");
   const censoredParts = Array.from({ length: 25 }, (_, i) => "学习资料第二季-" + (i + 1));

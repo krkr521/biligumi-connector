@@ -64,6 +64,44 @@ for (const [platform, source] of [["userscript", user], ["worker", worker]]) {
     assert.throws(() => api.aiTitleFields({ partNumber: 3, nearbyParts: [row(2)] }), /还未加载/);
   });
 
+  test(platform + ": AI separates the collection directory from the playing P in every recognition pass", () => {
+    const fields = {
+      videoTitle: "『正后方的神威』周更 全12话", selectedVideo: "『正后方的神威』第1话", partTitle: "(3)", partNumber: 3,
+      collectionUploads: { currentTitle: "『正后方的神威』第1话", currentPartCount: 12, otherTitles: [
+        "第2话 https://example.org/path", "  第3话\nBV1bZNo6tErd", "第5话 //example.org/link", "第6话", "第2话",
+        "『正后方的神威』第1话", { title: "private" }, "", null,
+      ], bvid: "BV1HXTf64EtJ", owner: "private" },
+      nearbyParts: [1, 2, 4, 5].map(n => ({ partNumber: n, partTitle: "(" + n + ")" })),
+    };
+    const playlistMatch = { candidates: [{ titleCn: "从后面来的神威先生", episodes: 12 }], firstPart: 1,
+      partCount: 12, parts: Array.from({ length: 12 }, (_, i) => "(" + (i + 1) + ")") };
+    const chapterMatch = { subjectTitle: "从后面来的神威先生", chapterCount: 12, candidates: [{ title: "第三集" }] };
+    for (const extra of [{}, { playlistMatch }, { chapterMatch }]) {
+      const { messages } = JSON.parse(api.aiChatBody(config, { ...fields, ...extra }));
+      const data = JSON.parse(messages[1].content);
+      assert.deepEqual(data.collectionUploads, {
+        currentTitle: fields.selectedVideo, otherTitles: ["第2话", "第3话", "第5话", "第6话"], currentPartCount: 12,
+      });
+      assert.equal(data.selectedVideo, undefined);
+      assert.equal(data.partTitle, "(3)");
+      assert.equal(data.partNumber, 3);
+      assert.doesNotMatch(messages[1].content, /example|private|BV1/);
+      assert.match(messages[0].content, /collectionUploads.*otherTitles.*独立投稿/);
+      if (extra.playlistMatch) {
+        assert.deepEqual(data.playlistMatch.parts, playlistMatch.parts);
+        assert.match(messages[0].content, /playlistMatch.parts.*nearbyParts.*截断/);
+      }
+    }
+    const many = Array.from({ length: 20 }, (_, i) => i + "X".repeat(300));
+    const safe = api.aiTitleFields({ ...fields, collectionUploads: { currentTitle: "当前投稿", otherTitles: many, currentPartCount: 2 } });
+    assert.equal(safe.collectionUploads.otherTitles.length, 12);
+    assert.ok(safe.collectionUploads.otherTitles.every(s => s.length <= 240));
+    assert.equal(safe.collectionUploads.currentPartCount, undefined);
+    const official = api.aiTitleFields({ ...fields, partNumber: null, selectedVideo: "特别篇" });
+    assert.equal(official.selectedVideo, "特别篇");
+    assert.equal(official.collectionUploads, undefined);
+  });
+
   test(platform + ": Chat Completions schema and both measured short / collaboration results", async () => {
     for (const { fields, expected } of examples) {
       let calls = 0;

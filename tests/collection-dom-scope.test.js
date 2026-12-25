@@ -222,7 +222,8 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
 
   function aiFixture(titles, urlPart, document) {
     const api = setup(source, document, { titles, urlPart });
-    loadParsingFixture(source, ["collectAiTitleFields", "getAiSelectedVideo", "getAiPartEpisodeHint"], api, []);
+    loadParsingFixture(source, ["collectAiTitleFields", "getAiSelectedVideo", "getAiPartEpisodeHint",
+      "getAiCollectionUploads", "collectPublicCollectionUploads"], api, []);
     Object.assign(api, {
       getPageTitle: () => titles[urlPart - 1], getSeriesTitle: () => "", getBilibiliCollectionTitle: () => "",
       isOfficialBangumiPage: () => false,
@@ -249,6 +250,47 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         if (p === 13) assert.equal(api.getAiPartEpisodeHint(fields), null);
       }
     }
+  });
+
+  test(label + ": a collection's outer upload labels stay separate from the selected archive and nested P labels", () => {
+    const titles = Array.from({ length: 12 }, (_, i) => "(" + (i + 1) + ")");
+    const { document, rows } = ugcFixture(partList(titles, 2, true));
+    const api = aiFixture(titles, 3, document);
+    const fields = api.collectAiTitleFields();
+    assert.equal(fields.partTitle, "(3)");
+    assert.deepEqual(JSON.parse(JSON.stringify(fields.collectionUploads)), {
+      currentTitle: CURRENT_TITLE, otherTitles: ["『碧蓝之海 第三季』第1话"], currentPartCount: 12,
+    });
+    assert.deepEqual(Array.from(fields.nearbyParts, r => r.partTitle), ["(1)", "(2)", "(4)", "(5)"]);
+    // An independently mounted list cannot provide titles for this archive.
+    rows[10].children[0].className = "simple-base-item head";
+    rows[0].children[0].className = "simple-base-item head active";
+    assert.equal(api.collectAiTitleFields().collectionUploads, undefined);
+  });
+
+  test(label + ": AI reads only public titles for the current BV, from full state or the worker snapshot", () => {
+    const titles = ["01", "02", "03", "04"];
+    const api = aiFixture(titles, 3, element("document"));
+    const initial = api.getPageInitialState();
+    const video = initial.videoData;
+    const episodes = [
+      { bvid: FIRST_BVID, title: "第2话", pages: [{ part: "foreign" }] },
+      { bvid: CURRENT_BVID, title: "第1话" },
+      { bvid: CURRENT_BVID, title: "重复投稿" },
+      { bvid: "BV1bZNo6tErd", arc: { title: "第3话" } },
+    ];
+    video.ugc_season = { title: "合集", sections: [{ episodes }] };
+    const expected = { currentTitle: "第1话", otherTitles: ["第2话", "第3话"] };
+    const read = () => JSON.parse(JSON.stringify(api.collectAiTitleFields()));
+    assert.deepEqual(read().collectionUploads, { ...expected, currentPartCount: 4 });
+    initial.bvid = FIRST_BVID;
+    assert.equal(read().collectionUploads, undefined);
+    initial.bvid = CURRENT_BVID;
+    video.ugc_season.sections = [];
+    video.collectionUploads = { ...expected, secret: "not part of the request" };
+    assert.deepEqual(read().collectionUploads, { ...expected, currentPartCount: 4 });
+    video.bvid = FIRST_BVID;
+    assert.equal(read().collectionUploads, undefined);
   });
 
   test(label + ": AI title hints require consecutive labels and never rely on the P index alone", () => {

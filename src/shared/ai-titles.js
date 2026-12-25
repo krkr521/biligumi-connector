@@ -1,5 +1,7 @@
   // @platform ai.js
 
+  // @shared collection-uploads.ts
+
   // @shared ai-chapters.ts
 
   // @shared ai-playlist.ts
@@ -70,12 +72,50 @@
         if (title) nearbyParts.push({ partNumber: n, partTitle: title });
       }
     }
+    const sameArchive = current && (!initial.bvid || String(initial.bvid).toUpperCase() === part.bvid);
+    const uploads = part && getAiCollectionUploads(part.bvid, sameArchive ? video : null);
+    const selectedVideo = uploads?.currentTitle || getAiSelectedVideo(part?.bvid);
+    // If a menu only exposes its active heading, don't pass a multi-P
+    // archive label to the model as though it were the playing episode.
+    // Before the menu loads, the P in the URL is only a lower bound.
+    const currentPartCount = Math.max(part?.partCount || 0, sameArchive ? getArchivePartCount(part.bvid) : 0);
+    const outer = uploads || (currentPartCount > 1 && selectedVideo && selectedVideo !== partTitle
+      ? { currentTitle: selectedVideo, otherTitles: [] } : null);
     return {
       pageTitle: document.title, videoTitle, seriesTitle: getSeriesTitle(),
       collectionTitle: (header && getElementTitleText(header)) || (current && text(video.ugc_season?.title)) || getBilibiliCollectionTitle(),
-      selectedVideo: getAiSelectedVideo(part?.bvid), partTitle, partNumber: part?.partNo || null, episodeLabel: "",
+      selectedVideo, partTitle, partNumber: part?.partNo || null, episodeLabel: "",
+      ...(outer ? { collectionUploads: { currentTitle: outer.currentTitle, otherTitles: outer.otherTitles, currentPartCount } } : {}),
       ...(nearbyParts.length ? { nearbyParts } : {}),
     };
+  }
+
+  function getAiCollectionUploads(bvid, video) {
+    if (!bvid) return;
+    // The worker already extracted the public titles. The userscript can
+    // run the same filter directly on this archive's page data.
+    if (typeof video?.collectionUploads?.currentTitle === "string" && Array.isArray(video.collectionUploads.otherTitles)) {
+      return video.collectionUploads;
+    }
+    const uploads = collectPublicCollectionUploads(video?.ugc_season, bvid);
+    if (uploads) return uploads;
+    // A SPA switch may leave only the live sidebar. Require a selected
+    // upload with a matching owner, and never read a nested .sub as a BV.
+    for (const active of document.querySelectorAll(".video-pod__item .simple-base-item.active:is(.head,.normal), .video-pod__item:is(.active,.on)")) {
+      const selected = active.closest(".video-pod__item");
+      const list = selected?.closest(".video-pod__list");
+      if (!list || getVideoPartNodeBvid(selected) !== bvid) continue;
+      const episodes = [];
+      for (const row of list.querySelectorAll(".video-pod__item")) {
+        if (row.closest(".video-pod__list") !== list) continue;
+        const id = getVideoPartNodeBvid(row);
+        const heading = row.querySelector(".simple-base-item:is(.head,.normal) .title");
+        if (!id || !heading || heading.closest(".video-pod__item") !== row) continue;
+        episodes.push({ bvid: id, title: getVideoPartNodeTitle(heading) });
+        if (episodes.length >= 500) break;
+      }
+      return collectPublicCollectionUploads({ sections: [{ episodes }] }, bvid);
+    }
   }
 
   // Use a run of actual labels, never the P index itself.

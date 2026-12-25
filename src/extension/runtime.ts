@@ -1,5 +1,6 @@
 import type { DeleteBridgeTab } from "../types/deletion";
 import type { BilibiliPageState } from "../types/inference";
+import type { PublicCollectionUploads } from "../shared/collection-uploads";
 
 export type {
   preloadChromeStorage, refreshChromeStorage, bindStorageMirrorUpdates, preloadBridgedInitialState,
@@ -13,13 +14,13 @@ type PageSnapshot = {
   schemaVersion?: number;
   href?: string;
   identity?: { bvid?: string; avMatched?: boolean; episodeId?: string; seasonId?: string; mediaId?: string };
-  titles?: { videoTitle?: string; mediaTitle?: string; seasonTitle?: string; episodeTitle?: string; episodeLongTitle?: string; shareCopy?: string; collectionTitle?: string; partTitles?: Record<number, string> };
+  titles?: { videoTitle?: string; mediaTitle?: string; seasonTitle?: string; episodeTitle?: string; episodeLongTitle?: string; shareCopy?: string; collectionTitle?: string; partTitles?: Record<number, string>; collectionUploads?: PublicCollectionUploads };
   owner?: Partial<PageOwner>;
   durationSeconds?: number;
   pageCount?: number;
   pageCountInferred?: boolean;
 };
-type BridgedVideo = { bvid: string; aid?: string; title: string; duration: number; videos: number; owner: PageOwner; partTitles?: Record<number, string>; ugc_season?: { title: string } };
+type BridgedVideo = { bvid: string; aid?: string; title: string; duration: number; videos: number; owner: PageOwner; partTitles?: Record<number, string>; ugc_season?: { title: string }; collectionUploads?: PublicCollectionUploads };
 type BridgedPageState = BilibiliPageState & {
   bvid?: string;
   duration?: number;
@@ -330,6 +331,7 @@ declare let cancelBridgedInitialState: (() => void) | null;
       title: String(titles.videoTitle || ""),
       ...(titles.partTitles ? { partTitles: titles.partTitles } : {}),
       ...(titles.collectionTitle ? { ugc_season: { title: String(titles.collectionTitle) } } : {}),
+      ...(titles.collectionUploads && (videoPath || aid) ? { collectionUploads: titles.collectionUploads } : {}),
       ...(aid ? { aid } : {}),
       duration: Number(snapshot.durationSeconds) || 0,
       videos: Number.isInteger(snapshot.pageCount) && snapshot.pageCount! > 0 && snapshot.pageCount! <= 500 ? snapshot.pageCount! : 0,
