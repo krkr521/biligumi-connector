@@ -46,6 +46,9 @@
     const key = getCurrentVideoProgressKey();
     const waitingForPart = !key && /^\/video\/BV/i.test(state.routeSelectionKey);
     state.waitingForProgressKey = waitingForPart || (!key && /^\/bangumi\/play\/(?:ss|md)\d+$/i.test(state.routeSelectionKey));
+    if (state.aiTitles?.isNonMain?.()) {
+      return '<span class="biligumi-lite-note" title="不自动追踪进度，仍可手动标记集数">非正片</span>';
+    }
     const paused = isCurrentVideoAutoProgressDisabled();
     const modeClass = paused ? "paused" : "auto";
     const disabledAttr = key ? "" : ' data-disabled="1"';

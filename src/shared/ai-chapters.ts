@@ -9,6 +9,7 @@ declare const getCollectionInferenceSeasonInfo: typeof import("./collection-layo
 declare const detectEpisodeNo: typeof import("./titles").detectEpisodeNo;
 declare const hasEpisodeRangeMarker: typeof import("./titles").hasEpisodeRangeMarker;
 declare const isNonMainEpisodeTitle: typeof import("./titles").isNonMainEpisodeTitle;
+declare const isPromotionOrClipTitle: typeof import("./titles").isPromotionOrClipTitle;
 
 type IndexedChapter = AiChapter & { id: number };
 type ChapterIndex = { title: string; names: string[]; rows: IndexedChapter[] };
@@ -41,9 +42,9 @@ type ChapterDecision = { issue?: string; chapter?: IndexedChapter; candidates?: 
     if (multi && !fields.partTitle) return { issue: "缺少分 P 标题" };
     const texts = [...new Set((multi ? [fields.partTitle]
       : [fields.partTitle, fields.selectedVideo, fields.episodeLabel, fields.videoTitle]).filter(Boolean))];
-    const extra = (text: string) => isNonMainEpisodeTitle(text)
+    const extra = (text: string) => isPromotionOrClipTitle(text) || isNonMainEpisodeTitle(text)
       || /特别篇|特別篇|番外|联动|聯動|迷你动画|迷你動畫|片段|(?:^|[^a-z])(?:ova|oad|sp|pv)(?![a-z])/i.test(text);
-    if (extra(fields.videoTitle) || texts.some(text => extra(text) || hasEpisodeRangeMarker(text)
+    if (texts.some(text => extra(text) || hasEpisodeRangeMarker(text)
       || /^[\s(（【\[]*(?:周更|週更|待更新|预留|預留|占位|敬请期待)[\s)）】\]]*$/.test(text))) {
       // Intentionally skipped extras and placeholders are not recognition failures.
       return {};

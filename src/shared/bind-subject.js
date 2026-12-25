@@ -5,7 +5,8 @@
     if (!Number.isSafeInteger(subjectId) || subjectId <= 0) throw new Error("无效的 Bangumi 条目 ID。");
     const isCurrent = () => isRouteContextCurrent(routeContext) && isCurrentRequest();
     const pageBindingKeys = getBindingKeysForCurrentPage(state.bindings);
-    const preview = state.aiTitles?.preview?.();
+    const subjectOnly = state.aiTitles?.isNonMain?.();
+    const preview = !subjectOnly && state.aiTitles?.preview?.();
     const playlistBound = preview?.ranges?.length ? await confirmAiPlaylistBinding(preview, subjectId, isCurrent) : undefined;
     if (!isCurrent()) return;
     if (playlistBound === false) {
@@ -17,7 +18,7 @@
       render();
       return;
     }
-    const collectionProposal = playlistBound ? null : await buildCollectionRangeBindingProposal(subjectId, { isCurrent });
+    const collectionProposal = playlistBound || subjectOnly ? null : await buildCollectionRangeBindingProposal(subjectId, { isCurrent });
     if (!isCurrent()) return;
     const collectionContext = getCurrentCollectionPartContext();
     const getIsolatedPartKey = (context) => {
@@ -30,7 +31,7 @@
     };
     const isolatedCollectionPartKey = getIsolatedPartKey(collectionContext);
     const directBindingKeys = isolatedCollectionPartKey ? [isolatedCollectionPartKey] : pageBindingKeys;
-    const longVideoRangeProposal = playlistBound || collectionProposal
+    const longVideoRangeProposal = playlistBound || collectionProposal || subjectOnly
       ? null
       : await buildLongVideoRangeGroupBindingProposal(subjectId);
     if (!isCurrent()) return;

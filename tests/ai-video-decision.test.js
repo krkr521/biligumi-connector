@@ -18,7 +18,8 @@ function fixture(source, bound = false, partTitle = "第二季 " + span.evidence
       : { nonMainKeyword: "测试动画", nonMainResults: subjects }) };
   const calls = [];
   const model = { reply: multi(bound ? 1 : 2), duration: 22936 };
-  const api = loadParsingFixture(source, ["createAiTitles", "aiSearchTerms", "preserveAiTitleLanguage",
+  const api = loadParsingFixture(source, ["createAiTitles", "isPromotionOrClipTitle", "aiSearchTerms", "preserveAiTitleLanguage",
+    "isCurrentVideoAutoProgressDisabled", "getCurrentNormalEpisode", "getLongVideoBindReadiness", "renderAutoProgressModeToggle",
     "getAiPlaylistSource", "aiPlaylistCandidates", "mergeAiPlaylistTail", "validateAiPlaylistLabels", "aiPlaylistRangeAt", "aiPlaylistMedia"], {
     state, document: { hidden: false, addEventListener() {} },
     window: { setTimeout(fn) { queueMicrotask(fn); return 1; }, clearTimeout() {} },
@@ -29,6 +30,8 @@ function fixture(source, bound = false, partTitle = "第二季 " + span.evidence
     isOfficialBangumiPage: () => false, isVideoCollectionSelectionAheadOfRoute: () => false,
     getPageTitle: () => title, getVideoPartListNodes: () => parts, getVideoPartNodeTitle: value => value,
     getCurrentVideoPartContext: () => part, getLongVideoEpisodeModeDecision: () => null,
+    location: { pathname: "/video/BVTEST" }, getCurrentVideoProgressKey: () => state.routeSelectionKey,
+    getLongVideoLegacyDecisionKey: () => "",
     getActiveVideoElement: () => null, getLongVideoDurationSeconds: () => model.duration,
     getNormalEpisodes: () => state.episodes, indexAiChapters: (_, rows) => ({ rows }),
     getAiEchoRecovery: () => model.recovery || null, aiPlaylistExtra: () => false,
@@ -40,10 +43,12 @@ function fixture(source, bound = false, partTitle = "第二季 " + span.evidence
     requestAiTitle(fields) {
       calls.push(fields);
       if (fields.playlistMatch && model.reply instanceof Error) throw model.reply;
-      return fields.playlistMatch ? model.reply : { title: "测试动画", kind: "compilation", episode: null };
+      return fields.playlistMatch ? model.reply : { title: "测试动画", kind: model.kind || "compilation", episode: null };
     },
   }, ["LONG_VIDEO_MIN_DURATION_SECONDS"]);
   const panel = api.createAiTitles();
+  state.aiTitles = panel;
+  state.disabledAutoProgressVideos = {};
   const flush = () => new Promise(setImmediate);
   const select = n => {
     part.partNo = n;
@@ -52,11 +57,73 @@ function fixture(source, bound = false, partTitle = "第二季 " + span.evidence
     panel.sync();
     return flush();
   };
-  return { panel, state, calls, model, flush, select };
+  return { panel, state, calls, model, flush, select, api };
 }
 
 for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
   const source = readSource(path);
+
+  test(label + ": locally recognized extras skip all chapter work even on a bound long video", async () => {
+    for (const title of ["正式 PV1", "第2集CM", "Official Trailer", "预告片", "OP", "ED", "花絮"]) {
+      const { api, panel, state, calls, flush, select } = fixture(source, true, title);
+      Object.assign(state, { currentEpisodeNumberSource: "ordinal", currentEpisodeNo: 2 });
+      await flush();
+      assert.equal(panel.isNonMain(), true, title);
+      assert.equal(panel.episodeId(), null);
+      assert.equal(api.getCurrentNormalEpisode(state.episodes, true), null);
+      assert.equal(api.isCurrentVideoAutoProgressDisabled(), true);
+      assert.equal(api.getLongVideoBindReadiness(null).action, "bind");
+      assert.match(api.renderAutoProgressModeToggle(), /非正片/);
+      assert.equal(panel.footer(), "");
+      assert.equal(calls.length, 0);
+      await select(3);
+      assert.equal(panel.isNonMain(), false);
+      assert.equal(api.isCurrentVideoAutoProgressDisabled(), false);
+      assert.deepEqual(state.disabledAutoProgressVideos, {});
+    }
+  });
+
+  test(label + ": a preview or clip verdict survives binding on that P only, with subject recommendations intact", async () => {
+    for (const kind of ["preview", "clip"]) {
+      const { api, panel, state, calls, model, flush, select } = fixture(source, false, "作品初公开");
+      Object.assign(model, { kind, reply: { choice: 2 } });
+      await flush();
+      assert.equal(calls.length, 2);
+      const match = calls[1].playlistMatch;
+      assert.equal(match.subjectOnly, true);
+      assert.equal(match.parts.length, 0);
+      assert.equal(match.includeEpisodeSpan, undefined);
+      assert.equal(panel.keyword(), "测试动画");
+      assert.equal(panel.preview().preferred.id, 202);
+      assert.equal(panel.preview().ranges, undefined);
+      assert.equal(panel.longVideoKind(202), null);
+      assert.equal(panel.footer(), "");
+      Object.assign(state, { subjectId: 202, subject: state.nonMainResults[1], episodes: [{ sort: 1 }] });
+      panel.sync();
+      await flush();
+      assert.equal(calls.length, 2);
+      assert.equal(api.isCurrentVideoAutoProgressDisabled(), true);
+      assert.equal(panel.episodeId(), null);
+      assert.equal(panel.footer(), "");
+      model.reply = multi(1);
+      await select(3);
+      assert.equal(api.isCurrentVideoAutoProgressDisabled(), false);
+      assert.equal(panel.longVideoKind(202), "multi");
+      assert.equal(calls.length, 3);
+    }
+  });
+
+  test(label + ": a single candidate for an English trailer needs no second call or episode failure notice", async () => {
+    const { panel, state, calls, model, flush } = fixture(source, false, "棱镜恋曲 | Official Trailer #2");
+    state.nonMainResults.length = 1;
+    model.kind = "unknown";
+    await flush();
+    assert.equal(panel.isNonMain(), true);
+    assert.equal(calls.length, 1);
+    assert.equal(panel.keyword(), "测试动画");
+    assert.equal(panel.footer(), "");
+    assert.equal(panel.bindingPending(), false);
+  });
 
   test(label + ": a long-video preview scopes the span to the recommended subject and account", async () => {
     const { panel, state, calls, flush } = fixture(source);

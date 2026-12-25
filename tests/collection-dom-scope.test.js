@@ -821,6 +821,18 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a mixed heading permits independent evidence only from the current episode row", () => {
+    for (const [selected, expected] of [["第2集", 2], ["预告", null], ["未定", null]]) {
+      const titles = ["PV", selected];
+      const list = partList(titles, 1);
+      const api = setup(source, element("document", {}, [list.root]), { titles, urlPart: 2 });
+      const heading = "测试动画 第1集 + PV";
+      assert.equal(api.detectCurrentEpisodeNo(heading), null);
+      api.state.aiTitles = { canUsePartTitle: title => title === heading && selected !== "预告" };
+      assert.equal(api.detectCurrentEpisodeNo(heading), expected, selected);
+    }
+  });
+
   test(label + ": quality tags do not turn fractional episode labels into multiple episodes", () => {
     for (const selected of ["EP1.5 / 1080P", "S1E1.5 + 4K"]) {
       const titles = ["第1集", selected];

@@ -26,7 +26,7 @@ function seasons(length) {
 for (const [platform, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
   const source = readSource(path);
   const api = loadParsingFixture(source, [
-    "normalizeTitleText", "isNonMainEpisodeTitle", "stripTrailingDurationText", "parseChineseNumber",
+    "normalizeTitleText", "isNonMainEpisodeTitle", "isPromotionOrClipTitle", "stripTrailingDurationText", "parseChineseNumber",
     "parseCollectionFragment", "normalizeEpisodeSeparators", "hasMultipleEpisodeLabels", "hasEpisodeRangeMarker",
     "parseCollectionPartTitle", "detectEpisodeNo", "isTotalEpisodeCountMatch", "isEpisodeRangeMatch",
     "isCommonResolutionNumber", "getEpisodeSortValue", "getCollectionInferenceAirDay", "getCollectionInferenceSeasonInfo",
@@ -61,7 +61,7 @@ for (const [platform, path] of [["userscript", USERSCRIPT_PATH], ["extension", E
     assert.equal(api.validateAiPlaylistLabels(parts, ranges, [show]), true);
     assert.equal(api.aiPlaylistNumbersAgree(parts, ranges, chapters), true);
     for (const [i, bad] of [[0, "38下"], [1, "38上"], [2, "38"], [4, "42（补档）"], [6, "第41话预告"],
-      [6, "41-42"], [6, "解说"], [6, "S2E41"], [6, "（周更）"]]) {
+      [6, "Official Trailer 41"], [6, "第41集CM"], [6, "Teaser"], [6, "41-42"], [6, "解说"], [6, "S2E41"], [6, "（周更）"]]) {
       assert.equal(api.validateAiPlaylistLabels(parts.with(i, bad), ranges, [show]), false, bad);
     }
     assert.equal(api.validateAiPlaylistLabels(parts, [range(1, 1, 1)], [show]), false);

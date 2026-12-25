@@ -52,6 +52,7 @@ type BindReadiness =
 
 export type LongVideoState = Pick<CollectionState, "subjectId" | "message" | "error"> & Pick<EpisodeListState, "currentEpisodeNo" | "currentEpisodeNumberSource"> & LongVideoMaps & {
   aiTitles?: {
+    isNonMain?(): boolean;
     longVideoKind?(subjectId: number): AiVideoKind | null;
     longVideoSingle?(subjectId: number): number | null;
     longVideoSpan?(subjectId: number): AiEpisodeSpan | null;
@@ -138,6 +139,8 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
     if (options?.observeSeasonEpisode && /^\/bangumi\/play\/(?:ss|md)\d+$/i.test(state.routeSelectionKey)) {
       state.observedSeasonEpisodeKey = key;
     }
+    // A trailer never writes a pause preference for the upload or its other parts.
+    if (state.aiTitles?.isNonMain?.()) return true;
     // Two active EPs can overlap while the season player switches. Block
     // recognition and retries until they agree, without saving a pause.
     const playing = state.officialBangumiPlayingSection;
@@ -289,7 +292,7 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
 
   async function setCurrentVideoAutoProgressDisabled(disabled: boolean): Promise<void> {
     const key = getCurrentVideoProgressKey();
-    if (!key) return;
+    if (!key || state.aiTitles?.isNonMain?.()) return;
     const legacyKey = getLongVideoLegacyDecisionKey();
     await updateLongVideoMap("disabledAutoProgressVideos", (next) => {
       if (disabled) next[key] = true;
@@ -702,7 +705,7 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
   }
 
   function getLongVideoBindReadiness(video: HTMLVideoElement | null, subjectId = state.subjectId, modes = state.longVideoEpisodeModes): BindReadiness {
-    if (isOfficialBangumiPage() || !/\/video\//i.test(location.pathname)) {
+    if (isOfficialBangumiPage() || !/\/video\//i.test(location.pathname) || state.aiTitles?.isNonMain?.()) {
       return { action: "bind", reason: "not_applicable" };
     }
     const safeSubjectId = Number(subjectId);

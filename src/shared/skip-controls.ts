@@ -13,7 +13,7 @@ type EpisodeInference = { episodeId: number };
 type SkipButtonPlacement = { host: HTMLElement; after: Element };
 
 declare const state: EpisodeListState & AutoWatchObservation & {
-  aiTitles?: { episodeId(): number | null | undefined };
+  aiTitles?: { episodeId(): number | null | undefined; isNonMain?(): boolean };
   routeSelectionKey: string;
   longVideoEpisodeGuess?: LongVideoGuess | null;
   standaloneEpisodeInference: { result: EpisodeInference | null } | null;
@@ -254,6 +254,7 @@ declare const isCurrentEpisodeNumber: typeof import("./episodes").isCurrentEpiso
     // Official lists, collection mappings and timelines supply positions.
     // An out-of-bounds position must not fall back to a global episode label.
     if (state.currentEpisodeNumberSource === "ordinal") {
+      if (state.aiTitles?.isNonMain?.()) return null;
       if (!Number.isInteger(currentNo) || currentNo < 1 || currentNo > episodes.length) return null;
       // A real EP0 establishes the first position. A blank sort tied with
       // it cannot establish where later chapters go, so do not guess them.
