@@ -43,6 +43,7 @@ function fixture(source) {
     "normalizeCollectionMappings", "normalizeCollectionMappingRule", "sameCollectionMappingRule",
     "validateCollectionRangeBindingWrite", "putCollectionMappingRule", "removeCollectionMappingRule",
     "getPlaylistRangeAt", "getPlaylistRangeRows", "getCurrentCollectionLayoutContext", "getCurrentCollectionPartContext",
+    "renderCollectionMappingHint", "aiPlaylistRangeAt", "escapeHtml",
     "getCollectionMappingRules", "getCollectionMappingResolution", "getCollectionMappingRule", "getCollectionMappedEpisodeNo",
     "normalizeBindings", "getDirectBindingKeysForCurrentPage", "getCurrentBinding", "isCurrentOrdinaryEpisodeCollection",
     "detectCurrentEpisodeNo", "formatCollectionSourceRange", "buildCollectionRangeBindingProposal",
@@ -87,6 +88,29 @@ for (const [platform, path] of [["userscript", USERSCRIPT_PATH], ["extension", E
     for (const p of [5, 9, 10]) assert.deepEqual(select(p), [null, null, false]);
     write({ ...range(10, 10, 202, 3), partTitles: ["第3话"] });
     assert.deepEqual(select(10), [202, 3, true]);
+  });
+
+  test(platform + ": a matching preview explains an unnumbered part without enabling progress", () => {
+    const { api, select, titles, write } = fixture(source);
+    titles[4] = "剧场版";
+    const movie = { id: 303 };
+    const preview = { source: { bvid, partNo: 5, parts: [...titles] }, preferred: movie,
+      results: [movie], ranges: [{ first: 5, last: 5, choice: 1 }] };
+    api.state.aiTitles = { preview: () => preview };
+    assert.deepEqual(select(5), [null, null, false]);
+    assert.match(api.renderCollectionMappingHint(), /AI 已匹配 P5「剧场版」，映射待确认/);
+    for (const patch of [{ pending: true }, { preferred: null }, { preferred: { id: 101 } },
+      { source: { ...preview.source, bvid: "BVOTHER" } }, { source: { ...preview.source, partNo: 6 } },
+      { ranges: [{ first: 6, last: 6, choice: 1 }] }]) {
+      api.state.aiTitles.preview = () => ({ ...preview, ...patch });
+      assert.match(api.renderCollectionMappingHint(), /尚未映射/);
+    }
+    api.state.aiTitles.preview = () => preview;
+    write({ ...range(5, 5, movie.id), partTitles: ["剧场版"] });
+    assert.deepEqual(select(5), [movie.id, 1, true]);
+    titles[4] = "剧场版预告";
+    assert.deepEqual(select(5), [null, null, false]);
+    assert.match(api.renderCollectionMappingHint(), /标题已变更/);
   });
 
   test(platform + ": playlist snapshots block moved rows, partial menus and competing ranges", () => {

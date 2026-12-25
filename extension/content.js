@@ -5626,7 +5626,16 @@
       }
       return `<div class="biligumi-notice">检测到混合合集；当前分P「${escapeHtml(layout.part.title)}」表示 ${escapeHtml(range)} 的长视频段。已停止继承整 BV 绑定，请为这一段绑定正确条目后再进行分集推测。</div>`;
     }
-    return `<div class="biligumi-notice">检测到混合合集，但当前分P「${escapeHtml(layout.part.title)}」无法识别为正片，已停止继承整 BV 绑定和自动进度。</div>`;
+    // A live playlist preview can identify an unnumbered part before a
+    // confirmed mapping makes it eligible for automatic progress.
+    const { bvid, partNo, title } = layout.part;
+    const preview = !state.subjectId && state.aiTitles?.preview?.();
+    const row = preview?.ranges && aiPlaylistRangeAt(preview.ranges, partNo);
+    if (row && !preview.pending && preview.source.bvid === bvid && preview.source.partNo === partNo
+      && preview.preferred && preview.results[row.choice - 1] === preview.preferred) {
+      return `<div class="biligumi-notice biligumi-collection-mapping-hint">AI 已匹配 P${escapeHtml(partNo)}「${escapeHtml(title)}」，映射待确认。确认前不会继承整 BV 绑定或自动记录进度。</div>`;
+    }
+    return `<div class="biligumi-notice">检测到混合合集，当前分P「${escapeHtml(title)}」尚未映射，不会继承整 BV 绑定或自动记录进度。</div>`;
   }
 
   function renderStandaloneSearchPanel(nonMainKeyword = "") {

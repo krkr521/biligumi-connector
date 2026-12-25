@@ -150,7 +150,8 @@ module.exports = async function playlist({ page, io, isExt, log, panel, action, 
   log("禁用 AI 后保留已确认映射，花絮没有继承前一集", [0, 0],
     [await count(), await panel.locator(".biligumi-episode.current").count()]);
 
-  const mixedParts = ["01", "02", "【OVA】", "【剧场版】", "【OVA：测试动画S】01", "【OVA：测试动画S】02", "【S2】01", "【S2】02"];
+  const mixedParts = ["第一季 第1话", "第一季 第2话", "【OVA】", "剧场版", "【OVA：测试动画S】01", "【OVA：测试动画S】02",
+    "第二季 第1话", "第二季 第2话"];
   const edition = (id, label, platform, count) => ({
     ...subject(id, 1, count, 1), name: "", name_cn: "测试动画" + label, platform,
   });
@@ -166,14 +167,27 @@ module.exports = async function playlist({ page, io, isExt, log, panel, action, 
       .map(([first, last], i) => ({ first, last, choice: i + 1, episode: 1, segments: 1 })) },
   }, saved);
   await enabled.waitFor();
+  await change(4);
+  await panel.getByText(/当前 · P4 · 1 话/).waitFor();
+  log("未绑的剧场版显示待确认，不写映射或进度", ["413", true, false, [], []], [
+    await buttons.first().getAttribute("data-subject-id"),
+    (await panel.innerText()).includes("AI 已匹配 P4「剧场版」，映射待确认"),
+    (await panel.innerText()).includes("无法识别为正片"), await mappings(),
+    (await requests()).filter(row => row.method === "PATCH"),
+  ]);
   await buttons.first().click();
   await confirm.waitFor();
   const mixedMessage = await panel.locator(".biligumi-inline-confirm-text").innerText();
   log("泛称 OVA 不影响剧场版、具名 OVA 和两季正片的确认", [true, true, true, []],
-    [/P4.*剧场版/.test(mixedMessage), /P5–P6.*测试动画S/.test(mixedMessage), /其余 1 个分 P/.test(mixedMessage), await mappings()]);
+    [/P4.*剧场版.*当前第 1 集/.test(mixedMessage), /P5–P6.*测试动画S/.test(mixedMessage), /其余 1 个分 P/.test(mixedMessage), await mappings()]);
   await confirm.click();
+  await selected(41301);
+  await change(3);
+  await panel.getByText(/「【OVA】」尚未映射/).waitFor();
+  log("跳过的 OVA 没有沿用剧场版的匹配或进度", [false, 0],
+    [(await panel.innerText()).includes("映射待确认"), await panel.locator(".biligumi-episode.current").count()]);
   for (const [p, ep] of [[1, 41101], [4, 41301], [6, 41402], [7, 41501]]) {
-    if (p !== 1) await change(p);
+    await change(p);
     await selected(ep);
   }
   log("独立作品从各自第一集起算，保留原始 P 号", [[411, 1], [413, 4], [414, 5], [415, 7]],
