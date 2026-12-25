@@ -225,6 +225,38 @@ module.exports = async function playlist({ page, io, isExt, log, panel, action, 
     await readStorage("biligumi.longVideoEpisodeModes"), await count(),
   ]);
   const existing = subject(304, 1, 3, 1);
+  const extras = { ...initial, splitSeason: { subjects: [existing, subjects[0]] },
+    titleReply: { ...initial.titleReply, kind: "preview" }, playlistReply: { choice: 2 } };
+  await open("测试动画 新作公开", ["新作公开", "第1集", "第2集 CM"], extras, saved, 60);
+  await enabled.waitFor();
+  const promoCalls = await io.evaluate(() => fixture.ai);
+  log("模型判断为预告后只推荐所属作品，不请求集数或播放列表", [2, "anime_subject", [], "304", 0], [
+    promoCalls.length, promoCalls[1]?.schema, promoCalls[1]?.fields.playlistMatch.parts,
+    await buttons.first().getAttribute("data-subject-id"), await action("ai-recognize").count(),
+  ]);
+  await buttons.first().click();
+  const nonMain = panel.getByText("非正片", { exact: true });
+  await nonMain.waitFor();
+  await page.waitForTimeout(1100);
+  log("预告绑定后保留手动操作，不高亮、不另发章节请求或写入映射", [2, 0, 0, true, []], [
+    await count(), await panel.locator(".biligumi-episode.current").count(), await action("ai-recognize").count(),
+    await action("toggle-episode").first().isEnabled(), await mappings(),
+  ]);
+  await open("测试动画 第1–2集 + PV", ["第1话", "第2集 Official Trailer", "第2话"], {
+    ...initial, splitSeason: { subjects: [existing] },
+  }, { ...saved, "biligumi.bindings": JSON.stringify({ [video]: 304 }) });
+  await selected(30401);
+  await change(2);
+  await nonMain.waitFor();
+  await page.waitForTimeout(1050);
+  log("混合合集切至英文预告时清除高亮，不尝试匹配数字", [0, 0, 0], [
+    await count(), await panel.locator(".biligumi-episode.current").count(), await action("ai-recognize").count(),
+  ]);
+  await change(3);
+  await selected(30402);
+  log("切回正片恢复集数，预告未写进度或占用集号", [0, 0, []], [
+    await nonMain.count(), await count(), (await requests()).filter(row => row.method === "PATCH"),
+  ]);
   const labels = ["第一夜", "第二夜", "第三夜"];
   const bound = { ...initial, splitSeason: { subjects: [existing] },
     playlistReply: { choice: 1, videoKind: "single", ranges: [
@@ -307,10 +339,10 @@ module.exports = async function playlist({ page, io, isExt, log, panel, action, 
     await enabled.waitFor();
     const calls = await io.evaluate(() => fixture.ai);
     log("数字标题 P" + current + " 仍提交完整列表，不自动绑定", [
-      ["anime_episode", "anime_playlist"], labels, current, [], "{}",
+      2, labels[current - 1], "anime_playlist", labels, current, [], "{}",
     ], [
-      calls.map(row => row.schema), calls[1]?.fields.playlistMatch.parts, calls[1]?.fields.partNumber,
-      await mappings(), await readStorage("biligumi.bindings"),
+      calls.length, calls[0]?.fields.partTitle, calls[1]?.schema, calls[1]?.fields.playlistMatch?.parts,
+      calls[1]?.fields.partNumber, await mappings(), await readStorage("biligumi.bindings"),
     ]);
   };
   // A shifted or empty response must not be replaced with a synthetic whole season.
@@ -319,9 +351,10 @@ module.exports = async function playlist({ page, io, isExt, log, panel, action, 
     (await panel.innerText()).includes("当前 · P3"), (await panel.innerText()).includes("当前 · P1–P12"),
   ]);
   await buttons.first().click();
-  await confirm.waitFor();
-  log("P3 对第 1 集与章节编号冲突，保留常规绑定选择", [true, []], [
-    (await panel.locator(".biligumi-inline-confirm-text").innerText()).includes("未保存播放列表映射"), await mappings(),
+  await panel.getByRole("button", { name: "常规绑定", exact: true }).waitFor();
+  log("P3 对第 1 集与章节编号冲突，保留常规绑定选择", [true, 0, []], [
+    (await panel.locator(".biligumi-inline-confirm-text").innerText()).includes("未保存播放列表映射"),
+    await confirm.count(), await mappings(),
   ]);
   await action("inline-confirm-cancel").click();
   await numbered(5, 9, 2, []);

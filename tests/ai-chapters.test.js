@@ -12,7 +12,7 @@ const constants = [
   "MIN_COLLECTION_PARSED_PARTS", "LONG_VIDEO_MIN_DURATION_SECONDS",
 ];
 const functions = [
-  "indexAiChapters", "matchAiChapter", "getEpisodeDisplayDurationSeconds", "parseEpisodeDurationText",
+  "indexAiChapters", "matchAiChapter", "isPromotionOrClipTitle", "getEpisodeDisplayDurationSeconds", "parseEpisodeDurationText",
   "getEpisodeDisplayNo", "getEpisodeSortValue", "getCollectionInferenceSeasonInfo",
   "getAiPartEpisodeHint", "getQualifiedCollectionPartRows", "parseBareCollectionEpisodeTitle", "stripTrailingDurationText",
   "detectEpisodeNo", "normalizeTitleText", "isNonMainEpisodeTitle", "hasEpisodeRangeMarker", "hasMultipleEpisodeLabels",
@@ -93,6 +93,22 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       assert.equal(decision.candidates, undefined, title);
     }
     assert.equal(match("第1集", []).candidates, undefined);
+  });
+
+  test(label + ": a mixed upload uses the playing row, including P1, for promo detection", () => {
+    const heading = "测试动画 第1-3集 + PV / CM 合集";
+    const nearbyParts = [{ partNumber: 2, partTitle: "Official Trailer 1" }];
+    assert.equal(match(heading, episodes, 1440, { partTitle: "第1集", nearbyParts }).chapter.id, 110);
+    const collectionUploads = { currentTitle: heading, currentPartCount: 4, otherTitles: ["预告"] };
+    assert.equal(match(heading, episodes, 1440, { partTitle: "第1集", collectionUploads }).chapter.id, 110);
+    assert.equal(match(heading, episodes, 1440, { partTitle: "", collectionUploads }).issue, "缺少分 P 标题");
+    assert.equal(match(heading, episodes, 1440, { partTitle: "第2集", partNumber: 3 }).chapter.id, 120);
+    for (const partTitle of ["Official Trailer 1", "TEASER #2", "第2话 CM", "ＴＶＣＭ第1弹", "PV1", "NCOP", "第1集 片段"]) {
+      assert.deepEqual(Object.keys(match(heading, episodes, 60, { partTitle, partNumber: 2 })), [], partTitle);
+    }
+    for (const title of ["OVA", "OAD", "剧场版", "SP", "OPEN", "Clover", "trailerhouse", "第1-12集"]) {
+      assert.equal(api.isPromotionOrClipTitle(title), false, title);
+    }
   });
 
   test(label + ": wait for the correct bound subject, cancel an old choice, and retry only chapter matching", async () => {

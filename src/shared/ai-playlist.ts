@@ -7,6 +7,7 @@ type PlaylistRange = Extract<AiResult, { ranges: unknown }>["ranges"][number];
 type PlaylistMatch = NonNullable<AiFields["playlistMatch"]>;
 
 declare const isNonMainEpisodeTitle: typeof import("./titles").isNonMainEpisodeTitle;
+declare const isPromotionOrClipTitle: typeof import("./titles").isPromotionOrClipTitle;
 declare const hasEpisodeRangeMarker: typeof import("./titles").hasEpisodeRangeMarker;
 declare const detectEpisodeNo: typeof import("./titles").detectEpisodeNo;
 declare const parseLongVideoPartTitle: typeof import("./parts").parseLongVideoPartTitle;
@@ -38,7 +39,7 @@ declare const getEpisodeSortValue: typeof import("./episodes").getEpisodeSortVal
   // matching, but still exclude trailers, clips and compilations of it.
   function aiPlaylistExtra(value: string): boolean {
     const title = value.normalize("NFKC").replace(/(?<![a-z])(?:ova|oad)(?![a-z])/gi, " ");
-    return isNonMainEpisodeTitle(title) || hasEpisodeRangeMarker(title)
+    return isPromotionOrClipTitle(title) || isNonMainEpisodeTitle(title) || hasEpisodeRangeMarker(title)
       || isExplicitLongVideoPartRange(parseLongVideoPartTitle(title))
       || (/全集|整季|[全共]\s*[\d零〇一二两兩三四五六七八九十百]+\s*[集话話]/.test(title) && aiPlaylistNumber(title) == null)
       || /特别篇|特別篇|番外|总集篇|總集篇|片段|剪辑|解说|解說|速看|周更|週更|待更新|占位|预留|預留|敬请期待|(?:^|[^a-z])(?:sp|pv)(?![a-z])/i.test(title);

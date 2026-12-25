@@ -315,6 +315,21 @@ function addTrackingNavigation(source, sandbox) {
 }
 
 for (const [label, source] of [["userscript", userscriptSource], ["extension", extensionSource]]) {
+  test(label + ": a non-episode verdict blocks a natural threshold crossing without persisting a pause", async () => {
+    for (const extra of [true, false]) {
+      const sandbox = createSandbox(source);
+      sandbox.state.disabledAutoProgressVideos = {};
+      sandbox.state.aiTitles = { isNonMain: () => extra };
+      sandbox.getCurrentVideoProgressKey = () => "video-A:p1";
+      sandbox.getLongVideoLegacyDecisionKey = () => "";
+      runInSandbox(extractFunction(source, "isCurrentVideoAutoProgressDisabled"), sandbox);
+      await crossThresholdNaturally(sandbox);
+      assert.equal(sandbox.patchCalls, extra ? 0 : 1);
+      if (extra) assert.equal(sandbox.segmentRecordCalls, 0);
+      assert.deepEqual(sandbox.state.disabledAutoProgressVideos, {});
+    }
+  });
+
   for (const long of [false, true]) {
     test(label + ": a replacement player must earn its own " + (long ? "long-video" : "ordinary") + " threshold", async () => {
       for (const action of ["cross", "resume", "hidden", "unload", "skip"]) {

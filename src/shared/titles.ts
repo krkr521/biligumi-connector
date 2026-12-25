@@ -11,6 +11,7 @@ export type {
   hasEpisodeRangeMarker,
   hasMultipleEpisodeLabels,
   isNonMainEpisodeTitle,
+  isPromotionOrClipTitle,
   isNonMainPreviewPage,
   normalizeEpisodeSeparators,
   normalizeTitleText,
@@ -31,6 +32,7 @@ declare const state: Pick<EpisodeListState, "currentEpisodeNumberSource" | "curr
   subjectId: number | null;
   subject: SubjectName | null;
   nonMainPreviewEnabled: boolean;
+  aiTitles?: { canUsePartTitle?(heading: string): boolean };
 };
 declare const EPISODE_PATTERNS: readonly RegExp[];
 declare const TITLE_PROPERTY_TAGS: readonly string[];
@@ -344,6 +346,14 @@ declare const refreshEpisodeContextIfChanged: typeof import("./episode-recogniti
     return NON_MAIN_KEYWORD_PATTERN.test(title) || NON_MAIN_EPISODE_PATTERN.test(title);
   }
 
+  // Only unmistakable non-episodes may suppress progress. OVA, OAD, SP
+  // and movies can have their own Bangumi chapters.
+  function isPromotionOrClipTitle(value: string): boolean {
+    const title = String(value || "").normalize("NFKC");
+    return /(?:^|[^a-z])(?:pv|(?:tv\s*)?cm|(?:nc\s*[-_]?\s*)?(?:op|ed)|mv|trailer|teaser|clips?)(?![a-z])/i.test(title)
+      || /番宣|[预預予]告|宣[传傳]片|先[导導]片|特[报報]|花絮|幕[后後]|片段|片[头頭尾]曲|主[题題]曲|访谈|訪談|采访|採訪/.test(title);
+  }
+
   function isAutoPreviewTitle(value: string): boolean {
     return AUTO_PREVIEW_TITLE_PATTERN.test(normalizeTitleText(value));
   }
@@ -598,7 +608,9 @@ declare const refreshEpisodeContextIfChanged: typeof import("./episode-recogniti
       }
       return recognized(officialProgressNo, "ordinal");
     }
-    if (official ? isOfficialBangumiExtraTitle(rawTitle) : isNonMainEpisodeTitle(rawTitle)) return null;
+    if (official && isOfficialBangumiExtraTitle(rawTitle)) return null;
+    const excludedHeading = !official && isNonMainEpisodeTitle(rawTitle);
+    if (excludedHeading && !(typeof state !== "undefined" && state.aiTitles?.canUsePartTitle?.(rawTitle))) return null;
     // SS/MD can advance without replacing the heading or initial EP. Use
     // the same playing row as the pause key, even while it is off screen.
     const playing = /^\/bangumi\/play\/(?:ss|md)\d+$/i.test(routeKey) ? state.officialBangumiPlayingSection : null;
@@ -622,8 +634,9 @@ declare const refreshEpisodeContextIfChanged: typeof import("./episode-recogniti
       const partEpisodeNo = detectEpisodeNo(part.title, { allowBare: true, allowZero: true });
       if (partEpisodeNo != null) return recognized(partEpisodeNo, "label", part);
     }
-    // An ambiguous AV part cannot borrow the archive's episode number.
-    if (avPage && part?.partCount !== 1) return null;
+    // A mixed upload must supply its own episode label on this P. An
+    // ambiguous AV part likewise cannot borrow the archive's number.
+    if (excludedHeading || (avPage && part?.partCount !== 1)) return null;
     const titleEpisodeNo = detectEpisodeNo(rawTitle, { allowZero: true, official });
     if (titleEpisodeNo != null) return recognized(titleEpisodeNo, "label", part);
     const activeText = getActiveEpisodeText(avPage ? part?.bvid : undefined);

@@ -163,6 +163,26 @@ for (const [platform, source] of [["userscript", user], ["worker", worker]]) {
     }
   });
 
+  test(platform + ": a promo can only select a subject, never an episode or range", async () => {
+    const candidate = { title: "Example", titleCn: "测试动画", episodes: 12, date: "", platform: "TV" };
+    const playlistMatch = { subjectOnly: true, parts: [], firstPart: 1, partCount: 3, candidates: [candidate] };
+    const fields = { videoTitle: "测试动画", partTitle: "Official Trailer", partNumber: 2, playlistMatch,
+      collectionUploads: { currentTitle: "测试动画 第一话", currentPartCount: 3, otherTitles: ["第二话"] } };
+    const body = JSON.parse(api.aiChatBody(config, fields));
+    assert.match(body.messages[0].content, /collectionUploads.*otherTitles.*独立投稿/);
+    assert.equal(body.response_format.json_schema.name, "anime_subject");
+    assert.deepEqual(body.response_format.json_schema.schema.required, ["choice"]);
+    assert.match(body.messages[0].content, /只推荐.*不推测集号/);
+    const run = result => api.runAiRecognition(config, fields, async () => ({ status: 200, text: reply(result) }));
+    assert.deepEqual(clone(await run({ choice: 1 })), { choice: 1 });
+    assert.deepEqual(clone(await run({ choice: null })), { choice: null });
+    await assert.rejects(run({ choice: 2 }));
+    await assert.rejects(run({ choice: 1, videoKind: "single", ranges: [] }));
+    for (const extra of [{ includeEpisodeSpan: true }, { parts: ["01", "PV", "02"] }]) {
+      assert.throws(() => api.aiChatBody(config, { ...fields, playlistMatch: { ...playlistMatch, ...extra } }));
+    }
+  });
+
   test(platform + ": playlist sends only public labels and candidate summaries, with one schema for ranking and ranges", async () => {
     const { title, subjects, pages } = require("./fixtures/ai-split-season.json");
     const candidates = subjects.map(row => ({
@@ -577,7 +597,7 @@ for (const [platform, source] of [["userscript", user], ["extension", content]])
       sourceEpisodes: pages.map(({ page, part }) => ({ partNo: page, episodeNo: page, title: part })) };
     const tasks = new Set(), calls = [], submitted = [];
     let panel, failure = true, choice = 2, raw = JSON.stringify([bvid]);
-    const scope = from(source, ["createAiTitles", "aiSearchTerms", "preserveAiTitleLanguage", "escapeHtml", "getAiEchoRecovery", "aiRecoveryStem",
+    const scope = from(source, ["createAiTitles", "isPromotionOrClipTitle", "aiSearchTerms", "preserveAiTitleLanguage", "escapeHtml", "getAiEchoRecovery", "aiRecoveryStem",
       "getAiPlaylistSource", "aiPlaylistRangeAt", "aiPlaylistCandidates", "mergeAiPlaylistTail", "validateAiPlaylistLabels", "aiPlaylistNumber", "aiPlaylistMedia",
       "getCollectionInferenceSeasonInfo", "getCollectionInferenceAirDay", "parseChineseNumber"], {
       getVideoPartListNodes: () => context.sourceEpisodes, getVideoPartNodeTitle: row => row.title,
@@ -693,7 +713,7 @@ for (const [platform, source] of [["userscript", user], ["extension", content]])
     let id = 0, enabled = true, raw = "[]", episode = "ep31", panel, changed, recheck, readFailed = false;
     const calls = [];
     const response = Promise.withResolvers();
-    const api = from(source, ["aiSearchTerms", "preserveAiTitleLanguage", "getAiPartEpisodeHint", "createAiTitles", "escapeHtml", "parseBangumiSubjectId", "getAiEchoRecovery", "aiRecoveryStem"], {
+    const api = from(source, ["isPromotionOrClipTitle", "aiSearchTerms", "preserveAiTitleLanguage", "getAiPartEpisodeHint", "createAiTitles", "escapeHtml", "parseBangumiSubjectId", "getAiEchoRecovery", "aiRecoveryStem"], {
       state, document, STORAGE: { whitelist: "list" },
       window: { setTimeout(callback) { timers.set(++id, callback); return id; }, clearTimeout(key) { timers.delete(key); } },
       watchAiSettings(reset, refresh) { changed = reset; recheck = refresh; },
@@ -804,7 +824,7 @@ for (const [platform, source] of [["userscript", user], ["extension", content]])
     const state = { pageKey: "series", accountVersion: 1, whitelist: ["bili:ss42"], routeSelectionKey: "/bangumi/play/ss42",
       officialBangumiPlayingSection: { episodeText: "特别篇", episodeId: "31" } };
     let calls = 0;
-    const api = from(source, ["collectAiTitleFields", "aiSearchTerms", "preserveAiTitleLanguage", "getAiPartEpisodeHint", "createAiTitles", "escapeHtml", "parseBangumiSubjectId", "getAiEchoRecovery", "aiRecoveryStem"], {
+    const api = from(source, ["isPromotionOrClipTitle", "collectAiTitleFields", "aiSearchTerms", "preserveAiTitleLanguage", "getAiPartEpisodeHint", "createAiTitles", "escapeHtml", "parseBangumiSubjectId", "getAiEchoRecovery", "aiRecoveryStem"], {
       state, routeRefreshSeq: 1, watchAiSettings() {}, render() {},
       isSupportedWatchPage: () => true, isWhitelistedPage: list => list.includes("bili:ss42"),
       STORAGE: { whitelist: "list" }, readValueFresh: async () => JSON.stringify(state.whitelist),
