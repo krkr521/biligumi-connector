@@ -887,7 +887,7 @@ for (const [platform, source] of [["userscript", user], ["extension", content]])
     const state = { pageKey: "series", accountVersion: 1, whitelist: ["bili:ss42"], routeSelectionKey: "/bangumi/play/ss42",
       officialBangumiPlayingSection: { episodeText: "特别篇", episodeId: "31" } };
     let calls = 0;
-    const api = from(source, ["isPromotionOrClipTitle", "collectAiTitleFields", "aiSearchTerms", "preserveAiTitleLanguage", "getAiPartEpisodeHint", "createAiTitles", "escapeHtml", "parseBangumiSubjectId", "getAiEchoRecovery", "aiRecoveryStem"], {
+    const api = from(source, ["isPromotionOrClipTitle", "collectAiTitleFields", "getStaleVideoCaption", "aiSearchTerms", "preserveAiTitleLanguage", "getAiPartEpisodeHint", "createAiTitles", "escapeHtml", "parseBangumiSubjectId", "getAiEchoRecovery", "aiRecoveryStem"], {
       state, routeRefreshSeq: 1, watchAiSettings() {}, render() {},
       isSupportedWatchPage: () => true, isWhitelistedPage: list => list.includes("bili:ss42"),
       STORAGE: { whitelist: "list" }, readValueFresh: async () => JSON.stringify(state.whitelist),

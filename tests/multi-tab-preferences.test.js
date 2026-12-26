@@ -91,7 +91,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     return api;
   }
 
-  function resumeTab() {
+  function resumeTab(batch = false) {
     const source = readSource(file);
     const STORAGE = extractObjectConstant(source, "STORAGE");
     const events = {}, signals = [], bindings = [], accounts = [];
@@ -111,10 +111,95 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         state.accountVersion++;
       },
     };
-    runInSandbox(["bindPlaybackReturn", "isInitialRecord", "tryParseJson"].map(name => extractFunction(source, name)).join("\n"), api);
-    const notify = api.bindPlaybackReturn((...args) => bindings.push(args));
-    return { api, state, STORAGE, values, events, signals, bindings, accounts, notify };
+    const batches = [];
+    Object.assign(api, {
+      LONG_VIDEO_MIN_DURATION_SECONDS: 3600, getActiveVideoElement: () => ({}),
+      getLongVideoDurationSeconds: () => api.duration || 120,
+      isCurrentVideoAutoProgressDisabled: () => !!state.disabledAutoProgressVideos?.current,
+      refreshVideoAutoProgressMode: () => { api.refreshes++; }, refreshes: 0,
+    });
+    runInSandbox(["bindPlaybackReturn", "isInitialRecord", "tryParseJson", "normalizeStoredMap",
+      "initialNumber", "initialBoolean", "syncVideoAutoProgressFromStorage", "syncAutoWatchThresholdsFromStorage",
+      "applyStoredAutoWatchThresholds", "normalizeAutoWatchThreshold"].map(name => extractFunction(source, name)).join("\n"), api);
+    const refresh = batch ? async keys => { batches.push(Array.from(keys)); } : undefined;
+    const notify = api.bindPlaybackReturn((...args) => bindings.push(args), refresh);
+    return { api, state, STORAGE, values, events, signals, bindings, accounts, notify, batches };
   }
+
+  test(label + ": focus restores a missed resume and threshold without reading unused timeline maps", async () => {
+    const { api, state, STORAGE, values, events, bindings, batches } = resumeTab(label === "extension");
+    state.routeSelectionKey = "/VIDEO/BVTEST:p1";
+    state.autoWatchThresholds = { 42: 100 };
+    state.disabledAutoProgressVideos = { current: true };
+    values[STORAGE.autoWatchThresholds] = '{"42":80}';
+    values[STORAGE.longVideoEpisodeOffsets] = '{"mid:42":600}';
+    events.focus();
+    await new Promise(setImmediate);
+    assert.equal(state.autoWatchThresholds[42], 80);
+    assert.equal(api.refreshes, 1);
+    assert.equal(api.isCurrentVideoAutoProgressDisabled(), false);
+    assert.deepEqual(bindings, []);
+    if (label === "extension") {
+      assert.equal(batches.length, 1);
+      assert.ok(batches[0].includes(STORAGE.autoWatchThresholds));
+      assert.ok(!batches[0].includes(STORAGE.longVideoEpisodeOffsets));
+    }
+    api.duration = 9240;
+    events.focus();
+    await new Promise(setImmediate);
+    assert.equal(api.refreshes, 1);
+    assert.deepEqual(bindings, [[STORAGE.longVideoEpisodeOffsets, "{}", values[STORAGE.longVideoEpisodeOffsets]]]);
+  });
+
+  test(label + ": a late focus snapshot cannot signal a reversal of newer binding or timeline edits", async () => {
+    const { api, state, STORAGE, values, events, bindings } = resumeTab();
+    const pending = Promise.withResolvers();
+    const read = api.readValueFresh;
+    api.duration = 9240;
+    state.routeSelectionKey = "/VIDEO/BVTEST:p1";
+    state.longVideoEpisodeModes = { video: true };
+    api.readValueFresh = (key, fallback) => key === STORAGE.longVideoEpisodeModes ? pending.promise : read(key, fallback);
+    events.focus();
+    await new Promise(setImmediate);
+    state.bindings = { OLD: 202 };
+    state.longVideoEpisodeModes = { video: false };
+    pending.resolve('{"video":true}');
+    await new Promise(setImmediate);
+    assert.deepEqual(bindings, [], "a stale synthetic change could discard a valid playback sample");
+    const again = Promise.withResolvers();
+    values[STORAGE.longVideoEpisodeModes] = JSON.stringify(state.longVideoEpisodeModes);
+    api.readValueFresh = (key, fallback) => key === STORAGE.bindings ? again.promise : read(key, fallback);
+    events.focus();
+    await new Promise(setImmediate);
+    state.bindings = { ...state.bindings };
+    again.resolve('{"OLD":303}');
+    await new Promise(setImmediate);
+    assert.deepEqual(bindings, [[STORAGE.bindings, '{"OLD":202}', '{"OLD":303}']]);
+  });
+
+  test(label + ": a focus read cannot save a threshold draft or undo a newer pause notification", async () => {
+    const { api, state, STORAGE, values, events } = resumeTab();
+    const pending = Promise.withResolvers();
+    const read = api.readValueFresh;
+    api.readValueFresh = (key, fallback) => key === STORAGE.disabledAutoProgressVideos ? pending.promise : read(key, fallback);
+    const slider = { value: "90" }, settings = { querySelector: () => slider };
+    const snapshot = { scopeKey: "42", autoWatchThresholds: 100 };
+    api.SETTINGS_ID = "settings";
+    api.document.getElementById = () => settings;
+    api.settingsDialogSnapshots = new WeakMap([[settings, snapshot]]);
+    state.settingsOpen = true;
+    state.autoWatchThresholds = { 42: 100 };
+    values[STORAGE.autoWatchThresholds] = '{"42":80}';
+    events.focus();
+    await new Promise(setImmediate);
+    api.syncVideoAutoProgressFromStorage('{"current":true}');
+    pending.resolve("{}");
+    await new Promise(setImmediate);
+    assert.equal(api.isCurrentVideoAutoProgressDisabled(), true);
+    assert.equal(state.autoWatchThresholds[42], 80);
+    assert.equal(slider.value, "90");
+    assert.equal(snapshot.autoWatchThresholds, 100);
+  });
 
   test(label + ": a restored tab reconciles missed account, binding and episode notifications without polling the server", async () => {
     const { api, state, STORAGE, values, events, signals, bindings, accounts, notify } = resumeTab();
@@ -149,7 +234,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
   });
 
   test(label + ": a competing storage event, another focus or a failed read cannot restore a stale account or episode", async () => {
-    for (const mode of ["account", "focus", "notify", "failed"]) {
+    for (const mode of ["account", "focus", "notify", "hidden", "failed"]) {
       const { api, state, STORAGE, values, events, signals, accounts, notify } = resumeTab();
       const read = Promise.withResolvers();
       const fresh = api.readValueFresh;
@@ -158,6 +243,10 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       events.focus();
       await new Promise(setImmediate);
       if (mode === "account") api.syncAccessTokenFromStorage("fixture-b");
+      if (mode === "hidden") {
+        api.document.hidden = true;
+        events.visibilitychange();
+      }
       if (mode === "focus") {
         values[STORAGE.token] = "fixture-b";
         api.readValueFresh = fresh;

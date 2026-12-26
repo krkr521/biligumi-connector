@@ -84,7 +84,7 @@
         }
         applied = true;
         return true;
-      });
+      }, undefined, state.confirmCurrentSession);
     } else if (!playlistBound) {
       const checkLongVideoRange = () => {
         if (!longVideoRangeProposal) return;
@@ -163,7 +163,7 @@
         }
         applied = true;
         return true;
-      }, { hasCollectionContext: Boolean(collectionContext) });
+      }, { hasCollectionContext: Boolean(collectionContext), confirmSession: state.confirmCurrentSession });
     }
     if (!applied || !isCurrent()) return;
     state.bindingGuardMessage = "";

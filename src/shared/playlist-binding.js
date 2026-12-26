@@ -234,7 +234,7 @@
       }
       saved = true;
       return true;
-    });
+    }, undefined, state.confirmCurrentSession);
     return saved;
   }
 
@@ -258,7 +258,7 @@
       if (!current()) return false;
       removed = removeCollectionMappingRule(mappings, bvid, rule);
       return removed;
-    });
+    }, undefined, state.confirmCurrentSession);
     if (!removed) return;
     try {
       await clearCollectionSegmentProgressForRule(bvid, rule.id, rule.subjectId);

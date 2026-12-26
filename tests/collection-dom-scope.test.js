@@ -222,7 +222,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
 
   function aiFixture(titles, urlPart, document) {
     const api = setup(source, document, { titles, urlPart });
-    loadParsingFixture(source, ["collectAiTitleFields", "normalizeBindingToken", "getAiSelectedVideo", "getAiPartEpisodeHint",
+    loadParsingFixture(source, ["collectAiTitleFields", "getStaleVideoCaption", "normalizeBindingToken", "getAiSelectedVideo", "getAiPartEpisodeHint",
       "getAiCollectionUploads", "collectPublicCollectionUploads"], api, []);
     Object.assign(api, {
       getPageTitle: () => titles[urlPart - 1], getSeriesTitle: () => "", getBilibiliCollectionTitle: () => "",
@@ -235,8 +235,8 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     const titles = ["新作 01", "新作 02"];
     const { document } = ugcFixture(partList(titles, 0));
     const api = aiFixture(titles, 1, document);
-    api.state.previousVideoHeading = "旧作第3集";
-    for (const title of ["旧作 第3集", "(3) 旧作 第3集_哔哩哔哩_bilibili", "（99+） 旧作 第3集"]) {
+    api.state.previousVideoHeadings = ["中间作品", "旧作第3集"];
+    for (const title of ["旧作 第3集", "(3) 旧作 第3集_哔哩哔哩_bilibili", "（99+） 旧作 第3集", "中间作品"]) {
       document.title = title;
       const fields = api.collectAiTitleFields();
       assert.equal(fields.pageTitle, "");
@@ -246,7 +246,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       document.title = title;
       assert.equal(api.collectAiTitleFields().pageTitle, title);
     }
-    api.state.previousVideoHeading = "新作01";
+    api.state.previousVideoHeadings = ["新作01"];
     document.title = "(1) 新作 01_哔哩哔哩_bilibili";
     assert.equal(api.collectAiTitleFields().pageTitle, document.title);
   });

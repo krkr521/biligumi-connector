@@ -52,7 +52,7 @@ export type ConnectorState = CollectionState & EpisodeListState & BindingStore &
   & EditorState & SubjectBundleState & LongVideoState & AutoWatchObservation & AutoWatchSync & {
     routeSelectionKey: string;
     unconfirmedVideoTitle: string;
-    previousVideoHeading?: string;
+    previousVideoHeadings?: string[];
     ownerCards?: WeakMap<Element, { archive: string; identity: string }>;
     replacingOwnerCard?: boolean;
     waitingForOwnerCard?: Element | null;

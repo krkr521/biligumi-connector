@@ -44,8 +44,13 @@
     // the previous archive's H1 safe to use as an alias for the new one.
     // A replaced H1 can precede the browser caption by several seconds.
     // An unconfirmed intermediate screen provides no new heading to retain.
-    if (videoChanged && oldHeading && oldHeading !== state.unconfirmedVideoTitle) state.previousVideoHeading = oldHeading;
-    if (!bothVideoRoutes) delete state.previousVideoHeading;
+    if (videoChanged && oldHeading && oldHeading !== state.unconfirmedVideoTitle) {
+      // On A → B → C the caption may still be A. Retain only the immediate
+      // predecessor and, if still visible, the single older caption.
+      const lingering = getStaleVideoCaption();
+      state.previousVideoHeadings = lingering && lingering !== oldHeading ? [oldHeading, lingering] : [oldHeading];
+    }
+    if (!bothVideoRoutes) delete state.previousVideoHeadings;
     if (videoChanged || !bothVideoRoutes) {
       state.unconfirmedVideoTitle = waitingForHeading ? newHeading || state.unconfirmedVideoTitle || oldHeading : "";
     }

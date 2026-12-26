@@ -106,7 +106,7 @@ function routeHarness(source, extension, extraNames = []) {
   scope.repositionPanel = () => { scope.repositionCount += 1; };
   scope.scheduleEpisodeContextRefresh = () => { scope.episodeScheduleCount += 1; };
   const names = [
-    "getRouteHrefWithoutTracking", "scheduleRouteRefresh", "refreshAfterRouteChange", "normalizeTitleText", "schedulePanelReposition", "resetAutoWatchObservationState",
+    "getRouteHrefWithoutTracking", "scheduleRouteRefresh", "refreshAfterRouteChange", "getStaleVideoCaption", "normalizeTitleText", "schedulePanelReposition", "resetAutoWatchObservationState",
     "refreshCurrentEpisodeRecognitionState", "getCollectionWriteState", "trackCollectionWrite", "collectionMatchesPatch",
     "getPendingEpisodeProgress", "reconcileEpisodeProgress", "markEpisodeProgressConflict",
     "expireEpisodeAcknowledgements", "confirmEpisodeProgress",
@@ -692,6 +692,28 @@ for (const [label, file, extension] of [["userscript", USERSCRIPT_PATH, false], 
     await Promise.resolve();
     assert.equal(scope.state.pageKey, "video:C");
     assert.deepEqual(scope.renders, [true]);
+  });
+
+  test(`${label}: a tab caption lagging several BVs is retained only while it is visible`, () => {
+    const scope = routeHarness(source, extension);
+    const move = title => {
+      Object.assign(scope.next, { pageKey: "video:" + title, rawTitle: title });
+      const seq = beginRoute(scope);
+      scope.refreshAfterRouteChange(seq, scope.state.rawTitle, scope.state.pageKey, false);
+    };
+    scope.document.title = "Series episode 1_哔哩哔哩_bilibili";
+    move("Next");
+    scope.document.title = "(99+) " + scope.document.title;
+    move("Another");
+    move("More");
+    assert.deepEqual(Array.from(scope.state.previousVideoHeadings), ["another", "series episode 1"]);
+    assert.equal(scope.getStaleVideoCaption(), "series episode 1");
+    scope.document.title = "More — an alternative title";
+    move("Last");
+    assert.deepEqual(Array.from(scope.state.previousVideoHeadings), ["more"]);
+    assert.equal(scope.getStaleVideoCaption(), "");
+    scope.document.title = "Series episode 1";
+    assert.equal(scope.getStaleVideoCaption(), "");
   });
 
   test(`${label}: a same-key and same-title route still settles at the forced pass`, () => {

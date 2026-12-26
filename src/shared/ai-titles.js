@@ -32,6 +32,13 @@
     return row.first === row.last ? "P" + row.first : "P" + row.first + "–P" + row.last;
   }
 
+  function getStaleVideoCaption() {
+    if (!state.previousVideoHeadings?.length) return "";
+    const tab = normalizeBindingToken(normalizeTitleText(document.title));
+    const withoutCount = tab.replace(/^[（(]\d+\+?[)）]/, "").trim();
+    return state.previousVideoHeadings.find(title => title === tab || title === withoutCount) || "";
+  }
+
   function collectAiTitleFields() {
     const videoTitle = getPageTitle(true);
     if (isOfficialBangumiPage()) {
@@ -56,11 +63,8 @@
     let pageTitle = document.title;
     // Suppress only a caption that still names the preceding archive.
     // Distinct subtitles and alternate names remain useful to the model.
-    const previous = state.previousVideoHeading;
-    if (previous && normalizeBindingToken(normalizeTitleText(videoTitle)) !== previous) {
-      const tab = normalizeBindingToken(normalizeTitleText(pageTitle));
-      if (tab === previous || tab.replace(/^[（(]\d+\+?[)）]/, "") === previous) pageTitle = "";
-    }
+    const previous = getStaleVideoCaption();
+    if (previous && normalizeBindingToken(normalizeTitleText(videoTitle)) !== previous) pageTitle = "";
     const bvid = getBvIdFromUrl();
     const av = bvid ? null : getCurrentAvEpisodePart();
     const archive = bvid || av?.bvid;

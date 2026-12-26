@@ -68,7 +68,7 @@ declare function getBindingKeysForCurrentPage(): string[];
 
   async function updateBindings(
     update: (draft: Bindings, mappings?: MappingTable) => boolean | void,
-    options: { hasCollectionContext?: boolean } = {},
+    options: { hasCollectionContext?: boolean; confirmSession?: () => Promise<boolean> } = {},
     run = withBindingsLock,
   ): Promise<Bindings> {
     return run(async () => {
@@ -81,7 +81,7 @@ declare function getBindingKeysForCurrentPage(): string[];
       const mappings = options.hasCollectionContext || directVideo
         ? normalizeCollectionMappings(await readJsonValueFresh(STORAGE.collectionMappings, {}))
         : undefined;
-      const changed = update(next, mappings) !== false;
+      const changed = (!options.confirmSession || await options.confirmSession()) && update(next, mappings) !== false;
       if (changed) {
         if (directVideo && mappings) {
           const before = getCurrentCollectionLayoutContext();
@@ -128,13 +128,15 @@ declare function getBindingKeysForCurrentPage(): string[];
     });
   }
 
-  async function updateStoredCollectionMappings(update: UpdateMappings, run = withBindingsLock): Promise<MappingTable> {
+  async function updateStoredCollectionMappings(
+    update: UpdateMappings, run = withBindingsLock, confirmSession?: () => Promise<boolean>,
+  ): Promise<MappingTable> {
     return run(async () => {
       const stored = await readJsonValueFresh(STORAGE.collectionMappings, {}) as Record<string, unknown>;
       const latest = normalizeCollectionMappings(stored);
       const next = JSON.parse(JSON.stringify(latest)) as MappingTable;
       const bindings = normalizeBindings(await readJsonValueFresh(STORAGE.bindings, {}));
-      const changed = update(next, bindings) !== false;
+      const changed = (!confirmSession || await confirmSession()) && update(next, bindings) !== false;
       if (changed) {
         // Normalization is a read filter. Keep raw records (including unknown
         // fields and older key casing) for every range that was not edited.

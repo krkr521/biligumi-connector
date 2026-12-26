@@ -3,7 +3,7 @@
     refreshBangumiStatus();
     bindAccessTokenChanges();
     bindingStorageChangeHandler = bindCurrentBindingChanges();
-    episodeStorageChangeHandler = bindPlaybackReturn(bindingStorageChangeHandler);
+    episodeStorageChangeHandler = bindPlaybackReturn(bindingStorageChangeHandler, refreshChromeStorage);
     normalizeStoredWhitelist();
     refreshPageContext();
     state.subjectId = getCurrentBinding();

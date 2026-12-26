@@ -31,6 +31,21 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     return api.matchAiChapter(api.indexAiChapters(subject, items), fields, api.getAiPartEpisodeHint(fields, true), duration);
   };
 
+  test(label + ": an unnumbered chapter retains its actual metadata without inventing an episode label", () => {
+    for (const invalid of [null, undefined, "", " ", "??", -1]) {
+      const unknown = { ...row(12, "前奏"), sort: invalid, ep: 16 };
+      const { rows } = api.indexAiChapters(subject, [unknown, ...episodes]);
+      assert.deepEqual(Array.from(rows, item => [item.episode, item.sort, item.ep]), [
+        [null, null, 16], [1, 1, null], [2, 2, null], [3, 3, null],
+      ]);
+      assert.equal(rows[0].titleCn, "前奏");
+      assert.equal(match("第16集 前奏", [unknown, ...episodes]).chapter?.id, unknown.id);
+      assert.equal(match("第1集", [unknown, ...episodes]).chapter?.id, episodes[0].id);
+    }
+    const labels = api.indexAiChapters(subject, [row(13), row(13.5), row(14)]).rows;
+    assert.deepEqual(Array.from(labels, x => x.episode), [1, 1.5, 2]);
+  });
+
   test(label + ": a unique chapter name, local number or continuous Bangumi label resolves without AI", () => {
     assert.equal(match("测试动画 第二季 · 重逢").chapter.id, 120);
     assert.equal(match("某番『海辺での約束』").chapter.id, 130);

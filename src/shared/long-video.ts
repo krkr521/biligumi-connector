@@ -52,7 +52,7 @@ type BindReadiness =
   | { action: "auto"; reason: "auto_identify"; durationSeconds: number }
   | { action: "prompt"; reason: "long_duration"; durationSeconds: number };
 
-export type LongVideoState = Pick<CollectionState, "subjectId" | "message" | "error"> & Pick<EpisodeListState, "currentEpisodeNo" | "currentEpisodeNumberSource"> & LongVideoMaps & {
+export type LongVideoState = Pick<CollectionState, "subjectId" | "message" | "error" | "confirmCurrentSession"> & Pick<EpisodeListState, "currentEpisodeNo" | "currentEpisodeNumberSource"> & LongVideoMaps & {
   aiTitles?: {
     isNonMain?(): boolean;
     longVideoPending?(subjectId: number): boolean;
@@ -217,6 +217,7 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
       if (target?.automatic && state.longVideoEpisodeGuessEnabled
         && await readValueFresh(STORAGE.longVideoEpisodeGuess, "0") !== "1") state.longVideoEpisodeGuessEnabled = false;
       if (target?.mode === "identify" && !await state.isCurrentLongVideoBinding?.(target.subjectId)) return false;
+      if (target?.mode === "bind" && state.confirmCurrentSession && !await state.confirmCurrentSession()) return false;
       const next = update({ ...latest });
       if (next) await writeJsonValueAsync(STORAGE[name], next);
       // Preserve other tabs' raw entries on disk, but use the same parsers

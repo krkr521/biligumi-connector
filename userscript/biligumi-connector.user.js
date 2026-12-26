@@ -4537,8 +4537,13 @@
     // the previous archive's H1 safe to use as an alias for the new one.
     // A replaced H1 can precede the browser caption by several seconds.
     // An unconfirmed intermediate screen provides no new heading to retain.
-    if (videoChanged && oldHeading && oldHeading !== state.unconfirmedVideoTitle) state.previousVideoHeading = oldHeading;
-    if (!bothVideoRoutes) delete state.previousVideoHeading;
+    if (videoChanged && oldHeading && oldHeading !== state.unconfirmedVideoTitle) {
+      // On A → B → C the caption may still be A. Retain only the immediate
+      // predecessor and, if still visible, the single older caption.
+      const lingering = getStaleVideoCaption();
+      state.previousVideoHeadings = lingering && lingering !== oldHeading ? [oldHeading, lingering] : [oldHeading];
+    }
+    if (!bothVideoRoutes) delete state.previousVideoHeadings;
     if (videoChanged || !bothVideoRoutes) {
       state.unconfirmedVideoTitle = waitingForHeading ? newHeading || state.unconfirmedVideoTitle || oldHeading : "";
     }
@@ -4814,7 +4819,7 @@
 
   // A suspended tab can miss storage events. Confirm the local account
   // before replaying the last progress notice or resuming its bindings.
-  function bindPlaybackReturn(onBindingChange) {
+  function bindPlaybackReturn(onBindingChange, refreshStorage) {
     const receive = bindEpisodeProgressChanges();
     let seen = readValue(STORAGE.episodeChange, "");
     let revision = 0;
@@ -4823,8 +4828,8 @@
       receive(value);
     };
     const reconcile = async () => {
-      if (document.hidden) return;
       const request = ++revision;
+      if (document.hidden) return;
       const version = state.accountVersion;
       const token = await readValueFresh(STORAGE.token, "");
       if (request !== revision || version !== state.accountVersion) return;
@@ -4832,22 +4837,46 @@
       if (!isSupportedWatchPage()) return;
       const prior = seen;
       const account = state.accountVersion;
-      const [latest, bindings, mappings] = await Promise.all([
-        token ? readValueFresh(STORAGE.episodeChange, "").catch(() => null) : null,
-        readValueFresh(STORAGE.bindings, "{}").catch(() => null),
-        readValueFresh(STORAGE.collectionMappings, "{}").catch(() => null),
-      ]);
+      const fields = ["bindings", "collectionMappings", "autoWatchThresholds", "disabledAutoProgressVideos"];
+      // Avoid loading every video's offsets for ordinary short clips or
+      // official episodes. An open settings dialog can use these values too.
+      const archive = /^\/video\//i.test(state.routeSelectionKey);
+      if (archive || state.settingsOpen) fields.push("longVideoEpisodeGuess");
+      if (archive && (state.settingsOpen || state.longVideoEpisodeGuess?.active
+        || getLongVideoDurationSeconds(getActiveVideoElement()) > LONG_VIDEO_MIN_DURATION_SECONDS)) {
+        fields.push("longVideoEpisodeModes", "longVideoEpisodeVideoOffsets", "longVideoEpisodeOffsets");
+      }
+      if (token) fields.unshift("episodeChange");
+      const current = name => name === "longVideoEpisodeGuess" ? state.longVideoEpisodeGuessEnabled : state[name];
+      const previous = fields.map(current);
+      // The extension refreshes its mirror in a single local read. Direct
+      // userscript reads are synchronous and need no additional permission.
+      if (refreshStorage) await refreshStorage(fields.map(name => STORAGE[name]));
+      const values = await Promise.all(fields.map(name => {
+        const fallback = name === "episodeChange" ? "" : name === "longVideoEpisodeGuess" ? "0" : "{}";
+        return refreshStorage ? readValue(STORAGE[name], fallback, "") : readValueFresh(STORAGE[name], fallback).catch(() => null);
+      }));
       if (request !== revision || account !== state.accountVersion) return;
-      if (latest && latest !== seen && prior === seen) notify(latest);
-      // Pass only actual changes to the regular path. Its locked reread
-      // preserves a newer edit, an open dialog and ongoing playback.
-      for (const [key, current, stored] of [
-        [STORAGE.bindings, state.bindings, bindings],
-        [STORAGE.collectionMappings, state.collectionMappings, mappings],
-      ]) {
+      for (const [index, name] of fields.entries()) {
+        const stored = values[index];
         if (!stored) continue;
-        const before = JSON.stringify(current);
-        if (stored !== before && isInitialRecord(tryParseJson(stored))) onBindingChange(key, before, stored);
+        if (name === "episodeChange") {
+          if (stored !== seen && prior === seen) notify(stored);
+          continue;
+        }
+        const toggle = name === "longVideoEpisodeGuess";
+        const live = current(name);
+        const before = toggle ? (live ? "1" : "0") : JSON.stringify(live || {});
+        if (stored === before || (toggle ? stored !== "0" && stored !== "1" : !isInitialRecord(tryParseJson(stored)))) continue;
+        // A real edit during the read wins. Resolving the same binding can
+        // also rebuild its map without changing the active playback.
+        if (live !== previous[index]) {
+          if (name !== "bindings" && name !== "collectionMappings") continue;
+          if (before !== JSON.stringify(previous[index] || {})) continue;
+        }
+        if (name === "autoWatchThresholds") syncAutoWatchThresholdsFromStorage(stored);
+        else if (name === "disabledAutoProgressVideos") syncVideoAutoProgressFromStorage(stored);
+        else onBindingChange(STORAGE[name], before, stored);
       }
     };
     const resume = () => { reconcile().catch(() => {}); };
@@ -4957,14 +4986,23 @@
       }
       return matched;
     };
+    // Bindings are shared. Only recheck actions that already expire with
+    // a session change, in case their storage notice is still in transit.
+    state.confirmCurrentSession = async () => {
+      const version = state.accountVersion;
+      const token = await readValueFresh(STORAGE.token, "");
+      if (version !== state.accountVersion) return false;
+      if (token === String(state.token || "")) return true;
+      syncAccessTokenFromStorage(token);
+      return false;
+    };
     // Identification belongs to the existing binding. An unbind can finish
     // while the original prompt or the binding lock still delays the panel.
     state.isCurrentLongVideoBinding = async subjectId => {
       const route = captureRouteContext();
       const [bindings, mappings] = await Promise.all([STORAGE.bindings, STORAGE.collectionMappings]
         .map(key => readJsonValueFresh(key, {})));
-      const token = await readValueFresh(STORAGE.token, "");
-      if (!isRouteContextCurrent(route) || Number(state.subjectId) !== subjectId || token !== String(state.token || "")) return false;
+      if (!await state.confirmCurrentSession() || !isRouteContextCurrent(route) || Number(state.subjectId) !== subjectId) return false;
       const latest = describe(normalizeBindings(bindings), normalizeCollectionMappings(mappings));
       const current = pending?.current ?? signature(state.bindings, state.collectionMappings);
       if (!pending && latest.signature !== current) {
@@ -7625,7 +7663,9 @@
     const rows = episodes.map((item, i) => {
       const sort = getEpisodeSortValue(item);
       const ep = Number(item.ep);
-      const display = getEpisodeDisplayNo(item, i + 1, episodes);
+      // The panel falls back to a list position for an unnumbered row.
+      // Sending that as a label can invent a second EP1 next to a real EP1.
+      const display = Number.isFinite(sort) ? getEpisodeDisplayNo(item, i + 1, episodes) : NaN;
       return {
         id: Number(item.id), episode: Number.isFinite(display) ? display : null,
         sort: Number.isFinite(sort) ? sort : null, ep: Number.isFinite(ep) && ep > 0 ? ep : null,
@@ -8255,7 +8295,7 @@
       }
       saved = true;
       return true;
-    });
+    }, undefined, state.confirmCurrentSession);
     return saved;
   }
 
@@ -8279,7 +8319,7 @@
       if (!current()) return false;
       removed = removeCollectionMappingRule(mappings, bvid, rule);
       return removed;
-    });
+    }, undefined, state.confirmCurrentSession);
     if (!removed) return;
     try {
       await clearCollectionSegmentProgressForRule(bvid, rule.id, rule.subjectId);
@@ -8313,6 +8353,13 @@
     return row.first === row.last ? "P" + row.first : "P" + row.first + "–P" + row.last;
   }
 
+  function getStaleVideoCaption() {
+    if (!state.previousVideoHeadings?.length) return "";
+    const tab = normalizeBindingToken(normalizeTitleText(document.title));
+    const withoutCount = tab.replace(/^[（(]\d+\+?[)）]/, "").trim();
+    return state.previousVideoHeadings.find(title => title === tab || title === withoutCount) || "";
+  }
+
   function collectAiTitleFields() {
     const videoTitle = getPageTitle(true);
     if (isOfficialBangumiPage()) {
@@ -8337,11 +8384,8 @@
     let pageTitle = document.title;
     // Suppress only a caption that still names the preceding archive.
     // Distinct subtitles and alternate names remain useful to the model.
-    const previous = state.previousVideoHeading;
-    if (previous && normalizeBindingToken(normalizeTitleText(videoTitle)) !== previous) {
-      const tab = normalizeBindingToken(normalizeTitleText(pageTitle));
-      if (tab === previous || tab.replace(/^[（(]\d+\+?[)）]/, "") === previous) pageTitle = "";
-    }
+    const previous = getStaleVideoCaption();
+    if (previous && normalizeBindingToken(normalizeTitleText(videoTitle)) !== previous) pageTitle = "";
     const bvid = getBvIdFromUrl();
     const av = bvid ? null : getCurrentAvEpisodePart();
     const archive = bvid || av?.bvid;
@@ -10853,7 +10897,7 @@
         }
         applied = true;
         return true;
-      });
+      }, undefined, state.confirmCurrentSession);
     } else if (!playlistBound) {
       const checkLongVideoRange = () => {
         if (!longVideoRangeProposal) return;
@@ -10932,7 +10976,7 @@
         }
         applied = true;
         return true;
-      }, { hasCollectionContext: Boolean(collectionContext) });
+      }, { hasCollectionContext: Boolean(collectionContext), confirmSession: state.confirmCurrentSession });
     }
     if (!applied || !isCurrent()) return;
     state.bindingGuardMessage = "";
@@ -23137,6 +23181,7 @@
       if (target?.automatic && state.longVideoEpisodeGuessEnabled
         && await readValueFresh(STORAGE.longVideoEpisodeGuess, "0") !== "1") state.longVideoEpisodeGuessEnabled = false;
       if (target?.mode === "identify" && !await state.isCurrentLongVideoBinding?.(target.subjectId)) return false;
+      if (target?.mode === "bind" && state.confirmCurrentSession && !await state.confirmCurrentSession()) return false;
       const next = update({ ...latest });
       if (next) await writeJsonValueAsync(STORAGE[name], next);
       // Preserve other tabs' raw entries on disk, but use the same parsers
@@ -24138,7 +24183,7 @@
       const mappings = options.hasCollectionContext || directVideo
         ? normalizeCollectionMappings(await readJsonValueFresh(STORAGE.collectionMappings, {}))
         : undefined;
-      const changed = update(next, mappings) !== false;
+      const changed = (!options.confirmSession || await options.confirmSession()) && update(next, mappings) !== false;
       if (changed) {
         if (directVideo && mappings) {
           const before = getCurrentCollectionLayoutContext();
@@ -24185,13 +24230,15 @@
     });
   }
 
-  async function updateStoredCollectionMappings(update, run = withBindingsLock) {
+  async function updateStoredCollectionMappings(
+    update, run = withBindingsLock, confirmSession,
+  ) {
     return run(async () => {
       const stored = await readJsonValueFresh(STORAGE.collectionMappings, {});
       const latest = normalizeCollectionMappings(stored);
       const next = JSON.parse(JSON.stringify(latest));
       const bindings = normalizeBindings(await readJsonValueFresh(STORAGE.bindings, {}));
-      const changed = update(next, bindings) !== false;
+      const changed = (!confirmSession || await confirmSession()) && update(next, bindings) !== false;
       if (changed) {
         // Normalization is a read filter. Keep raw records (including unknown
         // fields and older key casing) for every range that was not edited.

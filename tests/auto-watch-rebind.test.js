@@ -160,6 +160,11 @@ function bindingEvents(file) {
   const { state } = scope;
   const source = readSource(file);
   const timers = [], loads = [], renders = [];
+  scope.syncAccessTokenFromStorage = token => {
+    if (state.token === token) return;
+    state.token = token;
+    state.accountVersion++;
+  };
   scope.STORAGE.bindingSubjects = "subjects";
   scope.episodeContextRefreshSeq = 1;
   storage.subjects = {};
@@ -820,6 +825,68 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       assert.deepEqual(loads, expected && expected !== 101 ? [expected] : [], kind);
       if (kind === "playlist") assert.equal(state.currentEpisodeNo, 2);
       if (kind === "same" || kind === "other") assert.deepEqual(renders, [], kind);
+    }
+  });
+
+  test(label + ": a delayed account notice cannot revive expired binding requests or cancel shared unbinds", async () => {
+    const source = readSource(file);
+    const names = ["updateLongVideoMap", "setLongVideoEpisodeModeDecision", "updateStoredCollectionMappings",
+      "removeStalePlaylistRange", "removeCollectionMappingRule"];
+    const helpers = names.map(name => extractFunction(source, name, {
+      async: source.includes("  async function " + name + "("),
+    })).join("\n");
+    for (const action of ["bind", "manual mode", "automatic mode", "remove playlist", "unbind"]) {
+      for (const change of ["same", "guest", "login", "replacement", "logout", "switch back", "newer read", "read failure"]) {
+        const { scope, state, storage, rule, key } = longVideoEvents(file);
+        runInSandbox(helpers, scope);
+        scope.STORAGE.token = "token";
+        scope.getLongVideoBindReadiness = () => ({ action: "auto" });
+        if (change === "guest" || change === "login") state.token = "";
+        else state.accountId = 11;
+        storage.token = state.token;
+        storage.guess = 1;
+        state.longVideoEpisodeGuessEnabled = true;
+        storage.modes = state.longVideoEpisodeModes = {};
+        scope.readValueFresh = async name => {
+          if (name === "token" && change === "read failure") throw new Error("read failed");
+          if (name === "token" && change === "newer read") scope.syncAccessTokenFromStorage("latest");
+          return String(storage[name]);
+        };
+        if (action === "remove playlist") {
+          storage.mappings = { BVTEST: [{ ...rule, partTitles: ["EP1", "changed"] }] };
+          state.collectionMappings = scope.normalizeCollectionMappings(storage.mappings);
+          scope.formatCollectionSourceRange = () => "3–4";
+          scope.clearCollectionSegmentProgressForRule = noop;
+          scope.refreshCurrentBindingIfChanged = noop;
+        }
+        const gate = Promise.withResolvers();
+        scope.bindingsUpdateQueue = gate.promise;
+        const current = () => state.accountVersion === 1;
+        const pending = action === "bind" ? scope.bindSubject(303, scope.captureRouteContext(), current)
+          : action === "unbind" ? scope.unbindSubject()
+          : action === "remove playlist" ? scope.removeStalePlaylistRange()
+          : scope.setLongVideoEpisodeModeDecision(true, current, { subjectId: 303, mode: "bind", automatic: action === "automatic mode" });
+        await flush();
+        if (["login", "replacement", "newer read"].includes(change)) storage.token = "replacement";
+        if (change === "logout") storage.token = "";
+        if (change === "switch back") {
+          scope.syncAccessTokenFromStorage("other");
+          scope.syncAccessTokenFromStorage(storage.token);
+        }
+        gate.resolve();
+        const title = action + " / " + change;
+        if (change === "read failure" && action !== "unbind") await assert.rejects(pending, /read failed/, title);
+        else await pending;
+        const allowed = change === "same" || change === "guest" || action === "unbind";
+        assert.equal(storage.writes, Number(allowed), title);
+        if (action === "unbind") assert.equal(storage.bindings.BVtest, undefined, title);
+        else {
+          assert.equal(state.token, change === "newer read" ? "latest" : storage.token, title);
+          if (action === "bind") assert.equal(storage.bindings.BVtest, allowed ? 303 : 101, title);
+          if (action.endsWith("mode")) assert.equal(storage.modes[key], allowed ? true : undefined, title);
+          if (action === "remove playlist") assert.equal(Boolean(storage.mappings.BVTEST), !allowed, title);
+        }
+      }
     }
   });
 

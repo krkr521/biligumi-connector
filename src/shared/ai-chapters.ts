@@ -22,7 +22,9 @@ type ChapterDecision = { issue?: string; chapter?: IndexedChapter; candidates?: 
     const rows = episodes.map((item, i) => {
       const sort = getEpisodeSortValue(item);
       const ep = Number(item.ep);
-      const display = getEpisodeDisplayNo(item, i + 1, episodes);
+      // The panel falls back to a list position for an unnumbered row.
+      // Sending that as a label can invent a second EP1 next to a real EP1.
+      const display = Number.isFinite(sort) ? getEpisodeDisplayNo(item, i + 1, episodes) : NaN;
       return {
         id: Number(item.id), episode: Number.isFinite(display) ? display : null,
         sort: Number.isFinite(sort) ? sort : null, ep: Number.isFinite(ep) && ep > 0 ? ep : null,
