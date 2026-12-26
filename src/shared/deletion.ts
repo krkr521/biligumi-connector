@@ -33,7 +33,7 @@ type EpisodeChange = [key: string, account: number, subject: number, created: nu
 
 declare const state: Pick<CollectionState,
   "token" | "subjectId" | "accountId" | "accountVersion" | "busy" | "busyOwner" | "message" | "error" | "episodeCollections" | "collectionEditContext" | "collectionRefreshContext" | "manualProgressWrites" | "captureEpisodeWriter" | "notifyEpisodeChange" | "checkProgressBinding" | "catchUpEpisodeChange" | "checkRecentProgress" | "confirmCurrentSession" | "resumeEpisodeCheck" | "resumeRouteEpisodeCheck"
-  | "collection" | "pendingCollection" | "collectionStatusKnown" | "ratingWrite" | "subjectBundleContext" | "collectionDeleteConfirmContext" | "collectionWriteScopes"
+  | "collection" | "pendingCollection" | "collectionStatusKnown" | "ratingWrite" | "subjectBundleContext" | "collectionDeleteConfirmContext" | "collectionWriteScopes" | "collectionWrites"
 > & Pick<import("../types/transport").EditorState, "collectionEditorContext">
   & Pick<import("./auto-watch").AutoWatchSync, "autoEpisodeSyncing"> & { subject: SubjectName | null; syncHistory: SyncHistory };
 declare const GM_closeTab: (() => void) | undefined;
@@ -650,8 +650,15 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       return run(async () => {
         const previous = await readValueFresh(STORAGE.episodeChange, "").catch(() => "");
         let deleted = removals(previous);
-        if (writer && !sameSession() && deleted.some(([receipt, account, subject]) => account === writer.accountId
-          && subject === context.subjectId && receipt !== writer.removal)) return;
+        // A different route may have seen this removal while showing
+        // another subject. Do not cancel a new watch on the replacement.
+        if (writer && deleted.some(([receipt, account, subject]) => account === writer.accountId
+          && subject === context.subjectId && receipt !== writer.removal) && !isCollectionOperationContextCurrent(context)) {
+          // Also retire an ambiguous result kept in this tab. A later
+          // GET of a replacement cannot confirm a pre-deletion PATCH.
+          if (writes && sameSession()) await state.catchUpEpisodeChange?.(previous);
+          return;
+        }
         // A successful reply can be older than a deletion already in storage.
         // Reuse this locked read before publishing it or continuing a batch.
         if (writes && deleted.some(([, account, subject]) => account === state.accountId && subject === context.subjectId)
@@ -756,6 +763,15 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         return value;
       }).catch(() => undefined);
     };
+    const retireProgress = (writes: CollectionWriteState) => {
+      writes.deletionVersion = (writes.deletionVersion || 0) + 1;
+      writes.pendingEpisodeReplies?.forEach(reply => { reply.superseded = true; });
+      writes.unverifiedEpisodes?.clear();
+      writes.acknowledgedConflicts?.clear();
+      delete writes.progressStale;
+      delete writes.recoveredProgress;
+      writes.progressMissing = false;
+    };
     const retireCollection = (removedAt: number) => {
       const subject = state.subjectId;
       if (!subject) return;
@@ -767,16 +783,10 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       if (!state.ratingWrite && pending && pending.accountVersion === state.accountVersion && pending.subjectId === subject
         && pending.createdAt > removedAt && pending.createdAt <= Date.now()) return;
       const writes = getCollectionWriteState(subject);
+      retireProgress(writes);
       const editor = state.collectionEditorContext?.subjectId === subject ? state.collectionEditorContext : null;
       if (!state.collection && !pending && !state.ratingWrite && !writes.activeProgressReads
         && !editor?.initialCollection?.type && !state.collectionRefreshContext?.progressRefresh) return;
-      writes.deletionVersion = (writes.deletionVersion || 0) + 1;
-      writes.pendingEpisodeReplies?.forEach(reply => { reply.superseded = true; });
-      writes.unverifiedEpisodes?.clear();
-      writes.acknowledgedConflicts?.clear();
-      delete writes.progressStale;
-      delete writes.recoveredProgress;
-      writes.progressMissing = false;
       for (const scope of state.collectionWriteScopes.values()) {
         if (scope.origin.subjectId === subject && scope.origin.accountVersion === state.accountVersion) scope.closed = true;
       }
@@ -810,13 +820,13 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     return (value, missed = false, previous = "", late = false) => {
       if (typeof value !== "string") return;
       const [subject, sender, sequence, account, affected, action, unchanged, , cancelled, deleted] = value.split("|");
-      if (!sender || !state.subjectId || !state.token) return;
+      if (!sender || !state.token) return;
       // A later snapshot supersedes only targets covered by its receipts.
       // Older events for other accounts or chapters can still be useful.
       const parseIds = (list = "") => list.split(",").map(Number).filter(id => Number.isSafeInteger(id) && id > 0);
       const current = (owner: number, target: number) => owner === state.accountId && target === state.subjectId;
       const covered = new Set<number>();
-      const removed = late && removals(previous).some(([, owner, target]) => current(owner, target));
+      const removed = late ? removals(previous) : [];
       if (late) {
         const [target, , , owner, affected, , unchanged] = previous.split("|", 7);
         if (owner === String(state.accountId) && target === String(state.subjectId)) {
@@ -834,10 +844,19 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       if (deleted) {
         for (const [receipt, owner, target, created] of removals(value)) {
           if (remember(handledRemovals, receipt)) continue;
-          if (!removed && current(owner, target) && !receipt.startsWith(source + ":")) retireCollection(created);
+          if (owner !== state.accountId || receipt.startsWith(source + ":")
+            || removed.some(([, account, subjectId]) => account === owner && subjectId === target)) continue;
+          if (target === state.subjectId) retireCollection(created);
+          else {
+            // Pending writes survive navigation. Only retire those for
+            // the removed subject, leaving the current player untouched.
+            const writes = state.collectionWrites.get(state.accountVersion + ":" + target);
+            if (writes) retireProgress(writes);
+          }
         }
         if (handledRemovals.size > 32) handledRemovals = new Set([...handledRemovals].slice(-32));
       }
+      if (!state.subjectId) return;
       // Catch-up can overtake several delayed storage events. Remember the
       // handled IDs so they cannot cancel a later rewatch of the same episode.
       handledCancellations ??= new Set(readEpisodeRetryReceipts(previous, true).map(([seen]) => seen));

@@ -234,23 +234,26 @@ module.exports = async function playlist({ page, io, isExt, log, panel, action, 
   const avData = { ...saved, "biligumi.whitelist": JSON.stringify(["123456"]) };
   const avFixture = { ...initial, splitSeason: { subjects: [subject(733, 1, 3, 1)] },
     titleReply: { ...initial.titleReply, kind: "preview", season: 1 } };
-  let avBody = html(isExt, video).replaceAll("测试动画 第1集", "测试动画（预告+正片）")
+  const avBody = html(isExt, video).replaceAll("测试动画 第1集", "测试动画（预告+正片）")
     .replace('"videos":1', '"videos":2,"aid":123')
     .replace("<aside", '<div class="video-episode-card__info-playing">上一个投稿 PV</div><aside');
-  if (isExt) {
-    await page.goto("about:blank");
-    await io.evaluate(async ({ data, settings }) => {
-      Object.assign(fixture, data);
-      await chrome.storage.local.set(settings);
-    }, { data: avFixture, settings: avData });
-  } else {
-    avBody = avBody.replace("<script>", "<script>Object.assign(fixture.store," + JSON.stringify(avData)
-      + ");Object.assign(fixture," + JSON.stringify(avFixture) + ");(" + mockAi + ")([]);");
-  }
-  await page.route(avUrl, route => route.fulfill({ contentType: "text/html; charset=utf-8", body: avBody }), { times: 1 });
-  await page.goto(avUrl);
-  await page.locator("video").evaluate(loadMedia, { seconds: 120, start: 3 });
-  await enabled.waitFor();
+  const openAv = async (target, body) => {
+    if (isExt) {
+      await page.goto("about:blank");
+      await io.evaluate(async ({ data, settings }) => {
+        Object.assign(fixture, data);
+        await chrome.storage.local.set(settings);
+      }, { data: avFixture, settings: avData });
+    } else {
+      body = body.replace("<script>", "<script>Object.assign(fixture.store," + JSON.stringify(avData)
+        + ");Object.assign(fixture," + JSON.stringify(avFixture) + ");(" + mockAi + ")([]);");
+    }
+    await page.route(target, route => route.fulfill({ contentType: "text/html; charset=utf-8", body }), { times: 1 });
+    await page.goto(target);
+    await page.locator("video").evaluate(loadMedia, { seconds: 120, start: 3 });
+    await enabled.waitFor();
+  };
+  await openAv(avUrl, avBody);
   await io.evaluate(() => {
     fixture.titleReply = { ...fixture.titleReply, kind: "main" };
     fixture.aiWait = true;
@@ -270,6 +273,21 @@ module.exports = async function playlist({ page, io, isExt, log, panel, action, 
       [fields.partNumber, fields.partTitle, fields.selectedVideo])),
     Object.keys(JSON.parse(await readStorage("biligumi.bindings"))).filter(name => name.startsWith("ai-extra:")),
   ]);
+
+  // A flat list can give every P the same markup as an upload. Its first
+  // row is the P1 neighbor even if it is the first match for this BV.
+  const podUrl = avUrl + "&menu=linked";
+  const podLinks = ["预告片", "夏日来信"].map((text, i) =>
+    '<div class="video-pod__item simple" href="/video/' + video + '/?p=' + (i + 1)
+      + '"><div class="simple-base-item normal' + (i ? ' active' : '') + '"><span class="title">'
+      + text + '</span></div></div>').join("");
+  const podBody = avBody.replace('<div class="video-episode-card__info-playing">上一个投稿 PV</div>',
+    '<div class="video-pod"><div class="video-pod__list">' + podLinks + '</div></div>');
+  await openAv(podUrl, podBody);
+  log("同一 BV 的第一行只作为 P1 邻项，不充当当前 P2 的投稿标题", [[2, "夏日来信", "", [[1, "预告片"]]]],
+    await io.evaluate(() => fixture.ai.filter(row => !row.schema).map(({ fields }) =>
+      [fields.partNumber, fields.partTitle, fields.collectionUploads?.currentTitle || "",
+        fields.nearbyParts?.map(part => [part.partNumber, part.partTitle])])));
 
   const long = { ...initial, splitSeason: { subjects: [subject(305, 1, 6, 1)] },
     playlistReply: { choice: 1, videoKind: "multi", ranges: [] } };

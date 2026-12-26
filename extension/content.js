@@ -7847,7 +7847,7 @@
     const initial = getPageInitialState();
     const video = initial.videoData || initial.videoInfo || {};
     const current = part?.bvid && String(video.bvid || initial.bvid || "").toUpperCase() === part.bvid;
-    const pageTitleAt = n => getAiPagePartTitle(part?.bvid, n, initial);
+    const pageTitleAt = n => getAiPagePartTitle(part?.bvid, n, initial, n === part?.partNo && part.partCount > 1);
     const partTitle = part?.title || (part && pageTitleAt(part.partNo))
       || (part?.partCount === 1 ? videoTitle : "");
     const nearbyParts = [];
@@ -7860,10 +7860,28 @@
       }
     }
     const sameArchive = current && (!initial.bvid || String(initial.bvid).toUpperCase() === part.bvid);
-    const uploads = part && getAiCollectionUploads(part.bvid, sameArchive ? video : null);
+    // A pod can itself be the P menu. Treating it as a directory would
+    // make its first P the title of every row that shares this BV.
+    const isPartLabel = node => {
+      if (node.closest?.(".multi-p .page-item, .simple-base-item.sub")) return true;
+      const row = node.closest?.(".video-pod__item");
+      if (!row) return false;
+      if (nodes.includes(row)) return true;
+      // A partial menu can still have its old P selected. An explicit P
+      // link can also be an upload in a real, mixed-BV directory.
+      if (part?.partCount <= 1 || !/^[^#]*[?&]p=\d+(?:[&#]|$)/.test(getVideoPartNodeHref(row) || "")
+        || row.matches?.(".single-p, .multi-p") || row.querySelector(".single-p, .multi-p, .simple-base-item.head")) return false;
+      const list = row.closest(".video-pod__list");
+      for (const peer of list?.querySelectorAll(".video-pod__item") || []) {
+        const owner = getVideoPartNodeBvid(peer);
+        if (owner && owner !== part.bvid && peer.closest(".video-pod__list") === list) return false;
+      }
+      return true;
+    };
+    const uploads = part && getAiCollectionUploads(part.bvid, sameArchive ? video : null, isPartLabel);
     // On AV links an anonymous card can still belong to the old video.
     // Keep the URL position even before the new archive is identifiable.
-    const selectedVideo = uploads?.currentTitle || (part?.bvid ? getAiSelectedVideo(part.bvid, !bvid) : "");
+    const selectedVideo = uploads?.currentTitle || (part?.bvid ? getAiSelectedVideo(part.bvid, !bvid, isPartLabel) : "");
     // If a menu only exposes its active heading, don't pass a multi-P
     // archive label to the model as though it were the playing episode.
     // Before the menu loads, the P in the URL is only a lower bound.
@@ -7887,16 +7905,32 @@
     };
   }
 
-  function getAiPagePartTitle(bvid, n, initial = getPageInitialState()) {
+  function getAiPagePartTitle(bvid, n, initial = getPageInitialState(), current = false) {
     const video = initial.videoData || initial.videoInfo || {};
     if (!bvid || String(video.bvid || initial.bvid || "").toUpperCase() !== bvid) return "";
     const page = Array.isArray(video.pages) && video.pages[n - 1];
     if (page?.page != null && Number(page.page) !== n) return "";
     const text = value => typeof value === "string" ? value.trim() : "";
-    return text(page?.part) || text(video.partTitles?.[n]);
+    const title = text(page?.part) || text(video.partTitles?.[n]);
+    if (title || !current || initial.archiveConflict || video.ugc_season || video.collectionUploads) return title;
+    // A single active P can mount before the rest of the menu. Use only
+    // its exact link for AI, never to establish a binding or a progress row.
+    const rows = document.querySelectorAll?.(".video-pod__list .video-pod__item");
+    if (rows?.length !== 1) return "";
+    const row = rows[0], href = getVideoPartNodeHref(row);
+    if (!href || !isActiveVideoPartNode(row) || getVideoPartNodeBvid(row, href) !== bvid
+      || row.matches(".single-p, .multi-p, [data-key]") || row.querySelector(".single-p, .multi-p, .simple-base-item.head")) return "";
+    try {
+      const url = new URL(location.href), link = new URL(href, url);
+      const samePart = value => value.searchParams.getAll("p").length === 1 && /^0*[1-9]\d*$/.test(value.searchParams.get("p"))
+        && Number(value.searchParams.get("p")) === n;
+      if (link.origin === url.origin && /^\/video\/(BV\w+)\/?$/i.exec(link.pathname)?.[1].toUpperCase() === bvid
+        && samePart(url) && samePart(link)) return getVideoPartNodeTitle(row);
+    } catch { /* An incomplete link cannot identify the current P. */ }
+    return "";
   }
 
-  function getAiCollectionUploads(bvid, video) {
+  function getAiCollectionUploads(bvid, video, isPartLabel) {
     if (!bvid) return;
     // The worker already extracted the public titles. The userscript can
     // run the same filter directly on this archive's page data.
@@ -7910,7 +7944,7 @@
     for (const active of document.querySelectorAll(".video-pod__item .simple-base-item.active:is(.head,.normal), .video-pod__item:is(.active,.on)")) {
       const selected = active.closest(".video-pod__item");
       const list = selected?.closest(".video-pod__list");
-      if (!list || getVideoPartNodeBvid(selected) !== bvid) continue;
+      if (!list || getVideoPartNodeBvid(selected) !== bvid || isPartLabel(selected)) continue;
       const episodes = [];
       for (const row of list.querySelectorAll(".video-pod__item")) {
         if (row.closest(".video-pod__list") !== list) continue;
@@ -7943,7 +7977,7 @@
       ? number : null;
   }
 
-  function getAiSelectedVideo(bvid, requireOwner = false) {
+  function getAiSelectedVideo(bvid, requireOwner, isPartLabel) {
     const selectors = [
       ".video-pod__item .simple-base-item.active:is(.head,.normal)",
       ".video-pod__item:is(.active,.on), .video-pod__item [class*='base-item']:is(.active,.on)",
@@ -7953,7 +7987,9 @@
       for (const node of document.querySelectorAll(selector)) {
         const owner = getVideoPartNodeBvid(node.closest(".video-pod__item, [data-bvid]") || node);
         if (owner === null || (requireOwner && !owner) || (owner && owner !== bvid) || !isCurrentVideoLabel(node, bvid)) continue;
-        const title = getVideoPartNodeTitle(node.querySelector(".title") || node);
+        const heading = node.querySelector(".title") || node;
+        if (isPartLabel(heading)) continue;
+        const title = getVideoPartNodeTitle(heading);
         if (title) return title;
       }
     }
@@ -8603,7 +8639,7 @@
       const partNo = part?.partNo || (av ? getCurrentPartNoFromUrl() : null);
       // Mounting a sidebar that repeats the preloaded title must not
       // discard the existing verdict or release the automatic default.
-      const title = part?.title || (part?.partCount > 1 ? getAiPagePartTitle(part.bvid, part.partNo) : "");
+      const title = part?.title || (part?.partCount > 1 ? getAiPagePartTitle(part.bvid, part.partNo, undefined, true) : "");
       return JSON.stringify([state.accountVersion, state.routeSelectionKey, getPageTitle(true), partNo, title]);
     }
 
@@ -12789,8 +12825,15 @@
       return run(async () => {
         const previous = await readValueFresh(STORAGE.episodeChange, "").catch(() => "");
         let deleted = removals(previous);
-        if (writer && !sameSession() && deleted.some(([receipt, account, subject]) => account === writer.accountId
-          && subject === context.subjectId && receipt !== writer.removal)) return;
+        // A different route may have seen this removal while showing
+        // another subject. Do not cancel a new watch on the replacement.
+        if (writer && deleted.some(([receipt, account, subject]) => account === writer.accountId
+          && subject === context.subjectId && receipt !== writer.removal) && !isCollectionOperationContextCurrent(context)) {
+          // Also retire an ambiguous result kept in this tab. A later
+          // GET of a replacement cannot confirm a pre-deletion PATCH.
+          if (writes && sameSession()) await state.catchUpEpisodeChange?.(previous);
+          return;
+        }
         // A successful reply can be older than a deletion already in storage.
         // Reuse this locked read before publishing it or continuing a batch.
         if (writes && deleted.some(([, account, subject]) => account === state.accountId && subject === context.subjectId)
@@ -12895,6 +12938,15 @@
         return value;
       }).catch(() => undefined);
     };
+    const retireProgress = (writes) => {
+      writes.deletionVersion = (writes.deletionVersion || 0) + 1;
+      writes.pendingEpisodeReplies?.forEach(reply => { reply.superseded = true; });
+      writes.unverifiedEpisodes?.clear();
+      writes.acknowledgedConflicts?.clear();
+      delete writes.progressStale;
+      delete writes.recoveredProgress;
+      writes.progressMissing = false;
+    };
     const retireCollection = (removedAt) => {
       const subject = state.subjectId;
       if (!subject) return;
@@ -12906,16 +12958,10 @@
       if (!state.ratingWrite && pending && pending.accountVersion === state.accountVersion && pending.subjectId === subject
         && pending.createdAt > removedAt && pending.createdAt <= Date.now()) return;
       const writes = getCollectionWriteState(subject);
+      retireProgress(writes);
       const editor = state.collectionEditorContext?.subjectId === subject ? state.collectionEditorContext : null;
       if (!state.collection && !pending && !state.ratingWrite && !writes.activeProgressReads
         && !editor?.initialCollection?.type && !state.collectionRefreshContext?.progressRefresh) return;
-      writes.deletionVersion = (writes.deletionVersion || 0) + 1;
-      writes.pendingEpisodeReplies?.forEach(reply => { reply.superseded = true; });
-      writes.unverifiedEpisodes?.clear();
-      writes.acknowledgedConflicts?.clear();
-      delete writes.progressStale;
-      delete writes.recoveredProgress;
-      writes.progressMissing = false;
       for (const scope of state.collectionWriteScopes.values()) {
         if (scope.origin.subjectId === subject && scope.origin.accountVersion === state.accountVersion) scope.closed = true;
       }
@@ -12949,13 +12995,13 @@
     return (value, missed = false, previous = "", late = false) => {
       if (typeof value !== "string") return;
       const [subject, sender, sequence, account, affected, action, unchanged, , cancelled, deleted] = value.split("|");
-      if (!sender || !state.subjectId || !state.token) return;
+      if (!sender || !state.token) return;
       // A later snapshot supersedes only targets covered by its receipts.
       // Older events for other accounts or chapters can still be useful.
       const parseIds = (list = "") => list.split(",").map(Number).filter(id => Number.isSafeInteger(id) && id > 0);
       const current = (owner, target) => owner === state.accountId && target === state.subjectId;
       const covered = new Set();
-      const removed = late && removals(previous).some(([, owner, target]) => current(owner, target));
+      const removed = late ? removals(previous) : [];
       if (late) {
         const [target, , , owner, affected, , unchanged] = previous.split("|", 7);
         if (owner === String(state.accountId) && target === String(state.subjectId)) {
@@ -12973,10 +13019,19 @@
       if (deleted) {
         for (const [receipt, owner, target, created] of removals(value)) {
           if (remember(handledRemovals, receipt)) continue;
-          if (!removed && current(owner, target) && !receipt.startsWith(source + ":")) retireCollection(created);
+          if (owner !== state.accountId || receipt.startsWith(source + ":")
+            || removed.some(([, account, subjectId]) => account === owner && subjectId === target)) continue;
+          if (target === state.subjectId) retireCollection(created);
+          else {
+            // Pending writes survive navigation. Only retire those for
+            // the removed subject, leaving the current player untouched.
+            const writes = state.collectionWrites.get(state.accountVersion + ":" + target);
+            if (writes) retireProgress(writes);
+          }
         }
         if (handledRemovals.size > 32) handledRemovals = new Set([...handledRemovals].slice(-32));
       }
+      if (!state.subjectId) return;
       // Catch-up can overtake several delayed storage events. Remember the
       // handled IDs so they cannot cancel a later rewatch of the same episode.
       handledCancellations ??= new Set(readEpisodeRetryReceipts(previous, true).map(([seen]) => seen));

@@ -401,6 +401,134 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(api.collectAiTitleFields().collectionUploads, undefined);
   });
 
+  test(label + ": same-upload P links cannot turn a different P into a collection heading", () => {
+    const titles = ["先行预告 PV", "第2集"];
+    const links = titles.map((_, i) => "/video/" + CURRENT_BVID + "/?p=" + (i + 1));
+    for (const legacy of [false, true]) for (const selected of legacy ? [0, 1] : [1]) {
+      for (const style of ["normal", "plain", "reversed"]) {
+        const pod = linkedVideoPod(titles, links, selected);
+        if (style !== "plain") for (const row of pod.rows) row.children[0].className += " normal";
+        if (style === "reversed") pod.rows.reverse();
+        const api = aiFixture(titles, 2, pod.document);
+        api.getPageTitle = () => "测试动画";
+        const video = api.getPageInitialState().videoData;
+        if (legacy) {
+          api.location = new URL("https://www.bilibili.com/video/av123/?p=2");
+          loadParsingFixture(source, ["getCurrentAvEpisodePart"], api, []);
+          video.aid = 123;
+        }
+        const pages = video.pages;
+        delete video.pages;
+        for (const preloaded of [false, true]) {
+          if (preloaded && label === "userscript") video.pages = pages;
+          if (preloaded && label === "extension") video.partTitles = { 1: titles[0], 2: titles[1] };
+          assert.equal(api.isVideoCollectionSelectionAheadOfRoute({ requireArchive: true }), false);
+          const fields = api.collectAiTitleFields();
+          assert.equal(fields.partNumber, 2);
+          assert.equal(fields.partTitle, preloaded || selected ? titles[1] : "");
+          assert.equal(fields.nearbyParts[0].partTitle, titles[0]);
+          assert.equal(fields.collectionUploads, undefined, style);
+          assert.notEqual(fields.selectedVideo, titles[0]);
+        }
+      }
+    }
+  });
+
+  test(label + ": a partially mounted P link is not a directory, while another BV still is", () => {
+    const titles = ["先行预告 PV", "第2集"];
+    const link = "/video/" + CURRENT_BVID + "/?p=1";
+    for (const legacy of [false, true]) {
+      const pod = linkedVideoPod([titles[0]], [link], 0);
+      pod.rows[0].children[0].className += " normal";
+      const api = aiFixture(titles, 2, pod.document);
+      if (legacy) {
+        api.location = new URL("https://www.bilibili.com/video/av123/?p=2");
+        api.getPageInitialState().videoData.aid = 123;
+        loadParsingFixture(source, ["getCurrentAvEpisodePart"], api, []);
+      }
+      const partial = api.collectAiTitleFields();
+      assert.equal(partial.partTitle, titles[1]);
+      assert.equal(partial.collectionUploads, undefined);
+      assert.equal(partial.selectedVideo, "");
+      const directory = linkedVideoPod(["本篇", "续集"], [link, "/video/" + FIRST_BVID + "/"], 0);
+      for (const row of directory.rows) row.children[0].className += " normal";
+      api.document = directory.document;
+      assert.deepEqual(JSON.parse(JSON.stringify(api.collectAiTitleFields().collectionUploads)), {
+        currentTitle: "本篇", otherTitles: ["续集"], currentPartCount: 2,
+      });
+    }
+  });
+
+  test(label + ": a lone linked P title is AI evidence only for the explicit active selection", () => {
+    const titles = ["先行预告 PV", "第2集"];
+    const link = "/video/" + CURRENT_BVID + "/?p=2";
+    for (const legacy of [false, true]) {
+      const pod = linkedVideoPod([titles[1]], [link], 0);
+      const api = aiFixture(titles, 2, pod.document);
+      api.getPageTitle = () => "测试动画";
+      const video = api.getPageInitialState().videoData;
+      delete video.pages;
+      if (legacy) {
+        api.location = new URL("https://www.bilibili.com/video/av123/?p=2");
+        video.aid = 123;
+        loadParsingFixture(source, ["getCurrentAvEpisodePart"], api, []);
+      }
+      const current = () => api.collectAiTitleFields().partTitle;
+      assert.equal(current(), titles[1]);
+      assert.ok(!(legacy ? api.getCurrentAvEpisodePart() : api.getCurrentVideoPartContext())?.title);
+      for (const other of [link.replace("p=2", "p=1"), link + "&p=1", link.replace(CURRENT_BVID, FIRST_BVID),
+        "https://example.invalid" + link, "?p=2"]) {
+        pod.links[0].href = other;
+        assert.equal(current(), "", other);
+      }
+      pod.links[0].href = link;
+      const active = pod.rows[0].children[0];
+      active.className = "simple-base-item";
+      assert.equal(current(), "");
+      active.className = "simple-base-item head active";
+      assert.equal(current(), "", "a directory heading is not the playing P");
+      active.className = "simple-base-item active";
+      video.partTitles = { 2: "预载第2集" };
+      assert.equal(current(), "预载第2集");
+      delete video.partTitles;
+      api.document = linkedVideoPod(titles, [link, link], 0).document;
+      assert.equal(current(), "", "ambiguous links must not choose the first row");
+      api.document = linkedVideoPod(titles, [link.replace("p=2", "p=1"), link], 1).document;
+      assert.equal(current(), titles[1]);
+    }
+  });
+
+  test(label + ": a nested AV row cannot pose as its inactive outer heading", () => {
+    const titles = ["先行预告 PV", "第2集"];
+    for (const direct of [false, true]) {
+      const menu = partList(titles, 0, true);
+      const { document, rows } = ugcFixture(direct ? null : menu);
+      const row = rows.at(-1);
+      if (direct) {
+        row.className += " multi-p";
+        const sub = menu.rows[0].children[0];
+        sub.parentElement = row;
+        row.children.push(sub);
+      }
+      const api = aiFixture(titles, 2, document);
+      api.location = new URL("https://www.bilibili.com/video/av123/?p=2");
+      api.getPageInitialState().videoData.aid = 123;
+      loadParsingFixture(source, ["getCurrentAvEpisodePart"], api, []);
+      const head = row.children[0];
+      head.className = "simple-base-item head";
+      const fields = api.collectAiTitleFields();
+      assert.equal(fields.collectionUploads, undefined);
+      assert.equal(fields.selectedVideo, "");
+      head.className += " active";
+      const next = api.collectAiTitleFields();
+      assert.equal(next.partTitle, titles[1]);
+      assert.equal(next.nearbyParts[0].partTitle, titles[0]);
+      assert.deepEqual(JSON.parse(JSON.stringify(next.collectionUploads)), {
+        currentTitle: CURRENT_TITLE, otherTitles: ["『碧蓝之海 第三季』第1话"], currentPartCount: 2,
+      });
+    }
+  });
+
   test(label + ": the outer directory cannot turn a URL P or partial page array into a declared total", () => {
     const titles = Array.from({ length: 12 }, (_, i) => "(" + (i + 1) + ")");
     const api = aiFixture(titles, 3, ugcFixture().document);

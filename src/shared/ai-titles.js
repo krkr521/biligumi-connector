@@ -76,7 +76,7 @@
     const initial = getPageInitialState();
     const video = initial.videoData || initial.videoInfo || {};
     const current = part?.bvid && String(video.bvid || initial.bvid || "").toUpperCase() === part.bvid;
-    const pageTitleAt = n => getAiPagePartTitle(part?.bvid, n, initial);
+    const pageTitleAt = n => getAiPagePartTitle(part?.bvid, n, initial, n === part?.partNo && part.partCount > 1);
     const partTitle = part?.title || (part && pageTitleAt(part.partNo))
       || (part?.partCount === 1 ? videoTitle : "");
     const nearbyParts = [];
@@ -89,10 +89,28 @@
       }
     }
     const sameArchive = current && (!initial.bvid || String(initial.bvid).toUpperCase() === part.bvid);
-    const uploads = part && getAiCollectionUploads(part.bvid, sameArchive ? video : null);
+    // A pod can itself be the P menu. Treating it as a directory would
+    // make its first P the title of every row that shares this BV.
+    const isPartLabel = node => {
+      if (node.closest?.(".multi-p .page-item, .simple-base-item.sub")) return true;
+      const row = node.closest?.(".video-pod__item");
+      if (!row) return false;
+      if (nodes.includes(row)) return true;
+      // A partial menu can still have its old P selected. An explicit P
+      // link can also be an upload in a real, mixed-BV directory.
+      if (part?.partCount <= 1 || !/^[^#]*[?&]p=\d+(?:[&#]|$)/.test(getVideoPartNodeHref(row) || "")
+        || row.matches?.(".single-p, .multi-p") || row.querySelector(".single-p, .multi-p, .simple-base-item.head")) return false;
+      const list = row.closest(".video-pod__list");
+      for (const peer of list?.querySelectorAll(".video-pod__item") || []) {
+        const owner = getVideoPartNodeBvid(peer);
+        if (owner && owner !== part.bvid && peer.closest(".video-pod__list") === list) return false;
+      }
+      return true;
+    };
+    const uploads = part && getAiCollectionUploads(part.bvid, sameArchive ? video : null, isPartLabel);
     // On AV links an anonymous card can still belong to the old video.
     // Keep the URL position even before the new archive is identifiable.
-    const selectedVideo = uploads?.currentTitle || (part?.bvid ? getAiSelectedVideo(part.bvid, !bvid) : "");
+    const selectedVideo = uploads?.currentTitle || (part?.bvid ? getAiSelectedVideo(part.bvid, !bvid, isPartLabel) : "");
     // If a menu only exposes its active heading, don't pass a multi-P
     // archive label to the model as though it were the playing episode.
     // Before the menu loads, the P in the URL is only a lower bound.
@@ -116,16 +134,32 @@
     };
   }
 
-  function getAiPagePartTitle(bvid, n, initial = getPageInitialState()) {
+  function getAiPagePartTitle(bvid, n, initial = getPageInitialState(), current = false) {
     const video = initial.videoData || initial.videoInfo || {};
     if (!bvid || String(video.bvid || initial.bvid || "").toUpperCase() !== bvid) return "";
     const page = Array.isArray(video.pages) && video.pages[n - 1];
     if (page?.page != null && Number(page.page) !== n) return "";
     const text = value => typeof value === "string" ? value.trim() : "";
-    return text(page?.part) || text(video.partTitles?.[n]);
+    const title = text(page?.part) || text(video.partTitles?.[n]);
+    if (title || !current || initial.archiveConflict || video.ugc_season || video.collectionUploads) return title;
+    // A single active P can mount before the rest of the menu. Use only
+    // its exact link for AI, never to establish a binding or a progress row.
+    const rows = document.querySelectorAll?.(".video-pod__list .video-pod__item");
+    if (rows?.length !== 1) return "";
+    const row = rows[0], href = getVideoPartNodeHref(row);
+    if (!href || !isActiveVideoPartNode(row) || getVideoPartNodeBvid(row, href) !== bvid
+      || row.matches(".single-p, .multi-p, [data-key]") || row.querySelector(".single-p, .multi-p, .simple-base-item.head")) return "";
+    try {
+      const url = new URL(location.href), link = new URL(href, url);
+      const samePart = value => value.searchParams.getAll("p").length === 1 && /^0*[1-9]\d*$/.test(value.searchParams.get("p"))
+        && Number(value.searchParams.get("p")) === n;
+      if (link.origin === url.origin && /^\/video\/(BV\w+)\/?$/i.exec(link.pathname)?.[1].toUpperCase() === bvid
+        && samePart(url) && samePart(link)) return getVideoPartNodeTitle(row);
+    } catch { /* An incomplete link cannot identify the current P. */ }
+    return "";
   }
 
-  function getAiCollectionUploads(bvid, video) {
+  function getAiCollectionUploads(bvid, video, isPartLabel) {
     if (!bvid) return;
     // The worker already extracted the public titles. The userscript can
     // run the same filter directly on this archive's page data.
@@ -139,7 +173,7 @@
     for (const active of document.querySelectorAll(".video-pod__item .simple-base-item.active:is(.head,.normal), .video-pod__item:is(.active,.on)")) {
       const selected = active.closest(".video-pod__item");
       const list = selected?.closest(".video-pod__list");
-      if (!list || getVideoPartNodeBvid(selected) !== bvid) continue;
+      if (!list || getVideoPartNodeBvid(selected) !== bvid || isPartLabel(selected)) continue;
       const episodes = [];
       for (const row of list.querySelectorAll(".video-pod__item")) {
         if (row.closest(".video-pod__list") !== list) continue;
@@ -172,7 +206,7 @@
       ? number : null;
   }
 
-  function getAiSelectedVideo(bvid, requireOwner = false) {
+  function getAiSelectedVideo(bvid, requireOwner, isPartLabel) {
     const selectors = [
       ".video-pod__item .simple-base-item.active:is(.head,.normal)",
       ".video-pod__item:is(.active,.on), .video-pod__item [class*='base-item']:is(.active,.on)",
@@ -182,7 +216,9 @@
       for (const node of document.querySelectorAll(selector)) {
         const owner = getVideoPartNodeBvid(node.closest(".video-pod__item, [data-bvid]") || node);
         if (owner === null || (requireOwner && !owner) || (owner && owner !== bvid) || !isCurrentVideoLabel(node, bvid)) continue;
-        const title = getVideoPartNodeTitle(node.querySelector(".title") || node);
+        const heading = node.querySelector(".title") || node;
+        if (isPartLabel(heading)) continue;
+        const title = getVideoPartNodeTitle(heading);
         if (title) return title;
       }
     }
@@ -832,7 +868,7 @@
       const partNo = part?.partNo || (av ? getCurrentPartNoFromUrl() : null);
       // Mounting a sidebar that repeats the preloaded title must not
       // discard the existing verdict or release the automatic default.
-      const title = part?.title || (part?.partCount > 1 ? getAiPagePartTitle(part.bvid, part.partNo) : "");
+      const title = part?.title || (part?.partCount > 1 ? getAiPagePartTitle(part.bvid, part.partNo, undefined, true) : "");
       return JSON.stringify([state.accountVersion, state.routeSelectionKey, getPageTitle(true), partNo, title]);
     }
 

@@ -223,7 +223,12 @@ function mock({ isExt, store, scenario }) {
           for (const id of body.episode_id) body.type === 2 ? done.add(id) : done.delete(id);
           log.progress = [...done].sort();
           if (!isExt) localStorage.setItem("mockProgress", JSON.stringify(log.progress));
-          if (log.loseClick) {
+          if (log.holdReply) {
+          log.holdReply = false;
+          await new Promise(resolve => { log.releaseReply = resolve; });
+          delete log.releaseReply;
+        }
+        if (log.loseClick) {
             log.loseClick = false;
             log.verificationOffline = true;
             return answer({ description: "lost click reply" }, 503);
@@ -466,7 +471,7 @@ async function run(isExt, regression) {
       return;
     }
     if (phase === "tabs") {
-      await tabs({ ctx, io, page, isExt, log });
+      await tabs({ ctx, io, page, isExt, log, switchBV });
       assert.deepEqual(errors, []);
       return;
     }
@@ -830,7 +835,7 @@ async function loadMedia(el, { seconds = 120, start = 10 } = {}) {
   });
   el.currentTime = start;
 }
-async function tabs({ ctx, io, page, isExt, log }) {
+async function tabs({ ctx, io, page, isExt, log, switchBV }) {
   const second = await ctx.newPage();
   second.setDefaultTimeout(6000);
   await page.goto(url + "?case=tabs");
@@ -1174,7 +1179,7 @@ async function tabs({ ctx, io, page, isExt, log }) {
       Object.assign(fixture.store, data);
     }
   }, { ext: isExt, data: {
-    "biligumi.bindings": JSON.stringify({ [video]: 101 }), "biligumi.episodeChange": "",
+    "biligumi.bindings": JSON.stringify({ [video]: 101, [other]: 202 }), "biligumi.episodeChange": "",
     "biligumi.collectionMappings": "{}", "biligumi.syncHistory": "{}",
     "biligumi.autoWatchThresholds": JSON.stringify({ 123456: 50 }),
   } });
@@ -1227,6 +1232,36 @@ async function tabs({ ctx, io, page, isExt, log }) {
     await readProgress(), await historyIds(), await page.locator(firstEpisode + ".done").count(),
     await second.locator(firstEpisode + ".done").count(),
   ]);
+
+  // The old mark has reached the server. Delete and recreate the collection
+  // before its response returns, then queue a genuine rewatch on another tab.
+  await io.evaluate(() => { fixture.holdReply = true; });
+  await page.locator(firstEpisode).click();
+  await waitForGate(io, "releaseReply");
+  assert.deepEqual(await readProgress(), [1001, 1002]);
+  await switchBV(other, "另一部动画 第1集");
+  await page.locator('.biligumi-episode[data-episode-id="2001"]').waitFor();
+  await (isExt ? io : second).evaluate(ext => {
+    const value = ["101", "peer", 3, 11, "", "deleted", "", "", "", JSON.stringify([["peer:3", 11, 101, Date.now()]])].join("|");
+    if (ext) {
+      fixture.progress = [];
+      return chrome.storage.local.set({ "biligumi.episodeChange": value });
+    }
+    localStorage.setItem("mockProgress", "[]");
+    GM_setValue("biligumi.episodeChange", value);
+  }, isExt);
+  await second.reload();
+  await second.bringToFront();
+  await second.locator(firstEpisode + ".current:not(.done)").waitFor();
+  const rewatch = second.locator("video");
+  await rewatch.evaluate(loadMedia, { seconds: 3, start: 0.1 });
+  await second.waitForFunction(() => !document.querySelector("video").seeking);
+  await rewatch.evaluate(el => el.play());
+  await second.waitForFunction(async () => (await navigator.locks.query()).pending
+    .some(lock => lock.name === "biligumi-connector-progress-v1:101:1001"));
+  await io.evaluate(() => fixture.releaseReply());
+  await second.locator(firstEpisode + ".done").waitFor();
+  log("另页重新收藏后观看首集，切走的旧页面不能取消新标记", [1001], await readProgress());
 }
 (async () => {
   if (phase === "bench") return run(false);

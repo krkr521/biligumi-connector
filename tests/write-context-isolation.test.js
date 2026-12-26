@@ -3574,6 +3574,129 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a late reply from a previous route cannot cancel playback earned on a recreated collection", async () => {
+    for (const mode of ["away", "returned", "tracking", "during receipt", "older removal", "unrelated", "no removal"]) {
+      const locks = progressLocks(), sent = deferred(), release = deferred(), calls = [];
+      const video = { duration: 100, currentTime: 79 };
+      const removed = !["older removal", "unrelated", "no removal"].includes(mode);
+      const owner = mode === "unrelated" ? 88 : 77;
+      const receipt = "101|peer|1|" + owner + "||deleted||||" + JSON.stringify([["peer:1", owner, 101, Date.now()]]);
+      let stored = mode === "older removal" ? receipt : "", reading = false;
+      const tab = old => {
+        const scope = progressSandbox(source, extension, {
+          navigator: { locks }, BINDINGS_LOCK_NAME: "storage", AUTO_WATCH_LARGE_FORWARD_JUMP_SECONDS: 300,
+          window: { setTimeout: noop, addEventListener: noop }, document: { addEventListener: noop },
+          getActiveVideoElement: () => video, getCurrentNormalEpisode: () => scope.state.episodes[0],
+          readValue: () => stored,
+          readValueFresh: async key => {
+            if (key === scope.STORAGE.token) return scope.state.token;
+            if (old && reading && mode === "during receipt") scope.location.href += "?spm_id_from=1";
+            return stored;
+          },
+          writeValueAsync: async (_key, value) => { stored = value; },
+          bgmRequest: async () => {
+            calls.push(old ? "original" : "replacement");
+            if (old) {
+              sent.resolve();
+              await release.promise;
+              reading = true;
+            }
+          },
+        }, ["bindEpisodeProgressChanges", "bindPlaybackReturn", "withBindingsLock", "updateAutoWatchJumpState", "isNaturalAutoWatchTimeAdvance"]);
+        scope.state.accountVersion = 1;
+        scope.receive = scope.api.bindPlaybackReturn(noop);
+        return scope;
+      };
+      const first = tab(true);
+      const mark = first.api.toggleEpisode(1001, false);
+      await sent.promise;
+      if (mode === "tracking") first.location.href += "?spm_id_from=1";
+      else if (mode !== "during receipt") {
+        const { subjectId, subject, pageKey, episodes } = first.state;
+        const { href } = first.location;
+        changeContext(first, "route");
+        if (mode !== "no removal") first.receive(stored = receipt);
+        if (mode === "returned") {
+          Object.assign(first.state, { subjectId, subject, pageKey, episodes });
+          first.location.href = href;
+          first.routeRefreshSeq++;
+        }
+      }
+      // The new page already knows about the removal. Its earned mark
+      // waits for the original page's episode lock before checking storage.
+      if (mode !== "no removal") stored = receipt;
+      const second = tab(false);
+      await second.api.checkAutoWatchProgress();
+      video.currentTime = 81;
+      const crossing = second.api.checkAutoWatchProgress();
+      await new Promise(setImmediate);
+      assert.equal(second.state.autoEpisodeSyncLastKey, "101:1001:scope");
+      assert.deepEqual(calls, ["original"]);
+      release.resolve();
+      await Promise.all([mark, crossing]);
+      await second.api.checkAutoWatchProgress();
+      assert.deepEqual(calls, removed ? ["original", "replacement"] : ["original"], mode);
+      assert.equal(locks.held.size, 0);
+    }
+  });
+
+  test(label + ": an off-page deletion retires lost replies before a replacement's first private read", async () => {
+    for (const mode of ["before reply", "after reply", "missed", "unbound", "other account", "older removal"]) {
+      for (const watched of [false, true]) {
+        const sent = deferred(), release = deferred(), calls = [];
+        const owner = mode === "other account" ? 88 : 77;
+        const removed = owner === 77 && mode !== "older removal";
+        const receipt = "101|peer|1|" + owner + "||deleted||||" + JSON.stringify([["peer:1", owner, 101, Date.now()]]);
+        let stored = mode === "older removal" ? receipt : "";
+        const scope = progressSandbox(source, extension, {
+          window: { addEventListener: noop, setTimeout: noop },
+          document: { addEventListener: noop, querySelector: () => ({ value: "0" }) },
+          readValue: () => stored, readValueFresh: async key => key === scope.STORAGE.token ? scope.state.token : stored,
+          writeValueAsync: async (_key, value) => { stored = value; },
+          bgmRequestPagedData: async path => ({ data: path.startsWith("/v0/episodes?") ? [{ id: 1001, type: 0, sort: 1 }]
+            : watched ? [{ episode: { id: 1001 }, type: 2 }] : [] }),
+          bgmRequest: async (path, { body }) => {
+            if (!body) return path.startsWith("/v0/subjects/") ? { id: 101, name: "A" } : { type: 3 };
+            calls.push(body.type);
+            if (calls.length > 1) return;
+            sent.resolve();
+            await release.promise;
+            throw Object.assign(new Error("lost"), { writeUncertain: true });
+          },
+        }, ["bindEpisodeProgressChanges", "bindPlaybackReturn"], true);
+        const { state, api } = scope;
+        state.accountVersion = 1;
+        const receive = api.bindPlaybackReturn(noop);
+        const mark = api.toggleEpisode(1001, false);
+        await sent.promise;
+        changeContext(scope, "route");
+        if (mode === "unbound") state.subjectId = null;
+        const other = api.getCollectionWriteState(202);
+        other.unverifiedEpisodes = new Map([[2001, 2]]);
+        if (mode !== "after reply") {
+          stored = receipt;
+          if (mode !== "missed") receive(stored);
+        }
+        release.resolve();
+        await mark;
+        if (mode === "after reply") receive(stored = receipt);
+        assert.equal(state.collection.comment, "B");
+        assert.equal(other.unverifiedEpisodes.get(2001), 2);
+        // Reopen subject 101. Its fresh GET must not turn a different
+        // collection's watched row into this tab's local sync history.
+        scope.routeRefreshSeq++;
+        scope.location.href = "https://www.bilibili.com/video/A";
+        Object.assign(state, { pageKey: "page-A", subjectId: 101, collection: null, collectionStatusKnown: false,
+          collectionRefreshContext: null, subject: null, episodes: [], busy: false, busyOwner: null });
+        await api.loadSubjectBundle();
+        assert.equal(api.getEpisodeCollectionType(1001), watched ? 2 : 0);
+        assert.deepEqual(Object.values(state.syncHistory).map(row => row.episodeId), watched && !removed ? [1001] : [], mode);
+        if (!watched) await api.saveProgressFromInput();
+        assert.deepEqual(calls, removed || watched ? [2] : [2, 0], mode);
+      }
+    }
+  });
+
   test(label + ": returning to a fresh collection after a missed deletion never retires the new record or another account", async () => {
     for (const mode of ["other subject", "delivered elsewhere", "other account", "new owner creates"]) {
       let stored = "";
