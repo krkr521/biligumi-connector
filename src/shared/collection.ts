@@ -7,6 +7,7 @@ export type {
 
 declare const state: CollectionState & Pick<import("./auto-watch").AutoWatchSync, "autoEpisodeSyncing">;
 declare const hasCollection: typeof import("./episodes").hasCollection;
+declare const resetAutoWatchObservationState: typeof import("./skip-controls").resetAutoWatchObservationState;
 declare const getRateLevel: typeof import("./episodes").getRateLevel;
 declare const showError: typeof import("./relay").showError;
 declare const captureCollectionOperationContext: Platform["captureCollectionOperationContext"];
@@ -15,6 +16,7 @@ declare const loadSubjectBundle: Platform["loadSubjectBundle"];
 declare const loadSubjectBundlePreservingLocal: Platform["loadSubjectBundlePreservingLocal"];
 declare const trackCollectionWrite: typeof import("./api").trackCollectionWrite;
 declare const getCollectionWriteState: typeof import("./api").getCollectionWriteState;
+declare const retireCollectionProgress: typeof import("./api").retireCollectionProgress;
 declare const getPendingEpisodeProgress: typeof import("./deletion").getPendingEpisodeProgress;
 declare const clearCollectionSegmentProgressForSubject: typeof import("./mapping").clearCollectionSegmentProgressForSubject;
 declare const withBindingsLock: Platform["withBindingsLock"];
@@ -139,7 +141,33 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
         before[key] = [...(prior || []).filter(row => row[key] !== value).slice(-10), { [key]: value }];
       }
       const pendingCollection = { ...base.pendingCollection, ...payload, ...metadata, snapshot: collection, before };
+      // Keep the creation time even when a tracking rewrite carried this
+      // confirmed POST to a fresh view of the same account and subject.
+      if (!exists && state.ratingWrite?.context === context && (ownsEdit() || state.ratingWrite.carried)) {
+        const writes = getCollectionWriteState(context.subjectId, context.accountVersion);
+        retireCollectionProgress(writes, context.subjectId, context.accountVersion);
+        writes.collectionCreatedAt = metadata.createdAt;
+        // Retire the previous fragments before the new record can enable
+        // playback. A third tab can begin watching before deletion catches up.
+        const accountId = state.accountId;
+        if (accountId && Number.isSafeInteger(accountId) && accountId > 0) {
+          const current = () => state.accountVersion === context.accountVersion && state.token === context.token
+            && state.accountId === accountId && writes.collectionCreatedAt === metadata.createdAt;
+          try {
+            await clearCollectionSegmentProgressForSubject(context.subjectId, accountId, current,
+              async () => await readValueFresh(STORAGE.token, "") === context.token && current(),
+              undefined, undefined, { createdAt: metadata.createdAt });
+          } catch (_) {
+            // The POST has succeeded and must never be retried on storage failure.
+            if (current() && ownsEdit()) {
+              context.segmentStorageError = "收藏已保存，但本地分段记录更新失败，请核对分段进度。";
+              state.error = context.segmentStorageError;
+            }
+          }
+        }
+      }
       if (ownsEdit() && state.pendingCollection === draft) {
+        if (!exists) resetAutoWatchObservationState({ collectionChanged: true });
         state.collection = collection;
         state.pendingCollection = pendingCollection;
         // Disjoint fields can finish out of order. Repaint if the earlier
@@ -199,7 +227,7 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
     const searchSeq = subjectSearchSeq;
     if (!await writeCollectionEdit(context, patch, "正在更新记录...")) return;
     if (isCollectionOperationContextCurrent(context) && state.collectionRefreshContext === context && searchSeq === subjectSearchSeq) {
-      await loadSubjectBundle(null, getPendingEpisodeProgress(getCollectionWriteState(context.subjectId)));
+      await loadSubjectBundle(null, getPendingEpisodeProgress(getCollectionWriteState(context.subjectId)), context.segmentStorageError);
     }
   }
 
@@ -327,13 +355,13 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
       const publish = async () => {
         // The verified 404 retires old requests immediately. Waiting for
         // bridge cleanup would let a late PATCH outlive our removal notice.
-        writes.deletionVersion = (writes.deletionVersion || 0) + 1;
-        writes.unverifiedEpisodes?.clear();
-        writes.acknowledgedConflicts?.clear();
-        delete writes.progressStale;
-        delete writes.recoveredProgress;
-        writes.progressMissing = false;
-        state.manualProgressWrites?.delete(`${context.accountVersion}:${subjectId}`);
+        context.deletionCompletedAt = deleting.deletionCompletedAt ?? Date.now();
+        retireCollectionProgress(writes, subjectId, context.accountVersion);
+        // Retire the old crossing and completed mark together. A paused
+        // player must not re-mark a replacement, but replaying it can.
+        if (state.collectionEditContext === deleting && isCollectionOperationContextCurrent(context)) {
+          resetAutoWatchObservationState({ collectionChanged: true });
+        }
         if (!accountId || !Number.isSafeInteger(accountId) || accountId < 1 || !sameOwner()) return;
         try {
           await withBindingsLock(async () => {
@@ -341,7 +369,8 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
             const held: Platform["withBindingsLock"] = task => task();
             try {
               await clearCollectionSegmentProgressForSubject(subjectId, accountId, sameOwner,
-                async () => await readValueFresh(STORAGE.token, "") === context.token && sameOwner(), held);
+                async () => await readValueFresh(STORAGE.token, "") === context.token && sameOwner(), held, undefined,
+                { removedAt: context.deletionCompletedAt });
             } catch (_) {
               cleanupError = warning;
             }

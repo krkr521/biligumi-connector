@@ -98,6 +98,18 @@
     let cancelled = false;
     const verification = [subjectId, tokenSnapshot, expectedUsername];
     if (operationContext) verification.push(operationContext);
+    const confirmSuccess = async result => {
+      // A second tab can recreate the collection while the confirming GET
+      // is in flight. Use the finished website request only for ordering.
+      // No receipt is published until the account API actually returns 404.
+      if (operationContext?.deleting && result.version === 1 && result.nonce === nonce && result.createdAt === createdAt
+        && result.subjectId === subjectId && result.expectedUsername === expectedUsername
+        && Number.isSafeInteger(result.processingAt) && Number.isSafeInteger(result.completedAt)
+        && result.processingAt >= createdAt && result.completedAt >= result.processingAt && result.completedAt <= Date.now()) {
+        operationContext.deletionCompletedAt = result.completedAt;
+      }
+      await confirmCollectionDeletedViaApi(...verification);
+    };
     const bridgeError = (result) => {
       // A failed claim or an expired task can also have reached processing.
       // The bridge retains processingAt on every result after that point.
@@ -117,7 +129,7 @@
           throw new Error("Bangumi 删除任务已被替换或取消，请重试。");
         }
         if (current.status === "success") {
-          await confirmCollectionDeletedViaApi(...verification);
+          await confirmSuccess(current);
           return;
         }
         if (current.status === "error") throw bridgeError(current);
@@ -148,7 +160,7 @@
       const afterTtl = readJsonValue(STORAGE.deleteBridge, null);
       if (afterTtl && afterTtl.nonce === nonce) {
         if (afterTtl.status === "success") {
-          await confirmCollectionDeletedViaApi(...verification);
+          await confirmSuccess(afterTtl);
           return;
         }
         if (afterTtl.status === "error") throw bridgeError(afterTtl);
@@ -158,7 +170,7 @@
             const current = readJsonValue(STORAGE.deleteBridge, null);
             if (!current || current.nonce !== nonce) break;
             if (current.status === "success") {
-              await confirmCollectionDeletedViaApi(...verification);
+              await confirmSuccess(current);
               return;
             }
             if (current.status === "error") throw bridgeError(current);

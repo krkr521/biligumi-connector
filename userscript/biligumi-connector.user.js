@@ -11955,7 +11955,8 @@
     const firstRead = !state.collection && !state.collectionStatusKnown;
     // Retire a carried edit before choosing its refresh owner. For an
     // empty panel, consume older removals only once identity is known.
-    const catchUpAfterIdentity = firstRead && !state.pendingCollection && !state.ratingWrite && !state.collectionRefreshContext?.progressRefresh;
+    const catchUpAfterIdentity = (firstRead || (manual && !state.collection))
+      && !state.pendingCollection && !state.ratingWrite && !state.collectionRefreshContext?.progressRefresh;
     if (!catchUpAfterIdentity && (manual || firstRead) && state.token && state.catchUpEpisodeChange) {
       const account = state.accountVersion;
       await state.catchUpEpisodeChange();
@@ -12033,6 +12034,28 @@
       // /me or its token check can outlive a deletion and a replacement.
       // A late listener must not invalidate the private GET starting now.
       if (collectionPath && uiContext.catchUpAfterIdentity && state.catchUpEpisodeChange) {
+        // A different tab may have re-created the collection since this
+        // player started, or after a private GET returned 404. Only date
+        // an empty, idle panel. Old edits must still see the removal.
+        const account = state.accountId;
+        const { version, readSeq: priorRead, deletionVersion } = writes;
+        const idle = () => !state.collection && !state.pendingCollection && !state.ratingWrite
+          && !writes.count && writes.version === version && writes.readSeq === priorRead && writes.deletionVersion === deletionVersion
+          && !writes.pendingEpisodeReplies?.size && !writes.unverifiedEpisodes?.size
+          && state.collectionEditorContext?.subjectId !== subjectId
+          && (!state.autoEpisodeSyncing || state.autoEpisodeSyncing.subjectId !== subjectId)
+          && !state.manualProgressWrites?.has(`${accountVersion}:${subjectId}`);
+        if (account && idle()) {
+          const stored = await readJsonValueFresh(STORAGE.collectionSegmentProgress, {}).catch(() => null);
+          if (!isCurrent()) return;
+          if (stored && account === state.accountId && idle()) {
+            const created = normalizeCollectionSegmentProgress(stored)[`created|${subjectId}|${account}`]?.updatedAt;
+            if (created && created > (writes.collectionCreatedAt || 0)) {
+              if (state.collectionStatusKnown || writes.collectionCreatedAt) resetAutoWatchObservationState({ collectionChanged: true });
+              writes.collectionCreatedAt = created;
+            }
+          }
+        }
         await state.catchUpEpisodeChange();
         if (!isCurrent()) return;
       }
@@ -12692,7 +12715,33 @@
         before[key] = [...(prior || []).filter(row => row[key] !== value).slice(-10), { [key]: value }];
       }
       const pendingCollection = { ...base.pendingCollection, ...payload, ...metadata, snapshot: collection, before };
+      // Keep the creation time even when a tracking rewrite carried this
+      // confirmed POST to a fresh view of the same account and subject.
+      if (!exists && state.ratingWrite?.context === context && (ownsEdit() || state.ratingWrite.carried)) {
+        const writes = getCollectionWriteState(context.subjectId, context.accountVersion);
+        retireCollectionProgress(writes, context.subjectId, context.accountVersion);
+        writes.collectionCreatedAt = metadata.createdAt;
+        // Retire the previous fragments before the new record can enable
+        // playback. A third tab can begin watching before deletion catches up.
+        const accountId = state.accountId;
+        if (accountId && Number.isSafeInteger(accountId) && accountId > 0) {
+          const current = () => state.accountVersion === context.accountVersion && state.token === context.token
+            && state.accountId === accountId && writes.collectionCreatedAt === metadata.createdAt;
+          try {
+            await clearCollectionSegmentProgressForSubject(context.subjectId, accountId, current,
+              async () => await readValueFresh(STORAGE.token, "") === context.token && current(),
+              undefined, undefined, { createdAt: metadata.createdAt });
+          } catch (_) {
+            // The POST has succeeded and must never be retried on storage failure.
+            if (current() && ownsEdit()) {
+              context.segmentStorageError = "收藏已保存，但本地分段记录更新失败，请核对分段进度。";
+              state.error = context.segmentStorageError;
+            }
+          }
+        }
+      }
       if (ownsEdit() && state.pendingCollection === draft) {
+        if (!exists) resetAutoWatchObservationState({ collectionChanged: true });
         state.collection = collection;
         state.pendingCollection = pendingCollection;
         // Disjoint fields can finish out of order. Repaint if the earlier
@@ -12752,7 +12801,7 @@
     const searchSeq = subjectSearchSeq;
     if (!await writeCollectionEdit(context, patch, "正在更新记录...")) return;
     if (isCollectionOperationContextCurrent(context) && state.collectionRefreshContext === context && searchSeq === subjectSearchSeq) {
-      await loadSubjectBundle(null, getPendingEpisodeProgress(getCollectionWriteState(context.subjectId)));
+      await loadSubjectBundle(null, getPendingEpisodeProgress(getCollectionWriteState(context.subjectId)), context.segmentStorageError);
     }
   }
 
@@ -12880,13 +12929,13 @@
       const publish = async () => {
         // The verified 404 retires old requests immediately. Waiting for
         // bridge cleanup would let a late PATCH outlive our removal notice.
-        writes.deletionVersion = (writes.deletionVersion || 0) + 1;
-        writes.unverifiedEpisodes?.clear();
-        writes.acknowledgedConflicts?.clear();
-        delete writes.progressStale;
-        delete writes.recoveredProgress;
-        writes.progressMissing = false;
-        state.manualProgressWrites?.delete(`${context.accountVersion}:${subjectId}`);
+        context.deletionCompletedAt = deleting.deletionCompletedAt ?? Date.now();
+        retireCollectionProgress(writes, subjectId, context.accountVersion);
+        // Retire the old crossing and completed mark together. A paused
+        // player must not re-mark a replacement, but replaying it can.
+        if (state.collectionEditContext === deleting && isCollectionOperationContextCurrent(context)) {
+          resetAutoWatchObservationState({ collectionChanged: true });
+        }
         if (!accountId || !Number.isSafeInteger(accountId) || accountId < 1 || !sameOwner()) return;
         try {
           await withBindingsLock(async () => {
@@ -12894,7 +12943,8 @@
             const held = task => task();
             try {
               await clearCollectionSegmentProgressForSubject(subjectId, accountId, sameOwner,
-                async () => await readValueFresh(STORAGE.token, "") === context.token && sameOwner(), held);
+                async () => await readValueFresh(STORAGE.token, "") === context.token && sameOwner(), held, undefined,
+                { removedAt: context.deletionCompletedAt });
             } catch (_) {
               cleanupError = warning;
             }
@@ -13059,6 +13109,18 @@
     let cancelled = false;
     const verification = [subjectId, tokenSnapshot, expectedUsername];
     if (operationContext) verification.push(operationContext);
+    const confirmSuccess = async result => {
+      // A second tab can recreate the collection while the confirming GET
+      // is in flight. Use the finished website request only for ordering.
+      // No receipt is published until the account API actually returns 404.
+      if (operationContext?.deleting && result.version === 1 && result.nonce === nonce && result.createdAt === createdAt
+        && result.subjectId === subjectId && result.expectedUsername === expectedUsername
+        && Number.isSafeInteger(result.processingAt) && Number.isSafeInteger(result.completedAt)
+        && result.processingAt >= createdAt && result.completedAt >= result.processingAt && result.completedAt <= Date.now()) {
+        operationContext.deletionCompletedAt = result.completedAt;
+      }
+      await confirmCollectionDeletedViaApi(...verification);
+    };
     const bridgeError = (result) => {
       // A failed claim or an expired task can also have reached processing.
       // The bridge retains processingAt on every result after that point.
@@ -13078,7 +13140,7 @@
           throw new Error("Bangumi 删除任务已被替换或取消，请重试。");
         }
         if (current.status === "success") {
-          await confirmCollectionDeletedViaApi(...verification);
+          await confirmSuccess(current);
           return;
         }
         if (current.status === "error") throw bridgeError(current);
@@ -13109,7 +13171,7 @@
       const afterTtl = readJsonValue(STORAGE.deleteBridge, null);
       if (afterTtl && afterTtl.nonce === nonce) {
         if (afterTtl.status === "success") {
-          await confirmCollectionDeletedViaApi(...verification);
+          await confirmSuccess(afterTtl);
           return;
         }
         if (afterTtl.status === "error") throw bridgeError(afterTtl);
@@ -13119,7 +13181,7 @@
             const current = readJsonValue(STORAGE.deleteBridge, null);
             if (!current || current.nonce !== nonce) break;
             if (current.status === "success") {
-              await confirmCollectionDeletedViaApi(...verification);
+              await confirmSuccess(current);
               return;
             }
             if (current.status === "error") throw bridgeError(current);
@@ -13761,6 +13823,11 @@
       return run(async () => {
         const previous = await readValueFresh(STORAGE.episodeChange, "").catch(() => "");
         let deleted = removals(previous);
+        const completedAt = context.deletionCompletedAt;
+        // Two verification GETs can finish in reverse order. Keep the
+        // latest receipt and any playback recorded since that removal.
+        if (removed && completedAt && deleted.some(([, owner, target, time]) => owner === signal[3]
+          && target === context.subjectId && time > completedAt && time <= Date.now())) return previous;
         // A different route may have seen this removal while showing
         // another subject. Do not cancel a new watch on the replacement.
         if (writer && deleted.some(([receipt, account, subject]) => account === writer.accountId
@@ -13825,7 +13892,9 @@
         for (const row of deleted) if (row[3] > now) row[3] = now;
         if (accountId && removed) {
           deleted = deleted.filter(([, owner, target]) => owner !== accountId || target !== context.subjectId);
-          deleted.push([key, accountId, context.subjectId, now]);
+          // Waiting for fragment storage cannot make a verified removal
+          // newer than a collection created while the lock was busy.
+          deleted.push([key, accountId, context.subjectId, Math.min(completedAt ?? now, now)]);
         }
         if (deleted.length) {
           while (signal.length < 9) signal.push("");
@@ -13874,35 +13943,33 @@
         return value;
       }).catch(() => undefined);
     };
-    const retireProgress = (writes) => {
-      writes.deletionVersion = (writes.deletionVersion || 0) + 1;
-      writes.pendingEpisodeReplies?.forEach(reply => { reply.superseded = true; });
-      writes.unverifiedEpisodes?.clear();
-      writes.acknowledgedConflicts?.clear();
-      delete writes.progressStale;
-      delete writes.recoveredProgress;
-      writes.progressMissing = false;
-    };
     const retireCollection = (removedAt) => {
       const subject = state.subjectId;
       if (!subject) return;
       // A former POST may have succeeded before its response went missing.
       // Only a newer, intentional creation survives this removal.
       const creation = state.ratingWrite?.exists === false ? state.ratingWrite.createdAt : undefined;
-      if (creation && creation > removedAt && creation <= Date.now()) return;
+      if (creation && creation > removedAt && creation <= Date.now()) {
+        // Keep the newer POST alive. Until it succeeds there is no new
+        // playback, and a rejected POST must not leave the old mark active.
+        if (!state.collection) {
+          retireCollectionProgress(getCollectionWriteState(subject), subject);
+          resetAutoWatchObservationState({ collectionChanged: true });
+        }
+        return;
+      }
       const pending = state.pendingCollection;
-      if (!state.ratingWrite && pending && pending.accountVersion === state.accountVersion && pending.subjectId === subject
-        && pending.createdAt > removedAt && pending.createdAt <= Date.now()) return;
       const writes = getCollectionWriteState(subject);
-      retireProgress(writes);
+      retireCollectionProgress(writes, subject);
+      // A private read can already have seen the 404. Even an empty panel
+      // may still hold a threshold sample from the previous collection.
+      resetAutoWatchObservationState({ collectionChanged: true });
       const editor = state.collectionEditorContext?.subjectId === subject ? state.collectionEditorContext : null;
       if (!state.collection && !pending && !state.ratingWrite && !writes.activeProgressReads
         && !editor?.initialCollection?.type && !state.collectionRefreshContext?.progressRefresh) return;
       for (const scope of state.collectionWriteScopes.values()) {
         if (scope.origin.subjectId === subject && scope.origin.accountVersion === state.accountVersion) scope.closed = true;
       }
-      state.manualProgressWrites.delete(state.accountVersion + ":" + subject);
-      cancelPendingAutoWatch(getNormalEpisodes().map(ep => ep.id));
       state.pendingCollection = null;
       state.ratingWrite = null;
       state.collectionEditContext = null;
@@ -13957,13 +14024,14 @@
           if (remember(handledRemovals, receipt)) continue;
           if (owner !== state.accountId || receipt.startsWith(source + ":")
             || removed.some(([, account, subjectId]) => account === owner && subjectId === target)) continue;
+          // Once a read confirms the POST, pendingCollection is gone.
+          // A delayed receipt must still leave the new record intact.
+          const writes = state.collectionWrites.get(state.accountVersion + ":" + target);
+          const creation = writes?.collectionCreatedAt;
+          if (creation && creation > created && creation <= Date.now()) continue;
           if (target === state.subjectId) retireCollection(created);
-          else {
-            // Pending writes survive navigation. Only retire those for
-            // the removed subject, leaving the current player untouched.
-            const writes = state.collectionWrites.get(state.accountVersion + ":" + target);
-            if (writes) retireProgress(writes);
-          }
+          // Pending writes survive navigation. Leave the current player alone.
+          else if (writes) retireCollectionProgress(writes, target);
         }
         if (handledRemovals.size > 32) handledRemovals = new Set([...handledRemovals].slice(-32));
       }
@@ -17024,6 +17092,16 @@
   }
 
   function resetAutoWatchObservationState(options) {
+    if (options?.collectionChanged) {
+      // A new collection has no completed mark or retry to inherit. The
+      // old episode list may already be empty after a private refresh.
+      if (state.autoEpisodeSyncing) state.autoEpisodeSyncing.failureCancelled = true;
+      state.autoEpisodeSyncLastKey = "";
+      // Authentication failures and rate limits still apply account-wide.
+      for (const key of Object.keys(state.autoWatchFailures || {})) {
+        if (key.startsWith(`${state.subjectId}:`)) delete state.autoWatchFailures[key];
+      }
+    }
     delete state.autoWatchPendingSection;
     // A pause and immediate resume must still invalidate an older pending mark.
     state.autoWatchGeneration = (state.autoWatchGeneration || 0) + 1;
@@ -19587,6 +19665,21 @@
       state.collectionWrites.set(key, writes);
     }
     return writes;
+  }
+
+  // A previous collection's unanswered PATCH cannot confirm a mark
+  // or require a compensating undo on a replacement collection.
+  function retireCollectionProgress(writes, subjectId, accountVersion = state.accountVersion) {
+    // A batch waiting for another page has not sampled deletionVersion yet.
+    state.manualProgressWrites?.delete(`${accountVersion}:${subjectId}`);
+    writes.deletionVersion = (writes.deletionVersion || 0) + 1;
+    delete writes.collectionCreatedAt;
+    writes.pendingEpisodeReplies?.forEach(reply => { reply.superseded = true; });
+    writes.unverifiedEpisodes?.clear();
+    writes.acknowledgedConflicts?.clear();
+    delete writes.progressStale;
+    delete writes.recoveredProgress;
+    writes.progressMissing = false;
   }
 
   function trackCollectionWrite(promise, subjectId, accountVersion) {
@@ -22588,8 +22681,23 @@
     const now = Date.now();
     const cutoff = now - COLLECTION_SEGMENT_PROGRESS_MAX_AGE_MS;
     const entries = [];
+    const creations = [];
     for (const [key, rawEntry] of Object.entries(source)) {
       const entry = rawEntry && typeof rawEntry === "object" ? rawEntry : {};
+      // A different player can see the replacement before the deleting
+      // tab's 404 arrives. Match the lifetime and count of removal receipts
+      // without evicting any actual watches from the fragment cache.
+      if (key.startsWith("created|")) {
+        const ids = /^created\|([1-9]\d{0,15})\|([1-9]\d{0,15})$/.exec(key);
+        const created = entry.updatedAt;
+        if (ids && Number.isSafeInteger(Number(ids[1])) && Number.isSafeInteger(Number(ids[2]))
+          && Array.isArray(entry.completed) && entry.completed.length === 0
+          && typeof created === "number" && Number.isSafeInteger(created) && created > 0
+          && created <= now && created > now - 24 * 60 * 60 * 1000) {
+          creations.push([key, { completed: [], updatedAt: created }]);
+        }
+        continue;
+      }
       const completed = Array.from(new Set((Array.isArray(entry.completed) ? entry.completed : [])
         .map(Number)
         .filter((part) => Number.isInteger(part) && part > 0 && part <= MAX_COLLECTION_SEGMENTS)))
@@ -22597,13 +22705,17 @@
       if (!completed.length) continue;
       const updatedAt = Number(entry.updatedAt) || now;
       if (updatedAt < cutoff) continue;
-      entries.push([String(key), { completed, updatedAt }]);
+      const record = { completed, updatedAt };
+      const created = entry.collectionCreatedAt;
+      if (typeof created === "number" && Number.isSafeInteger(created) && created > 0
+        && created <= updatedAt && created <= now) record.collectionCreatedAt = created;
+      entries.push([key, record]);
     }
-    return Object.fromEntries(
-      entries
-        .sort((left, right) => right[1].updatedAt - left[1].updatedAt)
-        .slice(0, COLLECTION_SEGMENT_PROGRESS_MAX_ENTRIES),
-    );
+    const newest = (left, right) => right[1].updatedAt - left[1].updatedAt;
+    return Object.fromEntries([
+      ...entries.sort(newest).slice(0, COLLECTION_SEGMENT_PROGRESS_MAX_ENTRIES),
+      ...creations.sort(newest).slice(0, 32),
+    ]);
   }
 
   function parseCollectionPartTitle(value, allowEnglishSplit = false, direct = false) {
@@ -24113,18 +24225,41 @@
   async function clearCollectionSegmentProgressForSubject(
     subjectId, accountId, isCurrent, canCommit,
     run, snapshot,
+    options,
   ) {
+    if (!Number.isSafeInteger(subjectId) || subjectId <= 0 || !Number.isSafeInteger(accountId) || accountId <= 0) return false;
+    const { removedAt, createdAt } = options ?? {};
+    const time = createdAt ?? removedAt;
+    if (time !== undefined && (!Number.isSafeInteger(time) || time <= 0 || time > Date.now())) return false;
+    const marker = `created|${subjectId}|${accountId}`;
     const prior = snapshot === undefined ? null : normalizeCollectionSegmentProgress(snapshot);
     let changed = false;
     await updateStoredCollectionSegmentProgress((progress) => {
       if (!isCurrent()) return false;
+      // Creation and retirement share the same storage lock as fragment
+      // appends. A late cleanup must never erase the replacement's parts.
+      const existing = progress[marker]?.updatedAt;
+      if (time !== undefined && existing > time) return false;
+      if (createdAt !== undefined && existing !== createdAt) {
+        progress[marker] = { completed: [], updatedAt: createdAt };
+        const markers = Object.keys(progress).filter(key => key.startsWith("created|"));
+        if (markers.length > 32) {
+          const oldest = markers.reduce((a, b) => progress[a].updatedAt <= progress[b].updatedAt ? a : b);
+          delete progress[oldest];
+        }
+        changed = true;
+      } else if (removedAt !== undefined && existing) {
+        delete progress[marker];
+        changed = true;
+      }
       for (const key of Object.keys(progress)) {
         const parts = key.split("|");
         if (parts.length !== 5 || parts[2] !== String(subjectId) || parts[4] !== String(accountId)) continue;
+        const live = progress[key];
+        if (live.collectionCreatedAt && time !== undefined && (live.collectionCreatedAt > time || live.collectionCreatedAt === createdAt)) continue;
         if (prior) {
           const old = prior[key];
-          if (!old) continue;
-          const live = progress[key];
+          if (!old || old.collectionCreatedAt !== live.collectionCreatedAt) continue;
           // A split player appends fragments to the existing set. Keep
           // only the additions, otherwise an old P1 can still finish a
           // cleared episode when the next player samples P2 again.
@@ -24258,6 +24393,7 @@
       options.onBindingChange?.();
       return false;
     };
+    const observedAt = Date.now();
     const fragment = key + "|" + fragmentIndex;
     const alreadyRecorded = () => state.autoWatchRecordedFragment === fragment;
     const matchingSegmentCount = (live) => {
@@ -24337,7 +24473,20 @@
     await updateStoredCollectionSegmentProgress((progress) => {
       const current = currentSegment();
       if (!current) return false;
-      const previous = progress[key] && Array.isArray(progress[key].completed) ? progress[key].completed : [];
+      const stored = progress[key];
+      const local = state.collectionWrites?.get(`${accountVersion}:${rule.subjectId}`)?.collectionCreatedAt;
+      const shared = progress[`created|${rule.subjectId}|${accountId}`]?.updatedAt;
+      const created = Math.max(local || 0, shared || 0, stored?.collectionCreatedAt || 0);
+      // Never let an older player add a queued crossing to a new record.
+      // A fresh tab with no local POST learns the owner from storage.
+      if (created > observedAt || (local && local < created)) {
+        options.onBindingChange?.();
+        return false;
+      }
+      // After the shared marker expires or is evicted, a fresh tab may
+      // have started a new untagged set since this page's successful POST.
+      const later = !shared && local && !stored?.collectionCreatedAt && stored?.updatedAt > local && stored.updatedAt <= Date.now();
+      const previous = stored && (!created || stored.collectionCreatedAt === created || later) ? stored.completed : [];
       // An ended player is sampled every five seconds. If another tab
       // cleared this crossing, only fresh playback may contribute it again.
       if (alreadyRecorded() && !previous.includes(fragmentIndex)) return false;
@@ -24350,7 +24499,7 @@
       const changed = completed.length !== previous.length;
       // Repeated samples reuse the original timestamp. The normalized
       // record identifies the exact set of fragments used by this watch.
-      if (changed) progress[key] = { completed, updatedAt: Date.now() };
+      if (changed) progress[key] = { completed, updatedAt: Date.now(), ...(created ? { collectionCreatedAt: created } : {}) };
       snapshot = JSON.stringify(progress[key]);
       // The next row can also arrive during the asynchronous save.
       completedPrefix = 0;

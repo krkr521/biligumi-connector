@@ -59,7 +59,7 @@ function setup(source) {
   runInSandbox([
     "bgmRequest", "beginCollectionWrite", "collectionMatchesPatch", "applyBgmApiRequestScope", "buildBgmApiUrl", "isRelayEligibleTransportError", "renderPanelNoticeSlot", "isEpisodePage",
     "renderBgmApiRetryNotice", "isBgmApiRelayConsumerCurrent", "isBgmApiRelayScopeActive", "isBgmApiRetryContextCurrent",
-    "captureBgmApiRetryContext", "isRetryableApiError", "isSubjectDataLoading", "getCollectionWriteState", "parseCollectionResponse",
+    "captureBgmApiRetryContext", "isRetryableApiError", "isSubjectDataLoading", "getCollectionWriteState", "retireCollectionProgress", "parseCollectionResponse",
   ].map((name) => extractFunction(source, name)).concat(
     extractFunction(source, "bgmRequestWithRetry", { async: true }),
     extractFunction(source, "assertBgmReplayAllowed", { async: true }),
@@ -79,7 +79,7 @@ function setupCollectionEdit(source, collection) {
     && context.accountVersion === api.state.accountVersion && context.token === api.state.token;
   api.getPendingEpisodeProgress = () => undefined;
   api.save = patch => api.writeCollectionEdit({ subjectId: 100, accountVersion: 0, token: api.state.token }, patch, "saving");
-  runInSandbox([extractFunction(source, "writeCollectionEdit", { async: true }),
+  runInSandbox([extractFunction(source, "resetAutoWatchObservationState"), extractFunction(source, "writeCollectionEdit", { async: true }),
     extractFunction(source, "handleCollectionOperationFailure"), extractFunction(source, "mergePendingCollection")].join("\n"), api);
   return api;
 }

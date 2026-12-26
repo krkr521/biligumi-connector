@@ -20,6 +20,7 @@ export type {
   parseBangumiWebUsername,
   parseCollectionResponse,
   parseSubjectRemoveHash,
+  retireCollectionProgress,
   sendBgmApiRequest,
   trackCollectionWrite,
 };
@@ -45,7 +46,7 @@ interface WebRequest {
 }
 
 declare const state: Pick<CollectionState,
-  "token" | "username" | "accountVersion" | "collectionWrites" | "subjectBundleContext" | "collectionEditContext" | "confirmCurrentSession" | "catchUpEpisodeChange"
+  "token" | "username" | "accountVersion" | "collectionWrites" | "manualProgressWrites" | "subjectBundleContext" | "collectionEditContext" | "confirmCurrentSession" | "catchUpEpisodeChange"
 > & { apiRelayAutoFallbackEnabled: boolean };
 declare const bgmRequest: typeof import("./relay").bgmRequest;
 declare const bgmRequestOnce: Platform["bgmRequestOnce"];
@@ -80,6 +81,21 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
       state.collectionWrites.set(key, writes);
     }
     return writes;
+  }
+
+  // A previous collection's unanswered PATCH cannot confirm a mark
+  // or require a compensating undo on a replacement collection.
+  function retireCollectionProgress(writes: CollectionWriteState, subjectId: number, accountVersion = state.accountVersion): void {
+    // A batch waiting for another page has not sampled deletionVersion yet.
+    state.manualProgressWrites?.delete(`${accountVersion}:${subjectId}`);
+    writes.deletionVersion = (writes.deletionVersion || 0) + 1;
+    delete writes.collectionCreatedAt;
+    writes.pendingEpisodeReplies?.forEach(reply => { reply.superseded = true; });
+    writes.unverifiedEpisodes?.clear();
+    writes.acknowledgedConflicts?.clear();
+    delete writes.progressStale;
+    delete writes.recoveredProgress;
+    writes.progressMissing = false;
   }
 
   function trackCollectionWrite(promise: Promise<unknown>, subjectId: number, accountVersion: number): Promise<unknown> {

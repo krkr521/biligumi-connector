@@ -39,7 +39,7 @@ type GroupProposal = RangeGroup & {
   alreadyBound: boolean;
 };
 
-declare const state: Pick<CollectionState, "accountId" | "accountVersion" | "token" | "subjectId" | "catchUpEpisodeChange"> & Pick<EpisodeListState, "currentEpisodeNo" | "currentEpisodeNumberSource"> & Pick<AutoWatchObservation, "autoWatchRecordedFragment"> & {
+declare const state: Pick<CollectionState, "accountId" | "accountVersion" | "token" | "subjectId" | "catchUpEpisodeChange" | "collectionWrites"> & Pick<EpisodeListState, "currentEpisodeNo" | "currentEpisodeNumberSource"> & Pick<AutoWatchObservation, "autoWatchRecordedFragment"> & {
   subject: InferenceSubject | null;
   aiTitles?: { keyword(): string | undefined; isNonMain?(bindings?: Record<string, number>): boolean };
   bindings: Record<string, number>;
@@ -403,18 +403,41 @@ declare const withBindingsLock: Platform["withBindingsLock"];
   async function clearCollectionSegmentProgressForSubject(
     subjectId: number, accountId: number, isCurrent: () => boolean, canCommit?: () => Promise<boolean>,
     run?: Platform["withBindingsLock"], snapshot?: unknown,
+    options?: { removedAt?: number; createdAt?: number },
   ): Promise<boolean> {
+    if (!Number.isSafeInteger(subjectId) || subjectId <= 0 || !Number.isSafeInteger(accountId) || accountId <= 0) return false;
+    const { removedAt, createdAt } = options ?? {};
+    const time = createdAt ?? removedAt;
+    if (time !== undefined && (!Number.isSafeInteger(time) || time <= 0 || time > Date.now())) return false;
+    const marker = `created|${subjectId}|${accountId}`;
     const prior = snapshot === undefined ? null : normalizeCollectionSegmentProgress(snapshot);
     let changed = false;
     await updateStoredCollectionSegmentProgress((progress) => {
       if (!isCurrent()) return false;
+      // Creation and retirement share the same storage lock as fragment
+      // appends. A late cleanup must never erase the replacement's parts.
+      const existing = progress[marker]?.updatedAt;
+      if (time !== undefined && existing > time) return false;
+      if (createdAt !== undefined && existing !== createdAt) {
+        progress[marker] = { completed: [], updatedAt: createdAt };
+        const markers = Object.keys(progress).filter(key => key.startsWith("created|"));
+        if (markers.length > 32) {
+          const oldest = markers.reduce((a, b) => progress[a].updatedAt <= progress[b].updatedAt ? a : b);
+          delete progress[oldest];
+        }
+        changed = true;
+      } else if (removedAt !== undefined && existing) {
+        delete progress[marker];
+        changed = true;
+      }
       for (const key of Object.keys(progress)) {
         const parts = key.split("|");
         if (parts.length !== 5 || parts[2] !== String(subjectId) || parts[4] !== String(accountId)) continue;
+        const live = progress[key];
+        if (live.collectionCreatedAt && time !== undefined && (live.collectionCreatedAt > time || live.collectionCreatedAt === createdAt)) continue;
         if (prior) {
           const old = prior[key];
-          if (!old) continue;
-          const live = progress[key];
+          if (!old || old.collectionCreatedAt !== live.collectionCreatedAt) continue;
           // A split player appends fragments to the existing set. Keep
           // only the additions, otherwise an old P1 can still finish a
           // cleared episode when the next player samples P2 again.
@@ -548,6 +571,7 @@ declare const withBindingsLock: Platform["withBindingsLock"];
       options.onBindingChange?.();
       return false;
     };
+    const observedAt = Date.now();
     const fragment = key + "|" + fragmentIndex;
     const alreadyRecorded = () => state.autoWatchRecordedFragment === fragment;
     const matchingSegmentCount = (live: CollectionPart | null) => {
@@ -627,7 +651,20 @@ declare const withBindingsLock: Platform["withBindingsLock"];
     await updateStoredCollectionSegmentProgress((progress) => {
       const current = currentSegment();
       if (!current) return false;
-      const previous = progress[key] && Array.isArray(progress[key].completed) ? progress[key].completed : [];
+      const stored = progress[key];
+      const local = state.collectionWrites?.get(`${accountVersion}:${rule.subjectId}`)?.collectionCreatedAt;
+      const shared = progress[`created|${rule.subjectId}|${accountId}`]?.updatedAt;
+      const created = Math.max(local || 0, shared || 0, stored?.collectionCreatedAt || 0);
+      // Never let an older player add a queued crossing to a new record.
+      // A fresh tab with no local POST learns the owner from storage.
+      if (created > observedAt || (local && local < created)) {
+        options.onBindingChange?.();
+        return false;
+      }
+      // After the shared marker expires or is evicted, a fresh tab may
+      // have started a new untagged set since this page's successful POST.
+      const later = !shared && local && !stored?.collectionCreatedAt && stored?.updatedAt > local && stored.updatedAt <= Date.now();
+      const previous = stored && (!created || stored.collectionCreatedAt === created || later) ? stored.completed : [];
       // An ended player is sampled every five seconds. If another tab
       // cleared this crossing, only fresh playback may contribute it again.
       if (alreadyRecorded() && !previous.includes(fragmentIndex)) return false;
@@ -640,7 +677,7 @@ declare const withBindingsLock: Platform["withBindingsLock"];
       const changed = completed.length !== previous.length;
       // Repeated samples reuse the original timestamp. The normalized
       // record identifies the exact set of fragments used by this watch.
-      if (changed) progress[key] = { completed, updatedAt: Date.now() };
+      if (changed) progress[key] = { completed, updatedAt: Date.now(), ...(created ? { collectionCreatedAt: created } : {}) };
       snapshot = JSON.stringify(progress[key]);
       // The next row can also arrive during the asynchronous save.
       completedPrefix = 0;

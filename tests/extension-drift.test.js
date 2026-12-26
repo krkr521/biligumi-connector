@@ -27,7 +27,7 @@ const IDENTICAL_FUNCTIONS = [
   "getCurrentRouteSelectionKey",
   "rememberVideoLabels",
   "refreshPageContext",
-  "getCollectionWriteState",
+  "getCollectionWriteState", "retireCollectionProgress",
   "trackCollectionWrite",
   "getCollectionBindingSourceSignature",
   "ensureCollectionBindingSourceCurrent",

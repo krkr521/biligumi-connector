@@ -39,6 +39,8 @@ export interface CollectionPart extends VideoPart, PartLabel {
 export interface SegmentProgress {
   completed: number[];
   updatedAt: number;
+  /** The successful creation that owned these parts, when known. */
+  collectionCreatedAt?: number;
 }
 
 export interface MappingRule {

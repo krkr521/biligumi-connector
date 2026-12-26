@@ -39,7 +39,7 @@ function sandbox(source, extension, names, extra = {}) {
   };
   state.checkProgressBinding = id => scope.getCurrentBinding() === id;
   const functions = [...new Set([
-    "captureCollectionOperationContext", "isCollectionOperationContextCurrent", "setAccessTokenState", "resetAutoWatchObservationState", "getCollectionWriteState", "trackCollectionWrite",
+    "captureCollectionOperationContext", "isCollectionOperationContextCurrent", "setAccessTokenState", "resetAutoWatchObservationState", "getCollectionWriteState", "retireCollectionProgress", "trackCollectionWrite",
     "finishManualProgressQueue", "reconcileEpisodeProgress", "markEpisodeProgressConflict", "inheritPendingEpisodeProgress", "needsEpisodeProgressRecheck",
     "expireEpisodeAcknowledgements", "confirmEpisodeProgress", "readEpisodeRetryReceipts", "isEpisodeRetrySuperseded", "isManualProgressBindingCurrent",
     "writeCollectionEdit", "handleCollectionOperationFailure", "cancelPendingAutoWatch", "getPendingEpisodeProgress", "applyProgressTarget", "ensureToken", "hasCollection", "getCollectionType", "ensureCollectionForEpisodeSync",
@@ -141,9 +141,10 @@ async function testAutomaticProgress(source, extension) {
 function bundleSandbox(source, extension, extra, names = []) {
   return sandbox(source, extension, [
     "loadSubjectBundle", "loadSubjectBundleFresh", "loadSubjectBundlePreservingLocal", "mergePendingCollection", "parseCollectionResponse", "applyLocalEpisodeProgress",
-    "createBgmApiRelayScope", "finishBgmApiRelayScope", "isBgmApiRelayScopeActive", "replaceBgmApiRelayScope",
+    "normalizeCollectionSegmentProgress", "createBgmApiRelayScope", "finishBgmApiRelayScope", "isBgmApiRelayScopeActive", "replaceBgmApiRelayScope",
     "beginPanelLoad", "advancePanelLoad", "finishPanelLoad", "showError", ...names,
   ], {
+    ...extractConstants(source, ["COLLECTION_SEGMENT_PROGRESS_MAX_AGE_MS", "COLLECTION_SEGMENT_PROGRESS_MAX_ENTRIES", "MAX_COLLECTION_SEGMENTS"]),
     subjectBundleRequests: new Map(), bgmApiRetryRequests: new Map(),
     panelLoadProgress: { loadId: 0, total: 0, done: 0, label: "" }, updatePanelProgressBar: noop,
     getCollectionReadPath: async () => "/v0/users/account_A/collections/101",
@@ -3230,6 +3231,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     for (const mode of ["single", "batch", "automatic", "rating", "reset", "renewed", "delivered", "other subject", "other account"]) {
       const locks = progressLocks(), entered = deferred(), publish = deferred(), gate = deferred();
       const sent = [], fragments = [];
+      const original = { "BV1|season:1:1-12|101|1|77": { completed: [1], updatedAt: Date.now() } };
       let stored = "";
       const tab = (deleting = false) => {
         const scope = progressSandbox(source, extension, {
@@ -3246,7 +3248,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
             return true;
           },
           readJsonValueFresh: async key => key === scope.STORAGE.collectionSegmentProgress
-            ? { "BV1|season:1:1-12|101|1|77": { completed: [1], updatedAt: Date.now() } } : {},
+            ? structuredClone(fragments.at(-1)?.[1] ?? original) : {},
           writeJsonValueAsync: async (key, value) => {
             if (key === scope.STORAGE.collectionSegmentProgress) fragments.push([deleting, structuredClone(value)]);
           },
@@ -3296,7 +3298,12 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       assert.deepEqual(sent.filter(([method]) => method === "PATCH"), unrelated
         ? [["PATCH", { episode_id: [1001], type: 2 }]] : [], mode);
       assert.deepEqual(sent.filter(([method]) => method === "POST"), [["POST", { type: 3, rate: 9 }]], mode);
-      assert.deepEqual(fragments, unrelated ? [] : [[true, {}]], mode);
+      const { subjectId, accountId } = peer.state;
+      const marker = "created|" + subjectId + "|" + accountId;
+      const updatedAt = peer.api.getCollectionWriteState(subjectId).collectionCreatedAt;
+      assert.ok(Number.isSafeInteger(updatedAt));
+      const created = { [marker]: { completed: [], updatedAt } };
+      assert.deepEqual(fragments, unrelated ? [[true, { ...original, ...created }]] : [[true, {}], [true, created]], mode);
       assert.equal(player.state.collection?.type, unrelated ? 3 : undefined, mode);
       assert.equal(peer.state.collection?.rate, 9, mode);
       assert.equal(locks.held.size, 0, mode);
@@ -3459,6 +3466,508 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       }
       assert.equal(locks.held.size, 0, mode);
       assert.doesNotMatch(removed, /TOKEN_A|account_A/);
+    }
+  });
+
+  for (const mode of ["lost reply", "blocked save", "failed recreation", "blocked save and failed recreation"]) {
+    test(label + ": a verified deletion retires progress older than a waiting POST (" + mode + ")", async () => {
+      const queued = mode.startsWith("blocked"), rejected = mode.endsWith("failed recreation");
+      const locks = progressLocks(), waiting = deferred(), publish = deferred(), sent = [];
+      let stored = "", now = 90_000_000, removed = false;
+      const page = progressSandbox(source, extension, {
+        Date: { now: () => now }, navigator: { locks }, BINDINGS_LOCK_NAME: "storage", URL,
+        API_BASE: "https://api.bgm.tv", BGM_API_RELAYS: {}, REQUEST_MAX_RETRIES: 0, REQUEST_DEDUP_TTL: 1,
+        window: { setTimeout: noop, addEventListener: noop },
+        document: { addEventListener: noop, querySelector: () => ({ value: queued ? "1" : "0" }) },
+        getCurrentRouteSelectionKey: () => "page-A", readValue: () => stored,
+        readValueFresh: async key => key === page.STORAGE.token ? page.state.token : key === page.STORAGE.episodeChange ? stored : "",
+        writeValueAsync: async (_key, value) => { stored = value; },
+        bgmRequestOnce: async (method, url, data) => {
+          if (method === "GET") return url.includes("/v0/subjects/") ? { id: 101 } : removed ? null : { type: 3 };
+          const body = JSON.parse(data);
+          sent.push([method, body.type, ...(body.episode_id || [])]);
+          if (method === "POST") {
+            if (rejected) throw Object.assign(new Error("rejected creation"), { status: 400 });
+            removed = false;
+          } else if (sent.length === 1) throw Object.assign(new Error("lost watch reply"), { status: 503 });
+          return null;
+        },
+        bgmRequestPagedData: async path => path.startsWith("/v0/episodes?") ? { data: page.state.episodes } : { data: [], notFound: removed },
+      }, ["bindEpisodeProgressChanges", "bindPlaybackReturn", "withBindingsLock", "updateCollection",
+        "bgmRequest", "bgmRequestWithRetry", "beginCollectionWrite", "assertBgmReplayAllowed", "buildBgmApiUrl",
+        "isRelayEligibleTransportError", "captureBgmApiRetryContext", "isBgmApiRetryContextCurrent",
+        "applyBgmApiRequestScope", "isRetryableApiError"], true);
+      const { api, state } = page;
+      state.accountVersion = 1;
+      api.bindPlaybackReturn(noop);
+      const release = deferred();
+      let saving, holding;
+      if (queued) {
+        holding = locks.request("biligumi-connector-progress-v1:101", { mode: "exclusive" }, () => release.promise);
+        saving = api.saveProgressFromInput();
+        await new Promise(setImmediate);
+        assert.match(state.message, /正在等待其他标签页/);
+      } else {
+        await api.toggleEpisode(1001, false).catch(api.showError);
+        assert.match(state.error, /lost watch reply/);
+      }
+      removed = true;
+      await api.loadSubjectBundle(null, undefined, "", true);
+      assert.equal(state.collection, null);
+      // Another tab verified the deletion. Its receipt is still under the
+      // storage lock when the user creates a replacement on this page.
+      const verifiedAt = ++now;
+      const notice = api.withBindingsLock(async () => {
+        waiting.resolve();
+        await publish.promise;
+        stored = "101|peer|1|77||deleted||||" + JSON.stringify([["peer:1", 77, 101, verifiedAt]]);
+      });
+      await waiting.promise;
+      now++;
+      const creating = api.updateCollection({ type: 3 });
+      await new Promise(setImmediate);
+      const expected = queued ? [] : [["PATCH", 2, 1001]];
+      assert.deepEqual(sent, expected);
+      publish.resolve();
+      await Promise.all([notice, creating.catch(api.showError)]);
+      if (rejected) {
+        assert.match(state.error, /rejected creation/);
+        removed = false; // Another page successfully re-created the collection.
+        await api.loadSubjectBundle(null, undefined, "", true);
+      }
+      assert.equal(state.collection?.type, 3);
+      release.resolve();
+      await Promise.all([holding, saving]);
+      if (!queued) await api.saveProgressFromInput();
+      expected.push(["POST", 3]);
+      assert.deepEqual(sent, expected, "the old save and lost reply cannot modify the replacement");
+      assert.equal(api.getEpisodeCollectionType(1001), 0);
+      if (queued) {
+        await api.saveProgressFromInput();
+        assert.deepEqual(sent, [...expected, ["PATCH", 2, 1001]], "a new explicit save can still run");
+      }
+      await new Promise(setImmediate);
+      assert.equal(locks.held.size, 0);
+    });
+  }
+
+  test(label + ": a verified removal retires a queued count even if the panel already saw the 404", async () => {
+    const locks = progressLocks(), release = deferred(), sent = [];
+    let removed = false;
+    const page = progressSandbox(source, extension, {
+      navigator: { locks }, window: { setTimeout: noop, addEventListener: noop },
+      document: { querySelector: () => ({ value: "1" }) },
+      readValueFresh: async key => key === page.STORAGE.token ? page.state.token : "",
+      bgmRequest: async (path, { body }) => {
+        if (!body) return path.startsWith("/v0/subjects/") ? { id: 101 } : removed ? null : { type: 3 };
+        sent.push([body.type, ...body.episode_id]);
+      },
+      bgmRequestPagedData: async path => path.startsWith("/v0/episodes?") ? { data: page.state.episodes } : { data: [], notFound: removed },
+    }, ["bindEpisodeProgressChanges"], true);
+    const { api, state } = page;
+    state.accountVersion = 1;
+    const receive = api.bindEpisodeProgressChanges();
+    const held = locks.request("biligumi-connector-progress-v1:101", { mode: "exclusive" }, () => release.promise);
+    const saving = api.saveProgressFromInput();
+    await new Promise(setImmediate);
+    assert.match(state.message, /正在等待其他标签页/);
+    const refresh = () => api.loadSubjectBundle(null, undefined, "", true);
+    removed = true;
+    await refresh();
+    assert.equal(state.collection, null);
+    receive("101|peer|1|77||deleted||||" + JSON.stringify([["peer:1", 77, 101, Date.now()]]));
+    removed = false; // Another page creates a replacement.
+    await refresh();
+    assert.equal(state.collection?.type, 3);
+    release.resolve();
+    await Promise.all([held, saving]);
+    assert.deepEqual(sent, [], "the old count cannot modify a peer's replacement");
+    assert.equal(api.getEpisodeCollectionType(1001), 0);
+    await api.saveProgressFromInput();
+    assert.deepEqual(sent, [[2, 1001]], "a new count can still modify the replacement");
+  });
+
+  test(label + ": only a successful creation starts a new set of fragments for the verified account", async () => {
+    for (const mode of ["create", "failed", "storage", "switched", "edit"]) {
+      const writes = [], scopes = [], started = deferred(), resume = deferred();
+      const page = progressSandbox(source, extension, {
+        Date: { now: () => 90_000_000 }, window: { setTimeout: noop },
+        clearCollectionSegmentProgressForSubject: async (id, owner, current, canCommit, _lock, _snapshot, options) => {
+          started.resolve();
+          await resume.promise;
+          if (!current() || !await canCommit()) return false;
+          scopes.push([id, owner, options.createdAt]);
+          if (mode === "storage") throw new Error("local storage unavailable");
+          return true;
+        },
+        bgmRequest: async (path, { method = "GET" }) => {
+          if (method === "GET") return path.startsWith("/v0/subjects/") ? { id: 101 } : { type: 3, rate: 9 };
+          writes.push(method);
+          if (mode === "failed") throw new Error("creation rejected");
+          return page.api.trackCollectionWrite(Promise.resolve(), 101, page.state.accountVersion);
+        },
+        bgmRequestPagedData: async path => ({ data: path.startsWith("/v0/episodes?") ? page.state.episodes : [] }),
+      }, ["updateCollection"], true);
+      const { api, state } = page;
+      state.accountVersion = 1;
+      if (mode !== "edit") state.collection = null;
+      const request = api.updateCollection(mode === "edit" ? { rate: 9 } : { type: 3 });
+      if (mode === "failed") await assert.rejects(request, /creation rejected/);
+      else {
+        if (mode !== "edit") {
+          await started.promise;
+          assert.equal(state.collection, null, "playback waits for the local fragment boundary");
+          if (mode === "switched") changeContext(page, "token");
+        }
+        resume.resolve();
+        await request;
+      }
+      assert.deepEqual(writes, [mode === "edit" ? "PATCH" : "POST"]);
+      assert.deepEqual(scopes, ["create", "storage"].includes(mode) ? [[101, 77, 90_000_000]] : []);
+      if (mode === "switched") assert.equal(state.collection.comment, "B");
+      if (mode === "storage") {
+        assert.equal(state.collection?.type, 3, "storage trouble cannot undo a successful POST");
+        assert.match(state.error, /分段/);
+      }
+    }
+  });
+
+  test(label + ": switching subjects cannot pin split playback to a creation cached at startup", async () => {
+    const now = 180_000_000;
+    const marker = "created|101|77", key = "BVTEST|split|101|1|77";
+    const receipt = (seq, time) => "101|peer|" + seq + "|77||deleted||||" + JSON.stringify([["peer:" + seq, 77, 101, time]]);
+    for (const mode of ["other subject", "renewed", "late receipt", "missing", "offline"]) {
+      const rule = { id: "split", subjectId: 101, autoProgress: true, sourceEnd: 1, segmentCount: 2 };
+      const part = { bvid: "BVTEST", partNo: 1, episodeNo: 1, fragmentIndex: 1, fragmentCount: 2, segmentCount: 2 };
+      let signal = "", offline = mode === "offline";
+      let progress = mode === "missing" ? {} : { [marker]: { completed: [], updatedAt: now - 100 } };
+      const scope = bundleSandbox(source, extension, {
+        Date: { now: () => now }, window: { addEventListener: noop, setTimeout: noop },
+        document: { addEventListener: noop, getElementById: () => null, hasFocus: () => false },
+        readValue: () => signal, readValueFresh: async key => key === scope.STORAGE.token ? scope.state.token : signal,
+        readJsonValueFresh: async key => {
+          if (key !== scope.STORAGE.collectionSegmentProgress) return {};
+          if (offline) throw new Error("storage unavailable");
+          return structuredClone(progress);
+        },
+        writeJsonValueAsync: async (_key, value) => { progress = structuredClone(value); },
+        getCurrentCollectionPartContext: () => part, getCollectionMappingRule: () => rule,
+        getCollectionMappingResolution: () => ({ rule }), getCollectionMappedEpisodeNo: () => 1,
+        normalizeCollectionMappings: value => value, sameCollectionMappingRule: () => true, isAutoWatchPageAllowed: async () => true,
+      }, ["bindPlaybackReturn", "bindEpisodeProgressChanges", "updateStoredCollectionSegmentProgress",
+        "getCollectionSegmentProgressKey", "getCollectionSegmentCount", "recordCurrentCollectionSegmentProgressIfNeeded"]);
+      const { api, state } = scope;
+      Object.assign(state, { subjectId: 202, accountVersion: 1, collection: null, collectionStatusKnown: false,
+        collectionSegmentProgress: mode === "late receipt" ? {} : { [marker]: { completed: [], updatedAt: now - 300 } } });
+      const receive = api.bindPlaybackReturn(noop);
+      // Another tab deletes and recreates 101 while this player is elsewhere.
+      if (mode !== "late receipt") receive(signal = receipt(1, now - 200));
+      if (mode === "renewed") {
+        api.setAccessTokenState("TOKEN_A_RENEWED");
+        Object.assign(state, { accountId: 77, username: "account_A" });
+      }
+      state.subjectId = 101;
+      await api.loadSubjectBundle();
+      assert.equal(state.collection?.type, 3, mode);
+      assert.equal(api.getCollectionWriteState(101).collectionCreatedAt, offline || mode === "missing" ? undefined : now - 100, mode);
+      if (mode === "late receipt") receive(signal = receipt(1, now - 200));
+      assert.equal(state.collection?.type, 3, mode);
+      offline = false;
+      await api.loadSubjectBundle(null, undefined, "", true);
+      assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), false);
+      assert.deepEqual(progress[key]?.completed, [1], mode);
+      Object.assign(part, { partNo: 2, fragmentIndex: 2 });
+      assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), true, mode);
+      receive(signal = receipt(2, now - 10));
+      assert.equal(state.collection, null, "a genuinely later removal still takes effect");
+      assert.equal(api.getCollectionWriteState(101).collectionCreatedAt, undefined);
+    }
+  });
+
+  test(label + ": a delayed creation marker cannot revive an old load or overtake a new queue", async () => {
+    for (const mode of ["account", "route", "queue", "deletion"]) {
+      const started = deferred(), release = deferred(), now = 180_000_000;
+      const scope = bundleSandbox(source, extension, {
+        Date: { now: () => now },
+        readJsonValueFresh: async name => {
+          assert.equal(name, scope.STORAGE.collectionSegmentProgress);
+          started.resolve();
+          await release.promise;
+          return { "created|101|77": { completed: [], updatedAt: now - 1 } };
+        },
+      });
+      const { state, api } = scope;
+      Object.assign(state, {
+        accountVersion: 1, collection: null, collectionStatusKnown: false, catchUpEpisodeChange: async () => true,
+      });
+      const writes = api.getCollectionWriteState(101);
+      const loading = api.loadSubjectBundle();
+      await started.promise;
+      if (mode === "account") changeContext(scope, "token");
+      if (mode === "route") changeContext(scope, "route");
+      if (mode === "queue") state.manualProgressWrites.set("1:101", {});
+      if (mode === "deletion") api.retireCollectionProgress(writes, 101);
+      release.resolve();
+      await loading;
+      assert.equal(writes.collectionCreatedAt, undefined, mode);
+      if (mode === "account" || mode === "route") assert.equal(state.collection.comment, "B", mode);
+    }
+  });
+
+  test(label + ": a private refresh after a 404 can date a replacement without shielding an old queue or editor", async () => {
+    for (const mode of ["queued count", "open editor", "initial 404", "refresh 404"]) {
+      const now = 180_000_000, locks = progressLocks(), release = deferred(), sent = [];
+      let present = mode !== "initial 404", created = now - 300, signal = "";
+      const page = progressSandbox(source, extension, {
+        Date: { now: () => now }, navigator: { locks }, window: { setTimeout: noop, addEventListener: noop },
+        document: { querySelector: () => ({ value: "1" }), addEventListener: noop, hasFocus: () => false },
+        readValue: () => signal, readValueFresh: async key => key === page.STORAGE.token ? page.state.token : signal,
+        readJsonValueFresh: async key => key === page.STORAGE.collectionSegmentProgress
+          ? { "created|101|77": { completed: [], updatedAt: created } } : {},
+        bgmRequest: async (path, { body }) => {
+          if (!body) return path.startsWith("/v0/subjects/") ? { id: 101 } : present ? { type: 3 } : null;
+          sent.push([body.type, ...body.episode_id]);
+        },
+        bgmRequestPagedData: async path => path.startsWith("/v0/episodes?") ? { data: page.state.episodes } : { data: [], notFound: !present },
+      }, ["bindPlaybackReturn", "bindEpisodeProgressChanges"], true);
+      const { state, api } = page;
+      Object.assign(state, { accountVersion: 1, collection: null, collectionStatusKnown: false });
+      const receive = api.bindPlaybackReturn(noop);
+      const refresh = () => api.loadSubjectBundle(null, undefined, "", true);
+      await api.loadSubjectBundle();
+      let held, saving, editor;
+      if (mode === "queued count") {
+        held = locks.request("biligumi-connector-progress-v1:101", { mode: "exclusive" }, () => release.promise);
+        saving = api.saveProgressFromInput();
+        await new Promise(setImmediate);
+        assert.match(state.message, /正在等待其他标签页/);
+      }
+      if (mode === "open editor") {
+        editor = { ...api.captureCollectionOperationContext().pageContext, subjectId: 101, initialCollection: state.collection };
+        state.collectionEditorContext = editor;
+        state.collectionEditorOpen = true;
+      }
+      // Another tab's verified removal notice is late. This player reads
+      // the 404 and then a peer's successful POST before the notice arrives.
+      if (present) {
+        present = false;
+        await refresh();
+      }
+      assert.equal(state.collection, null, mode);
+      assert.equal(state.collectionStatusKnown, true);
+      created = now - 100;
+      present = true;
+      await refresh();
+      assert.equal(state.collection?.type, 3, mode);
+      receive(signal = "101|peer|1|77||deleted||||" + JSON.stringify([["peer:1", 77, 101, now - 200]]));
+      if (editor) assert.equal(editor.removed, true, mode);
+      else if (!saving) {
+        assert.equal(state.collection?.type, 3, mode);
+        assert.equal(api.getCollectionWriteState(101).collectionCreatedAt, created, mode);
+      }
+      if (!state.collection) await refresh();
+      release.resolve();
+      await Promise.all([held, saving]);
+      assert.deepEqual(sent, [], mode);
+      assert.equal(locks.held.size, 0, mode);
+      receive(signal = "101|peer|2|77||deleted||||" + JSON.stringify([["peer:2", 77, 101, now - 10]]));
+      assert.equal(state.collection, null, mode);
+    }
+  });
+
+  test(label + ": a fresh player uses only its own creation marker to date a delayed removal", async () => {
+    for (const mode of ["fresh", "refresh", "other subject", "other account", "future", "expired", "later", "existing"]) {
+      const now = 180_000_000;
+      const scope = progressSandbox(source, extension, {
+        Date: { now: () => now }, window: { setTimeout: noop, addEventListener: noop },
+        document: { addEventListener: noop, querySelector: () => null },
+        readValue: () => "", readValueFresh: async () => "",
+        readJsonValueFresh: async name => name === scope.STORAGE.collectionSegmentProgress ? { [key]: { completed: [], updatedAt } } : {},
+      }, ["bindEpisodeProgressChanges", "bindPlaybackReturn"], true);
+      const { state, api } = scope;
+      const key = mode === "other subject" ? "created|202|77" : mode === "other account" ? "created|101|88" : "created|101|77";
+      const updatedAt = mode === "future" ? now + 1 : mode === "expired" ? now - 86_400_001 : now - 2;
+      state.collectionSegmentProgress = {};
+      if (mode !== "existing") Object.assign(state, { collection: null, collectionStatusKnown: false });
+      const receive = api.bindPlaybackReturn(noop);
+      await api.loadSubjectBundle();
+      if (mode === "refresh") await api.loadSubjectBundle(null, undefined, "", true);
+      assert.equal(state.collection?.type, 3, mode);
+      const removed = mode === "later" ? now - 1 : now - 3;
+      receive("101|peer|1|77||deleted||||" + JSON.stringify([["peer:1", 77, 101, removed]]));
+      const replacement = mode === "fresh" || mode === "refresh";
+      assert.equal(state.collectionStatusKnown, replacement, mode);
+      assert.equal(state.collection?.type, replacement ? 3 : undefined, mode);
+    }
+  });
+
+  test(label + ": a recent metadata PATCH is not a replacement for a removed collection", async () => {
+    const scope = progressSandbox(source, extension, {
+      Date: { now: () => 90_000_000 }, bgmRequest: async () => null,
+      window: { setTimeout: noop, addEventListener: noop }, document: { addEventListener: noop },
+    }, ["bindEpisodeProgressChanges"]);
+    const { state, api } = scope;
+    const receive = api.bindEpisodeProgressChanges();
+    await api.writeCollectionEdit(api.captureCollectionOperationContext(), { rate: 8 }, "saving");
+    assert.equal(state.pendingCollection.rate, 8);
+    receive("101|peer|1|77||deleted||||" + JSON.stringify([["peer:1", 77, 101, 89_999_999]]));
+    assert.equal(state.pendingCollection, null);
+    assert.equal(state.collection, null);
+    assert.equal(state.collectionStatusKnown, false);
+  });
+
+  test(label + ": a late verification dates the removal to the matching website result and preserves newer receipts", async () => {
+    for (const mode of ["success", "missing time", "invalid time", "mismatch", "not removed", "newer deletion", "other subject"]) {
+      const start = 90_000_000, store = new Map();
+      let now = start, stored = "", replacement = "";
+      const page = progressSandbox(source, extension, {
+        ...extractConstants(source, ["DELETE_BRIDGE_TTL_MS", "DELETE_BRIDGE_GRACE_MS", "DELETE_BRIDGE_PARAM", "BGM_WEB_BASE"]),
+        DELETE_VERIFY_ATTEMPTS: 1, Date: { now: () => now }, window: { addEventListener: noop, setTimeout: noop },
+        document: { addEventListener: noop, querySelector: () => null },
+        readValue: () => stored, readValueFresh: async key => key === page.STORAGE.token ? page.state.token : stored,
+        writeValueAsync: async (_key, value) => { stored = value; },
+        readJsonValue: key => store.get(key), readJsonValueFresh: async (key, fallback) => store.get(key) ?? fallback,
+        writeJsonValueAsync: async (key, value) => store.set(key, value), clearDeleteBridgeTask: async () => true,
+        getCurrentUsername: async () => "account_A", createDeleteBridgeNonce: () => "a".repeat(32),
+        createBgmApiRelayScope: () => ({}), finishBgmApiRelayScope: noop, isBgmApiRelayScopeActive: () => true,
+        GM_openInTab() {
+          const task = store.get(page.STORAGE.deleteBridge);
+          Object.assign(task, { status: "success", processingAt: start + 1, completedAt: start + 2 });
+          if (mode === "missing time") delete task.processingAt;
+          if (mode === "invalid time") task.processingAt = start + 3;
+          if (mode === "mismatch") task.subjectId = 202;
+          now += 10;
+          return {};
+        },
+        bgmRequest: async () => {
+          assert.equal(stored, "", "website success alone must not publish a removal");
+          if (mode === "newer deletion" || mode === "other subject") {
+            const target = mode === "newer deletion" ? 101 : 202;
+            const receipt = ["peer:2", 77, target, now + 5];
+            stored = replacement = target + "|peer|2|77||deleted||||" + JSON.stringify([receipt]);
+          }
+          now += 30;
+          return mode === "not removed" ? { type: 3 } : null;
+        },
+      }, ["bindEpisodeProgressChanges", "bindPlaybackReturn", "deleteCollection", "requestBangumiFirstPartyDelete",
+        "confirmCollectionDeletedViaApi", "tryConfirmCollectionDeletedViaApi", "isActiveDeleteBridgeTask"]);
+      page.state.accountVersion = 1;
+      page.api.bindPlaybackReturn(noop);
+      const removal = page.api.deleteCollection(101);
+      if (mode === "not removed") {
+        await assert.rejects(removal, /无法确认/);
+        assert.equal(stored, "");
+        continue;
+      }
+      await removal;
+      if (mode === "newer deletion") assert.equal(stored, replacement);
+      else {
+        const rows = JSON.parse(stored.split("|")[9]);
+        const match = mode === "success" || mode === "other subject";
+        assert.equal(rows.find(row => row[2] === 101)?.[3], match ? start + 2 : now, mode);
+        if (mode === "other subject") assert.equal(rows.find(row => row[2] === 202)[3], start + 15);
+      }
+    }
+  });
+
+  test(label + ": a peer removal retires the old player's clock without cancelling a new collection's playback", async () => {
+    for (const mode of ["marked", "before receipt", "after receipt", "creating", "failed creation", "new playback", "confirmed playback", "reconnected"]) {
+      const video = { currentTime: 79, duration: 100, paused: false, isConnected: true };
+      const calls = [];
+      let now = 1_000_000, stored = "", watched = false, collection = { type: 3, rate: 4 };
+      const page = progressSandbox(source, extension, {
+        Date: { now: () => now }, window: { setTimeout: noop, addEventListener: noop },
+        document: { addEventListener: noop, getElementById: () => null, hasFocus: () => false },
+        readValue: () => stored, readValueFresh: async key => key === page.STORAGE.token ? page.state.token : stored,
+        writeValueAsync: async (_key, signal) => { stored = signal; },
+        AUTO_WATCH_LARGE_FORWARD_JUMP_SECONDS: 300, getRateLevel: () => "",
+        getCurrentNormalEpisode: () => page.state.episodes[0], getActiveVideoElement: () => video,
+        bgmRequest: async (path, { method = "GET", body } = {}) => {
+          if (method === "GET") return path.startsWith("/v0/subjects/") ? { id: 101, name: "A" } : collection;
+          if (method === "POST" && mode === "failed creation") throw new Error("rejected creation");
+          if (body.episode_id) {
+            calls.push([body.type, ...body.episode_id]);
+            watched = body.type === 2;
+          } else if (method !== "POST" || mode !== "new playback") collection = { ...collection, ...body };
+          return page.api.trackCollectionWrite(Promise.resolve(), 101, page.state.accountVersion);
+        },
+        bgmRequestPagedData: async path => path.startsWith("/v0/episodes?") ? { data: page.state.episodes }
+          : { data: watched ? [{ episode: page.state.episodes[0], type: 2 }] : [], notFound: !collection },
+      }, ["bindEpisodeProgressChanges", "bindPlaybackReturn", "updateAutoWatchJumpState", "isNaturalAutoWatchTimeAdvance", "rateSubject", "updateCollection"], true);
+      const { state, api } = page;
+      state.accountVersion = 1;
+      const receive = api.bindPlaybackReturn(noop);
+      const refresh = () => api.loadSubjectBundle(null, undefined, "", true);
+      const sample = async time => {
+        now += 1000;
+        video.currentTime = time;
+        await api.checkAutoWatchProgress();
+      };
+      const marked = !["before receipt", "after receipt"].includes(mode);
+      await sample(79);
+      if (marked) {
+        await sample(81);
+        assert.deepEqual(calls, [[2, 1001]], mode);
+        await refresh();
+        await api.rateSubject(8);
+      }
+      calls.length = 0;
+      collection = null;
+      watched = false;
+      const removed = "101|peer|1|77||deleted||||" + JSON.stringify([["peer:1", 77, 101, ++now]]);
+      // The server can already return 404 while the deleting tab is verifying it.
+      if (mode !== "after receipt") {
+        await refresh();
+        assert.equal(state.collection, null, mode);
+      }
+      if (mode === "before receipt") await sample(81);
+      if (mode === "reconnected") {
+        api.setAccessTokenState("TOKEN_B");
+        Object.assign(state, { accountId: 88, username: "account_B" });
+      }
+      const playing = mode.endsWith("playback");
+      const newer = mode === "creating" || playing;
+      let creating;
+      if (newer || mode === "failed creation") {
+        now++;
+        creating = api.updateCollection({ type: 3 });
+        if (playing) {
+          await creating;
+          if (mode === "new playback") assert.equal(state.pendingCollection?.type, 3, "the replica has not caught up with the new POST");
+          else assert.equal(state.pendingCollection, null, "the replica has confirmed the new POST");
+          collection = { type: 3, rate: 0 };
+          await sample(79);
+        } else assert.equal(state.ratingWrite.exists, false);
+      }
+      receive(stored = removed);
+      if (mode === "reconnected") {
+        api.setAccessTokenState("TOKEN_A");
+        Object.assign(state, { accountId: 77, username: "account_A" });
+      }
+      if (mode === "after receipt") await sample(81);
+      video.paused = !playing;
+      if (newer) await creating;
+      else {
+        if (mode === "failed creation") {
+          await assert.rejects(creating, /rejected creation/);
+          assert.equal(api.getCollectionWriteState(101).collectionCreatedAt, undefined);
+        }
+        collection = { type: 3, rate: 0 };
+        await refresh();
+      }
+      assert.equal(state.collection?.type, 3, mode);
+      await sample(81);
+      if (video.paused) {
+        assert.deepEqual(calls, [], mode);
+        video.paused = false;
+        await sample(79);
+        await sample(81);
+      }
+      assert.deepEqual(calls, [[2, 1001]], mode);
+      if (playing) {
+        receive(stored = "101|peer|2|77||deleted||||" + JSON.stringify([["peer:2", 77, 101, ++now]]));
+        assert.equal(state.collection, null, "a later removal still applies");
+      }
     }
   });
 
@@ -6978,14 +7487,75 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  for (const settled of [true, false]) {
+    test(label + ": re-collecting on the same player requires a fresh threshold crossing (" + (settled ? "settled" : "in flight") + ")", async () => {
+      for (const position of [81, 99.7, 100]) {
+        const video = { duration: 100, currentTime: 79, paused: false, ended: false };
+        const sent = deferred(), reply = deferred(), verified = deferred(), cleanup = deferred(), patches = [];
+        let poll;
+        const scope = progressSandbox(source, extension, {
+          AUTO_WATCH_LARGE_FORWARD_JUMP_SECONDS: 300,
+          window: { setTimeout: noop, setInterval: callback => { poll = callback; } },
+          document: { addEventListener: noop }, getActiveVideoElement: () => video,
+          getCurrentNormalEpisode: () => scope.state.episodes[0], getCurrentUsername: async () => "account_A",
+          requestBangumiFirstPartyDelete: async (_id, _name, _token, context) => {
+            await context.onVerifiedDeletion();
+            verified.resolve();
+            await cleanup.promise;
+          },
+          bgmRequest: async (path, { method, body }) => {
+            if (method === "POST") return scope.api.trackCollectionWrite(Promise.resolve(), 101, scope.state.accountVersion);
+            if (method !== "PATCH") return path.startsWith("/v0/subjects/") ? { id: 101 } : { type: 3 };
+            patches.push([body.type, ...body.episode_id]);
+            sent.resolve();
+            return scope.api.trackCollectionWrite(reply.promise, 101, scope.state.accountVersion);
+          },
+          bgmRequestPagedData: async path => ({ data: path.startsWith("/v0/episodes?") ? scope.state.episodes : [] }),
+        }, ["bindAutoWatchProgressEvents", "updateAutoWatchJumpState", "isNaturalAutoWatchTimeAdvance",
+          "deleteCollection", "updateCollection"], true);
+        const { api, state } = scope;
+        api.bindAutoWatchProgressEvents();
+        await api.checkAutoWatchProgress();
+        video.currentTime = 81;
+        const marking = api.checkAutoWatchProgress();
+        await sent.promise;
+        Object.assign(video, { currentTime: position, paused: true, ended: position === 100 });
+        if (settled) {
+          reply.resolve();
+          await marking;
+        }
+        const removal = api.deleteCollection(101);
+        await verified.promise;
+        reply.resolve();
+        await marking;
+        cleanup.resolve();
+        await removal;
+        assert.equal(state.collection, null);
+        await api.updateCollection({ type: 3 });
+        poll();
+        await new Promise(setImmediate);
+        assert.deepEqual(patches, [[2, 1001]], "a paused or ended sample cannot mark the new collection");
+        assert.equal(api.getEpisodeCollectionType(1001), 0);
+        Object.assign(video, { currentTime: 1, paused: false, ended: false });
+        await api.checkAutoWatchProgress();
+        video.currentTime = 79;
+        await api.checkAutoWatchProgress();
+        video.currentTime = 81;
+        await api.checkAutoWatchProgress();
+        assert.deepEqual(patches, [[2, 1001], [2, 1001]], "a real replay earns its own mark");
+        assert.equal(api.getEpisodeCollectionType(1001), 2);
+      }
+    });
+  }
+
   test(label + ": a verified deletion retires this page's automatic PATCH before bridge cleanup", async () => {
     for (const mode of ["publishing", "cleanup", "cancelled"]) {
       const locks = progressLocks(), started = deferred(), reply = deferred(), waiting = deferred(), release = deferred();
       const calls = [];
-      let stored = "";
+      let stored = "", now = 90_000_000;
       const tab = sender => {
         const scope = progressSandbox(source, extension, {
-          navigator: { locks }, BINDINGS_LOCK_NAME: "storage",
+          Date: { now: () => now }, navigator: { locks }, BINDINGS_LOCK_NAME: "storage",
           window: { addEventListener: noop, setTimeout: noop },
           document: { addEventListener: noop, querySelector: () => ({ value: "0", focus: noop }) },
           getCurrentNormalEpisode: () => scope.state.episodes[0],
@@ -7000,7 +7570,9 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
           getCurrentUsername: async () => "account_A",
           requestBangumiFirstPartyDelete: async (_id, _name, _token, context) => {
             if (mode === "cancelled") throw Object.assign(new Error("cancelled"), { deleteNotSent: true });
-            await context.onVerifiedDeletion();
+            const publishing = context.onVerifiedDeletion();
+            now += 1000;
+            await publishing;
             if (mode === "cleanup") {
               waiting.resolve();
               await release.promise;
@@ -7035,6 +7607,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       } else {
         await removal;
         assert.equal(page.state.collection, null);
+        assert.equal(JSON.parse(stored.split("|")[9])[0][3], 90_000_000, "use verification time, even when storage waits");
         // A new page with an empty replacement must not repeat the undo.
         await tab(false).api.saveProgressFromInput();
         assert.deepEqual(calls, [[2, 1001]], mode);

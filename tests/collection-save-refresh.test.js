@@ -71,7 +71,7 @@ function createHarness(sourcePath, behavior = {}) {
   const names = [
     "getPendingEpisodeProgress", "reconcileEpisodeProgress", "markEpisodeProgressConflict",
     "expireEpisodeAcknowledgements",
-    "getCollectionWriteState", "trackCollectionWrite", "writeCollectionEdit", "handleCollectionOperationFailure", "setBusy", "openCollectionEditor", "closeCollectionEditor", "saveCollectionEditor", "setCollectionEditorSaving", "refreshCollectionAfterSave", "collectionMatchesPatch", "mergePendingCollection",
+    "resetAutoWatchObservationState", "getCollectionWriteState", "retireCollectionProgress", "trackCollectionWrite", "writeCollectionEdit", "handleCollectionOperationFailure", "setBusy", "openCollectionEditor", "closeCollectionEditor", "saveCollectionEditor", "setCollectionEditorSaving", "refreshCollectionAfterSave", "collectionMatchesPatch", "mergePendingCollection",
     "captureCollectionOperationContext", "isCollectionOperationContextCurrent", "getCollectionReadPath", "getCurrentUsername",
     "ensureToken", "hasCollection", "getCollectionType", "isRetryableApiError", "parseCollectionResponse",
     "createBgmApiRelayScope", "replaceBgmApiRelayScope", "isBgmApiRelayScopeActive", "finishBgmApiRelayScope",

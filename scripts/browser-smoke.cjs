@@ -1296,6 +1296,57 @@ async function tabs({ ctx, io, page, isExt, log, switchBV }) {
   await io.evaluate(() => fixture.releaseReply());
   await second.locator(firstEpisode + ".done").waitFor();
   log("另页重新收藏后观看首集，切走的旧页面不能取消新标记", [1001], await readProgress());
+
+  // Delete and recreate on the actual player tab. The first mark has
+  // already settled. Hold the second reply across the next deletion.
+  const session = isExt ? io : second;
+  const recreate = async pending => {
+    await rewatch.evaluate(el => el.pause());
+    await second.locator('[data-action="delete-collection"]').click();
+    await second.locator('[data-action="confirm-delete-collection"]').click();
+    const key = "biligumi.deleteBridge";
+    const deadline = Date.now() + 5000;
+    let task;
+    while (!task && Date.now() < deadline) {
+      const raw = await session.evaluate(async ({ ext, key }) =>
+        ext ? (await chrome.storage.local.get(key))[key] : GM_getValue(key, ""), { ext: isExt, key });
+      if (raw) task = JSON.parse(raw);
+      else await wait(30);
+    }
+    assert.equal(task?.subjectId, 101);
+    // Complete the simulated website action. The authenticated GET must
+    // now see a 404, and only a real POST can create a new collection.
+    await session.evaluate(async ({ ext, key, task }) => {
+      fixture.scenario = "creation";
+      fixture.collection = null;
+      fixture.progress = [];
+      const result = JSON.stringify({ ...task, status: "success", processingAt: Date.now(), completedAt: Date.now() });
+      if (ext) await chrome.storage.local.set({ [key]: result });
+      else {
+        localStorage.setItem("mockProgress", "[]");
+        GM_setValue(key, result);
+      }
+    }, { ext: isExt, key, task });
+    const collect = second.locator('[data-action="set-collection-type"][data-type="3"]');
+    await collect.waitFor();
+    if (pending) await session.evaluate(() => fixture.releaseReply());
+    await second.bringToFront();
+    await collect.click();
+    await second.locator(firstEpisode + ":not(.done)").waitFor();
+  };
+  await recreate(false);
+  await session.evaluate(() => { fixture.holdReply = true; });
+  await rewatch.evaluate(el => { el.currentTime = 0.1; });
+  await second.waitForFunction(() => !document.querySelector("video").seeking);
+  await rewatch.evaluate(el => el.play());
+  await waitForGate(session, "releaseReply");
+  log("同页删除并重新收藏后，从头重播仍可重新标记", [1001], await readProgress());
+  await recreate(true);
+  // A periodic sample should not inherit the previous watch, even when
+  // the delayed PATCH above released its duplicate suppression key.
+  await wait(5500);
+  log("删除后旧回包不能让暂停的播放器给新收藏标记进度", [[], 0],
+    [await readProgress(), await second.locator(firstEpisode + ".done").count()]);
 }
 (async () => {
   if (phase === "bench") return run(false);

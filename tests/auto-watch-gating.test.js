@@ -318,6 +318,31 @@ function addTrackingNavigation(source, sandbox) {
 }
 
 for (const [label, source] of [["userscript", userscriptSource], ["extension", extensionSource]]) {
+  test(label + ": replacing a collection clears only that subject's failed episode attempts", async () => {
+    for (const status of [404, 0, 403, 429]) {
+      const sandbox = createSandbox(source);
+      const { state, api } = sandbox;
+      const sibling = state.autoWatchFailures["71:11:scope"] = { count: 1, retryAt: 0, circuitOpen: true };
+      sandbox.patchImpl = rejectWith(status);
+      await crossThresholdNaturally(sandbox);
+      assert.equal(sandbox.patchCalls, 1, status);
+      const key = "7:11:scope";
+      const previous = state.autoWatchFailures[key];
+      if (status === 404) assert.equal(previous.circuitOpen, true);
+      if (!status) assert.ok(previous.retryAt > Date.now());
+      api.resetAutoWatchObservationState();
+      assert.equal(state.autoWatchFailures[key], previous, "a normal playback reset retains the failure");
+      api.resetAutoWatchObservationState({ collectionChanged: true });
+      assert.equal(state.autoWatchFailures[key], undefined, status);
+      assert.equal(state.autoWatchFailures["71:11:scope"], sibling);
+      sandbox.patchImpl = async () => {};
+      await playTo(sandbox, [7200]);
+      assert.equal(sandbox.patchCalls, 1, "the old frame cannot trigger a new mark");
+      await crossThresholdNaturally(sandbox);
+      assert.equal(sandbox.patchCalls, status === 403 || status === 429 ? 1 : 2, status);
+    }
+  });
+
   test(label + ": a non-episode verdict blocks a natural threshold crossing without persisting a pause", async () => {
     for (const extra of [true, false]) {
       const sandbox = createSandbox(source);

@@ -107,7 +107,7 @@ function routeHarness(source, extension, extraNames = []) {
   scope.scheduleEpisodeContextRefresh = () => { scope.episodeScheduleCount += 1; };
   const names = [
     "getRouteHrefWithoutTracking", "scheduleRouteRefresh", "refreshAfterRouteChange", "getStaleVideoCaption", "normalizeTitleText", "schedulePanelReposition", "resetAutoWatchObservationState",
-    "refreshCurrentEpisodeRecognitionState", "getCollectionWriteState", "trackCollectionWrite", "collectionMatchesPatch",
+    "refreshCurrentEpisodeRecognitionState", "getCollectionWriteState", "retireCollectionProgress", "trackCollectionWrite", "collectionMatchesPatch",
     "getPendingEpisodeProgress", "reconcileEpisodeProgress", "markEpisodeProgressConflict",
     "expireEpisodeAcknowledgements", "confirmEpisodeProgress",
     "captureCollectionOperationContext", "isCollectionOperationContextCurrent",

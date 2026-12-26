@@ -65,8 +65,23 @@ declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").nor
     const now = Date.now();
     const cutoff = now - COLLECTION_SEGMENT_PROGRESS_MAX_AGE_MS;
     const entries: [string, SegmentProgress][] = [];
+    const creations: [string, SegmentProgress][] = [];
     for (const [key, rawEntry] of Object.entries(source)) {
-      const entry: { completed?: unknown; updatedAt?: unknown } = rawEntry && typeof rawEntry === "object" ? rawEntry : {};
+      const entry: { completed?: unknown; updatedAt?: unknown; collectionCreatedAt?: unknown } = rawEntry && typeof rawEntry === "object" ? rawEntry : {};
+      // A different player can see the replacement before the deleting
+      // tab's 404 arrives. Match the lifetime and count of removal receipts
+      // without evicting any actual watches from the fragment cache.
+      if (key.startsWith("created|")) {
+        const ids = /^created\|([1-9]\d{0,15})\|([1-9]\d{0,15})$/.exec(key);
+        const created = entry.updatedAt;
+        if (ids && Number.isSafeInteger(Number(ids[1])) && Number.isSafeInteger(Number(ids[2]))
+          && Array.isArray(entry.completed) && entry.completed.length === 0
+          && typeof created === "number" && Number.isSafeInteger(created) && created > 0
+          && created <= now && created > now - 24 * 60 * 60 * 1000) {
+          creations.push([key, { completed: [], updatedAt: created }]);
+        }
+        continue;
+      }
       const completed = Array.from(new Set((Array.isArray(entry.completed) ? entry.completed : [])
         .map(Number)
         .filter((part) => Number.isInteger(part) && part > 0 && part <= MAX_COLLECTION_SEGMENTS)))
@@ -74,13 +89,17 @@ declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").nor
       if (!completed.length) continue;
       const updatedAt = Number(entry.updatedAt) || now;
       if (updatedAt < cutoff) continue;
-      entries.push([String(key), { completed, updatedAt }]);
+      const record: SegmentProgress = { completed, updatedAt };
+      const created = entry.collectionCreatedAt;
+      if (typeof created === "number" && Number.isSafeInteger(created) && created > 0
+        && created <= updatedAt && created <= now) record.collectionCreatedAt = created;
+      entries.push([key, record]);
     }
-    return Object.fromEntries(
-      entries
-        .sort((left, right) => right[1].updatedAt - left[1].updatedAt)
-        .slice(0, COLLECTION_SEGMENT_PROGRESS_MAX_ENTRIES),
-    );
+    const newest = (left: [string, SegmentProgress], right: [string, SegmentProgress]) => right[1].updatedAt - left[1].updatedAt;
+    return Object.fromEntries([
+      ...entries.sort(newest).slice(0, COLLECTION_SEGMENT_PROGRESS_MAX_ENTRIES),
+      ...creations.sort(newest).slice(0, 32),
+    ]);
   }
 
   function parseCollectionPartTitle(value: unknown, allowEnglishSplit = false, direct = false): PartLabel | null {

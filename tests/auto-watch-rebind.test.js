@@ -48,7 +48,7 @@ function harness(file) {
   };
   const names = [
     "checkAutoWatchProgress", "cancelPendingAutoWatch", "getLongVideoPartCacheKey", "getAutoWatchProgressSample", "getAutoWatchFailureRecord", "clearAutoWatchFailureRecord",
-    "captureCollectionOperationContext", "isCollectionOperationContextCurrent", "patchEpisodes", "getCollectionWriteState", "getPendingEpisodeProgress", "isEpisodeWriteUncertain",
+    "captureCollectionOperationContext", "isCollectionOperationContextCurrent", "patchEpisodes", "getCollectionWriteState", "retireCollectionProgress", "getPendingEpisodeProgress", "isEpisodeWriteUncertain",
     "expireEpisodeAcknowledgements", "confirmEpisodeProgress",
     "hasCollection", "ensureCollectionForEpisodeSync", "getEpisodeSortValue", "getNormalEpisodes", "getEpisodeCollectionType",
     "getCurrentNormalEpisode", "isCurrentEpisodeNumber", "updateAutoWatchJumpState", "applySingleEpisodeProgress",
@@ -1413,6 +1413,137 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         await fresh.crossThreshold();
         assert.deepEqual(fresh.patches, [], "a fresh P2 cannot reuse the old P1");
       }
+    }
+  });
+
+  test(label + ": a replacement collection cannot inherit a split or lose a new fragment to late deletion", async () => {
+    const source = readSource(file);
+    let now = Date.now();
+    const player = () => {
+      const watch = splitPlaylist(file);
+      watch.scope.Date = { now: () => now };
+      runInSandbox(extractFunction(source, "clearCollectionSegmentProgressForSubject", { async: true }), watch.scope);
+      return watch;
+    };
+    for (const mode of ["local", "third page", "first fragment", "renewed token", "old player", "queued"]) {
+      const old = player(), creator = player();
+      await old.crossThreshold();
+      const [key] = Object.keys(old.storage.progress);
+      const other = key.replace(/\|11$/, "|22"), sibling = key.replace("|101|", "|202|");
+      const legacy = structuredClone(old.storage.progress[key]);
+      assert.deepEqual(legacy.completed, [1]);
+      const active = mode === "local" ? creator : player();
+      const { scope, storage, patches, crossThreshold, move } = active;
+      storage.progress = { [other]: legacy, [sibling]: legacy };
+      if (mode !== "first fragment") storage.progress[key] = legacy;
+      const removedAt = ++now;
+      if (mode !== "first fragment") move(4);
+      const gate = Promise.withResolvers();
+      let pending;
+      if (mode === "queued") {
+        scope.bindingsUpdateQueue = gate.promise;
+        pending = crossThreshold();
+        await flush();
+      }
+      const createdAt = ++now;
+      creator.scope.getCollectionWriteState(101).collectionCreatedAt = createdAt;
+      if (mode !== "local") {
+        creator.storage.progress = structuredClone(storage.progress);
+        await creator.scope.clearCollectionSegmentProgressForSubject(101, 11, () => true, undefined, undefined, undefined, { createdAt });
+        storage.progress = structuredClone(creator.storage.progress);
+      }
+      if (mode === "renewed token") {
+        scope.state.accountVersion++;
+        storage.token = scope.state.token = "renewed";
+      }
+      if (mode === "old player") scope.getCollectionWriteState(101).collectionCreatedAt = removedAt - 1;
+      now++;
+      if (pending) {
+        gate.resolve();
+        await pending;
+        await scope.checkAutoWatchProgress();
+      } else await crossThreshold();
+      assert.deepEqual(patches, [], mode);
+      if (mode === "old player" || mode === "queued") {
+        assert.equal(storage.progress[key], undefined, "a crossing from the previous collection cannot contribute");
+        continue;
+      }
+      const first = mode === "first fragment";
+      assert.deepEqual(storage.progress[key]?.completed, first ? [1] : [2], mode);
+      assert.equal(storage.progress[key]?.collectionCreatedAt, createdAt, mode);
+      old.storage.progress = structuredClone(storage.progress);
+      await old.scope.clearCollectionSegmentProgressForSubject(101, 11, () => true, undefined, undefined, undefined, { removedAt });
+      storage.progress = structuredClone(old.storage.progress);
+      assert.equal(storage.progress[key]?.collectionCreatedAt, createdAt, mode);
+      assert.deepEqual(storage.progress[other], legacy, mode);
+      assert.deepEqual(storage.progress[sibling], legacy, mode);
+      move(first ? 4 : 3);
+      await crossThreshold();
+      assert.deepEqual(patches, [["/v0/users/-/collections/101/episodes", 1011]], mode);
+      assert.equal(storage.progress[key], undefined, mode);
+    }
+  });
+
+  test(label + ": split creation records respect resets, expiry, account ownership and the watch cache limit", async () => {
+    const { scope, storage, crossThreshold, move } = splitPlaylist(file);
+    let now = Date.now();
+    scope.Date = { now: () => now };
+    runInSandbox(extractFunction(readSource(file), "clearCollectionSegmentProgressForSubject", { async: true }), scope);
+    const clear = (options, before, allowed = true) => scope.clearCollectionSegmentProgressForSubject(
+      101, 11, () => true, async () => allowed, undefined, before, options);
+    await crossThreshold();
+    const old = structuredClone(storage.progress), [key] = Object.keys(old);
+    const createdAt = ++now;
+    await clear({ createdAt }, undefined, false);
+    assert.deepEqual(storage.progress, old, "a changed session cannot clear fragments or publish a creation");
+    await clear({ createdAt });
+    scope.resetAutoWatchObservationState({ collectionChanged: true });
+    await crossThreshold();
+    move(4);
+    assert.equal(await scope.recordCurrentCollectionSegmentProgressIfNeeded(), true);
+    await clear(undefined, old);
+    assert.deepEqual(storage.progress[key]?.completed, [1, 2], "a queued reset cannot subtract the old P1 from the replacement");
+    await clear(undefined, structuredClone(storage.progress));
+    assert.equal(storage.progress[key], undefined, "a current reset still clears the new watch");
+    move(3);
+    await crossThreshold();
+    assert.equal(storage.progress[key]?.collectionCreatedAt, createdAt, "reset keeps the current creation");
+    await clear({ removedAt: ++now });
+    assert.deepEqual(storage.progress, {});
+
+    const records = {};
+    for (let i = 0; i < scope.COLLECTION_SEGMENT_PROGRESS_MAX_ENTRIES; i++) records["part-" + i] = { completed: [1], updatedAt: now };
+    for (let i = 1; i <= 40; i++) records["created|101|" + i] = { completed: [], updatedAt: now - i };
+    for (const invalid of ["created|0|11", "created|101|0", "created|101|11|1", "created|101|9007199254740992"]) {
+      records[invalid] = { completed: [], updatedAt: now };
+    }
+    records["created|101|41"] = { completed: [], updatedAt: now + 1 };
+    const normalized = scope.normalizeCollectionSegmentProgress(records);
+    assert.equal(Object.keys(normalized).length, scope.COLLECTION_SEGMENT_PROGRESS_MAX_ENTRIES + 32);
+    assert.equal(normalized["created|101|32"].updatedAt, now - 32);
+    now += 24 * 60 * 60 * 1000;
+    assert.equal(Object.keys(scope.normalizeCollectionSegmentProgress(normalized)).length, scope.COLLECTION_SEGMENT_PROGRESS_MAX_ENTRIES);
+  });
+
+  test(label + ": a long-lived creator can finish parts started after its shared creation marker is gone", async () => {
+    for (const expired of [true, false]) {
+      const creator = splitPlaylist(file), fresh = splitPlaylist(file);
+      const { scope, storage, move, crossThreshold, patches } = creator;
+      let now = Date.now();
+      scope.Date = fresh.scope.Date = { now: () => now };
+      runInSandbox(extractFunction(readSource(file), "clearCollectionSegmentProgressForSubject", { async: true }), scope);
+      scope.getCollectionWriteState(101).collectionCreatedAt = now;
+      const create = id => scope.clearCollectionSegmentProgressForSubject(id, 11, () => true, undefined, undefined, undefined, { createdAt: now++ });
+      await create(101);
+      if (expired) now += 24 * 60 * 60 * 1000;
+      else for (let i = 1; i <= 32; i++) await create(101 + i);
+      fresh.storage.progress = structuredClone(storage.progress);
+      await fresh.crossThreshold();
+      storage.progress = structuredClone(fresh.storage.progress);
+      assert.equal(storage.progress["created|101|11"], undefined);
+      move(4);
+      await crossThreshold();
+      assert.deepEqual(patches, [["/v0/users/-/collections/101/episodes", 1011]]);
     }
   });
 

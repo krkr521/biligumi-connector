@@ -4,7 +4,12 @@ import type { SubjectBundleRequest, SubjectBundleState } from "../types/transpor
 
 export type { loadSubjectBundle, loadSubjectBundleFresh, loadSubjectBundlePreservingLocal };
 
-declare const state: SubjectBundleState;
+declare const state: SubjectBundleState & Pick<import("../types/collection").CollectionState, "accountId">
+  & Pick<import("../types/transport").EditorState, "collectionEditorContext">
+  & Pick<import("./auto-watch").AutoWatchSync, "autoEpisodeSyncing">;
+declare const resetAutoWatchObservationState: typeof import("./skip-controls").resetAutoWatchObservationState;
+declare const readJsonValueFresh: typeof import("./episodes").readJsonValueFresh;
+declare const normalizeCollectionSegmentProgress: typeof import("./collection-layout").normalizeCollectionSegmentProgress;
 declare const subjectBundleRequests: Map<string, SubjectBundleRequest>;
 declare const captureRouteContext: typeof import("./binding-store").captureRouteContext;
 declare const isRouteContextCurrent: typeof import("./binding-store").isRouteContextCurrent;
@@ -48,7 +53,8 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
     const firstRead = !state.collection && !state.collectionStatusKnown;
     // Retire a carried edit before choosing its refresh owner. For an
     // empty panel, consume older removals only once identity is known.
-    const catchUpAfterIdentity = firstRead && !state.pendingCollection && !state.ratingWrite && !state.collectionRefreshContext?.progressRefresh;
+    const catchUpAfterIdentity = (firstRead || (manual && !state.collection))
+      && !state.pendingCollection && !state.ratingWrite && !state.collectionRefreshContext?.progressRefresh;
     if (!catchUpAfterIdentity && (manual || firstRead) && state.token && state.catchUpEpisodeChange) {
       const account = state.accountVersion;
       await state.catchUpEpisodeChange();
@@ -126,6 +132,28 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
       // /me or its token check can outlive a deletion and a replacement.
       // A late listener must not invalidate the private GET starting now.
       if (collectionPath && uiContext.catchUpAfterIdentity && state.catchUpEpisodeChange) {
+        // A different tab may have re-created the collection since this
+        // player started, or after a private GET returned 404. Only date
+        // an empty, idle panel. Old edits must still see the removal.
+        const account = state.accountId;
+        const { version, readSeq: priorRead, deletionVersion } = writes;
+        const idle = () => !state.collection && !state.pendingCollection && !state.ratingWrite
+          && !writes.count && writes.version === version && writes.readSeq === priorRead && writes.deletionVersion === deletionVersion
+          && !writes.pendingEpisodeReplies?.size && !writes.unverifiedEpisodes?.size
+          && state.collectionEditorContext?.subjectId !== subjectId
+          && (!state.autoEpisodeSyncing || state.autoEpisodeSyncing.subjectId !== subjectId)
+          && !state.manualProgressWrites?.has(`${accountVersion}:${subjectId}`);
+        if (account && idle()) {
+          const stored = await readJsonValueFresh(STORAGE.collectionSegmentProgress, {}).catch(() => null);
+          if (!isCurrent()) return;
+          if (stored && account === state.accountId && idle()) {
+            const created = normalizeCollectionSegmentProgress(stored)[`created|${subjectId}|${account}`]?.updatedAt;
+            if (created && created > (writes.collectionCreatedAt || 0)) {
+              if (state.collectionStatusKnown || writes.collectionCreatedAt) resetAutoWatchObservationState({ collectionChanged: true });
+              writes.collectionCreatedAt = created;
+            }
+          }
+        }
         await state.catchUpEpisodeChange();
         if (!isCurrent()) return;
       }

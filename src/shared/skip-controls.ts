@@ -1,4 +1,5 @@
 import type { AutoWatchObservation, Episode, EpisodeListState, LongVideoGuess } from "../types/episodes";
+import type { AutoWatchFailure, AutoWatchSync } from "./auto-watch";
 
 export type {
   applySingleEpisodeProgress,
@@ -12,7 +13,8 @@ export type {
 type EpisodeInference = { episodeId: number };
 type SkipButtonPlacement = { host: HTMLElement; after: Element };
 
-declare const state: EpisodeListState & AutoWatchObservation & {
+declare const state: EpisodeListState & AutoWatchObservation & AutoWatchSync & {
+  autoWatchFailures: Record<string, AutoWatchFailure>;
   collectionMappings: import("../types/mapping").MappingTable;
   aiTitles?: { episodeId(): number | null | undefined; isNonMain?(): boolean };
   routeSelectionKey: string;
@@ -219,7 +221,17 @@ declare const isCurrentEpisodeNumber: typeof import("./episodes").isCurrentEpiso
     return waitForPlayback;
   }
 
-  function resetAutoWatchObservationState(options?: { keepBelowThreshold?: boolean }): void {
+  function resetAutoWatchObservationState(options?: { keepBelowThreshold?: boolean; collectionChanged?: boolean }): void {
+    if (options?.collectionChanged) {
+      // A new collection has no completed mark or retry to inherit. The
+      // old episode list may already be empty after a private refresh.
+      if (state.autoEpisodeSyncing) state.autoEpisodeSyncing.failureCancelled = true;
+      state.autoEpisodeSyncLastKey = "";
+      // Authentication failures and rate limits still apply account-wide.
+      for (const key of Object.keys(state.autoWatchFailures || {})) {
+        if (key.startsWith(`${state.subjectId}:`)) delete state.autoWatchFailures[key];
+      }
+    }
     delete state.autoWatchPendingSection;
     // A pause and immediate resume must still invalidate an older pending mark.
     state.autoWatchGeneration = (state.autoWatchGeneration || 0) + 1;

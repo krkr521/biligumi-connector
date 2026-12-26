@@ -48,6 +48,8 @@ export interface CollectionOperationContext {
   progressInput?: string;
   readonly deleting?: boolean;
   onVerifiedDeletion?: () => Promise<void>;
+  deletionCompletedAt?: number;
+  segmentStorageError?: string;
   readonly subjectId: number;
   readonly token: string;
   readonly accountVersion: number;
@@ -91,6 +93,8 @@ export interface CollectionWriteState {
   recoveredProgress?: { stale?: CollectionWriteState["progressStale"] };
   progressReadBarrier?: number;
   deletionVersion?: number;
+  // Start of the most recent accepted POST for this account and subject.
+  collectionCreatedAt?: number;
 }
 
 export interface CollectionState {

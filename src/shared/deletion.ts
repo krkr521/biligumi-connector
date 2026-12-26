@@ -58,6 +58,7 @@ declare const finishBgmApiRelayScope: typeof import("./relay").finishBgmApiRelay
 declare const bgmRequest: typeof import("./relay").bgmRequest;
 declare const bgmRequestPagedData: typeof import("./api").bgmRequestPagedData;
 declare const getCollectionWriteState: typeof import("./api").getCollectionWriteState;
+declare const retireCollectionProgress: typeof import("./api").retireCollectionProgress;
 
 declare const sleep: typeof import("./episodes").sleep;
 declare const parseBangumiWebUsername: typeof import("./api").parseBangumiWebUsername;
@@ -70,6 +71,7 @@ declare const handleCollectionOperationFailure: typeof import("./collection").ha
 declare const getNormalEpisodes: typeof import("./episodes").getNormalEpisodes;
 declare const getEpisodeCollectionType: typeof import("./episodes").getEpisodeCollectionType;
 declare const cancelPendingAutoWatch: typeof import("./auto-watch").cancelPendingAutoWatch;
+declare const resetAutoWatchObservationState: typeof import("./skip-controls").resetAutoWatchObservationState;
 declare const clearCollectionSegmentProgressForSubject: typeof import("./mapping").clearCollectionSegmentProgressForSubject;
 declare const applySingleEpisodeProgress: typeof import("./skip-controls").applySingleEpisodeProgress;
 declare const loadSubjectBundle: Platform["loadSubjectBundle"];
@@ -650,6 +652,11 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       return run(async () => {
         const previous = await readValueFresh(STORAGE.episodeChange, "").catch(() => "");
         let deleted = removals(previous);
+        const completedAt = context.deletionCompletedAt;
+        // Two verification GETs can finish in reverse order. Keep the
+        // latest receipt and any playback recorded since that removal.
+        if (removed && completedAt && deleted.some(([, owner, target, time]) => owner === signal[3]
+          && target === context.subjectId && time > completedAt && time <= Date.now())) return previous;
         // A different route may have seen this removal while showing
         // another subject. Do not cancel a new watch on the replacement.
         if (writer && deleted.some(([receipt, account, subject]) => account === writer.accountId
@@ -714,7 +721,9 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         for (const row of deleted) if (row[3] > now) row[3] = now;
         if (accountId && removed) {
           deleted = deleted.filter(([, owner, target]) => owner !== accountId || target !== context.subjectId);
-          deleted.push([key, accountId, context.subjectId, now]);
+          // Waiting for fragment storage cannot make a verified removal
+          // newer than a collection created while the lock was busy.
+          deleted.push([key, accountId, context.subjectId, Math.min(completedAt ?? now, now)]);
         }
         if (deleted.length) {
           while (signal.length < 9) signal.push("");
@@ -763,35 +772,33 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         return value;
       }).catch(() => undefined);
     };
-    const retireProgress = (writes: CollectionWriteState) => {
-      writes.deletionVersion = (writes.deletionVersion || 0) + 1;
-      writes.pendingEpisodeReplies?.forEach(reply => { reply.superseded = true; });
-      writes.unverifiedEpisodes?.clear();
-      writes.acknowledgedConflicts?.clear();
-      delete writes.progressStale;
-      delete writes.recoveredProgress;
-      writes.progressMissing = false;
-    };
     const retireCollection = (removedAt: number) => {
       const subject = state.subjectId;
       if (!subject) return;
       // A former POST may have succeeded before its response went missing.
       // Only a newer, intentional creation survives this removal.
       const creation = state.ratingWrite?.exists === false ? state.ratingWrite.createdAt : undefined;
-      if (creation && creation > removedAt && creation <= Date.now()) return;
+      if (creation && creation > removedAt && creation <= Date.now()) {
+        // Keep the newer POST alive. Until it succeeds there is no new
+        // playback, and a rejected POST must not leave the old mark active.
+        if (!state.collection) {
+          retireCollectionProgress(getCollectionWriteState(subject), subject);
+          resetAutoWatchObservationState({ collectionChanged: true });
+        }
+        return;
+      }
       const pending = state.pendingCollection;
-      if (!state.ratingWrite && pending && pending.accountVersion === state.accountVersion && pending.subjectId === subject
-        && pending.createdAt > removedAt && pending.createdAt <= Date.now()) return;
       const writes = getCollectionWriteState(subject);
-      retireProgress(writes);
+      retireCollectionProgress(writes, subject);
+      // A private read can already have seen the 404. Even an empty panel
+      // may still hold a threshold sample from the previous collection.
+      resetAutoWatchObservationState({ collectionChanged: true });
       const editor = state.collectionEditorContext?.subjectId === subject ? state.collectionEditorContext : null;
       if (!state.collection && !pending && !state.ratingWrite && !writes.activeProgressReads
         && !editor?.initialCollection?.type && !state.collectionRefreshContext?.progressRefresh) return;
       for (const scope of state.collectionWriteScopes.values()) {
         if (scope.origin.subjectId === subject && scope.origin.accountVersion === state.accountVersion) scope.closed = true;
       }
-      state.manualProgressWrites.delete(state.accountVersion + ":" + subject);
-      cancelPendingAutoWatch(getNormalEpisodes().map(ep => ep.id));
       state.pendingCollection = null;
       state.ratingWrite = null;
       state.collectionEditContext = null;
@@ -846,13 +853,14 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
           if (remember(handledRemovals, receipt)) continue;
           if (owner !== state.accountId || receipt.startsWith(source + ":")
             || removed.some(([, account, subjectId]) => account === owner && subjectId === target)) continue;
+          // Once a read confirms the POST, pendingCollection is gone.
+          // A delayed receipt must still leave the new record intact.
+          const writes = state.collectionWrites.get(state.accountVersion + ":" + target);
+          const creation = writes?.collectionCreatedAt;
+          if (creation && creation > created && creation <= Date.now()) continue;
           if (target === state.subjectId) retireCollection(created);
-          else {
-            // Pending writes survive navigation. Only retire those for
-            // the removed subject, leaving the current player untouched.
-            const writes = state.collectionWrites.get(state.accountVersion + ":" + target);
-            if (writes) retireProgress(writes);
-          }
+          // Pending writes survive navigation. Leave the current player alone.
+          else if (writes) retireCollectionProgress(writes, target);
         }
         if (handledRemovals.size > 32) handledRemovals = new Set([...handledRemovals].slice(-32));
       }
