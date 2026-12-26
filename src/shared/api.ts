@@ -45,7 +45,7 @@ interface WebRequest {
 }
 
 declare const state: Pick<CollectionState,
-  "token" | "username" | "accountVersion" | "collectionWrites" | "subjectBundleContext" | "collectionEditContext"
+  "token" | "username" | "accountVersion" | "collectionWrites" | "subjectBundleContext" | "collectionEditContext" | "confirmCurrentSession"
 > & { apiRelayAutoFallbackEnabled: boolean };
 declare const bgmRequest: typeof import("./relay").bgmRequest;
 declare const bgmRequestOnce: Platform["bgmRequestOnce"];
@@ -275,11 +275,29 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
       }
       return !wanted.size || Number(body.type) === 0;
     }
+    const replay = options.collectionReplay;
+    const before = replay?.pending ? (await replay.pending).collection : replay?.before;
     const username = state.username || (await read("/v0/me") as Partial<BgmAccount> | null)?.username;
     if (typeof username !== "string" || !username.trim()) throw new Error("写入超时，无法确认当前账号。请刷新后检查收藏。");
     const path = pathname.replace("/users/-/", "/users/" + encodeURIComponent(username) + "/");
     const collection = parseCollectionResponse(await read(path), subjectId);
-    return collectionMatchesPatch(collection, body, "verify");
+    if (collectionMatchesPatch(collection, body, "verify")) return true;
+    if (replay) {
+      // A lost response can hide a committed edit followed by a newer one
+      // in another tab. Only compare the fields this request would replace.
+      const patch: CollectionPatch = body;
+      const fields = Object.keys(patch) as (keyof CollectionPatch)[];
+      const changed = !collection || !before ? collection !== before : fields.some(key => {
+        const original = { [key]: before[key] };
+        return collectionMatchesPatch(before, original) && !collectionMatchesPatch(collection, original)
+          && !collectionMatchesPatch(collection, { [key]: patch[key] });
+      });
+      if (changed) {
+        replay.conflict = collection;
+        throw new Error("收藏记录已发生其他变化，已停止重试。请刷新后重新确认。");
+      }
+    }
+    return false;
   }
 
   async function bgmRequestWithRetry(method: BgmMethod, url: string, data: string | undefined, options: BgmTransportOptions): Promise<unknown> {
@@ -352,6 +370,14 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
           if (!canRetry()) throw error;
         }
       }
+    } catch (error) {
+      // Failed private requests bypass the normal checks before publishing a
+      // response. Retire a stale editor or prompt without masking the API error.
+      if (options.auth && options.authToken && options.authToken === state.token
+        && context.accountVersion === state.accountVersion && state.confirmCurrentSession) {
+        await state.confirmCurrentSession().catch(() => {});
+      }
+      throw error;
     } finally {
       if (bgmApiRetryRequests.delete(retryId)) render();
     }

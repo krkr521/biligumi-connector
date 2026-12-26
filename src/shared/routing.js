@@ -309,13 +309,8 @@
     state.bindingGuardMessage = "";
     if (state.unconfirmedVideoTitle) {
       const title = normalizeBindingToken(normalizeTitleText(getPageTitle()));
-      const initial = getPageInitialState();
-      const video = initial.videoData || initial.videoInfo || {};
-      const bvid = String(video.bvid || initial.bvid || "").toUpperCase();
-      const aid = /^(?:av)?0*([1-9]\d*)$/i.exec(String(video.aid || initial.aid || ""))?.[1];
-      const archive = state.routeSelectionKey.replace(/:p\d+$/, "");
-      const matches = archive === "/VIDEO/" + bvid || (aid && archive === "/VIDEO/AV" + aid);
-      if (title && (title !== state.unconfirmedVideoTitle || (matches && normalizeBindingToken(normalizeTitleText(video.title)) === title))) {
+      if (title && (title !== state.unconfirmedVideoTitle
+        || normalizeBindingToken(normalizeTitleText(getConfirmedArchiveTitle(state.routeSelectionKey))) === title)) {
         state.unconfirmedVideoTitle = "";
       }
     }

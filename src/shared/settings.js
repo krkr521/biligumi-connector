@@ -327,7 +327,9 @@
     if (!isIdentify && phase === "prompt" && state.aiTitles?.bindingPending?.()) {
       settingsHint = "AI 正在识别，仍可手动选择处理方式。";
     } else if (kind === "unavailable") {
-      settingsHint = "AI 识别失败，可点击底栏的 ↻ 重试，或手动选择处理方式。";
+      settingsHint = state.aiTitles?.accessUnavailable?.()
+        ? "暂时无法确认 AI 设置或白名单。可点击底栏的 ↻ 重新核对，或手动选择处理方式。"
+        : "AI 识别失败，可点击底栏的 ↻ 重试，或手动选择处理方式。";
     } else if (kind === "commentary") {
       settingsHint = "AI 识别为解说类视频，本次播放不会自动标记看过。";
     } else if (kind) {

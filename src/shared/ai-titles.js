@@ -32,13 +32,6 @@
     return row.first === row.last ? "P" + row.first : "P" + row.first + "–P" + row.last;
   }
 
-  function getStaleVideoCaption() {
-    if (!state.previousVideoHeadings?.length) return "";
-    const tab = normalizeBindingToken(normalizeTitleText(document.title));
-    const withoutCount = tab.replace(/^[（(]\d+\+?[)）]/, "").trim();
-    return state.previousVideoHeadings.find(title => title === tab || title === withoutCount) || "";
-  }
-
   function collectAiTitleFields() {
     const videoTitle = getPageTitle(true);
     let pageTitle = document.title;
@@ -215,6 +208,7 @@
     let whitelistRevision = 0;
     let settingsReadable = true;
     let whitelistReadable = true;
+    let rechecking = false;
     let timer = 0;
     let cached = null;
     let lastSubject = null;
@@ -348,8 +342,11 @@
     function listed(whitelist = state.whitelist) {
       return isSupportedWatchPage() && isWhitelistedPage(whitelist, true);
     }
+    function accessUnavailable() {
+      return !settingsReadable || !whitelistReadable;
+    }
     function allowed(whitelist) {
-      return settingsReadable && whitelistReadable && listed(whitelist);
+      return !accessUnavailable() && listed(whitelist);
     }
 
     function settled() {
@@ -479,7 +476,7 @@
     }
 
     function sync() {
-      if (!enabled || !settingsReadable || !whitelistReadable || state.routeRefreshPending) return;
+      if (!enabled || rechecking || accessUnavailable() || state.routeRefreshPending) return;
       const subject = state.subjectId || null;
       if (lastSubject !== subject) {
         lastSubject = subject;
@@ -763,7 +760,7 @@
 
     function longVideoKind(id) {
       if (!enabled || !listed() || !settled()) return null;
-      if (!settingsReadable || !whitelistReadable) {
+      if (accessUnavailable()) {
         return videoDecision?.kind === "commentary" && hasVideoDecision(id) ? "commentary" : "unavailable";
       }
       // Even if the first pass failed, the user can still bind a local
@@ -776,7 +773,10 @@
           || (videoDecision.kind === "unavailable" && videoDecision.id == null)) return videoDecision.kind;
         return "unverified";
       }
-      return confirmedSingle(id) != null ? "single" : null;
+      if (confirmedSingle(id) != null) return "single";
+      // A failed whitelist read can precede the request signature and
+      // even the duration. Leave the mode up to the user in that case.
+      return active?.error && !active.signature && current() ? "unavailable" : null;
     }
 
     function longVideoSingle(id) {
@@ -1018,7 +1018,18 @@
       return term && parseBangumiSubjectId(term) ? "" : term;
     }
 
+    function issueMarkup(label, detail, retryable = true) {
+      const text = retryable
+        ? `<button type="button" data-action="ai-recognize" title="${escapeHtml(detail)}点击重试，可能产生费用。" aria-label="${escapeHtml(label)}，点击重试">${escapeHtml(label)} <span aria-hidden="true">↻</span></button>`
+        : escapeHtml(label);
+      return `<span class="biligumi-foot-issue" role="status">${text}</span>`;
+    }
+
     function footer() {
+      const prompt = state.longVideoBindingPrompt;
+      if (prompt?.phase === "prompt" && !prompt.saving && accessUnavailable() && longVideoKind(prompt.subjectId) === "unavailable") {
+        return issueMarkup("AI 状态未确认", "将先核对 AI 设置和白名单。");
+      }
       const key = selection();
       if (!key || !active) return "";
       if (!current(key)) {
@@ -1035,16 +1046,28 @@
         : error.includes("授权") ? "AI 未授权" : "AI 识别失败";
       const retryable = error || issue === "未识别集数" || issue === "未识别分篇";
       const detail = analysis ? `${error || "无法确定分 P 和章节的对应关系。"}可自行选择候选并核对绑定。`
-        : active.videoError ? error : error ? `${error} 已使用本地识别规则。`
+        : active.videoError || !active.signature ? error : error ? `${error} 已使用本地识别规则。`
         : state.subjectId ? "未能确定对应的 Bangumi 章节。" : "已识别番名，未能确定当前集数。";
-      const text = retryable
-        ? `<button type="button" data-action="ai-recognize" title="${escapeHtml(detail)}点击重试，可能产生费用。" aria-label="${escapeHtml(label)}，点击重试">${escapeHtml(label)} <span aria-hidden="true">↻</span></button>`
-        : escapeHtml(label);
-      return `<span class="biligumi-foot-issue" role="status">${text}</span>`;
+      return issueMarkup(label, detail, retryable);
     }
 
-    function retry() {
-      if (state.longVideoBindingPrompt?.saving) return;
+    async function retry() {
+      const prompt = state.longVideoBindingPrompt;
+      if (prompt?.saving || rechecking) return;
+      if (accessUnavailable() || (active?.error && !active.signature && current())) {
+        const stamp = videoStamp();
+        const subject = state.subjectId;
+        rechecking = true;
+        try {
+          await reconcileAccess();
+        } finally {
+          rechecking = false;
+        }
+        // A manual choice may have finished during the two storage reads.
+        if (!enabled || !allowed() || stamp !== videoStamp() || subject !== state.subjectId
+          || prompt !== state.longVideoBindingPrompt || prompt?.saving) return sync();
+        if (current() && !active.error && !preview()?.error) return sync();
+      }
       const item = preview();
       if (!item && active?.error && !state.subjectId && current() && state.nonMainResults?.length) {
         const recovery = getAiTitleRecovery();
@@ -1058,7 +1081,7 @@
         preparePreview(true);
       }
     }
-    return { footer, inputKeyword, retry, sync, observe, keyword, episodeId, refreshSettings, reconcileAccess,
+    return { footer, inputKeyword, retry, sync, observe, keyword, episodeId, refreshSettings, reconcileAccess, accessUnavailable,
       preparePreview, preview, bindingPending, isNonMain, modelNonMainKey,
       canUsePartTitle, longVideoKind, longVideoSpan, longVideoSingle, longVideoPending };
   }

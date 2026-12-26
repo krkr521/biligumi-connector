@@ -195,17 +195,24 @@
       .map(([key, value]) => [stripWhitelistComment(key), cleanOwnerName(value)]));
   }
 
+  function matchesVideoAid(aid, initial, video) {
+    return (video.aid != null || initial.aid != null)
+      && [video.aid, initial.aid].every(id => id == null || ((typeof id === "string" || Number.isSafeInteger(id))
+        && /^(?:av)?0*([1-9]\d*)$/i.exec(String(id))?.[1] === aid))
+      && (!video.bvid || !initial.bvid || String(initial.bvid).toUpperCase() === String(video.bvid).toUpperCase());
+  }
+
   function getPageOwnerInfo() {
     const initial = getPageInitialState();
     const videoData = initial.videoData || initial.videoInfo || {};
     const currentBvidMatch = location.pathname.match(/\/video\/(BV[\w]+)/i);
     const currentBvid = currentBvidMatch ? currentBvidMatch[1].toUpperCase() : "";
     const currentAid = /^\/video\/av0*([1-9]\d*)(?:\/|$)/i.exec(location.pathname)?.[1];
-    const rawAid = videoData.aid || initial.aid;
-    const aidMatches = currentAid && (typeof rawAid === "string" || Number.isSafeInteger(rawAid))
-      && currentAid === /^(?:av)?0*([1-9]\d*)$/i.exec(String(rawAid))?.[1];
     const initialBvid = String(videoData.bvid || initial.bvid || "").toUpperCase();
-    const initialMatchesPage = !currentBvid || initialBvid === currentBvid;
+    // An AV route can still expose the previous BV and uploader without
+    // any aid. Only a verified snapshot may supply that archive's owner.
+    const aidMatches = currentAid && matchesVideoAid(currentAid, initial, videoData);
+    const initialMatchesPage = currentAid ? aidMatches : !currentBvid || initialBvid === currentBvid;
     const owner = initialMatchesPage ? getInitialOwnerInfo(initial, videoData) : {};
     const mid = String(owner.mid || owner.uid || (initialMatchesPage ? videoData.mid : "") || "").trim();
     // A new video and its title can arrive before the previous uploader card
@@ -219,7 +226,12 @@
       // and uploader card. A card still mounted from another archive cannot
       // establish this uploader's whitelist, aliases or watch threshold.
       const cards = state.ownerCards ||= new WeakMap();
-      const previous = cards.get(domOwner.node);
+      // A SPA can replace just the link inside the previous BV's card.
+      // Trust a new link normally unless its container and the lingering
+      // page snapshot both still identify the previous archive.
+      const slot = domOwner.node.closest?.(".up-info-container, .up-panel-container");
+      const priorSlot = currentAid && !aidMatches && initialBvid && slot && cards.get(slot);
+      const previous = cards.get(domOwner.node) || (priorSlot?.archive === initialBvid ? priorSlot : null);
       const identity = domMid || domOwner.name;
       // A real uploader slot may still be empty on first paint. Pages with
       // no slot at all retain their ordinary per-archive fallback.
@@ -231,7 +243,9 @@
         return { mid: "", uid: "", name: "", username: "" };
       }
       if ((!hasCurrentVideoOwner || domMid === mid) && (previous?.archive !== archive || previous.identity !== identity)) {
-        cards.set(domOwner.node, { archive, identity });
+        const record = { archive, identity };
+        cards.set(domOwner.node, record);
+        if (slot && slot !== domOwner.node) cards.set(slot, record);
       }
     }
     if (domMid && (!hasCurrentVideoOwner || domMid === mid)) {
@@ -385,6 +399,25 @@
       .replace(/\s+/g, "");
   }
 
+  function getStaleVideoCaption(previous) {
+    if (!previous && !state.previousVideoHeadings?.length) return "";
+    const tab = normalizeBindingToken(normalizeTitleText(document.title));
+    const withoutCount = tab.replace(/^[（(]\d+\+?[)）]/, "").trim();
+    if (previous && (previous === tab || previous === withoutCount)) return previous;
+    return state.previousVideoHeadings?.find(title => title === tab || title === withoutCount) || "";
+  }
+
+  function getConfirmedArchiveTitle(selection) {
+    const archive = selection.replace(/:p\d+$/, "");
+    const initial = getPageInitialState();
+    const video = initial.videoData || initial.videoInfo || {};
+    if (typeof video.title !== "string") return "";
+    const bvid = String(video.bvid || initial.bvid || "").toUpperCase();
+    const aid = /^\/VIDEO\/AV([1-9]\d*)$/.exec(archive)?.[1];
+    const matches = aid ? matchesVideoAid(aid, initial, video) : /^BV\w+$/.test(bvid) && archive === "/VIDEO/" + bvid;
+    return matches ? video.title.trim() : "";
+  }
+
   function getPageTitle(preservePunctuation = false) {
     const titleSelectors = [
       "h1.video-title",
@@ -397,6 +430,24 @@
       const el = document.querySelector(selector);
       const text = el && getElementTitleText(el, preservePunctuation);
       if (text) return text;
+    }
+    // During a BV/AV change the tab can still name the previous video,
+    // even with a newly updated unread count. The new archive metadata can
+    // also arrive before the old player stops. Use it only to corroborate
+    // the caption, keeping real leading numbers in the title.
+    if (/^\/video\//i.test(location.pathname)) {
+      const selection = getCurrentRouteSelectionKey();
+      const title = getConfirmedArchiveTitle(selection);
+      if (title) {
+        const caption = String(document.title || "").replace(/_哔哩哔哩_bilibili$/i, "");
+        if (caption === title || caption.replace(/^[（(]\d+\+?[)）]\s*/, "") === title) {
+          return preservePunctuation ? title : normalizeTitleText(title);
+        }
+      }
+      const switching = state.routeSelectionKey && state.routeSelectionKey.replace(/:p\d+$/, "")
+        !== selection.replace(/:p\d+$/, "");
+      if (getStaleVideoCaption(state.unconfirmedVideoTitle
+        || (switching && normalizeBindingToken(normalizeTitleText(state.rawTitle))))) return "";
     }
     return document.title;
   }

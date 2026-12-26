@@ -176,6 +176,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       isOfficialBangumiPage: () => false, isVideoCollectionSelectionAheadOfRoute: () => false,
       getCurrentVideoPartContext: () => ({ partNo: 1 }), getLongVideoEpisodeModeDecision: () => false,
       getActiveVideoElement: () => null, getLongVideoDurationSeconds: () => duration,
+      getPageTitle: () => title,
       collectAiTitleFields: () => ({ pageTitle, videoTitle: title, partTitle: title, partNumber: 1, seriesTitle }),
       requestAiTitle(fields) {
         calls.push(fields);

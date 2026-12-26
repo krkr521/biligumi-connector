@@ -127,7 +127,7 @@ function beginRoute(scope) {
 function videoHistoryHarness(source, extension, bindings) {
   const scope = routeHarness(source, extension, [
     "observeRouteChanges", "hookHistoryNavigation", "getCurrentRouteKey", "getCurrentRouteSelectionKey",
-    "getCurrentPartNoFromUrl", "getBvIdFromUrl", "getCurrentBinding", "getBindingKeysForCurrentPage",
+    "getCurrentPartNoFromUrl", "getBvIdFromUrl", "getConfirmedArchiveTitle", "matchesVideoAid", "getCurrentBinding", "getBindingKeysForCurrentPage",
     "getDirectBindingKeysForCurrentPage", "migrateCurrentBindingKeys", "mergeBindingKeys",
   ]);
   const events = {};

@@ -139,7 +139,7 @@ function ownerHarness(source, label) {
   scope.document.querySelector = selector => selector.startsWith(".up-name[") ? anchor : null;
   scope.document.querySelectorAll = selector => selector === "a[href*='space.bilibili.com/42']" ? [anchor] : [];
   runInSandbox(functions(source, [
-    "getPageInitialState", "getPageOwnerInfo", "getInitialOwnerInfo", "getPrimaryDomOwnerInfo",
+    "getPageInitialState", "getPageOwnerInfo", "matchesVideoAid", "getInitialOwnerInfo", "getPrimaryDomOwnerInfo",
     "findDomOwnerByRole", "uniqueElements", "isNonOwnerSpaceAnchor", "ownerInfoFromAnchor",
     "findDomOwnerNameByMid", "getSpaceMidFromHref", "getOwnerNameNearAnchor", "cleanOwnerName", "isSuspiciousOwnerName",
     "isWhitelistedPage", "isWhitelistedOwner", "getWhitelistCandidates", "matchesWhitelistEntry", "getBvIdFromUrl",
@@ -155,8 +155,8 @@ function ownerHarness(source, label) {
       "normalizeBilibiliStateHref", "normalizeNumericId", "normalizePublicText",
     ]), collector);
   }
-  const snapshot = (bvid, owner, aid) => {
-    const initial = { videoData: { bvid, owner, aid } };
+  const snapshot = (bvid, owner, aid, root = {}) => {
+    const initial = { ...root, videoData: { bvid, owner, aid } };
     if (label === "extension") {
       collector.__INITIAL_STATE__ = initial;
       const raw = collector.collectBilibiliPublicPageState();
@@ -279,6 +279,57 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     snapshot("BV1D4bV6AE8p", { mid: 420, name: "旧频道" });
     assert.equal(scope.isWhitelistedPage(["420"], true), true);
     assert.equal(scope.getAutoWatchThreshold(), 20);
+  });
+
+  test(label + ": AV navigation cannot use a missing or conflicting archive identity for its uploader", () => {
+    const { scope, anchor, snapshot } = ownerHarness(source, label);
+    const old = { mid: 420, name: "旧频道" };
+    snapshot("BV1TEST", old);
+    assert.equal(scope.shouldRenderFullPanel(), true);
+    scope.location.href = "https://www.bilibili.com/video/av0001002/";
+    scope.state.pageKey = scope.getPageKey();
+    scope.state.routeSelectionKey = scope.getCurrentRouteSelectionKey();
+    scope.document.querySelector = () => null;
+    for (const [aid, root] of [[undefined], [1001], [1002, { aid: 1001 }], [1002, { bvid: "BV1NEXT" }]]) {
+      snapshot("BV1TEST", old, aid, root);
+      assert.equal(scope.shouldRenderFullPanel(), false);
+      assert.equal(scope.isWhitelistedOwner(), false);
+      assert.equal(scope.getAutoWatchThreshold(), 50);
+      assert.equal(scope.getLongVideoOffsetSeconds(), 7200);
+      assert.ok(!scope.state.waitingForOwnerCard);
+      assert.equal(scope.isWhitelistedPage(["/video/av1002"], true), true);
+    }
+    const slot = {};
+    scope.document.querySelector = selector => selector === ".up-info-container, .up-panel-container" ? slot : null;
+    snapshot("BV1TEST", old);
+    assert.equal(scope.getPageOwnerInfo().mid, "");
+    assert.equal(scope.state.waitingForOwnerCard, slot);
+    scope.document.querySelector = selector => selector.startsWith(".up-name[") ? anchor : null;
+    anchor.mid = "42";
+    anchor.textContent = "新频道";
+    assert.equal(scope.getAutoWatchThreshold(), 90);
+    scope.document.querySelector = () => null;
+    snapshot("BV1NEXT", old, "av001002");
+    assert.equal(scope.getAutoWatchThreshold(), 20);
+  });
+
+  test(label + ": an AV cannot inherit the same link redrawn inside the previous BV uploader card", () => {
+    const { scope, anchor, snapshot } = ownerHarness(source, label);
+    const slot = {};
+    anchor.closest = selector => selector.includes(".up-info-container") ? slot : null;
+    const owner = { mid: 420, name: "旧频道" };
+    snapshot("BV1TEST", owner);
+    assert.equal(scope.isWhitelistedOwner(), true);
+    scope.location.href = "https://www.bilibili.com/video/av1002/";
+    scope.state.pageKey = scope.getPageKey();
+    scope.state.routeSelectionKey = scope.getCurrentRouteSelectionKey();
+    const clone = { ...anchor };
+    scope.document.querySelector = selector => selector.startsWith(".up-name[") ? clone : null;
+    snapshot("BV1TEST", owner);
+    assert.equal(scope.isWhitelistedOwner(), false);
+    assert.equal(scope.state.waitingForOwnerCard, clone);
+    snapshot("BV1NEXT", owner);
+    assert.equal(scope.isWhitelistedOwner(), true, "a new snapshot can confirm another upload by the same author");
   });
 
   test(label + ": only a verified AV may supersede the old uploader card", async () => {

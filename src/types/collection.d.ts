@@ -179,6 +179,11 @@ export type BgmRequestBody = CollectionBody | {
 export interface BgmRequestOptions {
   withoutProgressLock?: (ask: () => Promise<RelayDecision>) => Promise<RelayDecision>;
   validateEpisodeProgress?: (rows: EpisodeCollection[]) => void;
+  collectionReplay?: {
+    before: CollectionPatch | null;
+    pending?: Promise<Pick<CollectionState, "collection">>;
+    conflict?: CollectionPatch | null;
+  };
   canContinue?: () => boolean;
   revalidateBinding?: () => Promise<boolean>;
   method?: BgmMethod;

@@ -3896,13 +3896,8 @@
     state.bindingGuardMessage = "";
     if (state.unconfirmedVideoTitle) {
       const title = normalizeBindingToken(normalizeTitleText(getPageTitle()));
-      const initial = getPageInitialState();
-      const video = initial.videoData || initial.videoInfo || {};
-      const bvid = String(video.bvid || initial.bvid || "").toUpperCase();
-      const aid = /^(?:av)?0*([1-9]\d*)$/i.exec(String(video.aid || initial.aid || ""))?.[1];
-      const archive = state.routeSelectionKey.replace(/:p\d+$/, "");
-      const matches = archive === "/VIDEO/" + bvid || (aid && archive === "/VIDEO/AV" + aid);
-      if (title && (title !== state.unconfirmedVideoTitle || (matches && normalizeBindingToken(normalizeTitleText(video.title)) === title))) {
+      if (title && (title !== state.unconfirmedVideoTitle
+        || normalizeBindingToken(normalizeTitleText(getConfirmedArchiveTitle(state.routeSelectionKey))) === title)) {
         state.unconfirmedVideoTitle = "";
       }
     }
@@ -6559,7 +6554,9 @@
     if (!isIdentify && phase === "prompt" && state.aiTitles?.bindingPending?.()) {
       settingsHint = "AI 正在识别，仍可手动选择处理方式。";
     } else if (kind === "unavailable") {
-      settingsHint = "AI 识别失败，可点击底栏的 ↻ 重试，或手动选择处理方式。";
+      settingsHint = state.aiTitles?.accessUnavailable?.()
+        ? "暂时无法确认 AI 设置或白名单。可点击底栏的 ↻ 重新核对，或手动选择处理方式。"
+        : "AI 识别失败，可点击底栏的 ↻ 重试，或手动选择处理方式。";
     } else if (kind === "commentary") {
       settingsHint = "AI 识别为解说类视频，本次播放不会自动标记看过。";
     } else if (kind) {
@@ -7534,13 +7531,6 @@
     return row.first === row.last ? "P" + row.first : "P" + row.first + "–P" + row.last;
   }
 
-  function getStaleVideoCaption() {
-    if (!state.previousVideoHeadings?.length) return "";
-    const tab = normalizeBindingToken(normalizeTitleText(document.title));
-    const withoutCount = tab.replace(/^[（(]\d+\+?[)）]/, "").trim();
-    return state.previousVideoHeadings.find(title => title === tab || title === withoutCount) || "";
-  }
-
   function collectAiTitleFields() {
     const videoTitle = getPageTitle(true);
     let pageTitle = document.title;
@@ -7717,6 +7707,7 @@
     let whitelistRevision = 0;
     let settingsReadable = true;
     let whitelistReadable = true;
+    let rechecking = false;
     let timer = 0;
     let cached = null;
     let lastSubject = null;
@@ -7850,8 +7841,11 @@
     function listed(whitelist = state.whitelist) {
       return isSupportedWatchPage() && isWhitelistedPage(whitelist, true);
     }
+    function accessUnavailable() {
+      return !settingsReadable || !whitelistReadable;
+    }
     function allowed(whitelist) {
-      return settingsReadable && whitelistReadable && listed(whitelist);
+      return !accessUnavailable() && listed(whitelist);
     }
 
     function settled() {
@@ -7981,7 +7975,7 @@
     }
 
     function sync() {
-      if (!enabled || !settingsReadable || !whitelistReadable || state.routeRefreshPending) return;
+      if (!enabled || rechecking || accessUnavailable() || state.routeRefreshPending) return;
       const subject = state.subjectId || null;
       if (lastSubject !== subject) {
         lastSubject = subject;
@@ -8265,7 +8259,7 @@
 
     function longVideoKind(id) {
       if (!enabled || !listed() || !settled()) return null;
-      if (!settingsReadable || !whitelistReadable) {
+      if (accessUnavailable()) {
         return videoDecision?.kind === "commentary" && hasVideoDecision(id) ? "commentary" : "unavailable";
       }
       // Even if the first pass failed, the user can still bind a local
@@ -8278,7 +8272,10 @@
           || (videoDecision.kind === "unavailable" && videoDecision.id == null)) return videoDecision.kind;
         return "unverified";
       }
-      return confirmedSingle(id) != null ? "single" : null;
+      if (confirmedSingle(id) != null) return "single";
+      // A failed whitelist read can precede the request signature and
+      // even the duration. Leave the mode up to the user in that case.
+      return active?.error && !active.signature && current() ? "unavailable" : null;
     }
 
     function longVideoSingle(id) {
@@ -8520,7 +8517,18 @@
       return term && parseBangumiSubjectId(term) ? "" : term;
     }
 
+    function issueMarkup(label, detail, retryable = true) {
+      const text = retryable
+        ? `<button type="button" data-action="ai-recognize" title="${escapeHtml(detail)}点击重试，可能产生费用。" aria-label="${escapeHtml(label)}，点击重试">${escapeHtml(label)} <span aria-hidden="true">↻</span></button>`
+        : escapeHtml(label);
+      return `<span class="biligumi-foot-issue" role="status">${text}</span>`;
+    }
+
     function footer() {
+      const prompt = state.longVideoBindingPrompt;
+      if (prompt?.phase === "prompt" && !prompt.saving && accessUnavailable() && longVideoKind(prompt.subjectId) === "unavailable") {
+        return issueMarkup("AI 状态未确认", "将先核对 AI 设置和白名单。");
+      }
       const key = selection();
       if (!key || !active) return "";
       if (!current(key)) {
@@ -8537,16 +8545,28 @@
         : error.includes("授权") ? "AI 未授权" : "AI 识别失败";
       const retryable = error || issue === "未识别集数" || issue === "未识别分篇";
       const detail = analysis ? `${error || "无法确定分 P 和章节的对应关系。"}可自行选择候选并核对绑定。`
-        : active.videoError ? error : error ? `${error} 已使用本地识别规则。`
+        : active.videoError || !active.signature ? error : error ? `${error} 已使用本地识别规则。`
         : state.subjectId ? "未能确定对应的 Bangumi 章节。" : "已识别番名，未能确定当前集数。";
-      const text = retryable
-        ? `<button type="button" data-action="ai-recognize" title="${escapeHtml(detail)}点击重试，可能产生费用。" aria-label="${escapeHtml(label)}，点击重试">${escapeHtml(label)} <span aria-hidden="true">↻</span></button>`
-        : escapeHtml(label);
-      return `<span class="biligumi-foot-issue" role="status">${text}</span>`;
+      return issueMarkup(label, detail, retryable);
     }
 
-    function retry() {
-      if (state.longVideoBindingPrompt?.saving) return;
+    async function retry() {
+      const prompt = state.longVideoBindingPrompt;
+      if (prompt?.saving || rechecking) return;
+      if (accessUnavailable() || (active?.error && !active.signature && current())) {
+        const stamp = videoStamp();
+        const subject = state.subjectId;
+        rechecking = true;
+        try {
+          await reconcileAccess();
+        } finally {
+          rechecking = false;
+        }
+        // A manual choice may have finished during the two storage reads.
+        if (!enabled || !allowed() || stamp !== videoStamp() || subject !== state.subjectId
+          || prompt !== state.longVideoBindingPrompt || prompt?.saving) return sync();
+        if (current() && !active.error && !preview()?.error) return sync();
+      }
       const item = preview();
       if (!item && active?.error && !state.subjectId && current() && state.nonMainResults?.length) {
         const recovery = getAiTitleRecovery();
@@ -8560,7 +8580,7 @@
         preparePreview(true);
       }
     }
-    return { footer, inputKeyword, retry, sync, observe, keyword, episodeId, refreshSettings, reconcileAccess,
+    return { footer, inputKeyword, retry, sync, observe, keyword, episodeId, refreshSettings, reconcileAccess, accessUnavailable,
       preparePreview, preview, bindingPending, isNonMain, modelNonMainKey,
       canUsePartTitle, longVideoKind, longVideoSpan, longVideoSingle, longVideoPending };
   }
@@ -11170,6 +11190,13 @@
       && Date.now() - pending.createdAt <= 5 * 60 * 1000 ? pending : null;
     const rollback = previous?.confirmed ?? Promise.resolve({ collection: state.collection, pendingCollection: recent });
     const payload = { ...patch };
+    const fields = Object.keys(payload);
+    // A previous optimistic edit may fail while the newer request waits
+    // for its transport. Compare overlapping fields against its settled value.
+    const collectionReplay = {
+      before: exists ? state.collection : null,
+      pending: previous && recent && fields.some(key => Object.hasOwn(recent, key)) ? previous.confirmed : undefined,
+    };
     const metadata = { subjectId: context.subjectId, accountVersion: context.accountVersion, createdAt: Date.now() };
     const draft = exists ? { ...recent, ...payload, ...metadata, snapshot: recent?.snapshot ?? state.collection } : null;
     // A rating, status or comment PATCH doesn't change any episode. Its
@@ -11203,6 +11230,7 @@
       if (!isCollectionOperationContextCurrent(context)) throw new Error("当前条目或账号已切换。");
       await bgmRequest(`/v0/users/-/collections/${context.subjectId}`, {
         method: exists ? "PATCH" : "POST", auth: true, authToken: context.token, body: payload, expectNoContent: true,
+        collectionReplay,
       });
     };
     const write = send();
@@ -11218,7 +11246,17 @@
         if (previous && !state.busy) render();
       }
       return { collection, pendingCollection };
-    }, () => rollback);
+    }, async () => {
+      const saved = await rollback;
+      const { conflict } = collectionReplay;
+      if (conflict === undefined || !saved.pendingCollection) return saved;
+      // A previous acknowledgement can still be hiding a lagging replica.
+      // Do not let it hide a conflicting edit on the requested refresh.
+      const pending = { ...saved.pendingCollection };
+      for (const key of fields) delete pending[key];
+      const remaining = ["type", "rate", "comment", "tags", "private"].some(key => Object.hasOwn(pending, key));
+      return { ...saved, pendingCollection: conflict && remaining ? pending : null };
+    });
     state.ratingWrite = { context, exists, confirmed };
     render();
     void confirmed.then((saved) => {
@@ -17229,11 +17267,29 @@
       }
       return !wanted.size || Number(body.type) === 0;
     }
+    const replay = options.collectionReplay;
+    const before = replay?.pending ? (await replay.pending).collection : replay?.before;
     const username = state.username || (await read("/v0/me"))?.username;
     if (typeof username !== "string" || !username.trim()) throw new Error("写入超时，无法确认当前账号。请刷新后检查收藏。");
     const path = pathname.replace("/users/-/", "/users/" + encodeURIComponent(username) + "/");
     const collection = parseCollectionResponse(await read(path), subjectId);
-    return collectionMatchesPatch(collection, body, "verify");
+    if (collectionMatchesPatch(collection, body, "verify")) return true;
+    if (replay) {
+      // A lost response can hide a committed edit followed by a newer one
+      // in another tab. Only compare the fields this request would replace.
+      const patch = body;
+      const fields = Object.keys(patch);
+      const changed = !collection || !before ? collection !== before : fields.some(key => {
+        const original = { [key]: before[key] };
+        return collectionMatchesPatch(before, original) && !collectionMatchesPatch(collection, original)
+          && !collectionMatchesPatch(collection, { [key]: patch[key] });
+      });
+      if (changed) {
+        replay.conflict = collection;
+        throw new Error("收藏记录已发生其他变化，已停止重试。请刷新后重新确认。");
+      }
+    }
+    return false;
   }
 
   async function bgmRequestWithRetry(method, url, data, options) {
@@ -17306,6 +17362,14 @@
           if (!canRetry()) throw error;
         }
       }
+    } catch (error) {
+      // Failed private requests bypass the normal checks before publishing a
+      // response. Retire a stale editor or prompt without masking the API error.
+      if (options.auth && options.authToken && options.authToken === state.token
+        && context.accountVersion === state.accountVersion && state.confirmCurrentSession) {
+        await state.confirmCurrentSession().catch(() => {});
+      }
+      throw error;
     } finally {
       if (bgmApiRetryRequests.delete(retryId)) render();
     }
@@ -18255,17 +18319,24 @@
       .map(([key, value]) => [stripWhitelistComment(key), cleanOwnerName(value)]));
   }
 
+  function matchesVideoAid(aid, initial, video) {
+    return (video.aid != null || initial.aid != null)
+      && [video.aid, initial.aid].every(id => id == null || ((typeof id === "string" || Number.isSafeInteger(id))
+        && /^(?:av)?0*([1-9]\d*)$/i.exec(String(id))?.[1] === aid))
+      && (!video.bvid || !initial.bvid || String(initial.bvid).toUpperCase() === String(video.bvid).toUpperCase());
+  }
+
   function getPageOwnerInfo() {
     const initial = getPageInitialState();
     const videoData = initial.videoData || initial.videoInfo || {};
     const currentBvidMatch = location.pathname.match(/\/video\/(BV[\w]+)/i);
     const currentBvid = currentBvidMatch ? currentBvidMatch[1].toUpperCase() : "";
     const currentAid = /^\/video\/av0*([1-9]\d*)(?:\/|$)/i.exec(location.pathname)?.[1];
-    const rawAid = videoData.aid || initial.aid;
-    const aidMatches = currentAid && (typeof rawAid === "string" || Number.isSafeInteger(rawAid))
-      && currentAid === /^(?:av)?0*([1-9]\d*)$/i.exec(String(rawAid))?.[1];
     const initialBvid = String(videoData.bvid || initial.bvid || "").toUpperCase();
-    const initialMatchesPage = !currentBvid || initialBvid === currentBvid;
+    // An AV route can still expose the previous BV and uploader without
+    // any aid. Only a verified snapshot may supply that archive's owner.
+    const aidMatches = currentAid && matchesVideoAid(currentAid, initial, videoData);
+    const initialMatchesPage = currentAid ? aidMatches : !currentBvid || initialBvid === currentBvid;
     const owner = initialMatchesPage ? getInitialOwnerInfo(initial, videoData) : {};
     const mid = String(owner.mid || owner.uid || (initialMatchesPage ? videoData.mid : "") || "").trim();
     // A new video and its title can arrive before the previous uploader card
@@ -18279,7 +18350,12 @@
       // and uploader card. A card still mounted from another archive cannot
       // establish this uploader's whitelist, aliases or watch threshold.
       const cards = state.ownerCards ||= new WeakMap();
-      const previous = cards.get(domOwner.node);
+      // A SPA can replace just the link inside the previous BV's card.
+      // Trust a new link normally unless its container and the lingering
+      // page snapshot both still identify the previous archive.
+      const slot = domOwner.node.closest?.(".up-info-container, .up-panel-container");
+      const priorSlot = currentAid && !aidMatches && initialBvid && slot && cards.get(slot);
+      const previous = cards.get(domOwner.node) || (priorSlot?.archive === initialBvid ? priorSlot : null);
       const identity = domMid || domOwner.name;
       // A real uploader slot may still be empty on first paint. Pages with
       // no slot at all retain their ordinary per-archive fallback.
@@ -18291,7 +18367,9 @@
         return { mid: "", uid: "", name: "", username: "" };
       }
       if ((!hasCurrentVideoOwner || domMid === mid) && (previous?.archive !== archive || previous.identity !== identity)) {
-        cards.set(domOwner.node, { archive, identity });
+        const record = { archive, identity };
+        cards.set(domOwner.node, record);
+        if (slot && slot !== domOwner.node) cards.set(slot, record);
       }
     }
     if (domMid && (!hasCurrentVideoOwner || domMid === mid)) {
@@ -18445,6 +18523,25 @@
       .replace(/\s+/g, "");
   }
 
+  function getStaleVideoCaption(previous) {
+    if (!previous && !state.previousVideoHeadings?.length) return "";
+    const tab = normalizeBindingToken(normalizeTitleText(document.title));
+    const withoutCount = tab.replace(/^[（(]\d+\+?[)）]/, "").trim();
+    if (previous && (previous === tab || previous === withoutCount)) return previous;
+    return state.previousVideoHeadings?.find(title => title === tab || title === withoutCount) || "";
+  }
+
+  function getConfirmedArchiveTitle(selection) {
+    const archive = selection.replace(/:p\d+$/, "");
+    const initial = getPageInitialState();
+    const video = initial.videoData || initial.videoInfo || {};
+    if (typeof video.title !== "string") return "";
+    const bvid = String(video.bvid || initial.bvid || "").toUpperCase();
+    const aid = /^\/VIDEO\/AV([1-9]\d*)$/.exec(archive)?.[1];
+    const matches = aid ? matchesVideoAid(aid, initial, video) : /^BV\w+$/.test(bvid) && archive === "/VIDEO/" + bvid;
+    return matches ? video.title.trim() : "";
+  }
+
   function getPageTitle(preservePunctuation = false) {
     const titleSelectors = [
       "h1.video-title",
@@ -18457,6 +18554,24 @@
       const el = document.querySelector(selector);
       const text = el && getElementTitleText(el, preservePunctuation);
       if (text) return text;
+    }
+    // During a BV/AV change the tab can still name the previous video,
+    // even with a newly updated unread count. The new archive metadata can
+    // also arrive before the old player stops. Use it only to corroborate
+    // the caption, keeping real leading numbers in the title.
+    if (/^\/video\//i.test(location.pathname)) {
+      const selection = getCurrentRouteSelectionKey();
+      const title = getConfirmedArchiveTitle(selection);
+      if (title) {
+        const caption = String(document.title || "").replace(/_哔哩哔哩_bilibili$/i, "");
+        if (caption === title || caption.replace(/^[（(]\d+\+?[)）]\s*/, "") === title) {
+          return preservePunctuation ? title : normalizeTitleText(title);
+        }
+      }
+      const switching = state.routeSelectionKey && state.routeSelectionKey.replace(/:p\d+$/, "")
+        !== selection.replace(/:p\d+$/, "");
+      if (getStaleVideoCaption(state.unconfirmedVideoTitle
+        || (switching && normalizeBindingToken(normalizeTitleText(state.rawTitle))))) return "";
     }
     return document.title;
   }

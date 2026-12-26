@@ -22,7 +22,7 @@ const FUNCTIONS = [
   "isTitleMetaTag", "isTitlePropertyTag", "isSeasonMarker", "isEpisodeMarkerToken",
   "isCommonResolutionNumber", "isReleaseInfoTag", "isNonMainEpisodeTitle", "isWhitelistNewsNonMainTitle",
   "detectEpisodeNo", "isTotalEpisodeCountMatch", "isEpisodeRangeMatch", "hasEpisodeRangeMarker", "normalizeEpisodeSeparators", "hasMultipleEpisodeLabels",
-  "getPageTitle", "getElementTitleText", "resolveCurrentPageTitle",
+  "getPageTitle", "getStaleVideoCaption", "getConfirmedArchiveTitle", "matchesVideoAid", "getElementTitleText", "resolveCurrentPageTitle",
   "getBilibiliCollectionTitle", "isBilibiliCollectionArchiveTitle",
   "suggestSearchKeyword", "getCurrentPageSearchKeyword", "isStandaloneBilibiliPartTitle",
   "renderInlineAutoPreview", "renderNonMainPreviewStatus",
@@ -61,6 +61,38 @@ function setup(file, rawTitle = VIDEO_TITLE, collectionTitle = ARCHIVE_TITLE, gr
 }
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
+  test(label + ": a missing H1 distinguishes the prior tab's unread badge from numbered works", () => {
+    const api = setup(file);
+    let route = "/VIDEO/BVNEW:p1";
+    api.getCurrentRouteSelectionKey = () => route;
+    api.location = { pathname: "/video/BVNEW" };
+    api.document.querySelector = () => null;
+    api.state.routeSelectionKey = "/VIDEO/BVOLD:p1";
+    api.state.rawTitle = "旧番 第1集";
+    api.document.title = "(99+) 旧番 第1集_哔哩哔哩_bilibili";
+    const videoData = { bvid: "BVOLD", title: "旧番 第1集" };
+    api.getPageInitialState = () => ({ videoData });
+    assert.equal(api.getPageTitle(), "");
+    Object.assign(videoData, { bvid: "BVNEW", title: "(3) 新番 01～06" });
+    assert.equal(api.getPageTitle(), "", "metadata alone cannot transfer playback");
+    api.state.previousVideoHeadings = ["旧番第1集"];
+    api.state.routeSelectionKey = route;
+    api.document.title = "（4） 旧番 第1集_哔哩哔哩_bilibili";
+    assert.equal(api.getPageTitle(), "");
+    api.document.title = "(9) (3) 新番 01～06_哔哩哔哩_bilibili";
+    assert.equal(api.getPageTitle(true), "(3) 新番 01～06");
+    assert.equal(api.getPageTitle(), "(3) 新番 01 06");
+    route = "/VIDEO/AV123:p1";
+    api.location.pathname = "/video/av123";
+    assert.equal(api.getPageTitle(true), api.document.title, "a BV without an AV match cannot confirm a badge");
+    videoData.aid = "av00123";
+    assert.equal(api.getPageTitle(true), "(3) 新番 01～06");
+    api.getPageInitialState = () => ({ aid: 124, videoData });
+    assert.equal(api.getPageTitle(true), api.document.title, "the two archive IDs conflict");
+    api.document.querySelector = () => ({ textContent: "(9) 旧番 第1集", getAttribute: () => "" });
+    assert.equal(api.getPageTitle(true), "(9) 旧番 第1集", "a real heading keeps its numeric prefix");
+  });
+
   test(`${label}: a Japanese rewrite of the Chinese work title keeps the recognized episode and Chinese search term`, () => {
     const videoTitle = `『第12话 ${WORK_TITLE}』`;
     const api = setup(file, videoTitle);

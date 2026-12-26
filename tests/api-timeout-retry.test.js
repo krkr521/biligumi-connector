@@ -70,6 +70,19 @@ function setup(source) {
   return api;
 }
 
+function setupCollectionEdit(source, collection) {
+  const api = setup(source);
+  Object.assign(api.state, { username: "account", collection, collectionStatusKnown: true });
+  api.hasCollection = () => Boolean(api.state.collection?.type);
+  api.isCollectionOperationContextCurrent = context => context?.subjectId === api.state.subjectId
+    && context.accountVersion === api.state.accountVersion && context.token === api.state.token;
+  api.getPendingEpisodeProgress = () => undefined;
+  api.save = patch => api.writeCollectionEdit({ subjectId: 100, accountVersion: 0, token: api.state.token }, patch, "saving");
+  runInSandbox([extractFunction(source, "writeCollectionEdit", { async: true }),
+    extractFunction(source, "handleCollectionOperationFailure"), extractFunction(source, "mergePendingCollection")].join("\n"), api);
+  return api;
+}
+
 // Exercise the same click handler, loader, request map and notice renderers as
 // the panel. Subject and search lookups use the controllable transport.
 function setupRelayPanel(source) {
@@ -403,6 +416,36 @@ for (const [label, source] of sources) {
     assert.equal(api.calls.length, 4);
     assert.equal(api.bgmApiRetryRequests.size, 0);
     assert.equal(api.renderBgmApiRetryNotice(), "");
+  });
+
+  test(`${label}: terminal private failures recheck the session without masking the error or replaying a write`, async () => {
+    for (const kind of ["read", "write", "storage", "public", "changed", "returned", "recovered"]) {
+      const api = setup(source);
+      const failure = Object.assign(new Error("original response"), { status: 401 });
+      let checks = 0;
+      api.state.confirmCurrentSession = async () => {
+        checks++;
+        if (kind === "storage") throw new Error("storage failure");
+        return false;
+      };
+      api.respond = async () => {
+        if (kind === "recovered") {
+          if (api.calls.length === 1) throw timeout();
+          return "ok";
+        }
+        if (kind === "changed") api.state.token = "other";
+        if (kind === "returned") api.state.accountVersion++;
+        throw failure;
+      };
+      const request = kind === "public" ? api.bgmRequest("/v0/subjects/100")
+        : kind === "write" ? api.bgmRequest("/v0/users/-/collections/100", { method: "PATCH", auth: true, body: { rate: 7 } })
+          : api.bgmRequest("/v0/me", { auth: true });
+      if (kind === "recovered") assert.equal(await request, "ok");
+      else await assert.rejects(request, error => error === failure, kind);
+      assert.equal(checks, ["read", "write", "storage"].includes(kind) ? 1 : 0, kind);
+      assert.equal(api.calls.length, kind === "recovered" ? 2 : 1, kind);
+      assert.equal(api.state.collectionWriteScopes.size, 0);
+    }
   });
 
   test(`${label}: the short official probe and client errors do not start retries`, async () => {
@@ -1221,6 +1264,106 @@ for (const [label, source] of sources) {
       assert.deepEqual(api.calls, [], change);
       assert.equal(api.state.collectionWriteScopes.size, 0);
     }
+  });
+
+  test(label + ": a lost collection response cannot replay over a newer edit to one of the same fields", async () => {
+    const old = { type: 3, rate: 4, comment: "old", private: false, tags: ["a", "b"] };
+    const changed = /收藏记录.*停止重试.*刷新/;
+    for (const [name, before, patch, remote, expected] of [
+      ["rating", old, { rate: 8 }, { ...old, rate: 9 }, changed],
+      ["clear rating", old, { rate: 0 }, { ...old, rate: 9 }, changed],
+      ["comment", old, { comment: "ours" }, { ...old, comment: "theirs" }, changed],
+      ["clear tags", old, { tags: [] }, { ...old, tags: ["c"] }, changed],
+      ["status", old, { type: 2 }, { ...old, type: 1 }, changed],
+      ["form", old, { type: 2, rate: 8, comment: "" }, { ...old, type: 2, rate: 9, comment: "" }, changed],
+      ["removed", old, { comment: "" }, null, changed],
+      ["created elsewhere", null, { type: 2 }, old, changed],
+      ["create retry", null, { type: 2 }, null, "retry"],
+      ["already created", null, { type: 3 }, old, "saved"],
+      ["own values", old, { rate: 8, comment: "" }, { ...old, rate: 8, comment: "" }, "saved"],
+      ["other fields", old, { rate: 8 }, { ...old, type: 1, comment: "new" }, "retry"],
+      ["unchanged tags", old, { tags: [] }, { ...old, tags: ["b", "a"] }, "retry"],
+      ["mixed", old, { type: 2, rate: 8 }, { ...old, type: 2 }, "retry"],
+      ["incomplete read", old, { rate: 8 }, { type: 3 }, /字段不完整/],
+      ["incomplete original", { type: 3 }, { rate: 8 }, old, "retry"],
+    ]) {
+      for (const route of ["official", "relay", "automatic"]) {
+        const api = setupCollectionEdit(source, before);
+        api.state.apiRelayAutoFallbackEnabled = route === "automatic";
+        api.respond = async ({ method }) => {
+          if (api.calls.length === 1) throw Object.assign(new Error("lost"), route === "official" ? { status: 503 }
+            : { transportKind: "connection", isTransportFailure: true });
+          return method === "GET" ? remote : null;
+        };
+        const saving = api.save(patch);
+        if (expected instanceof RegExp) await assert.rejects(saving, expected, name);
+        else assert.equal(await saving, true, name);
+        const method = before ? "PATCH" : "POST";
+        assert.deepEqual(api.calls.map(call => call.method), expected === "retry" ? [method, "GET", method] : [method, "GET"], name);
+        assert.equal(new URL(api.calls[1].url).host, route === "official" ? "api.bgm.tv" : "api.bgmapi.com", name);
+        assert.ok(api.calls.every(call => !call.data || call.data === JSON.stringify(patch)), name);
+        assert.equal(api.state.collectionWriteScopes.size, 0);
+      }
+    }
+  });
+
+  test(label + ": a conflicting edit cannot be hidden by an older pending rating after refresh", async () => {
+    for (const removed of [false, true]) {
+      const old = { type: 3, rate: 4, comment: "accepted" };
+      const api = setupCollectionEdit(source, old);
+      api.state.pendingCollection = { subjectId: 100, accountVersion: 0, createdAt: Date.now(), snapshot: old,
+        rate: old.rate, comment: old.comment };
+      const remote = removed ? null : { ...old, rate: 9, comment: "lagging" };
+      api.respond = async ({ method }) => {
+        if (method === "GET") return remote;
+        throw Object.assign(new Error("lost"), { status: 503 });
+      };
+      await assert.rejects(api.save({ rate: 8 }), /停止重试/);
+      assert.deepEqual(api.calls.map(call => call.method), ["PATCH", "GET"]);
+      const refreshed = api.mergePendingCollection(remote);
+      if (removed) assert.equal(refreshed, null);
+      else {
+        assert.equal(refreshed.rate, 9);
+        assert.equal(refreshed.comment, "accepted");
+      }
+    }
+  });
+
+  test(label + ": replay checks use a previous rating's settled value after overlapping edits", async () => {
+    for (const failed of [true, false]) {
+      const api = setupCollectionEdit(source, { type: 3, rate: 4 });
+      const gate = deferred();
+      api.respond = async ({ method }) => {
+        if (api.calls.length === 1) {
+          await gate.promise;
+          if (failed) throw Object.assign(new Error("denied"), { status: 403 });
+        } else if (api.calls.length === 2) throw Object.assign(new Error("lost"), { status: 503 });
+        else if (method === "GET") return { type: 3, rate: failed ? 4 : 8 };
+        return null;
+      };
+      const first = api.save({ rate: 8 });
+      await new Promise(setImmediate);
+      const second = api.save({ rate: 9 });
+      gate.resolve();
+      assert.deepEqual(await Promise.all([first, second]), [false, true]);
+      assert.deepEqual(api.calls.map(call => call.method), ["PATCH", "PATCH", "GET", "PATCH"]);
+      assert.equal(api.state.collection.rate, 9);
+    }
+    const api = setupCollectionEdit(source, { type: 3, rate: 4 });
+    const gate = deferred();
+    api.respond = async ({ method }) => {
+      if (api.calls.length === 1) await gate.promise;
+      else if (api.calls.length === 2) throw Object.assign(new Error("lost"), { status: 503 });
+      else if (method === "GET") return { type: 3, rate: 4 };
+      return null;
+    };
+    const comment = api.save({ comment: "pending" });
+    await new Promise(setImmediate);
+    const rating = api.save({ rate: 9 });
+    await new Promise(setImmediate);
+    gate.resolve();
+    assert.deepEqual(api.calls.map(call => call.method), ["PATCH", "PATCH", "GET", "PATCH"], "a separate comment does not block a rating");
+    assert.deepEqual(await Promise.all([comment, rating]), [false, true]);
   });
 
   test(label + ": a lost connection or 5xx collection write needs a fresh read before any replay", async () => {

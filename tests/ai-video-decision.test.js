@@ -162,7 +162,10 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         await panel.retry();
         assert.equal(calls.length, 1);
         assert.equal(saves.length, 0);
-        if (phase !== "commentary") assert.equal(state.longVideoBindingPrompt?.mode, "identify");
+        if (phase !== "commentary") {
+          assert.equal(state.longVideoBindingPrompt?.mode, "identify");
+          assert.match(api.renderLongVideoBindingPrompt(), /暂时无法确认 AI 设置或白名单/);
+        }
         api[field] = original;
         model.reply = reply;
         await panel.reconcileAccess();
@@ -170,7 +173,10 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         await flush();
         assert.equal(calls.length, phase === "in flight" ? 2 : 1, phase);
         assert.equal(panel.footer(), before);
-        if (phase === "error") assert.match(before, /ai-recognize/);
+        if (phase === "error") {
+          assert.match(before, /ai-recognize/);
+          assert.match(api.renderLongVideoBindingPrompt(), /可点击底栏/);
+        }
         api.maybeOfferLongVideoAutoIdentify();
         assert.equal(saves.length, 0);
         api.readAiEnabled = () => false;
@@ -178,6 +184,43 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         assert.equal(panel.longVideoKind(202), null);
         assert.equal(panel.footer(), "");
       }
+    }
+  });
+
+  test(label + ": an unreadable whitelist before classification requires a verified retry or a manual choice", async () => {
+    for (const change of ["retry", "later duration", "disabled", "revoked", "manual", "unreadable"]) {
+      const { api, panel, state, model, flush, calls, saves } = automaticFixture(source);
+      model.reply = { choice: 1, videoKind: "commentary", ranges: [], episodeSpan: null };
+      if (change === "later duration") model.duration = 0;
+      const read = api.readValueFresh;
+      api.readValueFresh = () => { throw new Error("storage failure"); };
+      await flush();
+      model.duration = 22936;
+      assert.equal(panel.longVideoKind(202), "unavailable");
+      assert.equal(api.maybeOfferLongVideoAutoIdentify(), true);
+      assert.equal(saves.length, 0);
+      assert.match(panel.footer(), /ai-recognize/);
+      assert.doesNotMatch(panel.footer(), /已使用本地识别规则/);
+      const held = Promise.withResolvers();
+      let checks = 0;
+      api.readAiEnabled = () => ++checks === 1 ? held.promise : true;
+      if (change !== "unreadable") api.readValueFresh = change === "revoked" ? () => "[]" : read;
+      const retry = panel.retry();
+      await panel.retry();
+      assert.equal(checks, 1);
+      assert.equal(calls.length, 0);
+      if (change === "manual") {
+        const save = api.resolveLongVideoBindingPrompt(false);
+        saves[0].resolve();
+        await save;
+      }
+      held.resolve(change !== "disabled");
+      await retry;
+      await flush();
+      assert.equal(calls.length, change === "retry" || change === "later duration" ? 1 : 0, change);
+      if (change === "manual") assert.deepEqual(state.longVideoEpisodeModes, { video: false });
+      if (change === "unreadable") assert.match(panel.footer(), /AI 状态未确认/);
+      if (calls.length) assert.equal(panel.longVideoKind(202), "commentary");
     }
   });
 

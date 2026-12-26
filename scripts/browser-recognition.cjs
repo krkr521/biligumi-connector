@@ -159,6 +159,35 @@ module.exports = async function recognition({ page, io, isExt, log, panel, actio
   await panel.locator('[data-episode-id="2003"][data-done="1"]').waitFor();
   log("新标题到达后只标记新视频的第 2 集", [[2003]], await writes());
 
+  // The next archive's metadata can arrive while the old player is still
+  // running and the H1 has been removed. Its unread badge isn't a title.
+  await open({ bindings: { [video]: 101, [other]: 202 }, auto: true, initialDuration: 5 });
+  await current(1001).waitFor();
+  await load(5, 3.5);
+  await page.evaluate(bvid => {
+    history.pushState({}, "", "/video/" + bvid + "/");
+    document.querySelector("h1").remove();
+    document.title = "(99+) " + document.title;
+    Object.assign(window.__INITIAL_STATE__.videoData, { bvid, title: "另一部动画 第2集", duration: 3 });
+    window.__INITIAL_STATE__.bvid = bvid;
+  }, other);
+  await panel.locator('[data-episode-id="2001"]').waitFor({ timeout: 12000 });
+  await playToEnd();
+  log("缺少主标题时不把未读数或提前到达的新资料当作切集完成", [0, []],
+    [await panel.locator(".biligumi-episode.current").count(), await writes()]);
+  await page.evaluate(() => {
+    const heading = document.createElement("h1");
+    heading.className = "video-title";
+    heading.textContent = "另一部动画 第2集";
+    document.body.prepend(heading);
+    document.title = heading.textContent + "_哔哩哔哩_bilibili";
+    document.querySelector(".video-pod").textContent = heading.textContent;
+  });
+  await current(2003).waitFor();
+  await finishShortVideo();
+  await panel.locator('[data-episode-id="2003"][data-done="1"]').waitFor();
+  log("主标题恢复后新播放器可以正常标记", [[2003]], await writes());
+
   // This time the new player is already ready while the route is settling.
   // Only the page snapshot changes after the heading, not the uploader DOM.
   await open({ bindings: { [video]: 101, [other]: 202 }, auto: true, initialDuration: 3 });

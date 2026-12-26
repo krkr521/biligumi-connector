@@ -1,5 +1,5 @@
 import type { Platform } from "../types/platform";
-import type { BgmAccount, CollectionOperationContext, CollectionPatch, CollectionState, RelayScope } from "../types/collection";
+import type { BgmAccount, BgmRequestOptions, CollectionOperationContext, CollectionPatch, CollectionState, RelayScope } from "../types/collection";
 
 export type {
   getCollectionReadPath, writeCollectionEdit, handleCollectionOperationFailure,
@@ -77,6 +77,13 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
       && Date.now() - pending.createdAt <= 5 * 60 * 1000 ? pending : null;
     const rollback = previous?.confirmed ?? Promise.resolve({ collection: state.collection, pendingCollection: recent });
     const payload = { ...patch };
+    const fields = Object.keys(payload) as (keyof CollectionPatch)[];
+    // A previous optimistic edit may fail while the newer request waits
+    // for its transport. Compare overlapping fields against its settled value.
+    const collectionReplay: NonNullable<BgmRequestOptions["collectionReplay"]> = {
+      before: exists ? state.collection : null,
+      pending: previous && recent && fields.some(key => Object.hasOwn(recent, key)) ? previous.confirmed : undefined,
+    };
     const metadata = { subjectId: context.subjectId, accountVersion: context.accountVersion, createdAt: Date.now() };
     const draft = exists ? { ...recent, ...payload, ...metadata, snapshot: recent?.snapshot ?? state.collection } : null;
     // A rating, status or comment PATCH doesn't change any episode. Its
@@ -110,6 +117,7 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
       if (!isCollectionOperationContextCurrent(context)) throw new Error("当前条目或账号已切换。");
       await bgmRequest(`/v0/users/-/collections/${context.subjectId}`, {
         method: exists ? "PATCH" : "POST", auth: true, authToken: context.token, body: payload, expectNoContent: true,
+        collectionReplay,
       });
     };
     const write = send();
@@ -125,7 +133,17 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
         if (previous && !state.busy) render();
       }
       return { collection, pendingCollection };
-    }, () => rollback);
+    }, async () => {
+      const saved = await rollback;
+      const { conflict } = collectionReplay;
+      if (conflict === undefined || !saved.pendingCollection) return saved;
+      // A previous acknowledgement can still be hiding a lagging replica.
+      // Do not let it hide a conflicting edit on the requested refresh.
+      const pending = { ...saved.pendingCollection };
+      for (const key of fields) delete pending[key];
+      const remaining = ["type", "rate", "comment", "tags", "private"].some(key => Object.hasOwn(pending, key));
+      return { ...saved, pendingCollection: conflict && remaining ? pending : null };
+    });
     state.ratingWrite = { context, exists, confirmed };
     render();
     void confirmed.then((saved) => {
