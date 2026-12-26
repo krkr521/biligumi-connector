@@ -107,6 +107,7 @@ declare const fetchAiRequest: typeof import("./ai-fetch").fetchAiRequest;
       & { partTitles?: Record<number, string>; collectionUploads?: PublicCollectionUploads };
     owner?: PageOwner;
     durationSeconds?: unknown;
+    partDuration?: { page: number; duration: number };
     pageCount?: number;
     pageCountInferred?: boolean;
   };
@@ -183,7 +184,7 @@ declare const fetchAiRequest: typeof import("./ai-fetch").fetchAiRequest;
         chrome.storage.local.get("biligumi.ai").then(data => {
           const saved = data["biligumi.ai"] as { enabled?: unknown } | undefined;
           sendResponse({ ok: true, enabled: saved?.enabled === true });
-        }, () => sendResponse({ ok: true, enabled: false }));
+        }, () => sendResponse({ ok: false, error: "暂时无法读取 AI 设置。" }));
         return true;
       }
       // The whitelist snapshot stays inside the extension. Only title fields
@@ -406,9 +407,15 @@ declare const fetchAiRequest: typeof import("./ai-fetch").fetchAiRequest;
     // In that case the collection may still belong to the previous upload.
     const pathBvid = /^\/video\/(BV[a-z0-9]{10})(?:\/|$)/i.exec(url.pathname)?.[1];
     const bvid = typeof videoData.bvid === "string" ? videoData.bvid.toUpperCase() : "";
-    const collectionUploads = bvid && (pathBvid?.toUpperCase() === bvid || avMatched)
-      && (!initial.bvid || String(initial.bvid).toUpperCase() === bvid)
-      ? collectPublicCollectionUploads(videoData.ugc_season, bvid) : undefined;
+    const current = bvid && (pathBvid?.toUpperCase() === bvid || avMatched)
+      && (!initial.bvid || String(initial.bvid).toUpperCase() === bvid);
+    const collectionUploads = current ? collectPublicCollectionUploads(videoData.ugc_season, bvid) : undefined;
+    // The previous player can still be visible. Send only the selected
+    // part's duration, without sharing the pages array or its identifiers.
+    const row = current && pageCount > 1 && partNo >= 1 && partNo <= pageCount && Array.isArray(videoData.pages)
+      ? videoData.pages[partNo - 1] : null;
+    const seconds = row && (row.page == null || row.page === partNo || row.page === String(partNo))
+      && (typeof row.duration === "number" || typeof row.duration === "string") ? Number(row.duration) : 0;
     const ownerCandidates = [
       videoData.owner,
       initial.owner,
@@ -449,6 +456,7 @@ declare const fetchAiRequest: typeof import("./ai-fetch").fetchAiRequest;
         username: owner.username || "",
       },
       durationSeconds: videoData.duration || initial.duration || 0,
+      ...(seconds > 0 && seconds <= 7 * 24 * 60 * 60 ? { partDuration: { page: partNo, duration: seconds } } : {}),
       pageCount,
       ...(pageCount > declaredCount ? { pageCountInferred: true } : {}),
     };
@@ -478,6 +486,12 @@ declare const fetchAiRequest: typeof import("./ai-fetch").fetchAiRequest;
     const uploads = titles.collectionUploads;
     const pathBvid = /^\/video\/(BV[a-z0-9]{10})(?:\/|$)/i.exec(url.pathname)?.[1];
     const avMatched = identity.avMatched === true && /^\/video\/av0*[1-9]\d*(?:\/|$)/i.test(url.pathname);
+    const selected = input.partDuration;
+    const partDuration = selected && Number.isInteger(pageCount) && pageCount > 1 && pageCount <= 500
+      && partNo >= 1 && partNo <= pageCount && selected.page === partNo
+      && (avMatched || (pathBvid && pathBvid.toUpperCase() === String(identity.bvid).toUpperCase()))
+      && Number.isFinite(selected.duration) && selected.duration > 0 && selected.duration <= 7 * 24 * 60 * 60
+      ? { page: partNo, duration: selected.duration } : undefined;
     let collectionUploads: PublicCollectionUploads | undefined;
     if (uploads && typeof identity.bvid === "string" && /^BV[a-z0-9]{10}$/i.test(identity.bvid)
       && (pathBvid?.toUpperCase() === identity.bvid.toUpperCase() || avMatched)
@@ -520,6 +534,7 @@ declare const fetchAiRequest: typeof import("./ai-fetch").fetchAiRequest;
       },
       durationSeconds: Number.isFinite(duration) && duration > 0 && duration <= 7 * 24 * 60 * 60 ? duration : 0,
       pageCount: Number.isInteger(pageCount) && pageCount > 0 && pageCount <= 500 ? pageCount : 0,
+      ...(partDuration ? { partDuration } : {}),
       ...(input.pageCountInferred === true ? { pageCountInferred: true } : {}),
     };
   }

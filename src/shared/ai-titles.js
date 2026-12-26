@@ -243,12 +243,21 @@
       timer = 0;
       active = null;
     }
-    // A failed local read cannot authorize a new request. Keep completed
-    // exclusions (e.g. commentary), but never accept an in-flight result.
+    // Do not accept a pending answer without access checks, or automatically
+    // pay again when storage recovers. Keep completed exclusions and leave a
+    // retry on the same selection. The old request must lose its identity.
     function suspend() {
       if (active?.pending || active?.preview?.pending) {
+        const request = active;
         recent.clear();
         reset();
+        const failed = { pending: false, error: "未能核对 AI 设置或白名单，请重试。" };
+        if (request.pending) {
+          const { key, index, titleStamp } = request;
+          active = { key, index, titleStamp, ...failed };
+        } else {
+          active = { ...request, preview: { ...request.preview, ...failed, unchecked: true } };
+        }
       }
       render(true);
     }
@@ -264,10 +273,8 @@
         next = await readAiEnabled();
       } catch {
         if (seq !== revision) return;
-        if (checkOnly && enabled) {
-          settingsReadable = false;
-          return suspend();
-        }
+        settingsReadable = false;
+        return suspend();
       }
       if (seq !== revision) return;
       const recovered = !settingsReadable;
@@ -467,7 +474,7 @@
     }
 
     function isNonMain(bindings) {
-      return Boolean(enabled && listed() && settled() && currentPartIsExtra(undefined, bindings));
+      return Boolean((enabled || !settingsReadable) && listed() && settled() && currentPartIsExtra(undefined, bindings));
     }
 
     function canUsePartTitle(heading) {
@@ -758,13 +765,14 @@
     }
 
     function longVideoKind(id) {
-      if (!enabled || !listed() || !settled()) return null;
+      if ((settingsReadable && enabled === false) || !listed() || !settled()) return null;
       if (accessUnavailable()) {
         return videoDecision?.kind === "commentary" && hasVideoDecision(id) ? "commentary" : "unavailable";
       }
+      if (!enabled) return null;
       // Even if the first pass failed, the user can still bind a local
       // search result. Do not silently make that a compilation decision.
-      if (!state.subjectId && active?.error && !active.result && current()) return "unavailable";
+      if (!state.subjectId && current() && ((active.error && !active.result) || active.preview?.unchecked)) return "unavailable";
       // A failed preview has no selected candidate. Require confirmation
       // for this part, but allow a new match once the subject is bound.
       if (videoDecision?.kind && videoDecision.stamp === videoStamp()) {
@@ -802,11 +810,15 @@
       return !current() || active.pending || Boolean(active.signature && active.signature !== matchSignature());
     }
 
+    function previewIdentity(results, candidates = aiPlaylistCandidates(results)) {
+      return JSON.stringify([results.map(row => row.id), candidates]);
+    }
+
     function preview() {
       const item = active?.preview;
       if (!item || item.stale || !current() || state.nonMainResults !== item.results || state.nonMainKeyword !== keyword()) return null;
       if (item.source && JSON.stringify(getAiPlaylistSource()) !== item.snapshot) return null;
-      if (item.identity !== JSON.stringify([item.results.map(row => row.id), aiPlaylistCandidates(item.results)])) return null;
+      if (item.identity !== previewIdentity(item.results)) return null;
       return item;
     }
 
@@ -834,6 +846,12 @@
       const long = duration > LONG_VIDEO_MIN_DURATION_SECONDS;
       const before = request.preview;
       const recovery = request.result.recovery;
+      // Local fallback can reload the same rows into a new array. Keep only
+      // the retry affordance, never an unverified recommendation.
+      if (!manual && before?.unchecked && before.snapshot === snapshot && before.identity === previewIdentity(results)) {
+        before.results = results;
+        return;
+      }
       if (recovery && before && !manual && !before.ranges) return;
       if (before?.results === results && (before.pending || (!manual && before.snapshot === snapshot))) return;
       // Sidebar edits can fire repeatedly without a selection change.
@@ -843,7 +861,7 @@
         || !before.source.parts.every((title, i) => title === source.parts[i]))))) return;
       if (!source && results.length === 1 && (subjectOnly || !long) && !recovery) return;
       let candidates = aiPlaylistCandidates(results);
-      let identity = JSON.stringify([results.map(row => row.id), candidates]);
+      let identity = previewIdentity(results, candidates);
       const item = { results, source, snapshot, identity, pending: true };
       request.preview = item;
       const live = () => !binding?.saving && active === request && preview() === item;
@@ -907,7 +925,7 @@
             if (pool !== results) {
               results = pool;
               candidates = aiPlaylistCandidates(results);
-              identity = JSON.stringify([results.map(row => row.id), candidates]);
+              identity = previewIdentity(results, candidates);
             }
           }
           const mapParts = parts.length !== oldLength && !parts.every(aiPlaylistExtra);

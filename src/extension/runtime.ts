@@ -17,10 +17,11 @@ type PageSnapshot = {
   titles?: { videoTitle?: string; mediaTitle?: string; seasonTitle?: string; episodeTitle?: string; episodeLongTitle?: string; shareCopy?: string; collectionTitle?: string; partTitles?: Record<number, string>; collectionUploads?: PublicCollectionUploads };
   owner?: Partial<PageOwner>;
   durationSeconds?: number;
+  partDuration?: { page: number; duration: number };
   pageCount?: number;
   pageCountInferred?: boolean;
 };
-type BridgedVideo = { bvid: string; aid?: string; title: string; duration: number; videos: number; owner: PageOwner; partTitles?: Record<number, string>; ugc_season?: { title: string }; collectionUploads?: PublicCollectionUploads };
+type BridgedVideo = { partDuration?: PageSnapshot["partDuration"]; bvid: string; aid?: string; title: string; duration: number; videos: number; owner: PageOwner; partTitles?: Record<number, string>; ugc_season?: { title: string }; collectionUploads?: PublicCollectionUploads };
 type BridgedPageState = BilibiliPageState & {
   bvid?: string;
   duration?: number;
@@ -335,6 +336,7 @@ declare let cancelBridgedInitialState: (() => void) | null;
       ...(titles.collectionUploads && (videoPath || aid) ? { collectionUploads: titles.collectionUploads } : {}),
       ...(aid ? { aid } : {}),
       duration: Number(snapshot.durationSeconds) || 0,
+      ...(snapshot.partDuration && (videoPath || aid) ? { partDuration: snapshot.partDuration } : {}),
       videos: Number.isInteger(snapshot.pageCount) && snapshot.pageCount! > 0 && snapshot.pageCount! <= 500 ? snapshot.pageCount! : 0,
       owner: normalizedOwner,
     };

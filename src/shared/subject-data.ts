@@ -277,12 +277,26 @@ declare const bgmWebRequest: typeof import("./api").bgmWebRequest;
     });
   }
 
-  function mergePendingCollection(collection: CollectionPatch | null): CollectionPatch | null {
+  function mergePendingCollection(collection: CollectionPatch | null, refreshing?: CollectionState["pendingCollection"]): CollectionPatch | null {
     const pending = state.pendingCollection;
     if (!pending || Number(pending.subjectId) !== Number(state.subjectId) || pending.accountVersion !== state.accountVersion) return collection;
     if (Date.now() - Number(pending.createdAt || 0) > 5 * 60 * 1000) {
       state.pendingCollection = null;
       return collection;
+    }
+    // A user refresh can reveal a later edit from another tab. An unchanged
+    // replica or an incomplete field is still not evidence against our save.
+    if (collection && refreshing === pending && pending.before) {
+      for (const key of Object.keys(pending.before) as (keyof CollectionPatch)[]) {
+        if (!Object.hasOwn(pending, key)) continue;
+        const prior = pending.before[key];
+        const observed = { [key]: collection[key] };
+        if (!prior?.length || !collectionMatchesPatch(collection, observed) || collectionMatchesPatch(collection, { [key]: pending[key] })
+          || prior.some(row => !collectionMatchesPatch(row, row) || collectionMatchesPatch(collection, row))) continue;
+        delete pending[key];
+        delete pending.before[key];
+        pending.snapshot = { ...pending.snapshot, ...observed };
+      }
     }
     const synchronized = collectionMatchesPatch(collection, pending);
     if (synchronized) {
@@ -291,6 +305,6 @@ declare const bgmWebRequest: typeof import("./api").bgmWebRequest;
     }
     // A temporary 404 has no base fields of its own. The confirmed snapshot
     // supplies those fields without adding them to the patch being verified.
-    const { subjectId, createdAt, accountVersion, snapshot, ...fields } = pending;
+    const { subjectId, createdAt, accountVersion, snapshot, before, ...fields } = pending;
     return { ...(collection ?? snapshot), ...fields };
   }

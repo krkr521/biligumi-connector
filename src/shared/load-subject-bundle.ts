@@ -33,7 +33,7 @@ declare const mergePendingCollection: typeof import("./subject-data").mergePendi
 declare const refreshSubjectInfoLinksInBackground: typeof import("./subject-data").refreshSubjectInfoLinksInBackground;
 declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWatchProgress;
 
-  async function loadSubjectBundle(relayScope: RelayScope | null = null, confirmedEpisodes?: ReadonlyMap<number, 0 | 2>, cleanupError = ""): Promise<void> {
+  async function loadSubjectBundle(relayScope: RelayScope | null = null, confirmedEpisodes?: ReadonlyMap<number, 0 | 2>, cleanupError = "", manual = false): Promise<void> {
     const deleting = state.collectionEditContext;
     if (deleting?.deleting && deleting.subjectId === Number(state.subjectId) && deleting.accountVersion === state.accountVersion) return;
     state.subjectSearchOpen = false;
@@ -50,9 +50,11 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
     const automatic = state.apiRelayAutoFallbackEnabled;
     const writes = getCollectionWriteState(subjectId);
     const collectionWriteVersion = writes.count ? null : writes.version;
+    const refreshing = manual && !state.ratingWrite ? state.pendingCollection : null;
     // A delayed progress refresh must neither replace nor serve a manual GET.
     if (existing && confirmedEpisodes && existing.collectionRefreshContext === state.collectionRefreshContext) return;
     if (existing && !existing.uiContext.confirmedEpisodes && existing.automatic === automatic && existing.collectionRefreshContext === state.collectionRefreshContext
+      && (!refreshing || existing.uiContext.refreshing === refreshing)
       && collectionWriteVersion !== null && existing.collectionWriteVersion === collectionWriteVersion
       && isBgmApiRelayScopeActive(existing.relayScope)
       && (relayScope ? existing.relayScope.choice === relayScope.choice
@@ -67,7 +69,7 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
     }
     // The scheduled GET can confirm the PATCH, never a failed local cleanup.
     // A retry before the timer fires may already have cleared the warning.
-    const uiContext = { searchSeq: subjectSearchSeq, confirmedEpisodes, cleanupError: state.error === cleanupError ? cleanupError : "" };
+    const uiContext = { searchSeq: subjectSearchSeq, confirmedEpisodes, refreshing, cleanupError: state.error === cleanupError ? cleanupError : "" };
     const scope = relayScope || createBgmApiRelayScope();
     if (existing) {
       // A change in consent invalidates even the reservations for pending GETs.
@@ -257,7 +259,7 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
       const superseded = readSeq < writes.publishedRead;
       let progressUnavailable = false;
       if (!superseded && stableRead) {
-        state.collection = mergePendingCollection(collection);
+        state.collection = mergePendingCollection(collection, uiContext.refreshing);
         // A null collection permits creation only after a private GET
         // confirmed its absence. Public subject reads also yield null.
         state.collectionStatusKnown = Boolean(collectionPath);

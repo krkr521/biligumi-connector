@@ -37,6 +37,9 @@ declare const state: AutoWatchObservation & AutoWatchSync & Pick<import("./long-
   currentEpisodePartKey?: string;
   autoWatchEpisodeCheck?: { generation: number; syncKey: string };
   autoWatchEpisodeSrc?: string;
+  observedSeasonEpisodeKey?: string;
+  videoSourceSelection?: string;
+  videoSourceOwners?: WeakMap<HTMLVideoElement, { selection: string; src: string }>;
   autoWatchAuthBlocked: boolean;
   autoWatchRateLimitRetryAt: number;
   autoWatchFailures: Record<string, AutoWatchFailure>;
@@ -108,7 +111,10 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     for (const eventName of ["emptied", "abort"]) {
       document.addEventListener(eventName, (event) => {
         // The player can reuse the same element after unloading its media.
-        if (eventName === "emptied" && state.autoWatchLastVideo === event.target) resetAutoWatchObservationState();
+        if (eventName === "emptied") {
+          state.videoSourceOwners?.delete(event.target as HTMLVideoElement);
+          if (state.autoWatchLastVideo === event.target) resetAutoWatchObservationState();
+        }
         if (state.autoWatchBoundary?.video === event.target) state.autoWatchBoundary = null;
         const video = state.autoWatchSeekVideo;
         if (video && event.target === video) handleAutoWatchSeekEnd(video, true);
@@ -272,6 +278,8 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
       }
       return;
     }
+    // A paused part or extra is still the owner of this media source.
+    const video = getActiveVideoElement(false, true);
     if (isCurrentVideoAutoProgressDisabled()) {
       state.autoWatchBoundary = null;
       return;
@@ -288,7 +296,6 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
       resetAutoWatchObservationState();
       return;
     }
-    const video = getActiveVideoElement();
     const src = directId && video?.currentSrc;
     // The episode key alone cannot prove continuity when a preloaded
     // player takes over or the same EP player swaps its media source.
@@ -646,14 +653,21 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     render();
   }
 
-  function getActiveVideoElement(preferPictureInPicture = false): HTMLVideoElement | null {
+  function getActiveVideoElement(preferPictureInPicture = false, observeSource = false): HTMLVideoElement | null {
     if (preferPictureInPicture) {
       const pip = document.pictureInPictureElement;
       if (pip?.tagName === "VIDEO" && pip.isConnected && (pip as HTMLVideoElement).readyState > 0) return pip as HTMLVideoElement;
     }
-    return Array.from(document.querySelectorAll("video"))
+    const route = state.routeSelectionKey;
+    const selection = /^\/bangumi\/play\/(?:ss|md)\d+$/i.test(route) ? state.observedSeasonEpisodeKey
+      : route?.replace(/^\/bangumi\/play\/ep(\d+)$/i, "bangumi:ep$1");
+    const active = Array.from(document.querySelectorAll("video"))
       .filter((video) => {
         if (video.isConnected === false || video.hidden || !(video.readyState > 0)) return false;
+        // A new title, active part and uploader can all precede the player
+        // switch. Keep the old duration and playback on their own part or EP.
+        const owner = video.currentSrc && state.videoSourceOwners?.get(video);
+        if (owner && owner.src === video.currentSrc && selection && owner.selection !== selection) return false;
         const rect = video.getBoundingClientRect();
         if (!(rect.width > 120 && rect.height > 80)) return false;
         // The previous player can retain a larger layout box after a switch.
@@ -673,4 +687,20 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
         return true;
       })
       .sort((a, b) => (b.clientWidth * b.clientHeight) - (a.clientWidth * a.clientHeight))[0] || null;
+    if (observeSource && active?.currentSrc && selection) {
+      const owners = state.videoSourceOwners ||= new WeakMap();
+      if (owners.get(active)?.src !== active.currentSrc) {
+        // Replacement media can start just before navigation. Do not
+        // attribute it to an already loaded episode on a preload or
+        // the first playing event alone. Wait for a playback sample.
+        if (state.videoSourceSelection === selection) {
+          const played = active.played;
+          const last = played.length - 1;
+          if (last < 0 || played.end(last) - played.start(last) < AUTO_WATCH_TIMEUPDATE_MIN_INTERVAL_MS / 1000) return active;
+        }
+        owners.set(active, { selection, src: active.currentSrc });
+      }
+      state.videoSourceSelection = selection;
+    }
+    return active;
   }

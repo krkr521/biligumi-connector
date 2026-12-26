@@ -43,7 +43,7 @@ export type EditorState = Pick<CollectionState,
 export interface SubjectBundleRequest {
   promise: Promise<void>;
   automatic: boolean;
-  uiContext: { searchSeq: number; confirmedEpisodes?: ReadonlyMap<number, 0 | 2>; cleanupError?: string };
+  uiContext: { searchSeq: number; confirmedEpisodes?: ReadonlyMap<number, 0 | 2>; cleanupError?: string; refreshing?: CollectionState["pendingCollection"] };
   relayScope: RelayScope;
   collectionRefreshContext: CollectionOperationContext | null;
   collectionWriteVersion: number | null;
@@ -56,7 +56,7 @@ export interface SubjectCharacters {
 
 export type SubjectBundleState = Pick<CollectionState,
   "subjectId" | "token" | "collection" | "collectionStatusKnown" | "episodeCollections" | "message" | "error" | "busy" | "confirmCurrentSession"
-  | "collectionRefreshContext" | "collectionEditContext" | "accountVersion" | "subjectBundleContext" | "busyOwner" | "ratingWrite" | "manualProgressWrites"
+  | "collectionRefreshContext" | "collectionEditContext" | "accountVersion" | "subjectBundleContext" | "busyOwner" | "ratingWrite" | "pendingCollection" | "manualProgressWrites"
 > & Pick<EpisodeListState, "episodes"> & {
   pageKey: string;
   subjectSearchOpen: boolean;

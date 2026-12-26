@@ -431,6 +431,65 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.deepEqual(previewState(scope), preview);
   });
 
+  test(`${label}: only new video selections wait for the latest local playback preferences`, async () => {
+    for (const [previous, target] of [
+      ["", "BV1TEST?p=2"], ["", "BV1NEXT?p=1"], ["/", "av321?p=1"],
+    ]) {
+      const scope = harness(source);
+      const ready = deferred(), selected = [], access = deferred();
+      let checks = 0;
+      scope.syncAiBindingSearch = () => {};
+      scope.state.aiTitles = {
+        sync() {}, keyword() {}, inputKeyword() {}, footer() { return ""; },
+        reconcileAccess() { checks++; return access.promise; },
+      };
+      if (previous) scope.state.routeSelectionKey = previous;
+      scope.state.prepareVideoSelection = key => { selected.push(key); return ready.promise; };
+      scope.location.href = "https://www.bilibili.com/video/" + target;
+      scope.nextRawTitle = "第2话 新动画";
+      scope.scheduleRouteRefresh(scope.state.rawTitle, scope.state.pageKey);
+      assert.deepEqual(selected, [scope.getCurrentRouteSelectionKey()]);
+      scope.timers[0].callback();
+      await new Promise(setImmediate);
+      assert.equal(scope.state.routeRefreshPending, true);
+      assert.equal(scope.requests.length, 0);
+      ready.resolve();
+      await new Promise(setImmediate);
+      assert.equal(scope.state.routeRefreshPending, true, "the new selection still needs its current AI settings");
+      access.resolve();
+      await new Promise(setImmediate);
+      assert.equal(scope.state.routeRefreshPending, false);
+      assert.equal(scope.state.routeSelectionKey, selected[0]);
+      scope.location.href += "&spm_id_from=tracking";
+      scope.scheduleRouteRefresh(scope.state.rawTitle, scope.state.pageKey);
+      await new Promise(setImmediate);
+      assert.equal(selected.length, 1, "tracking updates should not repeat storage reads");
+      assert.equal(checks, 1);
+    }
+  });
+
+  test(label + ": a quick return to the last part checks it again and shares the read across tracking changes", async () => {
+    const scope = harness(source);
+    const last = scope.state.routeSelectionKey, ready = deferred(), selected = [];
+    scope.state.prepareVideoSelection = key => { selected.push(key); return ready.promise; };
+    scope.location.href = "https://www.bilibili.com/video/BV1TEST?p=2";
+    scope.scheduleRouteRefresh(scope.state.rawTitle, scope.state.pageKey);
+    const next = scope.getCurrentRouteSelectionKey();
+    scope.location.href += "&spm_id_from=tracking";
+    scope.scheduleRouteRefresh(scope.state.rawTitle, scope.state.pageKey);
+    scope.location.href = "https://www.bilibili.com/video/BV1TEST?p=1";
+    scope.scheduleRouteRefresh(scope.state.rawTitle, scope.state.pageKey);
+    scope.location.href += "&spm_id_from=tracking";
+    scope.scheduleRouteRefresh(scope.state.rawTitle, scope.state.pageKey);
+    await new Promise(setImmediate);
+    assert.deepEqual(selected, [next, last]);
+    assert.equal(scope.state.routeRefreshPending, true);
+    ready.resolve();
+    await new Promise(setImmediate);
+    assert.equal(scope.state.routeRefreshPending, false);
+    assert.equal(scope.state.routeSelectionKey, last);
+  });
+
   test(`${label}: a same-BV part change still locks the panel and waits for route settlement`, () => {
     const scope = harness(source);
     const seq = scope.routeRefreshSeq;

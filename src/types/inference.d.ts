@@ -12,6 +12,7 @@ export interface BilibiliVideo {
   duration?: number;
   owner?: VideoOwner;
   pages?: { page?: number; duration?: number }[];
+  partDuration?: { page: number; duration: number };
 }
 
 interface InitialEpisode {

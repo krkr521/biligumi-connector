@@ -46,7 +46,7 @@ module.exports = async function recognition({ page, io, isExt, log, panel, actio
   const writes = async () => (await requests()).filter(row => row.method === "PATCH").map(row => row.body.episode_id);
   const readBindings = async () => JSON.parse(await readStorage("biligumi.bindings"));
   const open = async ({ title = "测试动画 第1集", bindings = { [video]: 101 }, names = ["测试动画"],
-    bvid = video, seconds = 360, long = false, official = false, initialEpisode, auto = false, parts, partNo = parts?.length,
+    bvid = video, seconds = 360, long = false, official = false, initialEpisode, auto = false, parts, partNo = parts?.length, paired = Boolean(parts),
     initialDuration = 1440, corrupt = false, pendingSeason = false, implicitPart = false, savedFragments, paused = {} } = {}) => {
     await page.goto("about:blank");
     const key = "bvid:" + bvid.toUpperCase();
@@ -60,7 +60,7 @@ module.exports = async function recognition({ page, io, isExt, log, panel, actio
       "biligumi.longVideoEpisodeVideoOffsets": JSON.stringify({ [key]: 0 }),
       "biligumi.disabledAutoProgressVideos": JSON.stringify(pendingSeason ? { [key + ":p1"]: true } : paused),
       "biligumi.collectionSegmentProgress": "{}",
-      "biligumi.collectionMappings": JSON.stringify(parts ? { [bvid.toUpperCase()]: [{
+      "biligumi.collectionMappings": JSON.stringify(paired ? { [bvid.toUpperCase()]: [{
         id: "paired", seasonKey: "season:1", sourceStart: 1, sourceEnd: 3, targetStart: 1,
         subjectId: 101, segmentCount: 2, autoProgress: true,
       }] } : {}),
@@ -212,6 +212,79 @@ module.exports = async function recognition({ page, io, isExt, log, panel, actio
   const automaticSearches = (await requests()).filter(row => row.body?.keyword).map(row => row.body.keyword);
   log("侧栏分步更新只搜索新合集，保留输入的番名", [["新作 第二季"], "我输入的番名"],
     [automaticSearches, await draft.inputValue()]);
+
+  // All text and routing hints may switch ahead of the actual media.
+  for (const sameArchive of [false, true]) {
+    await open({ bindings: { [video]: 101, [other]: 202 }, auto: true, initialDuration: 5,
+      parts: sameArchive ? ["测试动画 第1集", "测试动画 第2集"] : undefined, partNo: 1, paired: false });
+    await current(1001).waitFor();
+    await load(5, 3.5);
+    await page.evaluate(({ sameArchive, other }) => {
+      if (sameArchive) {
+        document.querySelectorAll(".multi-p .page-item").forEach((item, i) => item.classList.toggle("active", i === 1));
+        history.pushState({}, "", "?p=2");
+        return;
+      }
+      const title = "另一部动画 第2集";
+      history.pushState({}, "", "/video/" + other + "/");
+      document.querySelector("h1").textContent = document.querySelector(".video-pod").textContent = title;
+      document.title = title + "_哔哩哔哩_bilibili";
+      window.__INITIAL_STATE__.bvid = other;
+      Object.assign(window.__INITIAL_STATE__.videoData, { bvid: other, title, duration: 3 });
+    }, { sameArchive, other });
+    const target = sameArchive ? 1002 : 2003;
+    await current(target).waitFor();
+    await playToEnd();
+    log(sameArchive ? "已切 P2 时旧 P1 播完不计入 P2" : "新 BV 的标题和数据先到时旧媒体播完不计入新 BV", [], await writes());
+    if (sameArchive) {
+      await player.evaluate(el => new Promise(resolve => {
+        el.addEventListener("loadedmetadata", () => resolve(), { once: true });
+        el.load();
+      }));
+      await playToEnd();
+    } else {
+      await finishShortVideo();
+    }
+    await current(target).and(panel.locator('[data-done="1"]')).waitFor();
+    log(sameArchive ? "同地址重新加载后只记 P2" : "替换媒体源后只记新 BV", [[target]], await writes());
+  }
+
+  // A replacement can also start before the SPA changes the URL.
+  await open({ bindings: { [video]: 101, [other]: 202 }, auto: true, initialDuration: 5 });
+  await current(1001).waitFor();
+  await load(5, 2.5);
+  await load(3, 0.1);
+  await page.evaluate(async other => {
+    await document.querySelector("video").play();
+    const title = "另一部动画 第2集";
+    history.pushState({}, "", "/video/" + other + "/");
+    document.querySelector("h1").textContent = document.querySelector(".video-pod").textContent = title;
+    document.title = title + "_哔哩哔哩_bilibili";
+    window.__INITIAL_STATE__.bvid = other;
+    Object.assign(window.__INITIAL_STATE__.videoData, { bvid: other, title, duration: 3 });
+  }, other);
+  await current(2003).and(panel.locator('[data-done="1"]')).waitFor();
+  log("新媒体先开始播放再切换网址时不会漏记或写入旧条目", [[2003]], await writes());
+
+  for (const season of [false, true]) {
+    const episode = season ? 3 : 4;
+    await open({ official: season ? "season" : true, title: "测试动画 第" + (episode - 1) + "集",
+      bindings: { "bili:md100": 101, "bili:ss42": 101 }, initialEpisode: { id: 123, title: "3" }, auto: true });
+    await current(1000 + episode - 1).waitFor();
+    await load(5, 3.5);
+    await page.evaluate(({ season, episode }) => {
+      window.__INITIAL_STATE__.epInfo = { id: season ? 103 : 124, title: String(episode) };
+      document.querySelector("h1").textContent = document.title = "测试动画 第" + episode + "集";
+      if (!season) document.querySelector(".eplist_ep_list_progress").textContent = "正片 (4/6)";
+      history.pushState({}, "", season ? location.pathname + "?spm_id_from=next" : "/bangumi/play/ep124");
+    }, { season, episode });
+    await current(1000 + episode).waitFor();
+    await playToEnd();
+    log(season ? "季页面原地换集时不继承上集的播放位置" : "EP 直链切集后旧媒体播完不标记新集", [], await writes());
+    await finishShortVideo();
+    await current(1000 + episode).and(panel.locator('[data-done="1"]')).waitFor();
+    log(season ? "季页面只记录切换后的新媒体" : "EP 直链换源后正常记录", [[1000 + episode]], await writes());
+  }
 
   // This time the new player is already ready while the route is settling.
   // Only the page snapshot changes after the heading, not the uploader DOM.

@@ -5656,6 +5656,92 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": an explicit refresh can reveal a newer rating without trusting a lagging or incomplete read", async () => {
+    for (const [mode, reply, expected] of [
+      ["new rating", { type: 3, rate: 9 }, 9],
+      ["clear", { type: 3, rate: 0 }, 0],
+      ["lagging", { type: 3, rate: 4 }, 5],
+      ["missing", { type: 3 }, 5],
+      ["invalid", { type: 3, rate: "bad" }, 5],
+      ["temporary 404", null, 5],
+    ]) {
+      const panel = { contains: () => true };
+      const target = { dataset: { action: "refresh" }, closest() { return this; } };
+      let remote = { type: 3, rate: 4 }, writes = 0;
+      const scope = bundleSandbox(source, extension, {
+        API_RELAY_ID: "relay", handlePlatformAction: noop, shouldHandleModalAction: () => true, collapsedPanelDrafts: new WeakMap(),
+        document: { getElementById: id => id === "panel" ? panel : null }, getRateLevel: () => "",
+        refreshBangumiStatus: noop, pruneBgmApiRelayPrompt: noop, getCurrentBgmApiRelayRetryNotice: noop, captureFailedSubjectImageRetry: noop,
+        bgmRequest: async (path, { method }) => {
+          if (method === "PATCH") { writes++; return; }
+          return path.startsWith("/v0/subjects/") ? { id: 101 } : remote;
+        },
+      }, ["rateSubject", "handlePanelClick", "blockPanelEvent"]);
+      await scope.api.rateSubject(5);
+      assert.equal(scope.state.collection.rate, 5);
+      remote = reply;
+      await scope.api.loadSubjectBundlePreservingLocal(scope.state.collection);
+      assert.equal(scope.state.collection.rate, 5, "a passive read still protects an accepted edit");
+      scope.api.handlePanelClick({ target, isTrusted: true, preventDefault: noop, stopPropagation: noop });
+      await [...scope.subjectBundleRequests.values()][0].promise;
+      assert.equal(scope.state.collection.rate, expected, mode);
+      assert.equal(Boolean(scope.state.pendingCollection), expected === 5, mode);
+      assert.equal(writes, 1, mode);
+    }
+  });
+
+  test(label + ": explicit collection reconciliation is per field and cannot retire a newer local edit", async () => {
+    const scope = sandbox(source, extension, ["mergePendingCollection"], { bgmRequest: async () => {} });
+    const save = patch => scope.api.writeCollectionEdit(scope.api.captureCollectionOperationContext(), patch, "saving");
+    await save({ comment: "mine" });
+    const first = scope.state.pendingCollection;
+    await save({ rate: 5 });
+    const pending = scope.state.pendingCollection;
+    const remote = { type: 3, rate: 9, comment: "A" };
+    const merged = previous => ({ ...scope.api.mergePendingCollection(remote, previous) });
+    assert.deepEqual(merged(first), { type: 3, rate: 5, comment: "mine" });
+    assert.deepEqual(merged(pending), { type: 3, rate: 9, comment: "mine" });
+    assert.equal(scope.state.pendingCollection.rate, undefined);
+    assert.deepEqual({ ...scope.api.mergePendingCollection(null) }, { type: 3, rate: 9, comment: "mine" });
+    assert.deepEqual({ ...scope.api.mergePendingCollection({ ...remote, comment: "other" }, pending) }, { ...remote, comment: "other" });
+    assert.equal(scope.state.pendingCollection, null);
+  });
+
+  test(label + ": a refresh can see a new edit without reviving an earlier step of consecutive ratings", async () => {
+    const scope = sandbox(source, extension, ["mergePendingCollection"], { bgmRequest: async () => {} });
+    for (const rate of [5, 6, 7]) await scope.api.writeCollectionEdit(scope.api.captureCollectionOperationContext(), { rate }, "saving");
+    const pending = scope.state.pendingCollection;
+    const seen = rate => scope.api.mergePendingCollection({ type: 3, rate }, pending).rate;
+    assert.deepEqual([4, 5, 6, 9].map(seen), [7, 7, 7, 9]);
+    assert.equal(scope.state.pendingCollection, null);
+  });
+
+  test(label + ": a manual refresh with an outstanding rating cannot reuse an older passive GET", async () => {
+    const delayed = deferred();
+    let reads = 0;
+    const scope = bundleSandbox(source, extension, {
+      getRateLevel: () => "",
+      bgmRequest: async (path, { method }) => {
+        if (method === "PATCH") return;
+        if (path.startsWith("/v0/subjects/")) return { id: 101 };
+        const order = ++reads;
+        if (order === 2) await delayed.promise;
+        return { type: 3, rate: order === 3 ? 9 : 4 };
+      },
+    }, ["rateSubject"]);
+    await scope.api.rateSubject(5);
+    const stale = scope.api.loadSubjectBundle();
+    await new Promise(setImmediate);
+    const manual = () => scope.api.loadSubjectBundle(null, undefined, "", true);
+    const current = [manual(), manual()];
+    await new Promise(setImmediate);
+    delayed.resolve();
+    await Promise.all([stale, ...current]);
+    assert.equal(reads, 3, "the two refresh clicks still share one fresh read");
+    assert.equal(scope.state.collection.rate, 9);
+    assert.equal(scope.state.pendingCollection, null);
+  });
+
   test(label + ": a rating followed by a temporary 404 retains the full confirmed collection only for its account", async () => {
     const previous = { type: 2, rate: 4, tags: ["kept"], comment: "old comment", private: true };
     const scope = bundleSandbox(source, extension, {

@@ -17,6 +17,7 @@ export interface PendingCollection extends CollectionPatch {
   subjectId: number;
   accountVersion: number;
   snapshot: CollectionPatch | null;
+  before?: Partial<Record<keyof CollectionPatch, CollectionPatch[]>>;
   createdAt: number;
 }
 

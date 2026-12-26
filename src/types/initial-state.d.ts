@@ -57,6 +57,8 @@ export type ConnectorState = CollectionState & EpisodeListState & BindingStore &
     replacingOwnerCard?: boolean;
     waitingForOwnerCard?: Element | null;
     resumeOwnerCard?: () => void;
+    prepareVideoSelection?: (selection: string) => Promise<void>;
+    pendingVideoSelection?: { selection: string; ready?: Promise<unknown> };
     resumeBindingRefresh?: () => void;
     deferBindingRefresh?: (retry: () => void) => boolean;
     routeSubjectReuse: CollectionState["subjectBundleContext"];

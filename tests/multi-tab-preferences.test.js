@@ -189,6 +189,56 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a new part picks up missed pause and resume events before route settlement", async () => {
+    const { api, state, STORAGE, values, events, bindings } = resumeTab(label === "extension");
+    const key = STORAGE.disabledAutoProgressVideos;
+    const active = { duration: NaN };
+    state.routeRefreshPending = true;
+    state.routeSelectionKey = "/";
+    api.getCurrentRouteSelectionKey = () => "/VIDEO/BVTEST:p2";
+    api.getActiveVideoElement = () => active;
+    values[key] = '{"current":true}';
+    await state.prepareVideoSelection(api.getCurrentRouteSelectionKey());
+    assert.equal(state.disabledAutoProgressVideos.current, true);
+    assert.equal(api.refreshes, 0, "do not start recognition for the outgoing part");
+    assert.deepEqual(bindings, []);
+    active.duration = 9240;
+    events.loadedmetadata({ target: active });
+    events.durationchange({ target: active });
+    assert.deepEqual(bindings, [[STORAGE.longVideoEpisodeModes]]);
+    values[key] = "{}";
+    await state.prepareVideoSelection(api.getCurrentRouteSelectionKey());
+    assert.equal(state.disabledAutoProgressVideos.current, undefined);
+    assert.equal(api.refreshes, 0);
+    assert.equal(bindings.length, 2, "an already loaded long player needs no further metadata event");
+  });
+
+  test(label + ": an old part read cannot erase a live pause or restart an abandoned route", async () => {
+    const { api, state } = resumeTab(label === "extension");
+    const reads = [];
+    const part = "/VIDEO/BVTEST:p2";
+    api.getCurrentRouteSelectionKey = () => part;
+    api.readValueFresh = () => new Promise(resolve => reads.push(resolve));
+    state.routeRefreshPending = true;
+    const first = state.prepareVideoSelection(part);
+    const second = state.prepareVideoSelection(part);
+    reads[1]('{"current":true}');
+    await second;
+    reads[0]("{}");
+    await first;
+    assert.equal(state.disabledAutoProgressVideos.current, true);
+    const stale = state.prepareVideoSelection(part);
+    api.syncVideoAutoProgressFromStorage('{"current":true,"other":true}');
+    reads[2]("{}");
+    await stale;
+    assert.equal(state.disabledAutoProgressVideos.other, true);
+    const abandoned = state.prepareVideoSelection(part);
+    state.routeRefreshPending = false;
+    reads[3]("{}");
+    await abandoned;
+    assert.equal(state.disabledAutoProgressVideos.current, true);
+  });
+
   test(label + ": returning to a suspended player restores skip settings and relay revocations without saving drafts", async () => {
     const { api, state, STORAGE, values, events, bindings, signals, batches } = resumeTab(label === "extension");
     const seconds = { value: "85" }, enabled = { checked: true }, relay = { checked: true }, mode = {};

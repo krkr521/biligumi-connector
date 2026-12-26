@@ -496,6 +496,13 @@ test("extension workers ignore tab-supplied endpoints and messages, require perm
     },
   });
   const url = "https://www.bilibili.com/video/" + examples[0].bvid;
+  const status = () => new Promise(resolve => listener({ type: "biligumi-ai-status" },
+    { id: "fixture", tab: { id: 1, url }, url, frameId: 0 }, resolve));
+  const get = chrome.storage.local.get;
+  chrome.storage.local.get = async () => { throw new Error("fixture unavailable"); };
+  assert.deepEqual(clone(await status()), { ok: false, error: "暂时无法读取 AI 设置。" });
+  chrome.storage.local.get = get;
+  assert.deepEqual(clone(await status()), { ok: true, enabled: false });
   const send = (sender = {}) => new Promise(resolve => listener({
     type: "biligumi-ai-title", url: "https://other.invalid", messages: ["private"], model: "different",
     fields: { ...examples[0].fields, cookie: "private" }, whitelist,
@@ -504,6 +511,7 @@ test("extension workers ignore tab-supplied endpoints and messages, require perm
   allowed = true;
   assert.equal((await send()).ok, false);
   enabled = true;
+  assert.deepEqual(clone(await status()), { ok: true, enabled: true });
   savedList = "[]";
   assert.equal((await send()).ok, false);
   savedList = whitelist;
@@ -851,7 +859,7 @@ for (const [platform, source] of [["userscript", user], ["extension", content]])
         "createAiTitles", "getAiEchoRecovery", "aiRecoveryStem"], {
         state, STORAGE: { whitelist: "list" }, document: { hidden: false, addEventListener() {} },
         window: { setTimeout(fn) { timers.add(fn); return fn; }, clearTimeout(fn) { timers.delete(fn); } },
-        watchAiSettings() {}, readAiEnabled: () => enabled, render() { panel?.sync(); },
+        watchAiSettings() {}, readAiEnabled: () => enabled, render() { panel?.sync(); }, escapeHtml: String,
         isWhitelistedPage: list => list.includes("bili:ss42"),
         isSupportedWatchPage: () => true, isOfficialBangumiPage: () => true,
         getCurrentRouteSelectionKey: () => state.routeSelectionKey,
@@ -892,6 +900,13 @@ for (const [platform, source] of [["userscript", user], ["extension", content]])
       await settle();
       await panel.reconcileAccess();
       await settle();
+      if (change === "read error") {
+        assert.equal(count, 1, "rechecking storage does not repeat a paid request");
+        assert.equal(panel.keyword(), undefined);
+        assert.match(panel.footer(), /ai-recognize/);
+        await panel.retry();
+        await settle();
+      }
       assert.equal(panel.keyword(), "猫猫的自言自语");
       assert.equal(count, keep ? 1 : 2, change);
     }

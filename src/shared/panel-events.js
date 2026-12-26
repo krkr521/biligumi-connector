@@ -100,7 +100,7 @@
           state.previewCharacterError = "";
           state.previewCharacterFailedKey = "";
         }
-        loadSubjectBundle().then(retryImages).catch(showError);
+        loadSubjectBundle(null, undefined, "", true).then(retryImages).catch(showError);
       }
     }
     if (action === "refresh-non-main") retryNonMainPreviewSearch();

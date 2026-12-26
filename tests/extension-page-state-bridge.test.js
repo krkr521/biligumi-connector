@@ -115,6 +115,41 @@ test("only the current P and up to two adjacent titles per side cross the extens
   assert.equal(read().titles.partTitles, undefined);
 });
 
+test("only the matching P can provide its duration before the new player loads", () => {
+  const bvid = "BV1wnUizLE8M";
+  const location = new URL("https://www.bilibili.com/video/" + bvid + "/?p=2");
+  const pages = [{ page: 1, duration: 14400 }, { page: 2, duration: 1440, cid: "private" }];
+  const initial = { bvid, videoData: { bvid, videos: 2, duration: 15840, pages } };
+  const { api } = loadBackgroundApi({ location, __INITIAL_STATE__: initial });
+  const read = () => api.collectBilibiliPublicPageState();
+  const raw = read();
+  assert.deepEqual({ ...raw.partDuration }, { page: 2, duration: 1440 });
+  assert.ok(!JSON.stringify(raw).includes("private"));
+  const snapshot = api.normalizeBilibiliPublicPageState(raw);
+  const scope = { URL, location, getCurrentPartNoFromUrl: () => 2, getCurrentVideoPartContext: () => null };
+  runInSandbox(["toInitialStateCompat", "getLongVideoDurationSeconds"].map(name => extractFunction(contentSource, name)).join("\n"), scope);
+  scope.getPageInitialState = () => scope.toInitialStateCompat(snapshot, location.href);
+  assert.equal(scope.getPageInitialState().videoData.pages, undefined);
+  assert.equal(scope.getLongVideoDurationSeconds(null), 1440);
+  assert.equal(scope.getLongVideoDurationSeconds({ duration: 1520 }), 1520);
+  scope.getCurrentVideoPartContext = () => ({ partNo: 1, partCount: 2 });
+  assert.equal(scope.getLongVideoDurationSeconds(null), 0, "neither the previous P nor the aggregate is a substitute");
+  for (const partDuration of [{ page: 1, duration: 14400 }, { page: 2, duration: -1 },
+    { page: 2, duration: "1440" }, { page: 2, duration: Infinity }, { page: 2, duration: 700000 }]) {
+    assert.equal(api.normalizeBilibiliPublicPageState({ ...raw, partDuration }).partDuration, undefined);
+  }
+  pages[1].page = 3;
+  assert.equal(read().partDuration, undefined);
+  pages[1].page = 2;
+  pages[1].duration = true;
+  assert.equal(read().partDuration, undefined);
+  pages[1].duration = 1440;
+  initial.bvid = "BV1D4bV6AE8p";
+  assert.equal(read().partDuration, undefined);
+  location.search = "?p=3";
+  assert.equal(api.normalizeBilibiliPublicPageState({ ...raw, href: location.href }).partDuration, undefined);
+});
+
 test("the bridge separates the current upload and sibling uploads from internal P titles", () => {
   const bvid = "BV1HXTf64EtJ";
   const location = new URL("https://www.bilibili.com/video/" + bvid + "/?p=3");

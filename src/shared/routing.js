@@ -165,8 +165,10 @@
   function scheduleRouteRefresh(previousRawTitle, previousPageKey = state.pageKey, previousHref = "") {
     // Search links may be rewritten only to add/remove tracking parameters.
     // Refresh the page-state snapshot without waiting for an unchanged H1.
+    const selection = getCurrentRouteSelectionKey();
+    const pendingSelection = state.routeRefreshPending ? state.pendingVideoSelection : null;
     const sameSelection = Boolean(state.routeSelectionKey)
-      && getCurrentRouteSelectionKey() === state.routeSelectionKey
+      && selection === state.routeSelectionKey
       && getPageKey() === state.pageKey
       && !isVideoCollectionSelectionAheadOfRoute();
     const unchangedTitle = sameSelection
@@ -227,7 +229,15 @@
     // Only carry the right to restore the original input, never the send.
     if (trackingOnly && restoringDanmaku) state.danmakuDraftRoute = seq;
     invalidatePageInitialState();
-    const pageInitialStateReady = refreshPageInitialState();
+    const bridge = refreshPageInitialState();
+    // An A → B → A switch can finish before B's first settle timer.
+    // Compare with the last observed selection and share its in-flight
+    // storage read across any intervening tracking rewrites.
+    const preparing = pendingSelection?.selection === selection ? pendingSelection.ready
+      : selection !== (pendingSelection?.selection ?? state.routeSelectionKey) && /^\/video\//i.test(selection)
+        ? Promise.allSettled([state.prepareVideoSelection?.(selection), state.aiTitles?.reconcileAccess?.()]) : undefined;
+    state.pendingVideoSelection = { selection, ready: preparing };
+    const pageInitialStateReady = preparing ? Promise.allSettled([bridge, preparing]) : bridge;
     // A tracking rewrite or late heading can leave the current editor
     // intact. Recheck its actual binding when the page snapshot arrives.
     const keepDraft = sameSelection && (unchangedTitle || state.unconfirmedVideoTitle)
@@ -503,14 +513,30 @@
     document.addEventListener("visibilitychange", resume);
     // Focus can precede the real media duration or even the active P.
     // Reuse the locked preference refresh once a long player is confirmed.
-    const resumeTimeline = event => {
-      const video = event.target;
+    const resumeTimeline = video => {
       if (!timelineDeferred || !Number.isFinite(video?.duration) || video.duration <= LONG_VIDEO_MIN_DURATION_SECONDS
-        || !/^\/video\//i.test(state.routeSelectionKey) || video !== getActiveVideoElement()) return;
+        || video !== getActiveVideoElement()) return;
+      if (!/^\/video\//i.test(state.routeRefreshPending ? getCurrentRouteSelectionKey() : state.routeSelectionKey)) return;
       timelineDeferred = false;
       onBindingChange(STORAGE.longVideoEpisodeModes);
     };
-    for (const name of ["loadedmetadata", "durationchange", "playing"]) document.addEventListener(name, resumeTimeline, true);
+    const mediaReady = event => resumeTimeline(event.target);
+    for (const name of ["loadedmetadata", "durationchange", "playing"]) document.addEventListener(name, mediaReady, true);
+    let selectionRevision = 0;
+    state.prepareVideoSelection = async selection => {
+      const request = ++selectionRevision;
+      timelineDeferred = true;
+      const previous = state.disabledAutoProgressVideos;
+      const value = await readValueFresh(STORAGE.disabledAutoProgressVideos, "{}").catch(() => null);
+      if (request !== selectionRevision || !state.routeRefreshPending || selection !== getCurrentRouteSelectionKey()) return;
+      // The pending route will apply the new scope itself. Do not restart
+      // recognition on the old episode or undo a newer live pause event.
+      const stored = value && tryParseJson(value);
+      if (previous === state.disabledAutoProgressVideos && isInitialRecord(stored)) {
+        state.disabledAutoProgressVideos = normalizeStoredMap(stored, initialBoolean);
+      }
+      if (timelineDeferred) resumeTimeline(getActiveVideoElement());
+    };
     return notify;
   }
 

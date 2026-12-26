@@ -964,6 +964,36 @@ for (const [label, source] of [["userscript", userscriptSource], ["extension", e
     }
   });
 
+  test(label + ": an old paused player cannot mask the new part even in a larger box", async () => {
+    const sandbox = createSandbox(source);
+    const original = "/VIDEO/BV1TEST:p1";
+    const { state, video } = sandbox;
+    Object.assign(video, { readyState: 4, isConnected: true, currentSrc: "blob:old", tagName: "VIDEO",
+      clientWidth: 900, clientHeight: 600, getBoundingClientRect: () => ({ width: 900, height: 600 }) });
+    const players = [video];
+    sandbox.document.querySelectorAll = () => players;
+    sandbox.getCurrentRouteSelectionKey = () => state.routeSelectionKey;
+    runInSandbox(extractFunction(source, "getActiveVideoElement"), sandbox);
+    state.routeSelectionKey = original;
+    sandbox.autoProgressDisabled = true;
+    await sandbox.api.checkAutoWatchProgress();
+    sandbox.autoProgressDisabled = false;
+    state.routeSelectionKey = "/VIDEO/BV1TEST:p2";
+    assert.equal(sandbox.getActiveVideoElement(), null);
+    const next = { ...video, clientWidth: 400, currentSrc: "blob:next" };
+    players.push(next);
+    await sandbox.api.checkAutoWatchProgress();
+    assert.equal(sandbox.getActiveVideoElement(), next);
+    sandbox.document.pictureInPictureElement = video;
+    assert.equal(sandbox.getActiveVideoElement(true), video, "manual PiP controls still target their own player");
+    state.routeSelectionKey = original;
+    assert.equal(sandbox.getActiveVideoElement(), video, "back navigation may reuse the first player");
+    state.routeSelectionKey = "/VIDEO/BV1NEXT:p1";
+    assert.equal(sandbox.getActiveVideoElement(), null);
+    video.currentSrc = "blob:replacement";
+    assert.equal(sandbox.getActiveVideoElement(), video);
+  });
+
   test(label + ": skip only the manually watched episode during cooldown", async () => {
     for (const watched of [11, 12]) {
       const { sandbox, writes } = await crossTwoRateLimitedEpisodes(source);

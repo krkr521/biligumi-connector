@@ -549,6 +549,7 @@ for (const [label, source] of sources) {
     api.location.pathname = "/video/BV1other";
     Object.assign(api, {
       routeRefreshSeq: 0,
+      getCurrentRouteSelectionKey: () => "/VIDEO/BV1OTHER:p1",
       invalidatePageInitialState() {},
       refreshPageInitialState: () => Promise.resolve(),
       removeModal() {},

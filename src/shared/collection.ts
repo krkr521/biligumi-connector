@@ -124,7 +124,15 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
     const confirmed = write.then(async () => {
       const base = await rollback;
       const collection = { ...base.collection, ...payload };
-      const pendingCollection = { ...base.pendingCollection, ...payload, ...metadata, snapshot: collection };
+      const before = { ...base.pendingCollection?.before };
+      for (const key of fields) {
+        // Rapid edits can leave several known values on lagging replicas.
+        // Keep at most the eleven possible scores per unconfirmed field.
+        const value = base.collection?.[key];
+        const prior = base.pendingCollection && Object.hasOwn(base.pendingCollection, key) ? before[key] : undefined;
+        before[key] = [...(prior || []).filter(row => row[key] !== value).slice(-10), { [key]: value }];
+      }
+      const pendingCollection = { ...base.pendingCollection, ...payload, ...metadata, snapshot: collection, before };
       if (ownsEdit() && state.pendingCollection === draft) {
         state.collection = collection;
         state.pendingCollection = pendingCollection;
@@ -141,6 +149,7 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
       // Do not let it hide a conflicting edit on the requested refresh.
       const pending = { ...saved.pendingCollection };
       for (const key of fields) delete pending[key];
+      if (conflict) pending.snapshot = { ...pending.snapshot, ...conflict };
       const remaining = ["type", "rate", "comment", "tags", "private"].some(key => Object.hasOwn(pending, key));
       return { ...saved, pendingCollection: conflict && remaining ? pending : null };
     });

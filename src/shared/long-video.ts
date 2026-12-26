@@ -561,11 +561,11 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
     // On a multi-P upload the root duration is the sum of all parts. The
     // extension bridge may expose only the count, so wait for metadata then.
     const pages = Array.isArray(videoData.pages) ? videoData.pages : [];
-    if (!pages.length && Number(videoData.videos) > 1) return 0;
+    if (!pages.length && !videoData.partDuration && Number(videoData.videos) > 1) return 0;
     const part = getCurrentVideoPartContext();
     const partNo = part?.partNo ?? getCurrentPartNoFromUrl() ?? 1;
     if (partNo > 1 || pages.length > 1 || Number(videoData.videos) > 1 || (part?.partCount ?? 0) > 1) {
-      const page = pages[partNo - 1];
+      const page = pages.length ? pages[partNo - 1] : videoData.partDuration;
       if (page?.page != null && Number(page.page) !== partNo) return 0;
       const duration = Number(page?.duration);
       return Number.isFinite(duration) && duration > 0 ? duration : 0;

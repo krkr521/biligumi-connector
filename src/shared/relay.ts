@@ -220,7 +220,7 @@ declare const trackCollectionWrite: typeof import("./api").trackCollectionWrite;
     } else if (notice.mode === "search") {
       await searchSubjects({ relayScope, keyword: notice.keyword, literal: notice.literal });
     } else {
-      await loadSubjectBundle(relayScope);
+      await loadSubjectBundle(relayScope, undefined, "", true);
     }
   }
 

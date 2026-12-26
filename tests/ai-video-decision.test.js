@@ -171,7 +171,15 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         await panel.reconcileAccess();
         panel.sync();
         await flush();
-        assert.equal(calls.length, phase === "in flight" ? 2 : 1, phase);
+        assert.equal(calls.length, 1, "focus must not automatically repeat an unverified request");
+        if (phase === "in flight") {
+          assert.match(panel.footer(), /ai-recognize/);
+          assert.equal(panel.longVideoKind(202), "unavailable");
+          await panel.retry();
+          await flush();
+          assert.equal(calls.length, 2);
+          assert.equal(panel.longVideoKind(202), "commentary");
+        }
         assert.equal(panel.footer(), before);
         if (phase === "error") {
           assert.match(before, /ai-recognize/);
@@ -185,6 +193,86 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         assert.equal(panel.footer(), "");
       }
     }
+  });
+
+  test(label + ": an unreadable initial or changed AI setting cannot select an automatic default", async () => {
+    for (const change of ["initial", "remote", "disabled", "revoke", "manual"]) {
+      const { api, panel, state, model, calls, saves, flush } = automaticFixture(source);
+      model.reply = { choice: 1, videoKind: "commentary", ranges: [], episodeSpan: null };
+      const count = change === "remote" ? 1 : 0;
+      if (count) await flush();
+      api.readAiEnabled = () => { throw new Error("storage unavailable"); };
+      await panel.refreshSettings();
+      await flush();
+      assert.equal(panel.longVideoKind(202), "unavailable");
+      assert.equal(api.maybeOfferLongVideoAutoIdentify(), true);
+      assert.match(panel.footer(), /AI 状态未确认/);
+      assert.equal(panel.bindingPending(), false);
+      await panel.retry();
+      assert.equal(calls.length, count);
+      assert.equal(saves.length, 0);
+      if (change === "manual") {
+        const save = api.resolveLongVideoBindingPrompt(false);
+        saves[0].resolve();
+        await save;
+      }
+      api.readAiEnabled = () => change !== "disabled";
+      if (change === "revoke") api.readValueFresh = () => "[]";
+      if (change === "initial") await panel.retry();
+      else await panel.reconcileAccess();
+      panel.sync();
+      await flush();
+      const allowed = change === "initial" || change === "remote";
+      assert.equal(calls.length, count + Number(allowed), change);
+      assert.equal(panel.longVideoKind(202), allowed ? "commentary" : null, change);
+      assert.equal(saves.length, Number(change === "manual"));
+      if (change === "manual") assert.equal(state.longVideoEpisodeModes.video, false);
+      assert.equal(panel.footer(), "");
+    }
+  });
+
+  test(label + ": a failed post-preview check leaves one manual retry after the same candidates reload", async () => {
+    const { api, panel, state, model, calls, flush } = automaticFixture(source, false);
+    const held = Promise.withResolvers();
+    model.reply = held.promise;
+    await flush();
+    assert.equal(calls.length, 2);
+    const read = api.readValueFresh;
+    api.readValueFresh = () => { throw new Error("storage unavailable"); };
+    held.resolve(multi(2));
+    await flush();
+    assert.equal(panel.bindingPending(), false);
+    assert.equal(panel.longVideoKind(202), "unavailable");
+    api.readValueFresh = read;
+    await panel.reconcileAccess();
+    panel.sync();
+    await flush();
+    assert.equal(calls.length, 2);
+    assert.equal(panel.longVideoKind(202), "unavailable");
+    assert.match(panel.footer(), /ai-recognize/);
+    state.nonMainResults = state.nonMainResults.map(row => ({ ...row }));
+    await panel.preparePreview();
+    assert.equal(calls.length, 2);
+    assert.match(panel.footer(), /ai-recognize/);
+    model.reply = multi(2);
+    await panel.retry();
+    await flush();
+    assert.equal(calls.length, 3);
+    assert.equal(panel.longVideoKind(202), "multi");
+  });
+
+  test(label + ": an unreadable switch preserves a saved extra exclusion until AI is explicitly disabled", async () => {
+    const { api, panel, state, flush, calls } = automaticFixture(source);
+    state.bindings = { "bvid:BVTEST": 202, "ai-extra:BVTEST:p2|bvid:BVTEST": 202 };
+    api.readAiEnabled = () => { throw new Error("storage unavailable"); };
+    await panel.refreshSettings();
+    await flush();
+    assert.equal(panel.isNonMain(), true);
+    assert.equal(api.isCurrentVideoAutoProgressDisabled(), true);
+    api.readAiEnabled = () => false;
+    await panel.reconcileAccess();
+    assert.equal(panel.isNonMain(), false);
+    assert.equal(calls.length, 0);
   });
 
   test(label + ": an unreadable whitelist before classification requires a verified retry or a manual choice", async () => {
