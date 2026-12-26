@@ -181,6 +181,15 @@ declare const writeValueAsync: Platform["writeValueAsync"];
     // Apply the same subtitle rules here as in detectCurrentEpisodeNo.
     // Without a counter this row can be the only numbered label on an EP.
     const official = /^\/bangumi\/play\//i.test(location.pathname);
+    if (official) {
+      // The same entry can expose a bare number in its title attribute
+      // and “预告片” in its subtitle, or the reverse. Do not inspect a
+      // surrounding menu, which may include other episodes' trailers.
+      const entry = el.closest?.("a[href*='/bangumi/play/ep']");
+      const extra = (text?: string | null) => text && isOfficialBangumiExtraTitle(text);
+      if (candidates.some(extra) || (entry && entry !== el
+        && [entry.getAttribute?.("title"), entry.getAttribute?.("aria-label"), entry.textContent].some(extra))) return "";
+    }
     return candidates
       .map((text) => String(text || "").replace(/\s+/g, " ").trim())
       .find((text) => text && detectEpisodeNo(text, { allowBare: true, allowZero: true, official }) != null) || "";

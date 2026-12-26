@@ -474,7 +474,15 @@
     const notify = (value, missed = false) => {
       if (typeof value !== "string" || value === seen) return;
       const previous = seen;
-      if (missed && typeof previous === "string" && previous) {
+      const tag = v => /^([a-z0-9]{1,16}:\d{1,12}):(\d{1,12})$/.exec(String(v).split("|", 12)[11] || "");
+      const next = tag(value), lastSeen = tag(previous);
+      const ordered = next && lastSeen && next[1] === lastSeen[1];
+      if (ordered && Number(next[2]) < Number(lastSeen[2])) {
+        // Recover uncovered chapters without replacing the newer snapshot.
+        receive(value, false, previous, true);
+        return;
+      }
+      if (!ordered && missed && typeof previous === "string" && previous) {
         // The same sender orders its messages. A late storage snapshot
         // cannot supersede a newer event from that page.
         const [, sender, sequence] = value.split("|", 3);
@@ -747,6 +755,13 @@
     };
     // Bindings are shared. Only recheck actions that already expire with
     // a session change, in case their storage notice is still in transit.
+    state.checkTokenRevision = (token, revision) => {
+      if (typeof revision !== "string") throw new Error("无法确认当前登录状态，请刷新后重试。");
+      if (!token || token !== state.token || state.tokenRevision === undefined || state.tokenRevision === revision) return;
+      // The same token can return after a logout while the tab was asleep.
+      syncAccessTokenFromStorage(token, true);
+      throw new Error("登录状态已变更，请刷新后重试。");
+    };
     state.confirmCurrentSession = async () => {
       const version = state.accountVersion;
       const token = await readValueFresh(STORAGE.token, "");

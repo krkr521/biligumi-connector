@@ -223,9 +223,18 @@ function mock({ isExt, store, scenario }) {
           for (const id of body.episode_id) body.type === 2 ? done.add(id) : done.delete(id);
           log.progress = [...done].sort();
           if (!isExt) localStorage.setItem("mockProgress", JSON.stringify(log.progress));
+          if (log.loseClick) {
+            log.loseClick = false;
+            log.verificationOffline = true;
+            return answer({ description: "lost click reply" }, 503);
+          }
+          log.lagged = false;
+          if (!isExt) localStorage.removeItem("laggedProgress");
           return answer(null, 204);
         }
-        const snapshot = episodes.filter(ep => log.progress.includes(ep.id)).map(episode => ({ episode, type: 2 }));
+        if (log.verificationOffline) return answer({ description: "verification offline" }, 403);
+        const lagged = isExt ? log.lagged : localStorage.getItem("laggedProgress");
+        const snapshot = episodes.filter(ep => lagged || log.progress.includes(ep.id)).map(episode => ({ episode, type: 2 }));
         if (log.holdProgressRead) {
           log.holdProgressRead = false;
           await new Promise(resolve => { log.releaseProgressRead = resolve; });
@@ -871,6 +880,27 @@ async function tabs({ ctx, io, page, isExt, log }) {
   await second.locator(".biligumi-foot").filter({ hasText: "0/2 已看" }).waitFor();
   log("另一页晚到的旧回读未覆盖清零，保留输入的集数", ["1", "0"], await draft.evaluate(field => [field.value, field.defaultValue]));
   log("另一页提交两集，补回已撤销的集数", [[1001, 1002], 2], await save(second, 2));
+  // The click reaches the server, the response and its verification fail,
+  // then a newly opened page reads the pre-click 2/2 from a lagging replica.
+  const sender = isExt ? io : second;
+  await sender.evaluate(() => { fixture.loseClick = true; });
+  await second.locator('[data-action="toggle-episode"][data-episode-id="1001"]').click();
+  await second.locator(".biligumi-notice.error").first().waitFor();
+  assert.deepEqual(await readProgress(), [1002]);
+  await sender.evaluate(ext => {
+    fixture.verificationOffline = false;
+    if (ext) fixture.lagged = true;
+    else localStorage.setItem("laggedProgress", "1");
+  }, isExt);
+  const cold = await ctx.newPage();
+  cold.setDefaultTimeout(6000);
+  try {
+    await cold.goto(url + "?case=tabs");
+    await cold.locator(".biligumi-foot").filter({ hasText: "2/2 已看" }).waitFor();
+    log("单集撤销回包丢失后，新页读到旧进度仍能恢复两集", [[1001, 1002], 2], await save(cold, 2));
+  } finally {
+    await cold.close();
+  }
   log("首页再次清零，撤销另一页刚标记的两集", [[], 0], await save(page, 0));
   // Starting with only EP2 watched, two independent diffs would cancel
   // EP2 and mark only EP1. The queued save must see the completed reset.

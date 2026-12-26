@@ -12,7 +12,7 @@ type StorageKey =
   | "danmakuFavorites" | "deleteBridge" | "disabledAutoProgressVideos" | "longVideoEpisodeGuess"
   | "longVideoEpisodeModes" | "longVideoEpisodeOffsets" | "longVideoEpisodeVideoOffsets" | "nonMainPreview"
   | "opedSkipHotkey" | "opedSkipSeconds" | "opedSkips" | "panelCollapsed"
-  | "scoreDetailMode" | "subjectInfoPanel" | "syncHistory" | "episodeChange" | "token"
+  | "scoreDetailMode" | "subjectInfoPanel" | "syncHistory" | "episodeChange" | "token" | "tokenRevision"
   | "whitelist" | "whitelistLabels";
 
 // Shared JavaScript runs in the same classic-script closure as the TS

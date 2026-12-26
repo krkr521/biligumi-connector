@@ -357,26 +357,32 @@ function settingsSandbox(source, extension, store, tokenInput) {
 
 function observeAccount(b, extension) {
   const key = b.STORAGE.token;
+  const revision = b.STORAGE.tokenRevision;
   let listener;
   if (extension) {
     b.storageCache = { [key]: b.state.token };
     b.storageCacheRevisions = new Map();
     b.isChromeStorageAvailable = () => true;
-    b.GM_getValueFresh = async name => {
+    b.GM_getValueFresh = async (name, fallback) => {
       const publish = b.api.beginStorageCacheUpdate(name);
       const stored = b.GM_getValue(name);
       await Promise.resolve();
       await publish(stored);
-      return b.storageCache[name];
+      return b.storageCache[name] ?? fallback;
     };
     b.chrome = { storage: { onChanged: { addListener: callback => { listener = callback; } } } };
     b.api.bindAccessTokenChanges();
     b.api.bindStorageMirrorUpdates();
-    return (oldValue, newValue, area = "local") => listener({ [key]: { oldValue, newValue } }, area);
+    return (oldValue, newValue, area = "local", tag) =>
+      listener({ ...(tag && { [revision]: tag }), [key]: { oldValue, newValue } }, area);
   }
-  b.GM_addValueChangeListener = (name, callback) => { if (name === key) listener = callback; };
+  const listeners = {};
+  b.GM_addValueChangeListener = (name, callback) => { listeners[name] = callback; };
   b.api.bindAccessTokenChanges();
-  return (oldValue, newValue, area = "local") => listener(key, oldValue, newValue, area === "local");
+  return (oldValue, newValue, area = "local", tag) => {
+    if (tag) listeners[revision]?.(revision, tag.oldValue, tag.newValue, area === "local");
+    if (oldValue !== undefined || newValue !== undefined) listeners[key](key, oldValue, newValue, area === "local");
+  };
 }
 
 async function testTokenPersistence(source, extension) {
@@ -1840,6 +1846,75 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a lost single or failed batch verification cannot hide a change from a new tab", async () => {
+    for (const mode of ["mark", "undo", "automatic", "batch", "batch reset", "fresh", "other account", "expired", "denied",
+      "single waiting", "undo waiting", "automatic waiting", "batch waiting", "batch cancelled"]) {
+      const undo = mode.startsWith("undo") || mode === "batch reset";
+      const waiting = mode.endsWith("waiting");
+      const asked = deferred(), choice = deferred();
+      const original = undo ? [1001] : [];
+      const remote = new Set(original), locks = progressLocks(), sent = [];
+      let stored = "", reads = 0, clock = 10000000;
+      const tab = first => {
+        const value = first ? undo ? "0" : "1" : undo || mode === "fresh" ? "1" : "0";
+        const scope = progressSandbox(source, extension, {
+          navigator: { locks }, BINDINGS_LOCK_NAME: "storage", Date: { now: () => clock },
+          document: { addEventListener: noop, querySelector: () => ({ value }) },
+          window: { addEventListener: noop, setTimeout: noop },
+          createBgmApiRelayScope: () => ({}), finishBgmApiRelayScope: noop, handleAutoWatchSyncFailure: noop,
+          readValue: () => stored,
+          readValueFresh: async key => key === scope.STORAGE.episodeChange ? stored : scope.state.token,
+          writeValueAsync: async (_key, value) => { stored = value; },
+          bgmRequestPagedData: async () => {
+            if (first) throw new Error("verification unavailable");
+            reads++;
+            const ids = mode === "fresh" ? [...remote] : original;
+            return { data: ids.map(id => ({ episode: { id }, type: 2 })) };
+          },
+          bgmRequest: async (_path, { body, withoutProgressLock }) => {
+            if (first && mode === "denied") throw Object.assign(new Error("denied"), { status: 403 });
+            if (!first) sent.push([Array.from(body.episode_id), body.type]);
+            for (const id of body.episode_id) body.type === 2 ? remote.add(id) : remote.delete(id);
+            if (first && (waiting || mode === "batch cancelled")) {
+              await withoutProgressLock(() => {
+                asked.resolve();
+                return waiting ? choice.promise : Promise.resolve("cancel");
+              });
+            }
+            if (first) throw Object.assign(new Error("lost"), { writeUncertain: true });
+          },
+        }, ["bindPlaybackReturn", "bindEpisodeProgressChanges", "withBindingsLock"]);
+        scope.state.accountVersion = 1;
+        if (!first && mode === "other account") scope.state.accountId = 88;
+        scope.getCurrentNormalEpisode = () => scope.state.episodes[0];
+        scope.api.bindPlaybackReturn(noop);
+        for (const id of original) scope.api.applySingleEpisodeProgress(id, 2);
+        return scope;
+      };
+      const a = tab(true);
+      const saving = mode.startsWith("automatic") ? a.api.checkAutoWatchProgress()
+        : mode.startsWith("batch") ? assert.rejects(a.api.saveProgressFromInput(), /lost|取消/)
+          : assert.rejects(a.api.toggleEpisode(1001, undo), /lost|denied/);
+      if (waiting) await asked.promise;
+      else await saving;
+      assert.equal(a.api.getEpisodeCollectionType(1001), undo ? 2 : 0, mode);
+      assert.equal(Object.keys(a.state.syncHistory).length, 0, mode);
+      if (mode === "expired") clock += 300001;
+      const b = tab(false);
+      await b.api.saveProgressFromInput();
+      if (waiting) {
+        const latest = stored;
+        choice.resolve("cancel");
+        await saving;
+        assert.equal(stored, latest, "a late cancellation cannot replace the new tab's confirmation");
+      }
+      const ignored = ["other account", "expired", "denied"].includes(mode);
+      assert.equal(reads, ignored ? 0 : 1, mode);
+      assert.deepEqual(sent, ignored || mode === "fresh" ? [] : [[[1001], undo ? 2 : 0]], mode);
+      if (!ignored) assert.deepEqual([...remote], mode === "fresh" ? [1001] : original, mode);
+    }
+  });
+
   test(label + ": a batch after another tab's PATCH cannot skip an undo or mark on a lagging replica", async () => {
     for (const mode of ["reset", "undo", "mixed", "rejected reset", "repeated", "other account"]) {
       const undo = mode === "undo", repeated = mode === "repeated";
@@ -1980,6 +2055,99 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a missed logout and same-token login cannot authorize a pending PATCH or its replay", async () => {
+    for (const mode of ["same", "restored", "legacy", "legacy writer", "initial read error", "failed read", "relay", "relay restored", "relay failed read"]) {
+      const locks = progressLocks(), waiting = deferred(), release = deferred();
+      const requests = [], store = new Map();
+      const replay = mode.startsWith("relay");
+      let unreadable = false;
+      const get = (key, fallback) => {
+        if (unreadable && key === scope.STORAGE.tokenRevision) throw new Error("storage failed");
+        return store.get(key) ?? fallback;
+      };
+      const scope = progressSandbox(source, extension, {
+        URL, navigator: { locks }, BINDINGS_LOCK_NAME: "storage", REQUEST_MAX_RETRIES: 0,
+        API_BASE: "https://api.bgm.tv", BGM_API_RELAYS: {}, bgmApiRetryRequests: new Map(),
+        document: { addEventListener: noop, querySelector: () => ({ value: "1" }) },
+        window: { addEventListener: noop, setTimeout: noop }, getCurrentRouteSelectionKey: () => "page-A",
+        createBgmApiRelayScope: () => ({}), finishBgmApiRelayScope: noop, bgmRequestPagedData: async () => ({ data: [] }),
+        GM_getValue: get, GM_getValueFresh: async (key, fallback) => get(key, fallback),
+        syncApiRelayAutoFallbackFromStorage: noop, syncVideoAutoProgressFromStorage: noop, invalidateVideoPauseChange: noop,
+        syncOpedSkipFromStorage: noop, syncAutoWatchThresholdsFromStorage: noop,
+        writeValueAsync: async (key, value) => { store.set(key, value); },
+        syncAccessTokenFromStorage: (token, interrupted) => scope.api.setAccessTokenState(token, interrupted),
+        requestBgmApiFallbackChoice: () => { waiting.resolve(); return release.promise; },
+        bgmRequestOnce: async method => {
+          requests.push(method);
+          if (replay && requests.length === 1) throw Object.assign(new Error("lost"), { isTransportFailure: true, transportKind: "connection" });
+          if (method === "GET") return { data: [], total: 0, limit: 200, offset: 0 };
+          return null;
+        },
+      }, ["readValue", "readValueFresh", "bindCurrentBindingChanges", "bindPlaybackReturn", "bindEpisodeProgressChanges",
+        "bindAccessTokenChanges", ...(extension ? ["bindStorageMirrorUpdates", "beginStorageCacheUpdate"] : []),
+        "withBindingsLock", "bgmRequestWithRetry", "assertBgmReplayAllowed", "isRetryableApiError", "verifyTimedOutCollectionWrite",
+        "readEpisodePages", "isEpisodePage", "bgmRequest", "beginCollectionWrite", "buildBgmApiUrl", "isRelayEligibleTransportError",
+        "isBgmApiRelayScopeActive", "captureBgmApiRetryContext", "isBgmApiRetryContextCurrent", "applyBgmApiRequestScope"]);
+      const { token, tokenRevision } = scope.STORAGE;
+      store.set(token, scope.state.token);
+      if (mode !== "legacy") store.set(tokenRevision, "prior");
+      unreadable = mode === "initial read error";
+      Object.assign(scope.state, { accountVersion: 1, tokenRevision: scope.api.readValue(tokenRevision, "", "?") });
+      unreadable = false;
+      const notify = observeAccount(scope, extension);
+      const current = scope.state.checkProgressBinding;
+      scope.api.bindCurrentBindingChanges();
+      scope.state.checkProgressBinding = current;
+      scope.api.bindPlaybackReturn(noop);
+      const held = replay ? null : locks.request("biligumi-connector-progress-v1:101", () => {
+        waiting.resolve();
+        return release.promise;
+      });
+      const pending = replay ? scope.api.toggleEpisode(1001, false) : scope.api.saveProgressFromInput();
+      assert.equal(await Promise.race([waiting.promise.then(() => true), pending.then(() => false)]), true);
+      await new Promise(setImmediate);
+      unreadable = mode.endsWith("failed read");
+      if (mode === "legacy writer") {
+        if (!extension) {
+          // Failed GM saves roll the tag back without a token event.
+          notify(undefined, undefined, "local", { oldValue: "prior", newValue: "failed" });
+          notify(undefined, undefined, "local", { oldValue: "failed", newValue: "prior" });
+        }
+        // An older tab switches away and back without updating the tag.
+        notify(scope.state.token, "B");
+        notify("B", scope.state.token);
+        await new Promise(setImmediate);
+        assert.equal(scope.state.accountVersion, 2, mode);
+      }
+      if (mode.endsWith("restored") || mode === "legacy") {
+        // A different page saved and cleared its token before either
+        // listener ran. Only the new session tag distinguishes this login.
+        store.set(tokenRevision, "replacement");
+      }
+      release.resolve("official");
+      await held;
+      if (unreadable) await pending.catch(error => assert.match(error.message, /storage failed|存储|无法确认|已结束/));
+      else await pending;
+      const expected = mode === "same" ? ["PATCH"] : mode === "relay" ? ["PATCH", "GET", "PATCH"] : replay ? ["PATCH"] : [];
+      assert.deepEqual(requests, expected, mode);
+      if (mode === "initial read error" || unreadable) {
+        unreadable = false;
+        assert.equal(await scope.state.confirmCurrentSession(), true, "a healthy read restores normal checks");
+        assert.equal(scope.state.tokenRevision, "prior");
+        assert.deepEqual(requests, expected, "recovery must not replay the canceled request");
+      }
+      if (store.get(tokenRevision) === "replacement") {
+        assert.equal(scope.state.accountVersion, 2, mode);
+        const context = scope.api.captureCollectionOperationContext();
+        notify(scope.state.token, "", "local", { oldValue: mode === "legacy" ? undefined : "prior", newValue: "cleared" });
+        notify("", scope.state.token, "local", { oldValue: "cleared", newValue: "replacement" });
+        await new Promise(setImmediate);
+        assert.equal(scope.state.accountVersion, 2, "a delayed notification cannot interrupt this new login");
+        assert.equal(scope.api.isCollectionOperationContextCurrent(context), true);
+      }
+    }
+  });
+
   test(label + ": a later action in another tab can retire a single waiting for the relay decision", async () => {
     for (const mode of ["undo", "unchanged reset", "different episode", "different account", "without locks",
       "stored undo", "stored other episode", "stored other account", "stored other subject", "stored unchanged",
@@ -2033,6 +2201,107 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       assert.equal(locks.held.size, 0);
       assert.equal(scope.state.manualProgressWrites.size, 0);
       assert.equal(scope.api.getCollectionWriteState(101).pendingEpisodeReplies.size, 0);
+    }
+  });
+
+  test(label + ": progress order applies only to covered targets in the same storage chain", async () => {
+    for (const mode of ["overlap", "missing receipt", "other subject", "other account", "clear", "legacy",
+      "aged first", "expired", "deleted", "expired deletion"]) {
+      let stored = "", now = Date.now();
+      const open = () => progressSandbox(source, extension, {
+        Date: { now: () => now }, document: { addEventListener: noop, hasFocus: () => false },
+        window: { addEventListener: noop, setTimeout: noop }, readValue: () => stored,
+        readValueFresh: async () => stored, writeValueAsync: async (_key, value) => { stored = value; },
+      }, ["bindEpisodeProgressChanges", "bindPlaybackReturn"]);
+      const player = open(), a = open(), b = open();
+      const receive = player.api.bindPlaybackReturn(noop);
+      a.api.bindEpisodeProgressChanges();
+      b.api.bindEpisodeProgressChanges();
+      const deletion = mode === "deleted" || mode === "expired deletion";
+      const publish = (tab, ids) => tab.state.notifyEpisodeChange(tab.api.captureCollectionOperationContext(),
+        deletion ? undefined : ids, deletion ? "deleted" : 0);
+      const older = await publish(a, [1001, 1002]);
+      if (mode === "clear") stored = "";
+      if (mode === "legacy") stored = "101|old|1|77|1001|0";
+      if (mode === "other subject") b.state.subjectId = 202;
+      if (mode === "other account") b.state.accountId = 88;
+      if (mode === "aged first") now += 300001;
+      const fresh = await publish(b, [1001]);
+      if (mode.startsWith("other") || mode === "missing receipt") {
+        // Even if ordinary receipts are missing, only the same account,
+        // subject and episode in the newer header can be superseded.
+        const fields = fresh.split("|");
+        fields[8] = fields[10] = "";
+        stored = fields.join("|");
+      }
+      assert.equal(await player.state.catchUpEpisodeChange(), true);
+      const replacement = { type: 3 }, cancelled = [];
+      player.state.collection = replacement;
+      player.cancelPendingAutoWatch = ids => cancelled.push(...ids);
+      if (mode === "expired") now += 300001;
+      if (mode === "expired deletion") now += 86400001;
+      receive(older);
+      assert.equal(player.state.collection, replacement, mode);
+      const expected = deletion || mode === "overlap" || mode === "expired" ? []
+        : mode === "missing receipt" || mode === "aged first" ? [1002] : [1001, 1002];
+      assert.deepEqual(cancelled, expected, mode);
+    }
+  });
+
+  test(label + ": delayed resets cannot cancel a new retry after a later reset has already been read", async () => {
+    for (const mode of ["same tab", "another sender", "single", "carried", "overflow", "fresh reset"]) {
+      const locks = progressLocks(), entered = deferred(), choice = deferred();
+      let stored = "", attempts = 0;
+      const shared = {
+        navigator: { locks }, window: { addEventListener: noop, setTimeout: noop },
+        document: { addEventListener: noop, hasFocus: () => false, querySelector: () => ({ value: "0" }) },
+        readValue: () => stored,
+        readValueFresh: async key => key === first.STORAGE.token ? first.state.token : stored,
+        writeValueAsync: async (_key, value) => { stored = value; },
+      };
+      const first = progressSandbox(source, extension, {
+        ...shared, API_BASE: "https://api.bgm.tv", BGM_API_RELAYS: {}, getCurrentRouteSelectionKey: () => "page-A",
+        requestBgmApiFallbackChoice: () => { entered.resolve(); return choice.promise; },
+        bgmRequestWithRetry: async () => {
+          if (++attempts === 1) throw Object.assign(new Error("lost"), { isTransportFailure: true, transportKind: "connection" });
+        },
+      }, ["bindEpisodeProgressChanges", "bindPlaybackReturn", "bgmRequest", "beginCollectionWrite",
+        "buildBgmApiUrl", "isRelayEligibleTransportError", "isBgmApiRelayScopeActive",
+        "captureBgmApiRetryContext", "isBgmApiRetryContextCurrent", "applyBgmApiRequestScope"]);
+      first.state.accountId = 77;
+      const receive = first.api.bindPlaybackReturn(noop);
+      const open = () => {
+        const tab = progressSandbox(source, extension, { ...shared, bgmRequest: async () => {} }, ["bindEpisodeProgressChanges"]);
+        tab.state.accountId = 77;
+        tab.api.bindEpisodeProgressChanges();
+        return tab;
+      };
+      const peer = open(), another = open();
+      const reset = async tab => {
+        if (mode === "single") await tab.state.notifyEpisodeChange(tab.api.captureCollectionOperationContext(), [1001], 0);
+        else await tab.api.saveProgressFromInput();
+        return stored;
+      };
+      const older = await reset(peer);
+      const newer = await reset(mode === "another sender" ? another : peer);
+      assert.notEqual(older, newer);
+      another.state.accountId = 88;
+      if (mode === "carried") await reset(another);
+      assert.equal(await first.state.catchUpEpisodeChange(), true);
+      const pending = first.api.toggleEpisode(1001, false);
+      assert.equal(await Promise.race([entered.promise.then(() => true), pending.then(() => false)]), true);
+      await new Promise(setImmediate);
+      assert.equal(locks.held.size, 0);
+      // These events were queued before the rewatch. Only a reset issued
+      // after the click may interrupt its pending relay decision.
+      receive(older);
+      receive(newer);
+      if (mode === "overflow") for (let i = 0; i < 40; i++) receive(await reset(another));
+      if (mode === "fresh reset") receive(await reset(peer));
+      choice.resolve("official");
+      await pending;
+      assert.equal(attempts, mode === "fresh reset" ? 1 : 2, mode);
+      assert.equal(first.api.getEpisodeCollectionType(1001), mode === "fresh reset" ? 0 : 2, mode);
     }
   });
 
@@ -2526,6 +2795,54 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a same-page queued count publishes recovered IDs it did not need to patch again", async () => {
+    for (const first of [0, 2]) for (const next of [first, 1, 2 - first]) {
+      const initial = first ? [] : [1001, 1002], remote = new Set(initial);
+      const entered = deferred(), resume = deferred(), locks = progressLocks(), patches = [];
+      let stored = "", value = String(first);
+      function tab(cold) {
+        const scope = progressSandbox(source, extension, {
+          navigator: { locks }, BINDINGS_LOCK_NAME: "storage",
+          window: { addEventListener: noop, setTimeout: noop },
+          document: { addEventListener: noop, querySelector: () => ({ value }) },
+          readValue: () => stored,
+          readValueFresh: async key => key === scope.STORAGE.episodeChange ? stored : scope.state.token,
+          writeValueAsync: async (_key, data) => { stored = data; },
+          createBgmApiRelayScope: () => ({}), finishBgmApiRelayScope: noop,
+          bgmRequestPagedData: async () => ({ data: (cold ? initial : [...remote]).map(id => ({ episode: { id }, type: 2 })) }),
+          bgmRequest: async (_path, { body }) => {
+            patches.push([Array.from(body.episode_id), body.type]);
+            for (const id of body.episode_id) body.type === 2 ? remote.add(id) : remote.delete(id);
+            if (!cold && patches.length === 1) {
+              entered.resolve();
+              await resume.promise;
+              throw Object.assign(new Error("lost"), { writeUncertain: true });
+            }
+          },
+        }, ["bindPlaybackReturn", "bindEpisodeProgressChanges", "withBindingsLock"]);
+        scope.state.accountVersion = 1;
+        scope.api.bindPlaybackReturn(noop);
+        for (const id of initial) scope.api.applySingleEpisodeProgress(id, 2);
+        return scope.api.saveProgressFromInput;
+      }
+      const save = tab(false), saving = save();
+      await entered.promise;
+      value = String(next);
+      const queued = save();
+      resume.resolve();
+      await Promise.all([saving, queued]);
+      assert.deepEqual([...remote], [1001, 1002].slice(0, next));
+      assert.equal(patches.length, next === first ? 1 : 2);
+      patches.length = 0;
+      // A cold tab's first GET can still predate both queued operations.
+      value = String(initial.length);
+      await tab(true)();
+      const changed = first ? [1001, 1002].slice(0, next) : [1001, 1002].slice(next);
+      assert.deepEqual(patches, changed.length ? [[changed, 2 - first]] : [], first + " then " + next);
+      assert.deepEqual([...remote].sort(), initial);
+    }
+  });
+
   test(label + ": alternating targets in two tabs do not reuse an earlier count before the delayed refresh", async () => {
     const remote = new Set(), writes = [], listeners = [];
     let histories = 0;
@@ -2560,6 +2877,52 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
     assert.deepEqual(writes, [2, 0, 2, 0, 2, 0].map(type => [[1001, 1002], type]));
     assert.equal(histories, 3);
+  });
+
+  test(label + ": a repeated count during a delayed GET keeps only matching completed changes", async () => {
+    for (const mode of ["mark", "undo", "carried", "late read", "other account", "other series", "expired", "waiting"]) {
+      const undo = mode === "undo", desired = undo ? 0 : 2;
+      const input = { value: undo ? "1" : "0" }, entered = deferred(), resume = deferred();
+      const now = 1000000, patches = [];
+      let histories = 0;
+      const scope = progressSandbox(source, extension, {
+        Date: { now: () => now }, document: { querySelector: () => input },
+        window: { addEventListener: noop, setTimeout: cb => scope.timers.push(cb) },
+        writeValueAsync: async () => {}, writeJsonValueAsync: async () => { histories++; },
+        bgmRequest: async (path, options) => {
+          if (options.method === "PATCH") patches.push(options.body.type);
+          else return path.startsWith("/v0/subjects/") ? { id: 101 } : { type: 3 };
+        },
+        bgmRequestPagedData: async path => {
+          if (path.startsWith("/v0/episodes?")) return { data: scope.state.episodes };
+          entered.resolve();
+          await resume.promise;
+          return { data: undo || mode === "late read" ? [] : [{ episode: { id: 1001 }, type: 2 }] };
+        },
+      }, ["bindEpisodeProgressChanges"], true);
+      const receive = scope.api.bindEpisodeProgressChanges();
+      if (!undo) scope.api.applySingleEpisodeProgress(1001, 2);
+      await scope.api.saveProgressFromInput();
+      await scope.timers.shift()();
+      await entered.promise;
+      const receipt = ["peer:1", 77, 101, now, desired, [1001]];
+      const send = (header, cancel) => receive([...header, "", "", cancel ? JSON.stringify([["peer:2", 77, 101, 0, now]]) : "",
+        "", JSON.stringify([receipt])].join("|"));
+      send([101, "peer", 1, 77, 1001, desired], false);
+      if (mode === "other account") receipt[1] = 88;
+      if (mode === "other series") receipt[2] = 202;
+      if (mode === "expired") receipt[3] -= 300001;
+      // The second click sends no PATCH. Its cancellation can also arrive
+      // in a later header for an entirely different series.
+      send(mode === "carried" ? [202, "third", 1, 77, 2001, 2] : [101, "peer", 2, 77, 1001, ""], mode !== "waiting");
+      resume.resolve();
+      await new Promise(setImmediate);
+      input.value = undo ? "0" : "1";
+      await scope.api.saveProgressFromInput();
+      const verified = ["mark", "undo", "carried"].includes(mode);
+      assert.deepEqual(patches, verified ? [2 - desired] : [2 - desired, desired], mode);
+      assert.equal(histories, Number(undo || !verified), mode);
+    }
   });
 
   test(label + ": another tab can retire a rate-limited observation only for its own account and episodes", async () => {
@@ -2801,7 +3164,9 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
           },
           readJsonValueFresh: async key => key === scope.STORAGE.collectionSegmentProgress
             ? { "BV1|season:1:1-12|101|1|77": { completed: [1], updatedAt: Date.now() } } : {},
-          writeJsonValueAsync: async (key, value) => { if (key === scope.STORAGE.collectionSegmentProgress) fragments.push(value); },
+          writeJsonValueAsync: async (key, value) => {
+            if (key === scope.STORAGE.collectionSegmentProgress) fragments.push([deleting, structuredClone(value)]);
+          },
           readValue: () => stored,
           readValueFresh: async key => {
             if (key === scope.STORAGE.token) {
@@ -2848,7 +3213,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       assert.deepEqual(sent.filter(([method]) => method === "PATCH"), unrelated
         ? [["PATCH", { episode_id: [1001], type: 2 }]] : [], mode);
       assert.deepEqual(sent.filter(([method]) => method === "POST"), [["POST", { type: 3, rate: 9 }]], mode);
-      assert.deepEqual(fragments, [], mode);
+      assert.deepEqual(fragments, unrelated ? [] : [[true, {}]], mode);
       assert.equal(player.state.collection?.type, unrelated ? 3 : undefined, mode);
       assert.equal(peer.state.collection?.rate, 9, mode);
       assert.equal(locks.held.size, 0, mode);

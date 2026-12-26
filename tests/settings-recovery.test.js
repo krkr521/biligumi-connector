@@ -36,7 +36,8 @@ function settingsFixture(source, store = new Map()) {
   const api = runInSandbox(functions(source, [
     "closeSettings", "isSettingsDialogOpen", "queueApplySettingsFromDialog", "applySettingsFromDialog",
     "bindSettingsAutoSave", "getSettingsDialogSnapshot", "setAutoWatchThreshold", "setOpedSkipEnabled",
-    "persistDialogSettings", "writeSettingsValues", "writeValue", "hasAutomaticRelayConsent",
+    "persistDialogSettings", "writeSettingsValues", "writeValue", "readValue", "hasAutomaticRelayConsent",
+    ...(source.includes("  function GM_setValuesAsync(") ? ["GM_setValuesAsync", "GM_setValueAsync"] : []),
     "isInitialRecord", "normalizeStoredMap", "initialNumber", "initialOpedSkip",
     "beginApiRelayRevocation", "syncApiRelayAutoFallbackFromStorage", "resetSettingsToDefaults",
     "showSettingsSaveError", "handlePanelClick", "getApiRelayAutoFallbackSetting", "getOpedSkipConfig",
@@ -55,7 +56,7 @@ function settingsFixture(source, store = new Map()) {
   ]), {
     document: { getElementById: id => id === "settings" ? root : null },
     SETTINGS_ID: "settings", PANEL_ID: "panel", API_RELAY_ID: "relay", STORAGE,
-    state: { settingsOpen: true, token: store.get(STORAGE.token), accountVersion: 1,
+    state: { settingsOpen: true, token: store.get(STORAGE.token), tokenRevision: store.get(STORAGE.tokenRevision) || "", accountVersion: 1,
       collectionWriteScopes: new Map(), collectionWrites: new Map(), whitelist: [], whitelistLabels: {}, characterStripEnabled: true,
       apiRelayAutoFallbackEnabled: relayEnabled, apiRelayRevocationPending: false,
       subjectInfoPanelEnabled: false, longVideoEpisodeGuessEnabled: false, opedSkipHotkey: "", opedSkipSeconds: 85,
@@ -70,6 +71,10 @@ function settingsFixture(source, store = new Map()) {
       return store.get(key) ?? ([STORAGE.whitelist, STORAGE.whitelistLabels].includes(key) ? fallback : "{");
     },
     GM_getValue: (key, fallback) => store.get(key) ?? fallback,
+    changeChromeStorage: ({ set }, done) => {
+      for (const [key, value] of Object.entries(set)) write(key, value);
+      done();
+    },
     GM_setValueAsync: async (key, value) => write(key, value),
     GM_setValue: write, GM_setValuesAsync: async values => Object.entries(values).forEach(([key, value]) => write(key, value)),
     DEFAULT_AUTO_WATCH_THRESHOLD: 80, DEFAULT_OPED_SKIP_HOTKEY: "",
@@ -180,6 +185,48 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
           assert.equal(result.status, "error");
         } else assert.deepEqual(result, task);
       }
+    }
+  });
+
+  test(label + ": token writes replace a non-secret login revision and failed writes retain the prior session", async () => {
+    for (const fail of ["", "tokenRevision", "token"]) {
+      const { api, store } = settingsFixture(source);
+      const { token, tokenRevision } = api.STORAGE;
+      const original = store.get(token);
+      assert.equal(store.has(tokenRevision), false);
+      await api.persistDialogSettings({ token: "B".repeat(40) });
+      const saved = store.get(tokenRevision);
+      assert.ok(saved && !saved.includes(original) && !saved.includes(store.get(token)));
+      assert.equal(api.state.tokenRevision, saved);
+      assert.equal(api.state.accountVersion, 2);
+      await api.persistDialogSettings({ characterStripEnabled: false });
+      assert.equal(store.get(tokenRevision), saved);
+      if (fail) {
+        const write = api.GM_setValue;
+        api.GM_setValue = (key, value) => {
+          if (key === api.STORAGE[fail]) throw new Error("storage failed");
+          write(key, value);
+        };
+        api.changeChromeStorage = ({ set }, done) => {
+          assert.ok(Object.hasOwn(set, tokenRevision) && Object.hasOwn(set, token));
+          done(new Error("storage failed"));
+        };
+        await assert.rejects(api.persistDialogSettings({ token: original }), /storage failed|存储不可用/);
+        assert.equal(store.get(tokenRevision), saved);
+        assert.equal(store.get(token), "B".repeat(40));
+        assert.equal(api.state.tokenRevision, saved);
+        assert.equal(api.state.accountVersion, 2);
+        continue;
+      }
+      await api.queueClearSavedAccessToken();
+      const cleared = store.get(tokenRevision);
+      assert.notEqual(cleared, saved);
+      assert.equal(store.get(token), "");
+      await api.persistDialogSettings({ token: original });
+      assert.notEqual(store.get(tokenRevision), cleared);
+      assert.equal(api.state.tokenRevision, store.get(tokenRevision));
+      assert.equal(api.state.token, original);
+      assert.equal(api.state.accountVersion, 4);
     }
   });
 
@@ -964,7 +1011,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       assert.equal(api.state.token, expected === 2 ? "A".repeat(40) : "");
       assert.equal(store.get(api.STORAGE.token), api.state.token);
     }
-    assert.deepEqual(writes, [api.STORAGE.characterStrip, api.STORAGE.token]);
+    assert.deepEqual(writes, [api.STORAGE.characterStrip, api.STORAGE.tokenRevision, api.STORAGE.token]);
     assert.equal(prompts, 1);
   });
 
@@ -986,7 +1033,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       await api.settingsPersistQueue;
       assert.equal(store.get(key), commit ? prefix + "y" : original);
       assert.equal(inputs.token.value, commit ? "" : prefix);
-      assert.deepEqual(writes, commit ? [key] : []);
+      assert.deepEqual(writes, commit ? [api.STORAGE.tokenRevision, key] : []);
     }
   });
 
@@ -1091,7 +1138,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     await api.settingsPersistQueue;
     assert.equal(api.state.token, "C".repeat(40));
     assert.equal(store.get(api.STORAGE.token), api.state.token);
-    assert.deepEqual(writes, [api.STORAGE.token, api.STORAGE.token]);
+    assert.deepEqual(writes, [api.STORAGE.tokenRevision, api.STORAGE.token, api.STORAGE.tokenRevision, api.STORAGE.token]);
     assert.equal(inputs.token.value, "");
   });
 
@@ -1127,7 +1174,8 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       assert.equal(store.get(key), expected, mode);
       assert.equal(api.state.token, expected, mode);
       assert.equal(inputs.token.value, mode === "partial" ? "unfinished" : "", mode);
-      assert.deepEqual(writes, replacement ? [key, key] : [key], mode);
+      const saved = [api.STORAGE.tokenRevision, key];
+      assert.deepEqual(writes, replacement ? saved.concat(saved) : saved, mode);
       assert.deepEqual(errors, []);
     }
   });

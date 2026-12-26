@@ -7,6 +7,7 @@
   const PAGE_STATE_MESSAGE = "biligumi-read-page-state-v1";
   const STORAGE = {
     token: "biligumi.token",
+    tokenRevision: "biligumi.tokenRevision",
     apiRelayAutoFallback: "biligumi.apiRelayAutoFallback",
     bindings: "biligumi.bindings",
     bindingSubjects: "biligumi.bindingSubjects",

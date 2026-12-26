@@ -66,6 +66,15 @@ for (const [platform, path] of [["userscript", USERSCRIPT_PATH], ["extension", E
     }
   });
 
+  test(platform + " reads an existing login or an untagged older token without changing it", () => {
+    for (const revision of ["", "legacy-upgraded"]) {
+      const initial = readSnapshot(source, { token: "mock", ...(revision ? { tokenRevision: revision } : {}) });
+      assert.equal(initial.token, "mock");
+      assert.equal(initial.tokenRevision, revision);
+      assert.equal(initial.accountVersion, 0);
+    }
+  });
+
   test(platform + " startup validates individual mapping rules and keeps legitimate episode zero", () => {
     const rule = { seasonKey: " S1 ", subjectId: "42", sourceStart: "0", sourceEnd: "12", targetStart: "1", createdAt: 20 };
     const state = readSnapshot(source, {

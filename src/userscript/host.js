@@ -76,6 +76,7 @@
   ];
   const STORAGE = {
     token: "biligumi.token",
+    tokenRevision: "biligumi.tokenRevision",
     apiRelayAutoFallback: "biligumi.apiRelayAutoFallback",
     bindings: "biligumi.bindings",
     bindingSubjects: "biligumi.bindingSubjects",

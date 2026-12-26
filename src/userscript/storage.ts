@@ -7,17 +7,19 @@ declare function GM_getValue(key: string, fallback: string | number): unknown;
 declare function GM_setValue(key: string, value: string): void;
 
 declare function GM_deleteValue(key: string): void;
+declare const state: Pick<import("../types/collection").CollectionState, "checkTokenRevision">;
 
   async function readAutomaticRelayAccess(): Promise<{ enabled: boolean; token: unknown }> {
-    return {
-      enabled: GM_getValue(STORAGE.apiRelayAutoFallback, "0") === "1",
-      token: GM_getValue(STORAGE.token, ""),
-    };
+    const enabled = GM_getValue(STORAGE.apiRelayAutoFallback, "0") === "1";
+    const token = GM_getValue(STORAGE.token, "");
+    state.checkTokenRevision?.(token, GM_getValue(STORAGE.tokenRevision, ""));
+    return { enabled, token };
   }
 
   async function readValueFresh(key: string, fallback: string): Promise<string> {
     const value = GM_getValue(key, fallback);
     if (typeof value !== "string") throw new Error("油猴存储数据格式异常，已取消操作以保留原有数据。");
+    if (key === STORAGE.token) state.checkTokenRevision?.(value, GM_getValue(STORAGE.tokenRevision, ""));
     return value;
   }
 
@@ -43,7 +45,18 @@ declare function GM_deleteValue(key: string): void;
 
   function writeValue(key: string, value: string): void {
     try {
-      GM_setValue(key, value);
+      if (key !== STORAGE.token) return GM_setValue(key, value);
+      // Synchronous GM writes cannot commit a pair atomically. Write the
+      // non-secret tag first, and restore it on an unsuccessful token save.
+      const previous = GM_getValue(STORAGE.tokenRevision, "");
+      if (typeof previous !== "string") throw new Error();
+      GM_setValue(STORAGE.tokenRevision, Date.now().toString(36) + "." + Math.random().toString(36).slice(2));
+      try {
+        GM_setValue(key, value);
+      } catch (error) {
+        GM_setValue(STORAGE.tokenRevision, previous);
+        throw error;
+      }
     } catch (_error) {
       // Never fall back to page localStorage (token/binding leakage). Fail
       // closed so the caller surfaces broken storage instead of silently

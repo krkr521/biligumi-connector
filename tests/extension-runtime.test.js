@@ -165,7 +165,7 @@ function storageFixture() {
   };
 }
 
-test("extension: automatic relay checks both keys in one storage read and joins conflicting mirror updates", async () => {
+test("extension: automatic relay checks consent, token and login revision in one read and joins concurrent updates", async () => {
   for (const change of ["none", "token", "relay", "local revoke", "failed update", "storage error"]) {
     const { api, requests, notify, reply, complete } = storageFixture();
     const token = api.STORAGE.token, relay = api.STORAGE.apiRelayAutoFallback;
@@ -176,7 +176,7 @@ test("extension: automatic relay checks both keys in one storage read and joins 
       .map(name => extractFunction(content, name, { async: true })).join("\n"), api);
     const check = api.assertBgmReplayAllowed({ auth: true, authToken: "A", automaticRelay: true });
     assert.equal(requests.length, 1);
-    assert.deepEqual(Array.from(requests[0]).sort(), [token, relay].sort());
+    assert.deepEqual(Array.from(requests[0]).sort(), [token, api.STORAGE.tokenRevision, relay].sort());
     const reason = change === "token" ? /Token 已更改/ : change.includes("error") || change === "failed update"
       ? /read failed/ : /自动回退已关闭/;
     const result = change === "none" ? check : assert.rejects(check, reason);
@@ -184,7 +184,8 @@ test("extension: automatic relay checks both keys in one storage read and joins 
     if (change === "token" || change === "relay" || change === "failed update") {
       const key = change === "relay" ? relay : token;
       notify(key, initial[key], change === "relay" ? "0" : "");
-      assert.equal(requests[1], key);
+      if (key === token) assert.deepEqual(Array.from(requests[1]), [api.STORAGE.tokenRevision, key]);
+      else assert.equal(requests[1], key);
       await reply(0, initial);
       if (change === "failed update") await complete(1, "read failed");
       else await reply(1, { [key]: change === "relay" ? "0" : "" });
@@ -385,7 +386,7 @@ test("extension: concurrent mirror refreshes settle on the newest value without 
   const first = api.GM_getValueFresh(key, "");
   notify(key, "A", "B");
   notify(key, "B", "C");
-  assert.deepEqual(requests, [key, key, key]);
+  assert.deepEqual(requests.map(keys => Array.from(keys)), Array(3).fill([api.STORAGE.tokenRevision, key]));
   await reply(1, { [key]: "B" });
   await reply(0, { [key]: "A" });
   assert.deepEqual(tokens, []);

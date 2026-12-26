@@ -32,7 +32,7 @@
     return row.first === row.last ? "P" + row.first : "P" + row.first + "–P" + row.last;
   }
 
-  function collectAiTitleFields() {
+  function collectAiTitleFields({ forStamp = false } = {}) {
     const videoTitle = getPageTitle(true);
     let pageTitle = document.title;
     // An unread badge can change while visiting another P. Strip it only
@@ -50,12 +50,14 @@
       const initial = getOfficialBangumiInitialEpisode();
       const label = initial && (!playing?.episodeId || initial.id === playing.episodeId)
         ? [initial.title, initial.longTitle].filter(Boolean).join(" ") : "";
-      const position = getOfficialBangumiProgressEpisodeNo();
+      // Neither the ordinal nor a generic numbered fallback can establish
+      // a preview. Skip those menu scans while checking an existing result.
+      const position = !forStamp && getOfficialBangumiProgressEpisodeNo();
       return {
         pageTitle: stale && repeatsHeading(pageTitle) ? "" : pageTitle, videoTitle: stale ? "" : videoTitle,
         seriesTitle: getSeriesTitle(), collectionTitle,
         selectedVideo, partTitle: "", partNumber: null,
-        episodeLabel: label || (selectedVideo ? "" : getActiveEpisodeText(undefined, true)),
+        episodeLabel: label || (forStamp || selectedVideo ? "" : getActiveEpisodeText(undefined, true)),
         ...(position ? { officialEpisodePosition: position } : {}),
       };
     }
@@ -610,7 +612,7 @@
         if (request.index) {
           await recognizeChapter(request, input, raw, manual);
         } else {
-          request.titleStamp = videoStamp();
+          request.titleStamp = videoStamp(fields);
           const source = playlist && !manual && getAiPlaylistSource();
           const reusable = source && playlist.scope === source.scope && playlist.parts.length <= source.parts.length
             && playlist.parts.every((title, i) => source.parts[i] === title)
@@ -794,8 +796,26 @@
     // Keep decisions local to the active account, route, title and choice.
     // This stamp deliberately excludes the binding itself, which changes
     // between clicking a candidate and loading its chapter list.
-    function videoStamp() {
-      if (isOfficialBangumiPage()) return JSON.stringify([state.accountVersion, state.routeSelectionKey, getCurrentVideoProgressKey()]);
+    function videoStamp(fields) {
+      if (isOfficialBangumiPage()) {
+        const episode = getCurrentVideoProgressKey();
+        // The EP link can settle before its real title and playing row.
+        // A trailer verdict must not outlive a corrected main-episode label.
+        const row = fields || collectAiTitleFields({ forStamp: true });
+        const extra = [row.videoTitle, row.selectedVideo, row.episodeLabel].some(text => isPromotionOrClipTitle(text, true));
+        // Grid/list switches and a repeated episode number are not new
+        // titles. Bound chapter matching still sees the full labels.
+        const compact = text => String(text || "").normalize("NFKC").replace(/\s+/g, "");
+        const series = compact(row.seriesTitle);
+        const heading = compact(row.videoTitle || row.seriesTitle).replace(/_哔哩哔哩_bilibili$/i, "");
+        const caption = heading.replace(/^\(\d+\+?\)/, "");
+        const stem = series && caption.startsWith(series) ? caption : heading;
+        const name = stem.replace(/^(.+)第\d+(?:\.\d+)?[话話集]$/, "$1");
+        // The H1 can be just a subtitle. A corrected series then identifies
+        // a new work, while a duplicate of the heading adds no information.
+        const repeated = name === series || (name.startsWith(series) && /^第\d+(?:\.\d+)?[话話集]/.test(name.slice(series.length)));
+        return JSON.stringify([state.accountVersion, state.routeSelectionKey, episode, name, repeated ? "" : series, extra]);
+      }
       const part = getCurrentVideoPartContext();
       // Mounting a sidebar that repeats the preloaded title must not
       // discard the existing verdict or release the automatic default.

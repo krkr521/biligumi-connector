@@ -397,7 +397,7 @@ declare let cancelBridgedInitialState: (() => void) | null;
     chrome.storage.onChanged.addListener((changes, areaName) => {
       if (areaName !== "local") return;
       Object.entries(changes).forEach(([key, change]) => {
-        if (key === "biligumi.ai") return;
+        if (key === "biligumi.ai" || key === STORAGE.tokenRevision) return;
         if (location.hostname === "bgm.tv" && key !== STORAGE.deleteBridge) return;
         // An invalidation does not carry data to mirror. Do not collapse
         // consecutive changes belonging to different subjects.
@@ -422,9 +422,14 @@ declare let cancelBridgedInitialState: (() => void) | null;
           // Several events may collapse into a single storage read. Remember
           // leaving A, even if the next confirmed snapshot is A again. A
           // duplicate notification about the current account is not a switch.
+          // A tagged write is already covered by the revision check, even
+          // when a fresh read overtook this notification. A legacy writer
+          // can still change just the token after the first tagged write.
+          const tag = changes[STORAGE.tokenRevision];
+          const tagged = typeof tag?.newValue === "string" && tag.newValue && tag.newValue !== tag.oldValue;
           const old = change.oldValue;
           const departed = current.tokenEvent?.departed
-            || (typeof old === "string" && old === storageCache[key] && old !== change.newValue ? old : undefined);
+            || (!tagged && typeof old === "string" && old === storageCache[key] && old !== change.newValue ? old : undefined);
           current.tokenEvent = { revision: current.issued + 1, departed };
           storageCacheRevisions.set(key, current);
         }
@@ -495,6 +500,8 @@ declare let cancelBridgedInitialState: (() => void) | null;
 
   function refreshChromeStorage(keys: readonly string[]): Promise<void> {
     const storageKeys = keys.map(normalizeStorageKey);
+    // Publish the tag before the token's listener and share the same read.
+    if (storageKeys.includes(STORAGE.token) && !storageKeys.includes(STORAGE.tokenRevision)) storageKeys.unshift(STORAGE.tokenRevision);
     return new Promise((resolve, reject) => {
       if (!isChromeStorageAvailable() || !isExtensionRuntimeAvailable()) {
         showExtensionReloadRequired();
@@ -572,6 +579,9 @@ declare let cancelBridgedInitialState: (() => void) | null;
   }
 
   function GM_setValuesAsync(values: Record<string, string>): Promise<void> {
+    if (Object.hasOwn(values, STORAGE.token)) {
+      values = { [STORAGE.tokenRevision]: Date.now().toString(36) + "." + Math.random().toString(36).slice(2), ...values };
+    }
     return new Promise((resolve, reject) => {
       changeChromeStorage({ set: values }, (error) => error ? reject(error) : resolve());
     });

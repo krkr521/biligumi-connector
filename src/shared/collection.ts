@@ -16,6 +16,9 @@ declare const loadSubjectBundlePreservingLocal: Platform["loadSubjectBundlePrese
 declare const trackCollectionWrite: typeof import("./api").trackCollectionWrite;
 declare const getCollectionWriteState: typeof import("./api").getCollectionWriteState;
 declare const getPendingEpisodeProgress: typeof import("./deletion").getPendingEpisodeProgress;
+declare const clearCollectionSegmentProgressForSubject: typeof import("./mapping").clearCollectionSegmentProgressForSubject;
+declare const withBindingsLock: Platform["withBindingsLock"];
+declare const readValueFresh: Platform["readValueFresh"];
 declare const bgmRequest: typeof import("./relay").bgmRequest;
 
   async function getCollectionReadPath(subjectId = state.subjectId, tokenSnapshot = state.token || "", relayScope: RelayScope | null = null): Promise<string> {
@@ -281,13 +284,14 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
       return;
     }
     const context = captureCollectionOperationContext();
-    const deleting = { ...context, deleting: true };
+    const deleting: CollectionOperationContext = { ...context, deleting: true };
     const subjectId = context.subjectId;
     const writes = getCollectionWriteState(subjectId, context.accountVersion);
     const previous = state.collectionRefreshContext?.progressRefresh;
     const progress = previous && !writes.count && getPendingEpisodeProgress(writes) ? previous : undefined;
     const version = writes.version;
     let bridgeStarted = false;
+    let cleanupError = "";
     state.collectionEditContext = deleting;
     state.collectionRefreshContext = deleting;
     setBusy("正在删除 Bangumi 收藏记录...", deleting);
@@ -304,6 +308,33 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
       const tokenUsername = await getCurrentUsername(context.token);
       if (!isCollectionOperationContextCurrent(context) || state.collectionEditContext !== deleting) return;
       if (!tokenUsername) throw new Error("无法读取 Access Token 对应的 Bangumi 账号，已停止删除。");
+      // The authenticated 404 precedes asynchronous bridge cleanup. Clear
+      // the old fragments and publish together before a new watch can
+      // consume them. Only this verified account and subject are affected.
+      const accountId = state.accountId;
+      const sameOwner = () => state.accountId === accountId && state.accountVersion === context.accountVersion
+        && state.token === context.token;
+      const warning = "收藏已删除，但本地分段记录未能清除。重新收藏后请核对进度。";
+      const publish = async () => {
+        if (!accountId || !Number.isSafeInteger(accountId) || accountId < 1 || !sameOwner()) return;
+        try {
+          await withBindingsLock(async () => {
+            if (!sameOwner()) return;
+            const held: Platform["withBindingsLock"] = task => task();
+            try {
+              await clearCollectionSegmentProgressForSubject(subjectId, accountId, sameOwner,
+                async () => await readValueFresh(STORAGE.token, "") === context.token && sameOwner(), held);
+            } catch (_) {
+              cleanupError = warning;
+            }
+            if (sameOwner()) await state.notifyEpisodeChange?.(context, undefined, "deleted", undefined, false, held);
+          });
+        } catch (_) {
+          cleanupError = warning;
+        }
+      };
+      let published: Promise<void> | undefined;
+      deleting.onVerifiedDeletion = () => published ??= publish();
       // A previous save may still be in backoff. Let a sent request settle
       // but do not dispatch any queued retries across the deletion.
       for (const scope of state.collectionWriteScopes.values()) {
@@ -322,7 +353,7 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
       state.manualProgressWrites?.delete(`${context.accountVersion}:${subjectId}`);
       // The bridge requires an authenticated 404 after the explicit deletion.
       // A transient 404 during an ordinary collection read never gets here.
-      await state.notifyEpisodeChange?.(context, undefined, "deleted");
+      await deleting.onVerifiedDeletion();
     } catch (error) {
       if (!isCollectionOperationContextCurrent(context) || state.collectionEditContext !== deleting) return;
       // Account lookup is read-only. A cancelled bridge advances the
@@ -352,9 +383,11 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
     state.busy = false;
     state.busyOwner = null;
     state.message = "Bangumi 收藏记录已删除。";
-    state.error = "";
+    state.error = cleanupError;
     render();
     window.setTimeout(() => {
-      if (isCollectionOperationContextCurrent(context) && state.collectionRefreshContext === context) loadSubjectBundle().catch(showError);
+      if (isCollectionOperationContextCurrent(context) && state.collectionRefreshContext === context) {
+        loadSubjectBundle(null, undefined, cleanupError).catch(showError);
+      }
     }, 900);
   }

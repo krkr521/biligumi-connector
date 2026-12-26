@@ -10,6 +10,7 @@ declare const GM_setValue: typeof import("./runtime").GM_setValue;
 declare const refreshChromeStorage: typeof import("./runtime").refreshChromeStorage;
 declare const GM_getValueFresh: typeof import("./runtime").GM_getValueFresh;
 declare const GM_setValueAsync: typeof import("./runtime").GM_setValueAsync;
+declare const state: Pick<import("../types/collection").CollectionState, "checkTokenRevision">;
 
   function readValue<T extends string | number>(key: string, fallback: T, invalid?: string): string | T {
     try {
@@ -33,15 +34,16 @@ declare const GM_setValueAsync: typeof import("./runtime").GM_setValueAsync;
 
   async function readAutomaticRelayAccess(): Promise<{ enabled: boolean; token: unknown }> {
     await refreshChromeStorage([STORAGE.apiRelayAutoFallback, STORAGE.token]);
-    return {
-      enabled: GM_getValue(STORAGE.apiRelayAutoFallback, "0") === "1",
-      token: GM_getValue(STORAGE.token, ""),
-    };
+    const enabled = GM_getValue(STORAGE.apiRelayAutoFallback, "0") === "1";
+    const token = GM_getValue(STORAGE.token, "");
+    state.checkTokenRevision?.(token, GM_getValue(STORAGE.tokenRevision, ""));
+    return { enabled, token };
   }
 
   async function readValueFresh(key: string, fallback: string): Promise<string> {
     const value = await GM_getValueFresh(key, fallback);
     if (typeof value !== "string") throw new Error("扩展存储数据格式异常，已取消操作以保留原有数据。");
+    if (key === STORAGE.token) state.checkTokenRevision?.(value, GM_getValue(STORAGE.tokenRevision, ""));
     return value;
   }
 

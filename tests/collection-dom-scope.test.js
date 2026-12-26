@@ -756,6 +756,33 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     });
   }
 
+  test(label + ": a fallback EP number cannot override a trailer label in the same entry", () => {
+    const number = "第2集", trailer = "第2集 预告片";
+    for (const mode of ["text", "title", "aria", "wrapper", "hidden", "other", "subtitle"]) {
+      const wrapper = mode === "wrapper";
+      const hidden = mode === "hidden";
+      const attrs = { href: "/bangumi/play/ep222" };
+      if (mode === "title" || wrapper) attrs.title = trailer;
+      if (mode === "aria") attrs["aria-label"] = trailer;
+      if (mode === "text" || hidden) attrs.title = number;
+      const label = mode === "text" || hidden ? trailer : mode === "subtitle" ? "第2集 幕后的黑手" : number;
+      const row = element(hidden ? "bpx-player-ctrl-eplist-menu-item bpx-state-active" : wrapper ? "" : "active",
+        attrs, [element(wrapper ? "active" : "title", {}, [], label)]);
+      row.tagName = "A";
+      row.hidden = hidden;
+      const other = element("active", { href: "/bangumi/play/ep2223" }, [], "第3集 预告片");
+      other.tagName = "A";
+      const menu = element("ep-list", { title: "预告片" }, [other, row]);
+      const api = setup(source, element("document", {}, [menu]));
+      api.location = new URL("https://www.bilibili.com/bangumi/play/ep222");
+      api.state.routeSelectionKey = api.location.pathname;
+      api.isOfficialBangumiPage = () => true;
+      const main = mode === "other" || mode === "subtitle";
+      assert.equal(api.getActiveEpisodeText(undefined, true), main ? label : "", mode);
+      assert.equal(api.detectCurrentEpisodeNo("测试动画"), main ? 2 : null, mode);
+    }
+  });
+
   test(label + ": active UGC headings identify only their own BV and official episode menus remain usable", () => {
     const current = setup(source, ugcFixture().document);
     assert.equal(current.detectCurrentEpisodeNo("动画合集"), 11);

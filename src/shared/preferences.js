@@ -65,6 +65,12 @@
 
   function setAccessTokenState(token, interrupted = false) {
     const nextToken = String(token || "");
+    if (state.tokenRevision !== undefined) {
+      const revision = readValue(STORAGE.tokenRevision, "", "?");
+      // A legacy writer can change the token without touching an existing tag.
+      interrupted = interrupted || revision !== state.tokenRevision;
+      state.tokenRevision = revision;
+    }
     if (!interrupted && nextToken === state.token) return false;
     state.token = nextToken;
     state.subjectBundleContext = null;

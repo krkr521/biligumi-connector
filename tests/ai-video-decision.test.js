@@ -939,6 +939,69 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(panel.isNonMain(), true);
   });
 
+  test(label + ": a corrected official EP retires stale promo results without recharging for its layout", async () => {
+    for (const route of ["ep31", "ss42", "md99"]) {
+      for (const mode of ["pending", "heading", "label", "name", "series", "prefix", "duplicate", "grid", "late", "repeat", "badge", "failure", "same"]) {
+        const { api, panel, state, flush, calls } = fixture(source, false);
+        state.routeSelectionKey = "/bangumi/play/" + route;
+        state.nonMainResults = [];
+        const promo = ["pending", "heading", "label", "same"].includes(mode);
+        const title = mode === "prefix" ? "测试动画 迷你篇" : "测试动画";
+        const heading = title + (mode === "duplicate" ? " 第2集 幕后的黑手" : " 第2集");
+        const fields = {
+          videoTitle: mode === "heading" ? "测试动画 预告片" : mode === "name" ? "其他作品" : heading,
+          selectedVideo: mode === "pending" || mode === "same" ? "预告片" : mode === "late" ? "" : "第2集",
+          episodeLabel: mode === "label" ? "正式 PV" : "", seriesTitle: "测试动画",
+        };
+        if (mode === "badge") fields.videoTitle = "（2）测试动画 第2集_哔哩哔哩_bilibili";
+        if (mode === "series") Object.assign(fields, { videoTitle: "第2集", seriesTitle: "其他作品" });
+        if (mode === "duplicate") fields.seriesTitle = "";
+        const first = Promise.withResolvers();
+        let scans = 0;
+        Object.assign(api, {
+          isOfficialBangumiPage: () => true, getCurrentVideoProgressKey: () => "bangumi:ep31",
+          getPageTitle: () => fields.videoTitle, getSeriesTitle: () => fields.seriesTitle,
+          getOfficialBangumiPlayingSectionTitle() {
+            state.officialBangumiPlayingSection = { episodeId: "31", episodeText: fields.selectedVideo };
+            return "正片";
+          },
+          getOfficialBangumiInitialEpisode: () => ({ id: "31", title: fields.episodeLabel }),
+          getOfficialBangumiProgressEpisodeNo() { scans++; return null; },
+          getActiveEpisodeText: () => "",
+          requestAiTitle(input) {
+            calls.push(input);
+            return calls.length === 1 ? first.promise : { title, kind: "main", episode: 2 };
+          },
+        });
+        runInSandbox(extractFunction(source, "collectAiTitleFields"), api);
+        await flush();
+        const result = { title: ["name", "series"].includes(mode) ? "其他作品" : "测试动画", kind: promo ? "preview" : "main", episode: 2 };
+        if (mode === "failure") first.reject(new Error("offline"));
+        else if (mode !== "pending") first.resolve(result);
+        await flush();
+        if (mode !== "same") Object.assign(fields, {
+          videoTitle: mode === "repeat" ? "测试动画" : mode === "series" ? "第2集" : heading, seriesTitle: title,
+          selectedVideo: mode === "grid" || mode === "failure" ? "2" : "第2集", episodeLabel: "",
+        });
+        if (mode === "pending") first.resolve(result);
+        await flush();
+        panel.sync();
+        await flush();
+        assert.equal(calls.length, ["pending", "heading", "label", "name", "series", "prefix"].includes(mode) ? 2 : 1, mode);
+        const before = scans;
+        assert.equal(panel.modelNonMainKey(), mode === "same" ? "ai-extra:bangumi:ep31" : "", mode);
+        assert.equal(panel.isNonMain(), mode === "same", mode);
+        if (mode === "same") assert.equal(scans, before, "checking a known preview does not rescan the list counter");
+        if (mode === "failure") {
+          await panel.retry();
+          await flush();
+          assert.equal(calls.length, 2);
+        }
+        assert.equal(panel.keyword(), title, mode);
+      }
+    }
+  });
+
   test(label + ": an empty current P does not inherit a trailer verdict from the archive or directory", async () => {
     for (const bound of [true, false]) {
       for (const evidence of ["heading", "directory", "preloaded", "model", "single"]) {

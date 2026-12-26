@@ -123,6 +123,7 @@ declare const normalizeAnimeMovieClassifications: typeof import("./long-video").
     accountId: null,
     accountVersion: 0,
     token: readValue(STORAGE.token, ""),
+    tokenRevision: readValue(STORAGE.tokenRevision, "", "?"),
     bindings: normalizeBindings(readJsonValue(STORAGE.bindings, {})),
     bindingSubjects: normalizeBindingSubjects(readJsonValue(STORAGE.bindingSubjects, {})),
     collectionMappings: normalizeCollectionMappings(readJsonValue(STORAGE.collectionMappings, {})),

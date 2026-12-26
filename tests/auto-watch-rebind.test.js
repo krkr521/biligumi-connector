@@ -1182,18 +1182,22 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         .map(name => extractFunction(source, name)).join("\n"), scope);
       return player;
     };
-    for (const mode of ["deleted", "reset", "replacement", "known", "other account", "unreadable", "rewatch"]) {
+    for (const mode of ["deleted", "reset", "replacement", "known", "other account", "unreadable", "rewatch",
+      "delayed reset", "delayed undo", "delayed mark", "delayed wait"]) {
       const { scope, storage, crossThreshold, patches } = setup();
       const peer = setup();
       peer.scope.bindPlaybackReturn(noop);
       if (mode === "other account") peer.scope.state.accountId = 22;
       const operation = peer.scope.captureCollectionOperationContext();
-      if (mode === "reset" || mode === "rewatch") {
+      if (mode === "delayed mark") await peer.scope.state.notifyEpisodeChange(operation, [1011], 2);
+      else if (mode === "delayed wait") await peer.scope.state.notifyEpisodeChange(operation, [1011], undefined, undefined, true);
+      else if (mode === "delayed undo") await peer.scope.state.notifyEpisodeChange(operation, [1011], 0);
+      else if (mode === "reset" || mode === "rewatch" || mode === "delayed reset") {
         operation.progressRetry = {};
         await peer.scope.state.notifyEpisodeChange(operation, [1011]);
       } else await peer.scope.state.notifyEpisodeChange(operation, undefined, "deleted");
       if (mode === "known") storage.event = peer.storage.event;
-      scope.bindPlaybackReturn(noop);
+      const receive = scope.bindPlaybackReturn(noop);
       const read = scope.readValueFresh;
       let reads = 0;
       scope.readValueFresh = async key => {
@@ -1203,6 +1207,23 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         }
         return read(key);
       };
+      if (mode.startsWith("delayed ")) {
+        const older = peer.storage.event;
+        await peer.scope.state.notifyEpisodeChange(operation, [1011], mode === "delayed reset" ? undefined : 0);
+        storage.event = peer.storage.event;
+        assert.equal(await scope.state.catchUpEpisodeChange(), true);
+        const gate = Promise.withResolvers();
+        scope.bindingsUpdateQueue = gate.promise;
+        const rewatch = crossThreshold();
+        await flush();
+        receive(older);
+        receive(storage.event);
+        gate.resolve();
+        await rewatch;
+        assert.deepEqual(Object.values(storage.progress)[0]?.completed, [1], mode);
+        assert.equal(reads, 2, "only the catch-up and the new fragment need a storage read");
+        continue;
+      }
       if (mode === "rewatch") {
         await crossThreshold();
         assert.equal(reads, 1);
@@ -1299,6 +1320,85 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       assert.equal(last.patches.length, undo ? 1 : 0);
     });
   }
+
+  test(label + ": only a verified deletion retires that account's earlier split fragments", async () => {
+    const source = readSource(file);
+    for (const mode of ["deleted", "unverified", "renewed", "switch", "storage failed", "recreated"]) {
+      const { scope, storage, crossThreshold } = splitPlaylist(file);
+      await crossThreshold();
+      const { state } = scope;
+      const [key] = Object.keys(storage.progress);
+      const original = structuredClone(storage.progress[key]);
+      const other = key.replace(/\|11$/, "|22"), sibling = key.replace("|101|", "|202|");
+      storage.progress[other] = storage.progress[sibling] = structuredClone(original);
+      const history = { prior: { accountId: 11, episodeId: 1010 } };
+      Object.assign(state, { syncHistory: history, manualProgressWrites: new Map(), collectionWriteScopes: new Map() });
+      const read = scope.readJsonValueFresh, write = scope.writeJsonValueAsync;
+      let locked = false, verified = 0;
+      const notifications = [];
+      const attempts = [];
+      Object.assign(scope, {
+        DELETE_VERIFY_ATTEMPTS: 1, createBgmApiRelayScope: () => ({}), finishBgmApiRelayScope: noop,
+        isBgmApiRelayScopeActive: () => true, setBusy: noop, getCurrentUsername: async () => "owner",
+        trackCollectionWrite: task => task,
+        withBindingsLock: async task => {
+          if (locked) throw new Error("lock reentry");
+          locked = true;
+          try { return await task(); } finally { locked = false; }
+        },
+        readJsonValueFresh: async name => {
+          if (name === "progress" && mode === "switch") {
+            state.accountId = 22;
+            state.accountVersion++;
+          }
+          return read(name);
+        },
+        writeJsonValueAsync: async (name, value) => {
+          attempts.push([locked, name]);
+          if (mode === "storage failed") throw new Error("storage failed");
+          return write(name, value);
+        },
+        bgmRequest: async () => {
+          assert.equal(locked, false);
+          verified++;
+          return mode === "unverified" ? { type: 3 } : null;
+        },
+        requestBangumiFirstPartyDelete: async (id, user, token, context) => {
+          if (mode === "renewed") storage.token = "renewed";
+          await scope.confirmCollectionDeletedViaApi(id, token, user, context);
+          assert.equal(locked, false);
+          // The old bridge may take time to release its task. A replacement
+          // collection can earn an entirely new split during that delay.
+          if (mode === "recreated") storage.progress[key] = { ...original, completed: [2] };
+        },
+      });
+      state.notifyEpisodeChange = async (_context, _ids, status, _batch, _waiting, run) => {
+        await run(() => notifications.push([status, locked, !!storage.progress[key]]));
+      };
+      runInSandbox(["deleteCollection", "clearCollectionSegmentProgressForSubject",
+        "tryConfirmCollectionDeletedViaApi", "confirmCollectionDeletedViaApi"]
+        .map(name => extractFunction(source, name, { async: true })).join("\n"), scope);
+      const removing = scope.deleteCollection(101);
+      if (mode === "unverified") await assert.rejects(removing, /无法确认/);
+      else await removing;
+      assert.equal(verified, 1, mode);
+      const cleared = mode === "deleted" || mode === "recreated";
+      assert.deepEqual(attempts, cleared || mode === "storage failed" ? [[true, "progress"]] : [], mode);
+      assert.deepEqual(notifications, mode === "switch" || mode === "unverified" ? [] : [["deleted", true, !cleared]], mode);
+      assert.deepEqual(storage.progress[key]?.completed, mode === "deleted" ? undefined : mode === "recreated" ? [2] : [1], mode);
+      assert.deepEqual(storage.progress[other], original, mode);
+      assert.deepEqual(storage.progress[sibling], original, mode);
+      assert.equal(state.syncHistory, history);
+      if (mode === "storage failed") assert.match(state.error, /分段记录未能清除/);
+      if (mode === "deleted") {
+        const fresh = splitPlaylist(file);
+        fresh.storage.progress = structuredClone(storage.progress);
+        fresh.move(4);
+        await fresh.crossThreshold();
+        assert.deepEqual(fresh.patches, [], "a fresh P2 cannot reuse the old P1");
+      }
+    }
+  });
 
   test(label + ": an account change before a playlist fragment save cannot credit the old account", async () => {
     for (const change of ["switch", "logout", "rotate", "cooldown"]) {

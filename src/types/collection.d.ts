@@ -34,13 +34,16 @@ export interface CollectionOperationContext {
   finishEpisodeReceipt?: () => void;
   progressRetry?: Pick<BgmRequestOptions, "withoutProgressLock" | "validateEpisodeProgress" | "revalidateBinding"> & {
     resumed?: boolean;
+    released?: boolean;
     stopped?: Error;
     signal?: string;
+    attempts?: ReadonlyMap<number, 0 | 2>;
     publishReset?: (changed?: readonly number[]) => Promise<void>;
   };
   progressRefresh?: Pick<CollectionWriteState, "version" | "readSeq" | "publishedRead"> & EpisodeAcknowledgements;
   progressRechecked?: boolean;
   readonly deleting?: boolean;
+  onVerifiedDeletion?: () => Promise<void>;
   readonly subjectId: number;
   readonly token: string;
   readonly accountVersion: number;
@@ -91,16 +94,18 @@ export interface CollectionState {
   // true = checked, false = overtaken by conflicting events, null = local
   // storage unavailable. Only a manual edit may proceed on a read failure.
   catchUpEpisodeChange?: (stored?: string) => Promise<boolean | null>;
-  checkRecentProgress?: (episodeIds: readonly number[]) => void;
+  checkRecentProgress?: (episodeIds: readonly number[]) => ReadonlyMap<number, 0 | 2> | undefined;
   resumeEpisodeCheck?: () => void;
   resumeRouteEpisodeCheck?: () => void;
-  notifyEpisodeChange?: (context: CollectionOperationContext, ids?: readonly number[], type?: 0 | 2 | "deleted", batchIds?: readonly number[],
+  notifyEpisodeChange?: (context: CollectionOperationContext, ids?: readonly number[], type?: 0 | 2 | "deleted" | "maybe-watched" | "maybe-reset", batchIds?: readonly number[],
     waitingForRelay?: boolean, run?: typeof import("../shared/binding-store").withBindingsLock) => Promise<string | undefined>;
   subjectId: number | null;
   username: string;
   accountId: number | null;
   accountVersion: number;
   token: string;
+  tokenRevision?: string;
+  checkTokenRevision?: (token: unknown, revision: unknown) => void;
   collection: CollectionPatch | null;
   collectionStatusKnown: boolean;
   pendingCollection: PendingCollection | null;

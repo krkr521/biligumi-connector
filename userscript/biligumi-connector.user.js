@@ -76,6 +76,7 @@
   ];
   const STORAGE = {
     token: "biligumi.token",
+    tokenRevision: "biligumi.tokenRevision",
     apiRelayAutoFallback: "biligumi.apiRelayAutoFallback",
     bindings: "biligumi.bindings",
     bindingSubjects: "biligumi.bindingSubjects",
@@ -370,6 +371,7 @@
     accountId: null,
     accountVersion: 0,
     token: readValue(STORAGE.token, ""),
+    tokenRevision: readValue(STORAGE.tokenRevision, "", "?"),
     bindings: normalizeBindings(readJsonValue(STORAGE.bindings, {})),
     bindingSubjects: normalizeBindingSubjects(readJsonValue(STORAGE.bindingSubjects, {})),
     collectionMappings: normalizeCollectionMappings(readJsonValue(STORAGE.collectionMappings, {})),
@@ -4913,7 +4915,15 @@
     const notify = (value, missed = false) => {
       if (typeof value !== "string" || value === seen) return;
       const previous = seen;
-      if (missed && typeof previous === "string" && previous) {
+      const tag = v => /^([a-z0-9]{1,16}:\d{1,12}):(\d{1,12})$/.exec(String(v).split("|", 12)[11] || "");
+      const next = tag(value), lastSeen = tag(previous);
+      const ordered = next && lastSeen && next[1] === lastSeen[1];
+      if (ordered && Number(next[2]) < Number(lastSeen[2])) {
+        // Recover uncovered chapters without replacing the newer snapshot.
+        receive(value, false, previous, true);
+        return;
+      }
+      if (!ordered && missed && typeof previous === "string" && previous) {
         // The same sender orders its messages. A late storage snapshot
         // cannot supersede a newer event from that page.
         const [, sender, sequence] = value.split("|", 3);
@@ -5186,6 +5196,13 @@
     };
     // Bindings are shared. Only recheck actions that already expire with
     // a session change, in case their storage notice is still in transit.
+    state.checkTokenRevision = (token, revision) => {
+      if (typeof revision !== "string") throw new Error("无法确认当前登录状态，请刷新后重试。");
+      if (!token || token !== state.token || state.tokenRevision === undefined || state.tokenRevision === revision) return;
+      // The same token can return after a logout while the tab was asleep.
+      syncAccessTokenFromStorage(token, true);
+      throw new Error("登录状态已变更，请刷新后重试。");
+    };
     state.confirmCurrentSession = async () => {
       const version = state.accountVersion;
       const token = await readValueFresh(STORAGE.token, "");
@@ -8584,7 +8601,7 @@
     return row.first === row.last ? "P" + row.first : "P" + row.first + "–P" + row.last;
   }
 
-  function collectAiTitleFields() {
+  function collectAiTitleFields({ forStamp = false } = {}) {
     const videoTitle = getPageTitle(true);
     let pageTitle = document.title;
     // An unread badge can change while visiting another P. Strip it only
@@ -8602,12 +8619,14 @@
       const initial = getOfficialBangumiInitialEpisode();
       const label = initial && (!playing?.episodeId || initial.id === playing.episodeId)
         ? [initial.title, initial.longTitle].filter(Boolean).join(" ") : "";
-      const position = getOfficialBangumiProgressEpisodeNo();
+      // Neither the ordinal nor a generic numbered fallback can establish
+      // a preview. Skip those menu scans while checking an existing result.
+      const position = !forStamp && getOfficialBangumiProgressEpisodeNo();
       return {
         pageTitle: stale && repeatsHeading(pageTitle) ? "" : pageTitle, videoTitle: stale ? "" : videoTitle,
         seriesTitle: getSeriesTitle(), collectionTitle,
         selectedVideo, partTitle: "", partNumber: null,
-        episodeLabel: label || (selectedVideo ? "" : getActiveEpisodeText(undefined, true)),
+        episodeLabel: label || (forStamp || selectedVideo ? "" : getActiveEpisodeText(undefined, true)),
         ...(position ? { officialEpisodePosition: position } : {}),
       };
     }
@@ -9162,7 +9181,7 @@
         if (request.index) {
           await recognizeChapter(request, input, raw, manual);
         } else {
-          request.titleStamp = videoStamp();
+          request.titleStamp = videoStamp(fields);
           const source = playlist && !manual && getAiPlaylistSource();
           const reusable = source && playlist.scope === source.scope && playlist.parts.length <= source.parts.length
             && playlist.parts.every((title, i) => source.parts[i] === title)
@@ -9346,8 +9365,26 @@
     // Keep decisions local to the active account, route, title and choice.
     // This stamp deliberately excludes the binding itself, which changes
     // between clicking a candidate and loading its chapter list.
-    function videoStamp() {
-      if (isOfficialBangumiPage()) return JSON.stringify([state.accountVersion, state.routeSelectionKey, getCurrentVideoProgressKey()]);
+    function videoStamp(fields) {
+      if (isOfficialBangumiPage()) {
+        const episode = getCurrentVideoProgressKey();
+        // The EP link can settle before its real title and playing row.
+        // A trailer verdict must not outlive a corrected main-episode label.
+        const row = fields || collectAiTitleFields({ forStamp: true });
+        const extra = [row.videoTitle, row.selectedVideo, row.episodeLabel].some(text => isPromotionOrClipTitle(text, true));
+        // Grid/list switches and a repeated episode number are not new
+        // titles. Bound chapter matching still sees the full labels.
+        const compact = text => String(text || "").normalize("NFKC").replace(/\s+/g, "");
+        const series = compact(row.seriesTitle);
+        const heading = compact(row.videoTitle || row.seriesTitle).replace(/_哔哩哔哩_bilibili$/i, "");
+        const caption = heading.replace(/^\(\d+\+?\)/, "");
+        const stem = series && caption.startsWith(series) ? caption : heading;
+        const name = stem.replace(/^(.+)第\d+(?:\.\d+)?[话話集]$/, "$1");
+        // The H1 can be just a subtitle. A corrected series then identifies
+        // a new work, while a duplicate of the heading adds no information.
+        const repeated = name === series || (name.startsWith(series) && /^第\d+(?:\.\d+)?[话話集]/.test(name.slice(series.length)));
+        return JSON.stringify([state.accountVersion, state.routeSelectionKey, episode, name, repeated ? "" : series, extra]);
+      }
       const part = getCurrentVideoPartContext();
       // Mounting a sidebar that repeats the preloaded title must not
       // discard the existing verdict or release the automatic default.
@@ -12616,6 +12653,7 @@
     const progress = previous && !writes.count && getPendingEpisodeProgress(writes) ? previous : undefined;
     const version = writes.version;
     let bridgeStarted = false;
+    let cleanupError = "";
     state.collectionEditContext = deleting;
     state.collectionRefreshContext = deleting;
     setBusy("正在删除 Bangumi 收藏记录...", deleting);
@@ -12632,6 +12670,33 @@
       const tokenUsername = await getCurrentUsername(context.token);
       if (!isCollectionOperationContextCurrent(context) || state.collectionEditContext !== deleting) return;
       if (!tokenUsername) throw new Error("无法读取 Access Token 对应的 Bangumi 账号，已停止删除。");
+      // The authenticated 404 precedes asynchronous bridge cleanup. Clear
+      // the old fragments and publish together before a new watch can
+      // consume them. Only this verified account and subject are affected.
+      const accountId = state.accountId;
+      const sameOwner = () => state.accountId === accountId && state.accountVersion === context.accountVersion
+        && state.token === context.token;
+      const warning = "收藏已删除，但本地分段记录未能清除。重新收藏后请核对进度。";
+      const publish = async () => {
+        if (!accountId || !Number.isSafeInteger(accountId) || accountId < 1 || !sameOwner()) return;
+        try {
+          await withBindingsLock(async () => {
+            if (!sameOwner()) return;
+            const held = task => task();
+            try {
+              await clearCollectionSegmentProgressForSubject(subjectId, accountId, sameOwner,
+                async () => await readValueFresh(STORAGE.token, "") === context.token && sameOwner(), held);
+            } catch (_) {
+              cleanupError = warning;
+            }
+            if (sameOwner()) await state.notifyEpisodeChange?.(context, undefined, "deleted", undefined, false, held);
+          });
+        } catch (_) {
+          cleanupError = warning;
+        }
+      };
+      let published;
+      deleting.onVerifiedDeletion = () => published ??= publish();
       // A previous save may still be in backoff. Let a sent request settle
       // but do not dispatch any queued retries across the deletion.
       for (const scope of state.collectionWriteScopes.values()) {
@@ -12650,7 +12715,7 @@
       state.manualProgressWrites?.delete(`${context.accountVersion}:${subjectId}`);
       // The bridge requires an authenticated 404 after the explicit deletion.
       // A transient 404 during an ordinary collection read never gets here.
-      await state.notifyEpisodeChange?.(context, undefined, "deleted");
+      await deleting.onVerifiedDeletion();
     } catch (error) {
       if (!isCollectionOperationContextCurrent(context) || state.collectionEditContext !== deleting) return;
       // Account lookup is read-only. A cancelled bridge advances the
@@ -12680,10 +12745,12 @@
     state.busy = false;
     state.busyOwner = null;
     state.message = "Bangumi 收藏记录已删除。";
-    state.error = "";
+    state.error = cleanupError;
     render();
     window.setTimeout(() => {
-      if (isCollectionOperationContextCurrent(context) && state.collectionRefreshContext === context) loadSubjectBundle().catch(showError);
+      if (isCollectionOperationContextCurrent(context) && state.collectionRefreshContext === context) {
+        loadSubjectBundle(null, undefined, cleanupError).catch(showError);
+      }
     }, 900);
   }
 
@@ -12900,7 +12967,10 @@
             auth: true, authToken: tokenSnapshot, allow404: true, dedup: false, relayScope, maxRetries: background ? 0 : undefined,
           });
           // Only the adapter's explicit 404 sentinel confirms deletion.
-          if (collection === null) return true;
+          if (collection === null) {
+            if (context?.subjectId === subjectId && context.token === tokenSnapshot) await context.onVerifiedDeletion?.();
+            return true;
+          }
         } catch (_error) {
           if (background || !isBgmApiRelayScopeActive(relayScope)) return false;
         }
@@ -13233,6 +13303,12 @@
     const waiting = new Set();
     let handledCancellations;
     let handledRemovals;
+    // Never evict a receipt still present in each successive snapshot.
+    const remember = (seen, id) => {
+      const known = seen.delete(id);
+      seen.add(id);
+      return known;
+    };
     // The tenth field records only explicit, verified collection removals.
     // Preserve them over the retry window even if another subject changes.
     const removals = (signal) => {
@@ -13248,8 +13324,8 @@
         && Number.isSafeInteger(row[3]) && row[3] > now - 24 * 60 * 60 * 1000);
     };
     // A mixed target sends two PATCHes. A sleeping tab may miss the first
-    // header or both. Carry recent successes, never treating a notification
-    // as an official GET or a pending, unchanged or failed request as success.
+    // header or both. Keep ambiguous replies distinct from successful
+    // changes. Only an explicit count can act on a missed, uncertain write.
     let handledChanges;
     const changes = (signal) => {
       const tail = signal.split("|", 11)[10];
@@ -13262,10 +13338,10 @@
         && typeof row[0] === "string" && /^[a-z0-9]{1,16}:\d{1,12}$/.test(row[0])
         && Number.isSafeInteger(row[1]) && row[1] > 0 && Number.isSafeInteger(row[2]) && row[2] > 0
         && Number.isSafeInteger(row[3]) && row[3] <= now && row[3] > now - 5 * 60 * 1000
-        && (row[4] === 0 || row[4] === 2) && Array.isArray(row[5]) && row[5].length > 0
+        && (row[4] === 0 || row[4] === 2 || row[4] === "maybe-watched" || row[4] === "maybe-reset") && Array.isArray(row[5]) && row[5].length > 0
         && row[5].every((id) => typeof id === "number" && Number.isSafeInteger(id) && id > 0));
     };
-    const invalidate = (ids, type, missed = false, fromReceipt = false) => {
+    const invalidate = (ids, type, missed = false, fromReceipt = false, retained) => {
       delete state.resumeEpisodeCheck;
       if (!state.subjectId || !state.token) return;
       const writes = getCollectionWriteState(state.subjectId);
@@ -13282,7 +13358,16 @@
       });
       const acknowledged = writes.progressStale?.acknowledged ?? { confirmed: new Map(), createdAt: Date.now() };
       if (type != null && ids?.length) confirmEpisodeProgress(acknowledged, ids, type);
-      else ids?.forEach(id => acknowledged.confirmed.delete(id));
+      else if (ids?.length && acknowledged.confirmed.size) {
+        // Repeating the same target cancels old retries without undoing
+        // the preceding change. Keep only matching, still-live receipts.
+        const clear = new Set(ids);
+        for (const [, owner, subject, , status, changed] of retained ?? []) {
+          if (owner !== state.accountId || subject !== state.subjectId) continue;
+          for (const id of changed) if (acknowledged.confirmed.get(id) === status) clear.delete(id);
+        }
+        for (const id of clear) acknowledged.confirmed.delete(id);
+      }
       const stale = { affected, acknowledged, carried };
       writes.progressStale = stale;
       if (!affected.size || !document.hasFocus?.()) return;
@@ -13382,23 +13467,29 @@
       const current = new Map(state.episodeCollections.map(row => [row.episode.id, row.type]));
       const writes = getCollectionWriteState(state.subjectId);
       const recent = new Map();
+      const attempts = new Map();
       let verify = !!(writes.progressStale || writes.progressMissing || writes.unverifiedEpisodes?.size);
       for (const [, , , , type, ids] of rows) {
         for (const id of ids) if (included.has(id)) {
+          if (type === "maybe-watched" || type === "maybe-reset") {
+            attempts.set(id, type === "maybe-watched" ? 2 : 0);
+            continue;
+          }
           recent.set(id, type);
           if ((current.get(id) ?? 0) !== type) verify = true;
         }
       }
-      if (!verify || !recent.size) return;
+      if (!attempts.size && (!verify || !recent.size)) return;
       // A second replica can be older than the first. Even the IDs which
       // currently agree with the panel need checking against that read.
       // Keep this manual check separate from passive display refreshes.
       const stale = writes.progressStale ??= {};
       const previous = stale.acknowledged;
       if (previous && !expireEpisodeAcknowledgements(previous)) {
-        for (const [id, type] of previous.confirmed) if (!recent.has(id)) recent.set(id, type);
+        for (const [id, type] of previous.confirmed) if (!recent.has(id) && !attempts.has(id)) recent.set(id, type);
       }
       stale.acknowledged = { confirmed: recent, createdAt: Date.now() };
+      return attempts.size ? attempts : undefined;
     };
     // Covers a suspended tab or an adapter without change listeners.
     window.addEventListener("focus", () => invalidate());
@@ -13414,6 +13505,7 @@
       // by older tabs and cannot invalidate another pending save.
       const preflight = waitingForRelay && !ids?.length;
       const removed = type === "deleted";
+      const uncertain = type === "maybe-watched" || type === "maybe-reset";
       const signal = [preflight ? 0 : context.subjectId, source, ++sequence];
       const key = source + ":" + sequence;
       context.finishEpisodeReceipt?.();
@@ -13422,9 +13514,11 @@
         context.finishEpisodeReceipt = () => waiting.delete(key);
       }
       if (state.accountId && context.accountVersion === state.accountVersion && context.token === state.token) {
-        signal.push(state.accountId, ids?.join(",") || "");
+        // A pending relay keeps its target for retry arbitration. Its
+        // missing action is never an acknowledgement of a PATCH.
+        signal.push(state.accountId, uncertain && !waitingForRelay ? "" : ids?.join(",") || "");
         if (removed) signal.push(type);
-        else if (ids?.length && type != null) {
+        else if (ids?.length && type != null && !uncertain) {
           const previous = getCollectionWriteState(context.subjectId).progressStale;
           if (previous) for (const id of ids) {
             previous.acknowledged?.confirmed.delete(id);
@@ -13509,17 +13603,17 @@
           while (signal.length < 9) signal.push("");
           signal.push(JSON.stringify(deleted.slice(-32)));
         }
-        // Only the latest successful change to each chapter matters. A
+        // Only the latest write to each chapter matters. A
         // deletion retires all receipts for that account and series.
         const history = changes(previous);
-        if (accountId && (removed || (ids?.length && (type === 0 || type === 2)))) {
+        if (accountId && (removed || (ids?.length && (type === 0 || type === 2 || uncertain)))) {
           const changed = new Set(ids);
           for (const row of history) {
             if (row[1] === accountId && row[2] === context.subjectId) {
               row[5] = removed ? [] : row[5].filter(id => !changed.has(id));
             }
           }
-          if (ids?.length && (type === 0 || type === 2)) history.push([key, accountId, context.subjectId, now, type, [...ids]]);
+          if (ids?.length && (type === 0 || type === 2 || uncertain)) history.push([key, accountId, context.subjectId, now, type, [...ids]]);
         }
         const recent = history.filter(row => row[5].length).slice(-32);
         // Even the longest safe numeric IDs fit the 64 KiB parser limit.
@@ -13532,6 +13626,13 @@
         if (recent.length) {
           while (signal.length < 10) signal.push("");
           signal.push(JSON.stringify(recent));
+        }
+        // The same short lock serializes this sequence and the write.
+        // A missing or legacy predecessor starts an independent chain.
+        if (accountId) {
+          const epoch = /^([a-z0-9]{1,16}:\d{1,12}):(\d{1,12})$/.exec(previous.split("|", 12)[11] || "");
+          while (signal.length < 11) signal.push("");
+          signal.push(epoch ? epoch[1] + ":" + (Number(epoch[2]) + 1) : key + ":1");
         }
         const value = signal.join("|");
         await writeValueAsync(STORAGE.episodeChange, value);
@@ -13589,16 +13690,34 @@
       }
       render();
     };
-    return (value, missed = false, previous = "") => {
+    return (value, missed = false, previous = "", late = false) => {
       if (typeof value !== "string") return;
       const [subject, sender, sequence, account, affected, action, unchanged, , cancelled, deleted] = value.split("|");
       if (!sender || !state.subjectId || !state.token) return;
+      // A later snapshot supersedes only targets covered by its receipts.
+      // Older events for other accounts or chapters can still be useful.
+      const parseIds = (list = "") => list.split(",").map(Number).filter(id => Number.isSafeInteger(id) && id > 0);
+      const current = (owner, target) => owner === state.accountId && target === state.subjectId;
+      const covered = new Set();
+      const removed = late && removals(previous).some(([, owner, target]) => current(owner, target));
+      if (late) {
+        const [target, , , owner, affected, , unchanged] = previous.split("|", 7);
+        if (owner === String(state.accountId) && target === String(state.subjectId)) {
+          for (const id of [...parseIds(affected), ...parseIds(unchanged)]) covered.add(id);
+        }
+        for (const [, owner, target, id] of readEpisodeRetryReceipts(previous, true)) {
+          if (id !== null && current(owner, target)) covered.add(id);
+        }
+        for (const [, owner, target, , type, ids] of changes(previous)) {
+          if (typeof type === "number" && current(owner, target)) for (const id of ids) covered.add(id);
+        }
+      }
+      const relevant = (ids) => !late ? ids : covered.has(0) ? [] : ids.filter(id => !covered.has(id));
       handledRemovals ??= new Set(removals(previous).map(([seen]) => seen));
       if (deleted) {
         for (const [receipt, owner, target, created] of removals(value)) {
-          if (handledRemovals.has(receipt)) continue;
-          handledRemovals.add(receipt);
-          if (owner === state.accountId && target === state.subjectId && !receipt.startsWith(source + ":")) retireCollection(created);
+          if (remember(handledRemovals, receipt)) continue;
+          if (!removed && current(owner, target) && !receipt.startsWith(source + ":")) retireCollection(created);
         }
         if (handledRemovals.size > 32) handledRemovals = new Set([...handledRemovals].slice(-32));
       }
@@ -13608,27 +13727,30 @@
       // The header can belong to this page or another account. A carried
       // cancellation still applies to its original account and series.
       const key = sender + ":" + sequence;
-      let alreadyCancelled = false;
+      const updates = changes(value);
+      let alreadyCancelled = false, unchangedTarget = false;
       if (cancelled && state.accountId) {
         alreadyCancelled = handledCancellations.has(key);
         const receipts = readEpisodeRetryReceipts(value, true);
         const ids = [];
         for (const [receipt, owner, target, id] of receipts) {
+          if (receipt === key && !action && current(owner, target) && id === 0) unchangedTarget = true;
           if (handledCancellations.has(receipt) || receipt === key || receipt.startsWith(source + ":")
-            || owner !== state.accountId || target !== state.subjectId || id === null) continue;
+            || !current(owner, target) || id === null) continue;
           if (id === 0) {
             ids.push(...getNormalEpisodes().map(ep => ep.id));
             break;
           }
           ids.push(id);
         }
-        for (const [receipt] of receipts) handledCancellations.add(receipt);
+        for (const [receipt] of receipts) remember(handledCancellations, receipt);
         if (handledCancellations.size > 32) handledCancellations = new Set([...handledCancellations].slice(-32));
-        if (ids.length) {
-          cancelPendingAutoWatch(ids);
+        const affected = relevant(ids);
+        if (affected.length) {
+          cancelPendingAutoWatch(affected);
           // The last header can belong to another series. Recheck the
           // affected rows even when that header does not update this panel.
-          invalidate(ids, undefined, false, true);
+          invalidate(affected, undefined, false, true, updates);
         }
       }
       handledChanges ??= new Set(changes(previous).map(row => row[0]));
@@ -13641,12 +13763,11 @@
         }
       };
       const watched = [], undone = [];
-      for (const [receipt, owner, target, , type, ids] of changes(value)) {
-        if (handledChanges.has(receipt)) continue;
-        handledChanges.add(receipt);
+      for (const [receipt, owner, target, , type, ids] of updates) {
+        if (remember(handledChanges, receipt)) continue;
         if (receipt === key || receipt.startsWith(source + ":")
-          || owner !== state.accountId || target !== state.subjectId) continue;
-        (type === 2 ? watched : undone).push(...ids);
+          || !current(owner, target)) continue;
+        if (typeof type === "number") (type === 2 ? watched : undone).push(...relevant(ids));
       }
       if (handledChanges.size > 32) handledChanges = new Set([...handledChanges].slice(-32));
       if (watched.length || undone.length) {
@@ -13661,18 +13782,18 @@
         if (missed && account && account === String(state.accountId) && /^[1-9]\d*$/.test(subject)) invalidate(undefined, undefined, true);
         return;
       }
+      const ids = relevant(parseIds(affected));
+      const targets = unchanged ? ids.concat(relevant(parseIds(unchanged))) : ids;
+      if (late && affected && !targets.length) return;
       const writes = getCollectionWriteState(state.subjectId);
       writes.remoteProgressVersion = (writes.remoteProgressVersion || 0) + 1;
       if (!affected || !state.accountId || account !== String(state.accountId)) return invalidate();
-      const parseIds = (list) => list.split(",").map(Number).filter(id => Number.isSafeInteger(id) && id > 0);
-      const ids = parseIds(affected);
-      invalidate(ids, action === "2" ? 2 : action === "0" ? 0 : undefined, missed);
-      const covered = unchanged ? ids.concat(parseIds(unchanged)) : ids;
-      if (!alreadyCancelled) cancelPendingAutoWatch(covered);
+      invalidate(ids, action === "2" ? 2 : action === "0" ? 0 : undefined, missed, false, unchangedTarget ? updates : undefined);
+      if (!alreadyCancelled) cancelPendingAutoWatch(targets);
       // A retry awaiting a decision released its locks. A newer action can
       // now commit, including an explicit reset that needed no PATCH.
       getCollectionWriteState(state.subjectId).pendingEpisodeReplies?.forEach(reply => {
-        if (reply.waitingForRelay && covered.includes(reply.id)) reply.superseded = true;
+        if (reply.waitingForRelay && targets.includes(reply.id)) reply.superseded = true;
       });
       noteChanges(ids);
     };
@@ -13770,10 +13891,10 @@
         // lets the user explicitly submit a count and replace the bad notice.
         const checked = !state.catchUpEpisodeChange || await state.catchUpEpisodeChange();
         if (!currentTarget()) return;
-        if (!checked) writes.progressStale = { ...writes.progressStale };
-        else state.checkRecentProgress?.(episodeIds);
-        const deletion = writes.deletionVersion;
         const retry = {};
+        if (!checked) writes.progressStale = { ...writes.progressStale };
+        else retry.attempts = state.checkRecentProgress?.(episodeIds);
+        const deletion = writes.deletionVersion;
         const conflict = () => {
           writes.progressStale = { ...writes.progressStale };
           retry.stopped = new Error("等待重试期间账号、绑定或章节进度已变化，请刷新后重新确认。");
@@ -13799,6 +13920,7 @@
           const previous = new Map(state.episodeCollections.map(row => [row.episode.id, row.type]));
           release?.();
           release = undefined;
+          retry.released = true;
           if (!currentTarget()) return "cancel";
           const choice = await ask();
           // An explicit cancellation never waits for a second lock. Keep
@@ -13820,6 +13942,7 @@
           // For a failed PATCH the transport checks the binding before
           // reading and replaying it. A pending GET has no write scope.
           if (queue.verifying && !await revalidateBinding()) return "cancel";
+          retry.released = false;
           retry.resumed = true;
           if (queue.verifying) return choice;
           // A timeout may already have committed the PATCH. Reuse its full
@@ -14067,6 +14190,7 @@
     const writes = getCollectionWriteState(context.subjectId, context.accountVersion);
     const progress = inheritPendingEpisodeProgress(queue, writes);
     const wantedDone = new Set(episodeIds.slice(0, count));
+    const uncertainAttempts = new Set();
     const deletionVersion = writes.deletionVersion;
     const active = () => isCollectionOperationContextCurrent(context) && hasCollection()
       && deletionVersion === writes.deletionVersion && !state.collectionEditContext?.deleting;
@@ -14133,6 +14257,15 @@
             if ((seen === 0 || seen === 2) && seen !== type) markEpisodeProgressConflict(writes, id, type);
           }
         }
+        // A lost response has no authority over the display or history.
+        // If the server could still reflect the pre-write state, include
+        // this ID only in the user's explicit target, never a passive retry.
+        if (manual && context.progressRetry?.attempts) {
+          for (const [id, type] of context.progressRetry.attempts) {
+            const seen = getEpisodeCollectionType(id);
+            if ((seen === 0 || seen === 2) && seen !== type) uncertainAttempts.add(id);
+          }
+        }
         // A full refresh may already have recovered one watch while another
         // reply is still missing. An older empty replica cannot undo it or
         // justify repeating it. Keep explicit remote statuses and lost undos.
@@ -14188,7 +14321,7 @@
     for (const ep of episodes) {
       const episodeId = Number(ep.id);
       const isDone = getEpisodeCollectionType(episodeId) === 2;
-      const uncertain = writes.unverifiedEpisodes?.has(episodeId);
+      const uncertain = writes.unverifiedEpisodes?.has(episodeId) || uncertainAttempts.has(episodeId);
       if (wantedDone.has(episodeId) && (!isDone || uncertain)) toDone.push(episodeId);
       if (!wantedDone.has(episodeId) && (isDone || uncertain)) toUndone.push(episodeId);
     }
@@ -14258,7 +14391,16 @@
         if (queue.latest === context && active()) handleCollectionOperationFailure(context, message, context.progressRetry.stopped);
         return;
       }
-      const verified = isEpisodeWriteUncertain(error) && queue.latest === context && await readBack();
+      const uncertain = isEpisodeWriteUncertain(error);
+      const verified = uncertain && queue.latest === context && await readBack();
+      // A newer count can take over during the GET. Keep the uncertain
+      // batch visible to that count even if this page goes away.
+      // A relay wait already published the attempt before releasing
+      // its lock. Never overwrite a newer decision from another page.
+      if (uncertain && !verified && !context.progressRetry?.released) {
+        const ids = batchType === 2 ? toDone : toUndone;
+        await state.notifyEpisodeChange?.(context, ids, batchType === 2 ? "maybe-watched" : "maybe-reset");
+      }
       if (!active()) return;
       // Other unwatched statuses also count as unfinished, but only type 0
       // (or an absent row) acknowledges an explicit reset.
@@ -14272,6 +14414,7 @@
           !writes.unverifiedEpisodes?.has(id) && getEpisodeCollectionType(id) === batchType);
         if (complete && count === 0) await publishReset(changed);
         else if (changed.length) await state.notifyEpisodeChange?.(context, changed, batchType, complete ? episodeIds : undefined);
+        else await state.notifyEpisodeChange?.(context);
         if (!active()) return;
       }
       if (queue.latest === context && !complete) {
@@ -14397,11 +14540,12 @@
     // priority over a threshold crossing for the same episode in either order.
     if (manualMark) (manualMark.marking ??= new Map()).set(context, episodeIds);
     let release;
+    const attempt = type === 2 ? "maybe-watched" : "maybe-reset";
     const wait = context.progressRetry?.withoutProgressLock;
     let withoutProgressLock = wait && (async ask => {
       // A missing PATCH reply can already be committed. Tell the next
       // lock holder to read the server before diffing its own target.
-      const signal = await state.notifyEpisodeChange?.(context, episodeIds, undefined, undefined, true);
+      const signal = await state.notifyEpisodeChange?.(context, episodeIds, attempt, undefined, true);
       if (context.progressRetry) context.progressRetry.signal = signal;
       try {
         return await wait(ask);
@@ -14466,7 +14610,7 @@
           // Just like a batch, a lost single-episode reply may already
           // have changed the server. Announce uncertainty before unlocking.
           const accountId = state.accountId;
-          const sent = await state.notifyEpisodeChange?.(context, episodeIds, undefined, undefined, true);
+          const sent = await state.notifyEpisodeChange?.(context, episodeIds, attempt, undefined, true);
           // A failed notification may leave an older reset in storage.
           // Snapshot it before unlocking so it cannot retire a newer click.
           const before = sent ?? (accountId && state.notifyEpisodeChange
@@ -14539,7 +14683,6 @@
       // sample retry without opening the automatic progress circuit.
       if (automatic && error instanceof Error && "progressCheckInterrupted" in error && error.progressCheckInterrupted) return false;
       if (isEpisodeWriteUncertain(error)) {
-        state.notifyEpisodeChange?.(context);
         retireEarlier();
         const pending = writes.unverifiedEpisodes ??= new Map();
         const queue = state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`);
@@ -14548,6 +14691,12 @@
           writes.acknowledgedConflicts?.delete(id);
           // Only a real read can resolve a newer ambiguous change to this ID.
           queue?.progress?.confirmed.delete(id);
+        }
+        // A batch verifies under its own lock. A single click or automatic
+        // mark has no immediate read, so publish uncertainty before unlock.
+        if (!reply.waitingForRelay && !context.progressRetry?.released
+          && (!context.progressRetry || !isCollectionOperationContextCurrent(context))) {
+          await state.notifyEpisodeChange?.(context, episodeIds, attempt);
         }
       }
       if (!isCollectionOperationContextCurrent(context)) return false;
@@ -17079,6 +17228,12 @@
 
   function setAccessTokenState(token, interrupted = false) {
     const nextToken = String(token || "");
+    if (state.tokenRevision !== undefined) {
+      const revision = readValue(STORAGE.tokenRevision, "", "?");
+      // A legacy writer can change the token without touching an existing tag.
+      interrupted = interrupted || revision !== state.tokenRevision;
+      state.tokenRevision = revision;
+    }
     if (!interrupted && nextToken === state.token) return false;
     state.token = nextToken;
     state.subjectBundleContext = null;
@@ -17316,12 +17471,24 @@
     GM_addValueChangeListener(STORAGE.apiRelayAutoFallback, (key, _previous, _value, remote) => {
       if (remote) syncApiRelayAutoFallbackFromStorage(readValue(key, "0"));
     });
+    // Modern writers publish a non-secret tag immediately before the token.
+    // A failed save restores the preceding tag without a token event.
+    let pendingTags = 0;
+    let previousTag;
+    GM_addValueChangeListener(STORAGE.tokenRevision, (_key, before, after, remote) => {
+      if (!remote || before === after) return;
+      if (pendingTags && (after || "") === previousTag) pendingTags--;
+      else if (typeof after === "string" && after) pendingTags++;
+      previousTag = before || "";
+    });
     GM_addValueChangeListener(STORAGE.token, (key, previous, nextToken, remote) => {
       if (!remote) return;
+      const tagged = pendingTags > 0;
+      if (tagged) pendingTags--;
       // An old replacement can arrive after the user switched back. Keep
       // the current selection, but retire work from before the interruption.
       const token = readValue(key, "");
-      syncAccessTokenFromStorage(token, !!token && token === previous && previous !== nextToken);
+      syncAccessTokenFromStorage(token, !tagged && !!token && token === previous && previous !== nextToken);
     });
   }
 
@@ -25831,6 +25998,15 @@
     // Apply the same subtitle rules here as in detectCurrentEpisodeNo.
     // Without a counter this row can be the only numbered label on an EP.
     const official = /^\/bangumi\/play\//i.test(location.pathname);
+    if (official) {
+      // The same entry can expose a bare number in its title attribute
+      // and “预告片” in its subtitle, or the reverse. Do not inspect a
+      // surrounding menu, which may include other episodes' trailers.
+      const entry = el.closest?.("a[href*='/bangumi/play/ep']");
+      const extra = (text) => text && isOfficialBangumiExtraTitle(text);
+      if (candidates.some(extra) || (entry && entry !== el
+        && [entry.getAttribute?.("title"), entry.getAttribute?.("aria-label"), entry.textContent].some(extra))) return "";
+    }
     return candidates
       .map((text) => String(text || "").replace(/\s+/g, " ").trim())
       .find((text) => text && detectEpisodeNo(text, { allowBare: true, allowZero: true, official }) != null) || "";
@@ -26148,15 +26324,16 @@
   }
 
   async function readAutomaticRelayAccess() {
-    return {
-      enabled: GM_getValue(STORAGE.apiRelayAutoFallback, "0") === "1",
-      token: GM_getValue(STORAGE.token, ""),
-    };
+    const enabled = GM_getValue(STORAGE.apiRelayAutoFallback, "0") === "1";
+    const token = GM_getValue(STORAGE.token, "");
+    state.checkTokenRevision?.(token, GM_getValue(STORAGE.tokenRevision, ""));
+    return { enabled, token };
   }
 
   async function readValueFresh(key, fallback) {
     const value = GM_getValue(key, fallback);
     if (typeof value !== "string") throw new Error("油猴存储数据格式异常，已取消操作以保留原有数据。");
+    if (key === STORAGE.token) state.checkTokenRevision?.(value, GM_getValue(STORAGE.tokenRevision, ""));
     return value;
   }
 
@@ -26182,7 +26359,18 @@
 
   function writeValue(key, value) {
     try {
-      GM_setValue(key, value);
+      if (key !== STORAGE.token) return GM_setValue(key, value);
+      // Synchronous GM writes cannot commit a pair atomically. Write the
+      // non-secret tag first, and restore it on an unsuccessful token save.
+      const previous = GM_getValue(STORAGE.tokenRevision, "");
+      if (typeof previous !== "string") throw new Error();
+      GM_setValue(STORAGE.tokenRevision, Date.now().toString(36) + "." + Math.random().toString(36).slice(2));
+      try {
+        GM_setValue(key, value);
+      } catch (error) {
+        GM_setValue(STORAGE.tokenRevision, previous);
+        throw error;
+      }
     } catch (_error) {
       // Never fall back to page localStorage (token/binding leakage). Fail
       // closed so the caller surfaces broken storage instead of silently
