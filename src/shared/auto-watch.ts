@@ -208,8 +208,8 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
       const progress = getAutoWatchProgressSample(video, guess);
       if (progress) {
         const key = `${state.subjectId}:${guess.episode.id}:${scopeKey}`;
-        updateAutoWatchJumpState(video, key, progress.watchedPercent);
-        if (state.autoWatchBlockedKey !== key) {
+        const waitForPlayback = updateAutoWatchJumpState(video, key, progress.watchedPercent);
+        if (!waitForPlayback && state.autoWatchBlockedKey !== key) {
           syncKey = key;
           if (progress.watchedPercent >= threshold && !pending.has(key)) pending.set(key, guess);
         }
@@ -366,8 +366,8 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     if (!boundary) {
       const progress = getAutoWatchProgressSample(video, longVideoGuess);
       if (!progress) return;
-      updateAutoWatchJumpState(video, syncKey, progress.watchedPercent);
-      if (state.autoWatchBlockedKey === syncKey || progress.watchedPercent < threshold) return;
+      const waitForPlayback = updateAutoWatchJumpState(video, syncKey, progress.watchedPercent);
+      if (waitForPlayback || state.autoWatchBlockedKey === syncKey || progress.watchedPercent < threshold) return;
     }
     const manualProgressPending = () => {
       const queue = state.manualProgressWrites?.get(`${state.accountVersion}:${state.subjectId}`);

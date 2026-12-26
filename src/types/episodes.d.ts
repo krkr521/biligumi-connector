@@ -140,6 +140,7 @@ export interface AutoWatchObservation {
   autoWatchSeekVideo: HTMLVideoElement | null;
   autoWatchSeekStartTime: number | null;
   autoWatchBlockedKey: string;
+  autoWatchBelowThresholdPercent?: number;
   autoWatchInitialBlockThreshold: number;
   autoWatchRecordedFragment: string;
 }

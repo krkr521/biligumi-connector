@@ -271,8 +271,9 @@ module.exports = async function playlist({ page, io, isExt, log, panel, action, 
     return box && !box.inert && box.querySelector('[data-role="search-keyword"]')?.value === "";
   });
   await change(1);
+  await page.evaluate(() => { document.title = "(99+) " + document.title; });
   await enabled.waitFor();
-  log("快速返回相同分 P 恢复原候选，不重复请求番名和章节", ["第一部作品", [1, 1]], [
+  log("快速返回相同分 P 时未读数变化，恢复原候选且不重复请求番名和章节", ["第一部作品", [1, 1]], [
     await input.inputValue(), await io.evaluate(() => fixture.ai.map(row => row.fields.partNumber)),
   ]);
   await open("第一部 动画", ["序幕", "回归", "终章"], { ...switching, aiWait: true }, saved, 120);

@@ -247,7 +247,16 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       assert.equal(api.collectAiTitleFields().pageTitle, title);
     }
     api.state.previousVideoHeadings = ["新作01"];
-    document.title = "(1) 新作 01_哔哩哔哩_bilibili";
+    for (const count of ["(1)", "（5）", "(99+)"]) {
+      document.title = count + " 新作 01_哔哩哔哩_bilibili";
+      assert.equal(api.collectAiTitleFields().pageTitle, "新作 01_哔哩哔哩_bilibili");
+    }
+    for (const title of ["(12) 另一标题", "(12) 新作 01 后日谈", "(1) 新作 01_作品副标题"]) {
+      document.title = title;
+      assert.equal(api.collectAiTitleFields().pageTitle, title);
+    }
+    api.getPageTitle = () => "(12) 新作 01";
+    document.title = "(12) 新作 01_哔哩哔哩_bilibili";
     assert.equal(api.collectAiTitleFields().pageTitle, document.title);
   });
 

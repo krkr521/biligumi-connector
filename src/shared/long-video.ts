@@ -65,7 +65,7 @@ export type LongVideoState = Pick<CollectionState, "subjectId" | "message" | "er
   subject: InferenceSubject | null;
   autoEpisodeSyncLastKey: string;
   longVideoEpisodeGuessEnabled: boolean;
-  isCurrentLongVideoBinding?: (subjectId: number) => Promise<boolean>;
+  isCurrentLongVideoBinding?: (subjectId: number, mode?: BindingMode, automatic?: boolean) => Promise<boolean>;
   longVideoEpisodeOffsets: Record<string, number>;
   longVideoEpisodeGuess: LongVideoGuess | null;
   longVideoDetectionCache: { key: string; value: ActiveDetection } | null;
@@ -217,7 +217,8 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
       if (target?.automatic && state.longVideoEpisodeGuessEnabled
         && await readValueFresh(STORAGE.longVideoEpisodeGuess, "0") !== "1") state.longVideoEpisodeGuessEnabled = false;
       if (target?.mode === "identify" && !await state.isCurrentLongVideoBinding?.(target.subjectId)) return false;
-      if (target?.mode === "bind" && state.confirmCurrentSession && !await state.confirmCurrentSession()) return false;
+      if (target?.mode === "bind" && state.isCurrentLongVideoBinding
+        && !await state.isCurrentLongVideoBinding(target.subjectId, target.mode, target.automatic)) return false;
       const next = update({ ...latest });
       if (next) await writeJsonValueAsync(STORAGE[name], next);
       // Preserve other tabs' raw entries on disk, but use the same parsers

@@ -27,6 +27,7 @@ export type {
 type EpisodeItem = EpisodeCollection | Episode;
 type EpisodePage<T> = Pick<BgmPage<T>, "data"> & Partial<Pick<BgmPage<T>, "total" | "limit" | "offset">>;
 type ReadEpisodePage = (offset: number) => Promise<unknown>;
+type EpisodePageRequest = BgmRequestOptions & { pageSize?: number; beforeNextPage?: () => Promise<void> };
 type EpisodePageOptions = { progress: boolean; limit: number; subjectId: number; mainOnly?: boolean; allow404?: boolean; label?: string };
 type ApiErrorBody = NonNullable<ApiErrorResponse["response"]>;
 type TransportFailure = Parameters<TransportRequest["onerror"]>[0];
@@ -131,18 +132,21 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
     });
   }
 
-  function bgmRequestPagedData(path: `/v0/episodes?${string}`, options?: BgmRequestOptions & { pageSize?: number }): Promise<BgmPage<Episode>>;
-  function bgmRequestPagedData(path: `/v0/users/-/collections/${number}/episodes?${string}`, options?: BgmRequestOptions & { pageSize?: number }): Promise<BgmPage<EpisodeCollection>>;
-  function bgmRequestPagedData(path: string, options?: BgmRequestOptions & { pageSize?: number }): Promise<BgmPage<EpisodeItem>>;
-  async function bgmRequestPagedData(path: string, options: BgmRequestOptions & { pageSize?: number } = {}): Promise<BgmPage<EpisodeItem>> {
-    const { pageSize = 100, ...requestOptions } = options;
+  function bgmRequestPagedData(path: `/v0/episodes?${string}`, options?: EpisodePageRequest): Promise<BgmPage<Episode>>;
+  function bgmRequestPagedData(path: `/v0/users/-/collections/${number}/episodes?${string}`, options?: EpisodePageRequest): Promise<BgmPage<EpisodeCollection>>;
+  function bgmRequestPagedData(path: string, options?: EpisodePageRequest): Promise<BgmPage<EpisodeItem>>;
+  async function bgmRequestPagedData(path: string, options: EpisodePageRequest = {}): Promise<BgmPage<EpisodeItem>> {
+    const { pageSize = 100, beforeNextPage, ...requestOptions } = options;
     const limit = Math.max(1, Math.min(1000, Number(pageSize) || 100));
     const progress = path.startsWith("/v0/users/-/collections/");
     const mainOnly = progress ? /[?&]episode_type=0(?:&|$)/.test(path) : /[?&]type=0(?:&|$)/.test(path);
     const subjectId = Number(progress ? path.match(/\/collections\/(\d+)\/episodes/)?.[1]
       : path.match(/[?&]subject_id=(\d+)(?:&|$)/)?.[1]);
     return readEpisodePages(
-      (offset) => bgmRequest(appendQuery(path, { limit, offset }), requestOptions),
+      async offset => {
+        if (offset && beforeNextPage) await beforeNextPage();
+        return bgmRequest(appendQuery(path, { limit, offset }), requestOptions);
+      },
       { progress, limit, subjectId, mainOnly, allow404: requestOptions.allow404 },
     );
   }

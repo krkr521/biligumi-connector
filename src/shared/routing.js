@@ -405,9 +405,19 @@
     const receive = bindEpisodeProgressChanges();
     let seen = readValue(STORAGE.episodeChange, "");
     let revision = 0;
-    const notify = value => {
-      if (typeof value === "string") seen = value;
-      receive(value);
+    const notify = (value, missed = false) => {
+      if (typeof value !== "string" || value === seen) return;
+      seen = value;
+      receive(value, missed);
+    };
+    // An earlier writer can release its lock before this tab's listener
+    // fires, with no queueing delay to flag that its local count is stale.
+    state.catchUpEpisodeChange = async () => {
+      const prior = seen, version = state.accountVersion, subject = state.subjectId;
+      const value = await readValueFresh(STORAGE.episodeChange, "").catch(() => null);
+      if (value === null) return false;
+      if (value && prior === seen && version === state.accountVersion && subject === state.subjectId) notify(value, true);
+      return true;
     };
     const reconcile = async () => {
       const request = ++revision;
@@ -443,7 +453,7 @@
         const stored = values[index];
         if (!stored) continue;
         if (name === "episodeChange") {
-          if (stored !== seen && prior === seen) notify(stored);
+          if (prior === seen) notify(stored, true);
           continue;
         }
         const toggle = name === "longVideoEpisodeGuess";
@@ -553,18 +563,21 @@
         });
       }, 0);
     };
+    const recheckBinding = current => {
+      if (!pending || !isRouteContextCurrent(pending.route)) {
+        resetAutoWatchObservationState();
+        pending = { route: captureRouteContext(), current, generation: state.autoWatchGeneration };
+      }
+      pending.recheck = true;
+      schedule();
+    };
     // Resolving a click updates the in-memory maps. If a listener missed
     // a change, comparing those maps on focus would now hide the stale UI.
     state.checkProgressBinding = subjectId => {
       const current = signature(state.bindings, state.collectionMappings);
       const matched = getCurrentBinding(() => {}) === subjectId;
       if (!matched || current !== signature(state.bindings, state.collectionMappings)) {
-        if (!pending || !isRouteContextCurrent(pending.route)) {
-          resetAutoWatchObservationState();
-          pending = { route: captureRouteContext(), current, generation: state.autoWatchGeneration };
-        }
-        pending.recheck = true;
-        schedule();
+        recheckBinding(current);
       }
       return matched;
     };
@@ -578,13 +591,28 @@
       syncAccessTokenFromStorage(token);
       return false;
     };
+    // A bind may be waiting for media metadata while another tab commits
+    // a different choice. Compare the live target with the displayed one.
+    state.checkPendingVideoBinding = (subjectId, bindings, mappings, dismissPrompt = false) => {
+      const latest = describe(bindings, mappings);
+      if (!latest.subjectId || latest.subjectId === subjectId || latest.subjectId === state.subjectId) return true;
+      const current = pending?.current ?? signature(state.bindings, state.collectionMappings);
+      if (current === latest.signature) return true;
+      recheckBinding(current);
+      // A manual mode prompt closes on false. Automatic acceptance would
+      // fall back to a regular bind, so stop that operation explicitly.
+      if (dismissPrompt) return false;
+      throw new Error("当前视频的绑定已变化，请重新确认。");
+    };
     // Identification belongs to the existing binding. An unbind can finish
     // while the original prompt or the binding lock still delays the panel.
-    state.isCurrentLongVideoBinding = async subjectId => {
+    state.isCurrentLongVideoBinding = async (subjectId, mode = "identify", automatic = false) => {
       const route = captureRouteContext();
       const [bindings, mappings] = await Promise.all([STORAGE.bindings, STORAGE.collectionMappings]
         .map(key => readJsonValueFresh(key, {})));
-      if (!await state.confirmCurrentSession() || !isRouteContextCurrent(route) || Number(state.subjectId) !== subjectId) return false;
+      if (!await state.confirmCurrentSession() || !isRouteContextCurrent(route)) return false;
+      if (mode === "bind") return state.checkPendingVideoBinding(subjectId, normalizeBindings(bindings), normalizeCollectionMappings(mappings), !automatic);
+      if (Number(state.subjectId) !== subjectId) return false;
       const latest = describe(normalizeBindings(bindings), normalizeCollectionMappings(mappings));
       const current = pending?.current ?? signature(state.bindings, state.collectionMappings);
       if (!pending && latest.signature !== current) {

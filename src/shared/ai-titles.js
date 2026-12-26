@@ -41,6 +41,12 @@
 
   function collectAiTitleFields() {
     const videoTitle = getPageTitle(true);
+    let pageTitle = document.title;
+    // An unread badge can change while visiting another P. Strip it only
+    // if the rest repeats the heading, keeping numbered works and aliases.
+    const repeatsHeading = text => videoTitle && (text === videoTitle || text === videoTitle + "_哔哩哔哩_bilibili");
+    const caption = String(pageTitle || "").replace(/^[（(]\d+\+?[)）]\s*/, "");
+    if (repeatsHeading(caption)) pageTitle = caption;
     if (isOfficialBangumiPage()) {
       const collectionTitle = getOfficialBangumiPlayingSectionTitle();
       const playing = state.officialBangumiPlayingSection;
@@ -52,7 +58,7 @@
         ? [initial.title, initial.longTitle].filter(Boolean).join(" ") : "";
       const position = getOfficialBangumiProgressEpisodeNo();
       return {
-        pageTitle: document.title, videoTitle, seriesTitle: getSeriesTitle(), collectionTitle,
+        pageTitle, videoTitle, seriesTitle: getSeriesTitle(), collectionTitle,
         selectedVideo, partTitle: "", partNumber: null,
         episodeLabel: label || (selectedVideo ? "" : getActiveEpisodeText(undefined, true)),
         ...(position ? { officialEpisodePosition: position } : {}),
@@ -60,10 +66,9 @@
     }
     // Use the same archive-scoped, P-ordered menu as episode detection.
     // Neighboring BV entries in a collection are separate uploads.
-    let pageTitle = document.title;
     // Suppress only a caption that still names the preceding archive.
     // Distinct subtitles and alternate names remain useful to the model.
-    const previous = getStaleVideoCaption();
+    const previous = !repeatsHeading(pageTitle) && getStaleVideoCaption();
     if (previous && normalizeBindingToken(normalizeTitleText(videoTitle)) !== previous) pageTitle = "";
     const bvid = getBvIdFromUrl();
     const av = bvid ? null : getCurrentAvEpisodePart();

@@ -300,6 +300,49 @@ function watchPreferences(file, draft = "80") {
 }
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
+  test(label + ": a lowered threshold waits for a paused player to advance without lifting earlier blocks", async () => {
+    for (const reason of ["resume", "local save", "already above", "undo", "seek", "jump", "raise", "rewind"]) {
+      const { scope, patches, save, settle } = watchPreferences(file);
+      const video = scope.getActiveVideoElement();
+      video.duration = 1000;
+      video.paused = true;
+      const tick = async percent => {
+        video.currentTime = percent * 10;
+        await scope.checkAutoWatchProgress();
+      };
+      const start = reason === "already above" ? 85 : 70;
+      await tick(start);
+      const notify = save("thresholds", { scope: 50 });
+      if (reason === "local save") scope.state.autoWatchThresholds = { scope: 50 };
+      else notify();
+      await settle();
+      await tick(start);
+      await tick(start);
+      assert.equal(patches.length, 0, reason);
+      if (reason === "undo") scope.cancelPendingAutoWatch([1011]);
+      if (reason === "raise") {
+        save("thresholds", { scope: 90 })();
+        await settle();
+      }
+      if (reason === "rewind") await tick(45);
+      video.paused = false;
+      await tick(reason === "rewind" ? 45 : start);
+      assert.equal(patches.length, 0, "playing at a stationary timestamp: " + reason);
+      if (reason === "seek" || reason === "jump") {
+        scope.AUTO_WATCH_LARGE_FORWARD_JUMP_SECONDS = 50;
+        if (reason === "seek") {
+          scope.state.autoWatchSeekStartTime = 700;
+          video.currentTime = 770;
+          scope.handleAutoWatchSeekEnd(video);
+        }
+        await tick(77);
+        scope.AUTO_WATCH_LARGE_FORWARD_JUMP_SECONDS = 300;
+      }
+      await tick(reason === "rewind" ? 51 : reason === "raise" ? 91 : start + 8);
+      assert.equal(patches.length, ["resume", "local save", "raise", "rewind"].includes(reason) ? 1 : 0, reason);
+    }
+  });
+
   test(label + ": a higher threshold can still be earned after the first sample exceeded the old one", async () => {
     for (const reason of ["first sample", "already above", "manual undo", "seek", "jump", "pause"]) {
       const { scope, patches, save, settle } = watchPreferences(file);
@@ -885,6 +928,55 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
           if (action === "bind") assert.equal(storage.bindings.BVtest, allowed ? 303 : 101, title);
           if (action.endsWith("mode")) assert.equal(storage.modes[key], allowed ? true : undefined, title);
           if (action === "remove playlist") assert.equal(Boolean(storage.mappings.BVTEST), !allowed, title);
+        }
+      }
+    }
+  });
+
+  test(label + ": a pending bind cannot overwrite a different choice made while the player was loading", async () => {
+    const source = readSource(file);
+    const helpers = ["updateLongVideoMap", "setLongVideoEpisodeModeDecision"]
+      .map(name => extractFunction(source, name, { async: name === "setLongVideoEpisodeModeDecision" })).join("\n");
+    for (const action of ["direct", "automatic", "manual"]) {
+      for (const scenario of ["new", "other video", "same target", "explicit rebind", "conflict", "missed notice"]) {
+        const { scope, state, storage, key, change, settle } = longVideoEvents(file);
+        runInSandbox(helpers, scope);
+        scope.STORAGE.token = "token";
+        scope.readValueFresh = async name => String(storage[name]);
+        scope.getLongVideoBindReadiness = () => ({ action: "auto" });
+        storage.token = state.token;
+        storage.guess = 1;
+        state.longVideoEpisodeGuessEnabled = true;
+        storage.modes = state.longVideoEpisodeModes = {};
+        if (scenario !== "explicit rebind") {
+          state.subjectId = null;
+          storage.bindings = state.bindings = {};
+        }
+        state.longVideoBindingPrompt = { mode: "bind", subjectId: 303 };
+        const gate = Promise.withResolvers();
+        scope.bindingsUpdateQueue = gate.promise;
+        const pending = action === "direct" ? scope.bindSubject(303)
+          : scope.setLongVideoEpisodeModeDecision(true, () => true, { subjectId: 303, mode: "bind", automatic: action === "automatic" });
+        await flush();
+        if (scenario === "other video") change("bindings", { BVother: 202 });
+        if (scenario === "same target") change("bindings", { BVtest: 303 });
+        if (scenario === "conflict") change("bindings", { BVtest: 202 });
+        if (scenario === "missed notice") storage.bindings = { BVtest: 202 };
+        gate.resolve();
+        const conflict = scenario === "conflict" || scenario === "missed notice";
+        const label = action + " / " + scenario;
+        if (conflict && action !== "manual") await assert.rejects(pending, /绑定已变化/, label);
+        else if (action === "manual") assert.equal(await pending, !conflict, label);
+        else await pending;
+        assert.equal(storage.writes, conflict ? 0 : 1, label);
+        if (action !== "direct") assert.equal(storage.modes[key], conflict ? undefined : true, label);
+        if (scenario === "other video") assert.equal(storage.bindings.BVother, 202, label);
+        if (conflict) {
+          assert.equal(storage.bindings.BVtest, 202, label);
+          state.longVideoBindingPrompt = null;
+          state.resumeBindingRefresh?.();
+          await settle();
+          assert.equal(state.subjectId, 202, label);
         }
       }
     }

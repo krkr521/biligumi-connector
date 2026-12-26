@@ -1368,7 +1368,8 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       assert.equal(scope.api.getCollectionWriteState(101).unverifiedEpisodes.get(1001), 2);
       clock += scope.AUTO_WATCH_FAILURE_COOLDOWN_BASE_MS;
       await scope.api.checkAutoWatchProgress();
-      assert.deepEqual(requests, result === "missing" ? ["PATCH", "GET", "PATCH"] : ["PATCH", "GET"], result);
+      assert.deepEqual(requests, result === "token-changed" ? ["PATCH"]
+        : result === "missing" ? ["PATCH", "GET", "PATCH"] : ["PATCH", "GET"], result);
       const confirmed = result === "saved" || result === "missing";
       assert.equal(histories, confirmed ? 1 : 0);
       assert.equal(scope.api.getEpisodeCollectionType(1001), confirmed ? 2 : 0);
@@ -2414,6 +2415,74 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a missed notice reconciles the current series while live events stay scoped to their own IDs", async () => {
+    for (const mode of ["live", "missed", "other subject", "other account", "preflight", "own", "outdated"]) {
+      let reads = 0, stored = "";
+      const scope = progressSandbox(source, extension, {
+        document: { hasFocus: () => true, addEventListener: noop },
+        readValue: () => "", readValueFresh: async key => key === scope.STORAGE.token ? scope.state.token : stored,
+        writeValueAsync: async (_key, value) => { stored = value; },
+        createBgmApiRelayScope: () => ({}), finishBgmApiRelayScope: noop,
+        bgmRequestPagedData: async () => { reads++; return { data: [] }; },
+      }, ["bindEpisodeProgressChanges", "bindPlaybackReturn"]);
+      scope.window.addEventListener = noop;
+      const receive = scope.api.bindPlaybackReturn(noop);
+      for (const id of [1001, 1002]) scope.api.applySingleEpisodeProgress(id, 2);
+      stored = mode === "preflight" ? "0|other|2|77" : mode === "other account" ? "101|other|2|88|1002|0"
+        : mode === "other subject" ? "202|other|2|77|2002|0" : "101|other|2|77|1002|0";
+      if (mode === "live") receive(stored);
+      if (mode === "own") await scope.state.notifyEpisodeChange(scope.api.captureCollectionOperationContext(), [1002], 2);
+      const checking = scope.state.catchUpEpisodeChange();
+      if (mode === "outdated") scope.state.accountVersion++;
+      await checking;
+      if (mode !== "outdated") receive(stored); // delayed duplicate
+      await Promise.all(scope.timers.splice(0).map(timer => timer()));
+      const full = mode === "missed" || mode === "other subject";
+      assert.equal(reads, Number(full || mode === "live"), mode);
+      assert.equal(scope.api.getEpisodeCollectionType(1001), full ? 0 : 2, mode);
+      assert.equal(scope.api.getEpisodeCollectionType(1002), full || mode === "live" ? 0 : 2, mode);
+    }
+  });
+
+  test(label + ": a batch and an earned watch catch a reset that committed just before their lock", async () => {
+    for (const mode of ["batch", "batch unavailable", "auto", "auto unavailable", "auto other episode", "auto other account", "auto other subject", "auto known"]) {
+      const batch = mode.startsWith("batch"), sent = [], locks = progressLocks();
+      let reads = 0;
+      const stored = mode === "auto other account" ? "101|peer|1|88|1001|0" : mode === "auto other subject"
+        ? "202|peer|1|77|1001|0" : mode === "auto other episode" ? "101|peer|1|77|1002|0" : "101|peer|1|77|1001,1002";
+      const scope = progressSandbox(source, extension, {
+        navigator: { locks }, readValue: () => mode === "auto known" ? stored : "",
+        document: { addEventListener: noop, querySelector: () => ({ value: "2" }) },
+        readValueFresh: async key => {
+          if (key === scope.STORAGE.token) return scope.state.token;
+          if (key === scope.STORAGE.episodeChange && mode.endsWith("unavailable")) throw new Error("storage offline");
+          return stored;
+        },
+        createBgmApiRelayScope: () => ({}), finishBgmApiRelayScope: noop,
+        getCurrentNormalEpisode: () => scope.state.episodes[0],
+        bgmRequestPagedData: async () => { reads++; return { data: [] }; },
+        bgmRequest: async (_path, { body }) => { sent.push([Array.from(body.episode_id), body.type]); },
+        writeValueAsync: async () => {},
+      }, ["bindEpisodeProgressChanges", "bindPlaybackReturn"]);
+      scope.window.addEventListener = noop;
+      scope.api.bindPlaybackReturn(noop);
+      if (batch) {
+        for (const id of [1001, 1002]) scope.api.applySingleEpisodeProgress(id, 2);
+        await scope.api.saveProgressFromInput();
+      } else await scope.api.checkAutoWatchProgress();
+      await new Promise(setImmediate);
+      const paused = mode === "auto" || mode === "auto unavailable";
+      assert.deepEqual(sent, batch ? [[[1001, 1002], 2]] : paused ? [] : [[[1001], 2]], mode);
+      if (mode === "auto unavailable") {
+        scope.readValueFresh = async () => "";
+        await scope.api.checkAutoWatchProgress();
+        assert.deepEqual(sent, [[[1001], 2]], "a transient read error is not a permanent manual cancellation");
+      }
+      assert.equal(reads, Number(batch), mode);
+      assert.equal(locks.held.size, 0, mode);
+    }
+  });
+
   test(label + ": a visible player coalesces remote progress checks without overwriting unrelated or newer state", async () => {
     for (const mode of ["complete", "offline", "missing", "newer", "focus lost", "account", "route", "writing", "reading"]) {
       let focused = false, focus, reads = 0, renders = 0;
@@ -2445,6 +2514,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       focus();
       notify("101|other|2|77|1002");
       const checking = Promise.all(scope.timers.splice(0).map(timer => timer()));
+      await new Promise(setImmediate);
       assert.equal(reads, 1);
       if (mode === "focus lost") focused = false;
       if (mode === "account") changeContext(scope, "token");
@@ -2656,6 +2726,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       if (mode === "focus") focused();
       else notify("101|other|2");
       const save = scope.api.saveProgressFromInput();
+      await new Promise(setImmediate);
       assert.equal(reads, 1);
       if (mode === "newer") notify("101|other|3");
       if (mode === "account" || mode === "route") changeContext(scope, mode === "account" ? "token" : mode);
@@ -2674,6 +2745,61 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         notify(published[0]);
         assert.equal(writes.progressStale, undefined, "ignore own notification");
       } else assert.doesNotMatch(scope.state.message, /已经是|已提交/);
+    }
+  });
+
+  test(label + ": delayed token notices cannot publish an old progress read or cancel a different session's retry", async () => {
+    for (const mode of ["queued", "response", "logout", "next page", "late credential", "unchanged",
+      "failed unchanged", "same response", "same pages", "same unchanged"]) {
+      const locks = progressLocks(), hold = deferred(), requests = [], published = [];
+      const direct = mode.endsWith("unchanged"), pages = mode === "next page" || mode === "same pages";
+      const same = mode.startsWith("same");
+      let token = "TOKEN_A";
+      const scope = progressSandbox(source, extension, {
+        navigator: { locks }, window: { addEventListener: noop, setTimeout: noop },
+        createBgmApiRelayScope: () => ({}), finishBgmApiRelayScope: noop,
+        syncAccessTokenFromStorage: next => scope.api.setAccessTokenState(next),
+        readValueFresh: async (key, fallback) => {
+          // Another tab may save credentials while the no-op notification
+          // waits for the storage lock, after checking the binding.
+          if (key === scope.STORAGE.episodeChange && mode === "unchanged") token = "TOKEN_B";
+          if (key !== scope.STORAGE.token) return fallback;
+          if (mode === "failed unchanged") throw new Error("unavailable");
+          if (mode === "late credential" && requests.length) scope.api.setAccessTokenState("TOKEN_C");
+          return token;
+        },
+        writeValueAsync: async (_key, value) => published.push(value),
+        bgmRequest: async (_path, options) => {
+          requests.push([options.method || "GET", options.authToken]);
+          if (!same) token = mode === "logout" ? "" : "TOKEN_B";
+          const id = requests.length === 1 ? 1001 : 1002;
+          return { data: [{ episode: { id }, type: id === 1001 ? 2 : 0 }], total: pages ? 2 : 1 };
+        },
+      }, ["bindCurrentBindingChanges", "bindEpisodeProgressChanges", "bgmRequestPagedData", "readEpisodePages",
+        "isEpisodePage", "appendQuery"]);
+      scope.api.bindCurrentBindingChanges();
+      scope.state.checkProgressBinding = id => id === 101;
+      scope.api.bindEpisodeProgressChanges();
+      if (direct) scope.state.episodeCollections = [{ episode: { id: 1001 }, type: 2 }];
+      else if (mode !== "queued") scope.api.getCollectionWriteState(101).progressStale = {};
+      const prior = mode === "queued" && locks.request("biligumi-connector-progress-v1:101", () => hold.promise);
+      const saving = scope.api.saveProgressFromInput();
+      if (prior) {
+        await new Promise(setImmediate);
+        token = "TOKEN_B";
+        hold.resolve();
+        await prior;
+      }
+      if (mode === "failed unchanged") await assert.rejects(saving, /无法确认当前账号/);
+      else await saving;
+      const reads = direct || prior ? 0 : mode === "same pages" ? 2 : 1;
+      assert.deepEqual(requests, Array(reads).fill(["GET", "TOKEN_A"]), mode);
+      assert.equal(scope.state.token, mode === "late credential" ? "TOKEN_C" : token, mode);
+      assert.equal(scope.api.getEpisodeCollectionType(1001), same || mode === "failed unchanged" ? 2 : 0, mode);
+      assert.equal(published.length, same ? 1 : 0, mode);
+      assert.equal(/已经是/.test(scope.state.message), same, mode);
+      assert.equal(scope.state.manualProgressWrites.size, 0);
+      assert.equal(locks.held.size, 0);
     }
   });
 

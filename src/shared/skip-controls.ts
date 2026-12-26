@@ -165,9 +165,9 @@ declare const isCurrentEpisodeNumber: typeof import("./episodes").isCurrentEpiso
     return videoDelta <= wallDeltaSec * 4 + 30;
   }
 
-  function updateAutoWatchJumpState(video: HTMLVideoElement, syncKey: string, watchedPercent: number): void {
+  function updateAutoWatchJumpState(video: HTMLVideoElement, syncKey: string, watchedPercent: number): boolean {
     const currentTime = Number(video.currentTime);
-    if (!Number.isFinite(currentTime)) return;
+    if (!Number.isFinite(currentTime)) return true;
     const now = Date.now();
     if (typeof document !== "undefined" && document.visibilityState === "hidden") {
       state.autoWatchSawHiddenSinceLastObservation = true;
@@ -183,6 +183,12 @@ declare const isCurrentEpisodeNumber: typeof import("./episodes").isCurrentEpiso
     const lastTime = state.autoWatchLastVideoKey === syncKey ? Number(state.autoWatchLastVideoTime) : 0;
     const lastObservedAt = state.autoWatchLastVideoKey === syncKey ? Number(state.autoWatchLastObservedAt) : 0;
     const threshold = getAutoWatchThreshold();
+    // A lower threshold cannot earn a paused sample. Preserve that sample until
+    // playback advances, so resuming works without weakening a seek or undo block.
+    const below = state.autoWatchLastVideoKey === syncKey ? state.autoWatchBelowThresholdPercent : undefined;
+    const waitForPlayback = below != null && below >= threshold && watchedPercent >= threshold
+      && (video.paused || currentTime <= lastTime);
+    if (!waitForPlayback) state.autoWatchBelowThresholdPercent = watchedPercent < threshold ? watchedPercent : undefined;
     if (state.autoWatchRecordedFragment && watchedPercent < threshold) state.autoWatchRecordedFragment = "";
     const firstObservationAtOrPastThreshold = !lastTime && watchedPercent >= threshold;
     // Explicit seeks are blocked in handleAutoWatchSeekEnd even below threshold.
@@ -210,6 +216,7 @@ declare const isCurrentEpisodeNumber: typeof import("./episodes").isCurrentEpiso
     state.autoWatchLastVideoPercent = watchedPercent;
     state.autoWatchLastObservedAt = now;
     state.autoWatchSawHiddenSinceLastObservation = false;
+    return waitForPlayback;
   }
 
   function resetAutoWatchObservationState(options?: { keepBelowThreshold?: boolean }): void {
@@ -223,6 +230,7 @@ declare const isCurrentEpisodeNumber: typeof import("./episodes").isCurrentEpiso
       if (live && Math.max(live.watchedPercent, state.autoWatchLastVideoPercent) < getAutoWatchThreshold()) return;
     }
     state.autoWatchBoundary = null;
+    delete state.autoWatchBelowThresholdPercent;
     state.autoWatchLastVideo = null;
     state.autoWatchLastPlaybackTime = 0;
     state.autoWatchLastVideoKey = "";

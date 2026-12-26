@@ -30,7 +30,7 @@ type WatchedStatus = 0 | 2;
 type EpisodeRetryReceipt = [key: string, account: number, subject: number, episode: number | null, created: number];
 
 declare const state: Pick<CollectionState,
-  "token" | "subjectId" | "accountId" | "accountVersion" | "busy" | "busyOwner" | "message" | "error" | "episodeCollections" | "collectionEditContext" | "collectionRefreshContext" | "manualProgressWrites" | "notifyEpisodeChange" | "checkProgressBinding"
+  "token" | "subjectId" | "accountId" | "accountVersion" | "busy" | "busyOwner" | "message" | "error" | "episodeCollections" | "collectionEditContext" | "collectionRefreshContext" | "manualProgressWrites" | "notifyEpisodeChange" | "checkProgressBinding" | "catchUpEpisodeChange" | "confirmCurrentSession"
 > & Pick<import("./auto-watch").AutoWatchSync, "autoEpisodeSyncing"> & { subject: SubjectName | null; syncHistory: SyncHistory };
 declare const GM_closeTab: (() => void) | undefined;
 declare const DELETE_BRIDGE_GRACE_MS: number;
@@ -383,14 +383,18 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
 
   // Acknowledgements are scoped by public account and episode IDs, never by
   // credentials. Only a read with this page's account can update its display.
-  function bindEpisodeProgressChanges(): (value: unknown) => void {
+  function bindEpisodeProgressChanges(): (value: unknown, missed?: boolean) => void {
     const source = Math.random().toString(36).slice(2);
     let sequence = 0;
     const waiting = new Set<string>();
-    const invalidate = (ids?: number[], type?: WatchedStatus) => {
+    const invalidate = (ids?: number[], type?: WatchedStatus, missed = false) => {
       if (!state.subjectId || !state.token) return;
       const writes = getCollectionWriteState(state.subjectId);
       const affected = writes.progressStale?.affected ?? new Set<number>();
+      // Only the latest notice survives in storage. Older edits can concern
+      // another episode, or the last notice can belong to another series.
+      // Read the current account's own rows and retain local acknowledgements.
+      if (missed) for (const episode of getNormalEpisodes()) affected.add(episode.id);
       ids?.forEach(id => affected.add(id));
       const acknowledged = writes.progressStale?.acknowledged ?? { confirmed: new Map(), createdAt: Date.now() };
       if (type != null && ids?.length) confirmEpisodeProgress(acknowledged, ids, type);
@@ -490,6 +494,16 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       // a short storage lock, never across a network request or a prompt.
       return withBindingsLock(async () => {
         const previous = await readValueFresh(STORAGE.episodeChange, "").catch(() => "");
+        // A no-op target can retire another tab's retry without an authorized
+        // PATCH. A token replacement may have won while we waited for storage.
+        const unchanged = !waitingForRelay && ids?.length && type == null && context.progressRetry;
+        if (unchanged && state.confirmCurrentSession) {
+          const confirmed = await state.confirmCurrentSession().catch(() => {
+            unchanged.stopped = new Error("无法确认当前账号，请刷新后重试。");
+            return false;
+          });
+          if (!confirmed || !isCollectionOperationContextCurrent(context)) return;
+        }
         // Retire this tab's finished waits with its next real notification.
         // Cancelling a prompt must not itself broadcast a new watch action.
         const receipts = readEpisodeRetryReceipts(previous)
@@ -515,17 +529,21 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         return value;
       }).catch(() => undefined);
     };
-    return value => {
+    return (value, missed = false) => {
       if (typeof value !== "string") return;
       const [subject, sender, , account, affected, action, unchanged] = value.split("|");
-      if (!sender || sender === source || !state.subjectId || subject !== String(state.subjectId) || !state.token) return;
+      if (!sender || sender === source || !state.subjectId || !state.token) return;
       if (account && state.accountId && account !== String(state.accountId)) return;
+      if (subject !== String(state.subjectId)) {
+        if (missed && account && account === String(state.accountId) && /^[1-9]\d*$/.test(subject)) invalidate(undefined, undefined, true);
+        return;
+      }
       const writes = getCollectionWriteState(state.subjectId);
       writes.remoteProgressVersion = (writes.remoteProgressVersion || 0) + 1;
       if (!affected || !state.accountId || account !== String(state.accountId)) return invalidate();
       const parseIds = (list: string) => list.split(",").map(Number).filter(id => Number.isSafeInteger(id) && id > 0);
       const ids = parseIds(affected);
-      invalidate(ids, action === "2" ? 2 : action === "0" ? 0 : undefined);
+      invalidate(ids, action === "2" ? 2 : action === "0" ? 0 : undefined, missed);
       const covered = unchanged ? ids.concat(parseIds(unchanged)) : ids;
       cancelPendingAutoWatch(covered);
       // A retry awaiting a decision released its locks. A newer action can
@@ -624,6 +642,13 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       }
       try {
         if (waited) release = await acquire(false);
+        if (!currentTarget()) return;
+        // If the local notice is unreadable, a complete server read still
+        // lets the user explicitly submit a count and replace the bad notice.
+        if (state.catchUpEpisodeChange && !await state.catchUpEpisodeChange()) {
+          writes.progressStale = { ...writes.progressStale };
+        }
+        if (!currentTarget()) return;
         const deletion = writes.deletionVersion;
         const retry: NonNullable<CollectionOperationContext["progressRetry"]> = {};
         const conflict = () => {
@@ -789,11 +814,21 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
   async function readEpisodeWriteResult(context: CollectionOperationContext, allowFallback: boolean, canContinue?: () => boolean) {
     const scope = createBgmApiRelayScope(allowFallback ? "" : "official");
     if (canContinue) scope.canContinue = canContinue;
+    // A suspended tab can miss the token notification both during a lock
+    // wait and while the server is answering. Never publish the old account.
+    const checkSession = async () => {
+      const same = state.confirmCurrentSession ? await state.confirmCurrentSession()
+        : await readValueFresh(STORAGE.token, "") === context.token;
+      if (!same || !isCollectionOperationContextCurrent(context)) throw new Error("账号或页面已变化，已停止核对章节进度。");
+    };
     try {
+      await checkSession();
       const page = await bgmRequestPagedData(`/v0/users/-/collections/${context.subjectId}/episodes?episode_type=0`, {
         auth: true, authToken: context.token, dedup: false, pageSize: 200, relayScope: scope, maxRetries: 0,
+        beforeNextPage: checkSession,
         withoutProgressLock: context.progressRetry?.withoutProgressLock,
       });
+      await checkSession();
       if (page.notFound) throw new Error("无法确认当前的观看进度。");
       return page.data;
     } finally {
@@ -1095,6 +1130,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       if (episodeIds.length && state.notifyEpisodeChange) {
         await state.notifyEpisodeChange(context, episodeIds);
         if (queue.latest !== context || !active()) return;
+        if (context.progressRetry?.stopped) throw context.progressRetry.stopped;
       }
       state.message = `章节进度已经是 ${count}/${episodes.length}。`;
       state.error = cleanupError;
@@ -1180,8 +1216,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       if (!current()) return false;
       try {
         const progress = await readEpisodeWriteResult(context, true, canContinue);
-        const token = await readValueFresh(STORAGE.token, "");
-        if (token !== context.token || !current()) return false;
+        if (!current()) return false;
         if (progress.some(row => row.episode.id === id && row.type === type)) {
           writes.unverifiedEpisodes.delete(id);
           writes.progressReadBarrier = writes.readSeq;
@@ -1243,8 +1278,12 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
           && isCollectionOperationContextCurrent(context) && !state.collectionEditContext?.deleting && hasCollection()
           && (!automatic || (state.autoEpisodeSyncing === context && !automatic.failureCancelled && (!canContinue || canContinue())
             && getEpisodeCollectionType(id) !== 2));
+        if (acquire) release = await acquire();
+        if (automatic && state.catchUpEpisodeChange) {
+          // A later sample can try again after a transient local read error.
+          if (!current() || !await state.catchUpEpisodeChange() || !current()) return false;
+        }
         if (acquire) {
-          release = await acquire();
           if (!current()) return false;
           if (automatic) {
             const marking = state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`)?.marking;

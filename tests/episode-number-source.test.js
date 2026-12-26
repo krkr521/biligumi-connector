@@ -69,7 +69,7 @@ function setupAutoIdentification(source) {
   let stored = {};
   Object.assign(api.state, {
     token: "test", subject: { id: 111 }, episodes: episodes([1, 2, 3, 4, 5, 6]), episodeCollections: [],
-    isCurrentLongVideoBinding: async id => id === api.state.subjectId,
+    isCurrentLongVideoBinding: async (id, mode) => mode === "bind" || id === api.state.subjectId,
     longVideoEpisodeGuessEnabled: true, longVideoEpisodeModes: {}, longVideoIdentifyDismissedKey: "",
     pageKey: "BVTEST", autoWatchFailures: {}, collectionWrites: new Map(),
   });

@@ -1024,6 +1024,31 @@ async function tabs({ ctx, io, page, isExt, log }) {
     const accepted = await io.evaluate(() => globalThis.testSkip());
     log("启用快捷键只跳过当前视频", [true, 10, 70], [accepted.ok, await time(page), await time(second)]);
   }
+  // The first player has no duration yet. A later, completed choice in
+  // the other tab must survive when the first player finally loads.
+  const pendingVideo = "BV1Dx4V6AE8z";
+  const pendingUrl = url.replace(video, pendingVideo) + "?case=tabs";
+  const choose = async (tab, id) => {
+    await tab.bringToFront();
+    const body = html(isExt, pendingVideo).replaceAll("测试动画 第1集", "待确认的合集 第1集");
+    await tab.route(pendingUrl, route => route.fulfill({
+      contentType: "text/html; charset=utf-8", body: tab === page ? body.replace('"duration":1440', '"duration":0') : body,
+    }), { times: 1 });
+    await tab.goto(pendingUrl);
+    const panel = tab.locator("#biligumi-connector-panel");
+    if (tab === page) await panel.locator("[data-action=add-whitelist]").click();
+    await panel.locator("[data-role=search-keyword]").fill("https://bgm.tv/subject/" + id);
+    await panel.locator("[data-action=search]").click();
+  };
+  await choose(page, 101);
+  await page.locator("[data-action=cancel-long-video-bind]").waitFor();
+  await choose(second, 202);
+  await second.locator("#biligumi-connector-panel [data-action=unbind]").waitFor();
+  assert.equal((await stored("biligumi.bindings"))[pendingVideo], 202);
+  await page.bringToFront();
+  await page.locator("video").evaluate(loadMedia);
+  await page.locator("#biligumi-connector-panel").getByText("另一部动画", { exact: true }).first().waitFor();
+  log("等待时长的旧绑定保留另一页已确认的新条目", 202, (await stored("biligumi.bindings"))[pendingVideo]);
 }
 (async () => {
   if (phase === "bench") return run(false);

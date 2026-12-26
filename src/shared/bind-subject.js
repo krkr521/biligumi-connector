@@ -145,6 +145,7 @@
             return false;
           }
         }
+        if (!liveContext && !longVideoRangeProposal) state.checkPendingVideoBinding?.(subjectId, bindings, mappings);
         if (useLongVideoRangeGroup) {
           rangeGroupWriteOutcome = applyLongVideoRangeGroupBinding(
             bindings,
