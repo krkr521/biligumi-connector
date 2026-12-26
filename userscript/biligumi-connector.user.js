@@ -4427,18 +4427,24 @@
     // Keep all other query parameters (including cid and t) significant.
     const owner = state.collectionRefreshContext;
     const manual = owner && state.manualProgressWrites?.get(`${owner.accountVersion}:${owner.subjectId}`);
-    const submitted = manual && manual.refreshOwner === owner && manual.submitted?.size && !state.autoEpisodeSyncing
+    // A threshold crossing can queue behind this batch's lock. Its unsent
+    // mark expires with the route, but the submitted batch still owns its reply.
+    const submitted = manual && manual.refreshOwner === owner && manual.submitted?.size && !state.autoEpisodeSyncing?.writing
       ? manual.submitted : null;
+    // A reset may still be queued for fragment cleanup after a previous
+    // metadata refresh accepted its reply. Follow only that direct successor.
+    const retry = manual?.latest?.progressRetry;
+    const clearing = owner && retry?.tracking?.successor === owner ? retry : null;
     const restoringDanmaku = state.danmakuDraftRoute === routeRefreshSeq;
     const submission = state.collectionEditorContext?.saving && state.collectionEditorContext.submission;
     const trackingOnly = unchangedTitle && previousHref && !state.unconfirmedVideoTitle
-      && (state.autoWatchLastVideo || owner?.progressRefresh || submitted || owner?.episodeTrackingReady || restoringDanmaku || submission)
+      && (state.autoWatchLastVideo || owner?.progressRefresh || submitted || clearing || owner?.episodeTrackingReady || restoringDanmaku || submission)
       && getRouteHrefWithoutTracking(previousHref) === getRouteHrefWithoutTracking(location.href);
     // Only the immediately preceding route can supply a confirmed watch or
     // undo. A second tracking rewrite can arrive while the bridge is pending.
     if (!trackingOnly) state.routeProgressOwner = null;
     else if (!state.routeRefreshPending) {
-      state.routeProgressOwner = (owner?.progressRefresh?.confirmed.size || submitted) && owner.pageContext.href === previousHref
+      state.routeProgressOwner = (owner?.progressRefresh?.confirmed.size || submitted || clearing) && owner.pageContext.href === previousHref
         && owner.pageContext.routeSeq === routeRefreshSeq && owner.pageContext.pageKey === state.pageKey
         && !state.collectionEditContext?.deleting ? owner : null;
       if (submitted && state.routeProgressOwner) {
@@ -4510,7 +4516,7 @@
         ? Promise.allSettled([state.prepareVideoSelection?.(selection), state.aiTitles?.reconcileAccess?.()]) : undefined;
     state.pendingVideoSelection = { selection, ready: preparing };
     const tracking = state.routeProgressOwner?.episodeTrackingReady;
-    const reset = tracking && state.routeProgressOwner.progressRetry;
+    const reset = tracking ? state.routeProgressOwner.progressRetry : state.routeProgressOwner && clearing;
     const pageInitialStateReady = preparing || tracking ? Promise.allSettled([bridge, preparing, tracking]) : bridge;
     // A tracking rewrite or late heading can leave the current editor
     // intact. Recheck its actual binding when the page snapshot arrives.
@@ -4559,11 +4565,11 @@
           scheduleRouteRefresh(previousRawTitle, previousPageKey);
           return;
         }
-        refreshAfterRouteChange(seq, previousRawTitle, previousPageKey, true);
+        refreshAfterRouteChange(seq, previousRawTitle, previousPageKey, true, clearing);
       };
       const ready = Promise.resolve(pageInitialStateReady).then(refresh, refresh);
       if (playback?.automatic) playback.automatic.trackingReady = ready;
-      if (reset?.publishReset) reset.tracking = { ready };
+      if (reset?.publishReset) reset.tracking = { ready, successor: clearing ? owner : undefined };
       return;
     }
     [350, 900, 1800, 3000].forEach((delay, index, list) => {
@@ -4574,7 +4580,7 @@
     });
   }
 
-  function refreshAfterRouteChange(seq, previousRawTitle, previousPageKey, force) {
+  function refreshAfterRouteChange(seq, previousRawTitle, previousPageKey, force, clearing = null) {
     if (seq !== routeRefreshSeq) return;
     const currentRawTitle = getPageTitle();
     const titleChanged = normalizeBindingToken(currentRawTitle) !== normalizeBindingToken(previousRawTitle);
@@ -4672,9 +4678,9 @@
     const owner = state.routeProgressOwner;
     state.routeProgressOwner = null;
     let progress = null;
-    if (owner && owner === state.collectionRefreshContext && owner.progressRefresh
-      && !titleChanged && !pageKeyChanged && !routeSelectionChanged && state.collection
-      && !state.collectionEditContext?.deleting && !state.autoEpisodeSyncing && shouldRenderFullPanel()) {
+    if (owner && owner === state.collectionRefreshContext && (owner.progressRefresh || clearing)
+      && !titleChanged && !pageKeyChanged && !routeSelectionChanged && (state.collection || (clearing && !state.collectionStatusKnown))
+      && !state.collectionEditContext?.deleting && !state.autoEpisodeSyncing?.writing && shouldRenderFullPanel()) {
       // Transfer only the acknowledgement. Old manual callbacks must keep
       // their expired page context, and the original five-minute clock stands.
       const next = {
@@ -4694,8 +4700,16 @@
         }
         if (marks.length) recordEpisodeSync(marks);
         next.progressRefresh = { ...owner.progressRefresh, confirmed: new Map(confirmed) };
-        if (owner.progressRetry?.tracking) owner.progressRetry.tracking.successor = next;
         progress = next;
+      } else if (clearing && isCollectionOperationContextCurrent(next)) {
+        // A newer read can retire the acknowledgement while the storage
+        // lock is busy. Carry only the right to finish the original cleanup.
+        delete next.progressRefresh;
+        progress = next;
+      }
+      if (progress) {
+        const reset = clearing || owner.progressRetry;
+        if (reset?.tracking) reset.tracking.successor = next;
         state.collectionRefreshContext = next;
         if (state.subjectBundleContext?.collectionRefreshContext === owner) {
           state.subjectBundleContext = { ...state.subjectBundleContext, collectionRefreshContext: next };
@@ -9310,7 +9324,7 @@
             request.fixed = true;
             return false;
           };
-          const duration = Math.round(getLongVideoDurationSeconds(getActiveVideoElement()));
+          const duration = getLongVideoDurationSeconds(getActiveVideoElement());
           const playlistMatch = {
             candidates: aiPlaylistCandidates([state.subject]), parts: [], firstPart: 1, includeEpisodeSpan: true,
             partCount: fields.currentPartCount || getCurrentVideoPartContext()?.partCount || fields.partNumber || 1,
@@ -9481,11 +9495,12 @@
           || (videoDecision.kind === "unavailable" && videoDecision.id == null)) return videoDecision.kind;
         return "unverified";
       }
-      // Another P can change while a long-video preview is running. Its
-      // ranking is obsolete, but that does not authorize the local default.
-      if (!state.subjectId && active?.preview && current()) {
-        if (active.preview.error) return "unavailable";
-        if (active.preview.stale || (active.preview.pending && !preview())) return "unverified";
+      // A single result can enter binding before the player duration is
+      // known. Its first ranking may be due or pending when the wait ends.
+      if (!state.subjectId && active?.result && current()) {
+        const item = active.preview;
+        if (item?.error) return "unavailable";
+        if (item?.stale || item?.pending || (!item && previewInput()?.long)) return "unverified";
       }
       if (confirmedSingle(id) != null) return "single";
       // A failed whitelist read can precede the request signature and
@@ -9538,7 +9553,9 @@
       const subjectOnly = currentPartIsExtra();
       const source = subjectOnly ? null : getAiPlaylistSource();
       const video = /^\/video\/BV/i.test(state.routeSelectionKey);
-      const duration = video ? Math.round(getLongVideoDurationSeconds(getActiveVideoElement())) || null : null;
+      // Use the same duration as binding. Rounding a 7200.25-second
+      // player here would omit the span while binding treats it as long.
+      const duration = video ? getLongVideoDurationSeconds(getActiveVideoElement()) || null : null;
       const long = duration > LONG_VIDEO_MIN_DURATION_SECONDS;
       const recovery = active.result.recovery;
       if (!source && results.length === 1 && (subjectOnly || !long) && !recovery) return null;
@@ -9588,7 +9605,9 @@
       let identity = previewIdentity(results, candidates);
       const item = { results, source, snapshot, identity, keyword: state.nonMainKeyword, pending: true };
       request.preview = item;
-      const live = () => !binding?.saving && active === request && preview() === item;
+      // The duration wait can open a new prompt during the request.
+      const saving = () => binding?.saving || state.longVideoBindingPrompt?.saving;
+      const live = () => !saving() && active === request && preview() === item;
       const stamp = video && videoStamp();
       // Commit expanded candidates only after the recommendation passed its
       // checks. A subject-only response has no episode data to validate.
@@ -9674,8 +9693,9 @@
             return recommend(choice);
           }
           videoKind = reply.videoKind;
-          const decide = stamp && (long || !duration || videoKind === "commentary");
-          if (decide) rememberVideoDecision(stamp, null, { choice: null, videoKind });
+          // Every ranking includes videoKind. The player can later correct
+          // a short preloaded duration without changing this selection.
+          if (stamp) rememberVideoDecision(stamp, null, { choice: null, videoKind });
           // Drop an ambiguous standalone entry as a whole, preserving
           // absolute P positions. Never compact or renumber a mixed row.
           const proposed = reply.ranges.filter(row => {
@@ -9702,7 +9722,7 @@
             item.issue = "未识别分篇";
             return;
           }
-          if (decide) {
+          if (stamp) {
             const position = currentRow?.segments === 1 && currentRow.choice === choice
               ? currentRow.episode + playing - currentRow.first : null;
             rememberVideoDecision(stamp, choice ? results[choice - 1].id : null, { ...reply, choice }, position);
@@ -9725,7 +9745,7 @@
       } finally {
         item.pending = false;
         if (active === request && request.preview === item) {
-          if (binding?.saving) request.preview = before;
+          if (saving()) request.preview = before;
           render(true);
         }
       }
@@ -14399,11 +14419,11 @@
     const cleanupFailure = "未能清除本地分段记录，请重新输入 0 重试。";
     let cleanupError = "", switched = false;
     const accountId = state.accountId;
-    const commitReset = (changed, snapshot, resumed = false) => withBindingsLock(async () => {
+    const commitReset = (changed, snapshot, bridge) => withBindingsLock(async () => {
       // The URL may change after the 204 while we wait for this lock.
       // Release it before waiting for the bridge and announce only once.
       let cleanupStarted = false;
-      const interrupted = () => !cleanupStarted && !resumed && context.progressRetry?.tracking;
+      const interrupted = () => !cleanupStarted && bridge !== context.progressRetry?.tracking?.ready;
       if (interrupted()) return true;
       const held = task => task();
       const next = context.progressRetry?.tracking?.successor;
@@ -14451,14 +14471,14 @@
     }).catch(() => { cleanupError = cleanupFailure; return false; });
     const publishReset = async (changed) => {
       const snapshot = await context.progressRetry?.segmentSnapshot;
-      if (!context.progressRetry?.tracking) {
-        const interrupted = await commitReset(changed, snapshot);
-        if (!interrupted) return;
+      // Each metadata refresh can finish while we wait for storage. Release
+      // the lock before waiting for the latest bridge, never replay a mutation.
+      let tracking = context.progressRetry?.tracking;
+      for (;;) {
+        if (tracking) await tracking.ready.catch(() => {});
+        if (!await commitReset(changed, tracking ? snapshot ?? null : snapshot, tracking?.ready)) break;
+        tracking = context.progressRetry?.tracking;
       }
-      const tracking = context.progressRetry?.tracking;
-      // Validate the replacement page without holding the local storage lock.
-      await tracking?.ready.catch(() => {});
-      await commitReset(changed, snapshot ?? null, true);
       // The old operation can no longer render its warning after a
       // tracking rewrite. The replacement still owns this same reset.
       const next = tracking?.successor;
@@ -17439,10 +17459,10 @@
     const input = settings?.querySelector("[data-role='settings-auto-watch-threshold']");
     // Update the baseline with the displayed value so closing the dialog
     // cannot write it back over a later change made in a different tab.
-    if (!snapshot || snapshot.ownerPending || snapshot.pendingReset || snapshot.queuedReset?.autoWatchThresholds
-      || snapshot.savingFields?.has("autoWatchThresholds")
-      || !input || input.value !== String(snapshot.autoWatchThresholds)) return;
-    snapshot.autoWatchThresholds = normalizeAutoWatchThreshold(state.autoWatchThresholds[snapshot.scopeKey]);
+    if (!snapshot || snapshot.ownerPending || snapshot.pendingReset || snapshot.queuedReset?.autoWatchThresholds || !input) return;
+    const threshold = normalizeAutoWatchThreshold(state.autoWatchThresholds[snapshot.scopeKey]);
+    if (snapshot.deferSettingUpdate?.("autoWatchThresholds", threshold) || input.value !== String(snapshot.autoWatchThresholds)) return;
+    snapshot.autoWatchThresholds = threshold;
     input.value = String(snapshot.autoWatchThresholds);
     updateAutoWatchThresholdPreview(settings);
   }
@@ -17516,14 +17536,16 @@
     const snapshot = settings && settingsDialogSnapshots.get(settings);
     if (!snapshot || snapshot.pendingReset) return;
     const offset = settings.querySelector("[data-role='settings-long-video-offset']");
-    if (offset && snapshot.ownerKey && getLongVideoOffsetSeconds(snapshot.ownerKey) !== snapshot.longVideoEpisodeOffsets
-      && !snapshot.savingFields?.has("longVideoEpisodeOffsets")
-      && offset.value === formatTimecode(snapshot.longVideoEpisodeOffsets)) {
-      snapshot.longVideoEpisodeOffsets = getLongVideoOffsetSeconds(snapshot.ownerKey);
-      offset.value = formatTimecode(snapshot.longVideoEpisodeOffsets);
+    if (offset && snapshot.ownerKey) {
+      const seconds = getLongVideoOffsetSeconds(snapshot.ownerKey);
+      if (seconds !== snapshot.longVideoEpisodeOffsets && !snapshot.deferSettingUpdate?.("longVideoEpisodeOffsets", seconds)
+        && offset.value === formatTimecode(snapshot.longVideoEpisodeOffsets)) {
+        snapshot.longVideoEpisodeOffsets = seconds;
+        offset.value = formatTimecode(seconds);
+      }
     }
     const guess = settings.querySelector("[data-role='settings-long-video-episode-guess']");
-    if (guess && !snapshot.queuedReset && !snapshot.savingFields?.has("longVideoEpisodeGuessEnabled")
+    if (guess && !snapshot.queuedReset && !snapshot.deferSettingUpdate?.("longVideoEpisodeGuessEnabled", state.longVideoEpisodeGuessEnabled)
       && guess.checked === snapshot.longVideoEpisodeGuessEnabled) {
       snapshot.longVideoEpisodeGuessEnabled = guess.checked = state.longVideoEpisodeGuessEnabled;
     }
@@ -17546,19 +17568,21 @@
     // The open dialog can belong to a different subject from the player.
     const settings = document.getElementById(SETTINGS_ID);
     const snapshot = settings && settingsDialogSnapshots.get(settings);
-    if (!snapshot || snapshot.pendingReset || snapshot.queuedReset
-      || snapshot.savingFields?.has(globalSeconds ? "opedSkipSeconds" : "opedSkips")) return;
+    if (!snapshot || snapshot.pendingReset || snapshot.queuedReset) return;
     if (globalSeconds) {
+      if (snapshot.deferSettingUpdate?.("opedSkipSeconds", state.opedSkipSeconds)) return;
       const input = settings.querySelector("[data-role='settings-oped-skip-seconds']");
       if (!input || input.value !== String(snapshot.opedSkipSeconds)) return;
       snapshot.opedSkipSeconds = state.opedSkipSeconds;
       input.value = String(snapshot.opedSkipSeconds);
     } else {
+      const enabled = getOpedSkipConfig(snapshot.subjectId).enabled;
+      if (snapshot.deferSettingUpdate?.("opedSkips", enabled)) return;
       const mode = settings.querySelector("[data-role='settings-oped-skip-mode']");
       if (mode) mode.textContent = getOpedSkipModeLabel(snapshot.subjectId);
       const input = settings.querySelector("[data-role='settings-oped-skip-enabled']");
       if (!input || input.checked !== snapshot.opedSkips) return;
-      snapshot.opedSkips = getOpedSkipConfig(snapshot.subjectId).enabled;
+      snapshot.opedSkips = enabled;
       input.checked = snapshot.opedSkips;
     }
   }
@@ -17781,14 +17805,19 @@
         }
         return true;
       };
-      // A second edit can return to the displayed baseline even before the
-      // lock is acquired. A notification must not replace that queued edit.
-      snapshot.savingFields = new Set(Object.keys(changes));
+      // A second edit may return to the displayed baseline while this save
+      // waits for the lock. Keep the input but compare it against the peer's
+      // value if our write fails. Each successful commit sets its own baseline.
+      snapshot.deferSettingUpdate = (field, value) => {
+        if (!Object.hasOwn(changes, field)) return false;
+        snapshot[field] = value;
+        return true;
+      };
       let saved;
       try {
         saved = await withBindingsLock(persist);
       } finally {
-        delete snapshot.savingFields;
+        delete snapshot.deferSettingUpdate;
       }
       if (!saved || settings !== document.getElementById(SETTINGS_ID)) return false;
       if ("whitelistLabels" in changes) refreshSavedWhitelist(settings);
@@ -20543,7 +20572,7 @@
     state.opedSkipHotkey = hotkey;
     const settings = document.getElementById(SETTINGS_ID);
     const snapshot = settings && settingsDialogSnapshots.get(settings);
-    if (!snapshot || snapshot.pendingReset || snapshot.queuedReset || snapshot.savingFields?.has("opedSkipHotkey")
+    if (!snapshot || snapshot.pendingReset || snapshot.queuedReset || snapshot.deferSettingUpdate?.("opedSkipHotkey", hotkey)
       || readSettingsHotkey(settings) !== snapshot.opedSkipHotkey) return;
     const input = settings.querySelector("[data-role='settings-oped-skip-hotkey']");
     if (!input) return;

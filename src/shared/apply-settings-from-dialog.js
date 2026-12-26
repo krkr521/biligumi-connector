@@ -154,14 +154,19 @@
         }
         return true;
       };
-      // A second edit can return to the displayed baseline even before the
-      // lock is acquired. A notification must not replace that queued edit.
-      snapshot.savingFields = new Set(Object.keys(changes));
+      // A second edit may return to the displayed baseline while this save
+      // waits for the lock. Keep the input but compare it against the peer's
+      // value if our write fails. Each successful commit sets its own baseline.
+      snapshot.deferSettingUpdate = (field, value) => {
+        if (!Object.hasOwn(changes, field)) return false;
+        snapshot[field] = value;
+        return true;
+      };
       let saved;
       try {
         saved = await withBindingsLock(persist);
       } finally {
-        delete snapshot.savingFields;
+        delete snapshot.deferSettingUpdate;
       }
       if (!saved || settings !== document.getElementById(SETTINGS_ID)) return false;
       if ("whitelistLabels" in changes) refreshSavedWhitelist(settings);

@@ -698,7 +698,7 @@
             request.fixed = true;
             return false;
           };
-          const duration = Math.round(getLongVideoDurationSeconds(getActiveVideoElement()));
+          const duration = getLongVideoDurationSeconds(getActiveVideoElement());
           const playlistMatch = {
             candidates: aiPlaylistCandidates([state.subject]), parts: [], firstPart: 1, includeEpisodeSpan: true,
             partCount: fields.currentPartCount || getCurrentVideoPartContext()?.partCount || fields.partNumber || 1,
@@ -869,11 +869,12 @@
           || (videoDecision.kind === "unavailable" && videoDecision.id == null)) return videoDecision.kind;
         return "unverified";
       }
-      // Another P can change while a long-video preview is running. Its
-      // ranking is obsolete, but that does not authorize the local default.
-      if (!state.subjectId && active?.preview && current()) {
-        if (active.preview.error) return "unavailable";
-        if (active.preview.stale || (active.preview.pending && !preview())) return "unverified";
+      // A single result can enter binding before the player duration is
+      // known. Its first ranking may be due or pending when the wait ends.
+      if (!state.subjectId && active?.result && current()) {
+        const item = active.preview;
+        if (item?.error) return "unavailable";
+        if (item?.stale || item?.pending || (!item && previewInput()?.long)) return "unverified";
       }
       if (confirmedSingle(id) != null) return "single";
       // A failed whitelist read can precede the request signature and
@@ -926,7 +927,9 @@
       const subjectOnly = currentPartIsExtra();
       const source = subjectOnly ? null : getAiPlaylistSource();
       const video = /^\/video\/BV/i.test(state.routeSelectionKey);
-      const duration = video ? Math.round(getLongVideoDurationSeconds(getActiveVideoElement())) || null : null;
+      // Use the same duration as binding. Rounding a 7200.25-second
+      // player here would omit the span while binding treats it as long.
+      const duration = video ? getLongVideoDurationSeconds(getActiveVideoElement()) || null : null;
       const long = duration > LONG_VIDEO_MIN_DURATION_SECONDS;
       const recovery = active.result.recovery;
       if (!source && results.length === 1 && (subjectOnly || !long) && !recovery) return null;
@@ -976,7 +979,9 @@
       let identity = previewIdentity(results, candidates);
       const item = { results, source, snapshot, identity, keyword: state.nonMainKeyword, pending: true };
       request.preview = item;
-      const live = () => !binding?.saving && active === request && preview() === item;
+      // The duration wait can open a new prompt during the request.
+      const saving = () => binding?.saving || state.longVideoBindingPrompt?.saving;
+      const live = () => !saving() && active === request && preview() === item;
       const stamp = video && videoStamp();
       // Commit expanded candidates only after the recommendation passed its
       // checks. A subject-only response has no episode data to validate.
@@ -1062,8 +1067,9 @@
             return recommend(choice);
           }
           videoKind = reply.videoKind;
-          const decide = stamp && (long || !duration || videoKind === "commentary");
-          if (decide) rememberVideoDecision(stamp, null, { choice: null, videoKind });
+          // Every ranking includes videoKind. The player can later correct
+          // a short preloaded duration without changing this selection.
+          if (stamp) rememberVideoDecision(stamp, null, { choice: null, videoKind });
           // Drop an ambiguous standalone entry as a whole, preserving
           // absolute P positions. Never compact or renumber a mixed row.
           const proposed = reply.ranges.filter(row => {
@@ -1090,7 +1096,7 @@
             item.issue = "未识别分篇";
             return;
           }
-          if (decide) {
+          if (stamp) {
             const position = currentRow?.segments === 1 && currentRow.choice === choice
               ? currentRow.episode + playing - currentRow.first : null;
             rememberVideoDecision(stamp, choice ? results[choice - 1].id : null, { ...reply, choice }, position);
@@ -1113,7 +1119,7 @@
       } finally {
         item.pending = false;
         if (active === request && request.preview === item) {
-          if (binding?.saving) request.preview = before;
+          if (saving()) request.preview = before;
           render(true);
         }
       }

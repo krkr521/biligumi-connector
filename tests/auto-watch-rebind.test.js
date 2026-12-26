@@ -716,7 +716,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(state.autoWatchLastVideoTime, 78);
     assert.deepEqual(renders, []);
     offset.value = "00:03:00";
-    snapshot.savingFields = new Set(["longVideoEpisodeGuessEnabled"]);
+    snapshot.deferSettingUpdate = field => field === "longVideoEpisodeGuessEnabled";
     change("owners", { "mid:42": 660 });
     change("guess", 0);
     change("videos", {});

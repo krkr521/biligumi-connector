@@ -1212,6 +1212,105 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": binding and AI share the two-hour boundary, including late duration corrections", async () => {
+    for (const [first, last] of [[7200.25, 7200.25], [7200, 7200.25], [7100, 8100], [0, 8100], [8100, 7100]]) {
+      for (const videoKind of ["single", "multi", null]) {
+        const { api, panel, state, calls, saves, model, flush } = automaticFixture(source, false);
+        model.duration = first;
+        model.reply = { choice: 2, videoKind, ranges: [] };
+        await flush();
+        const request = calls[1].playlistMatch;
+        assert.equal(request.videoDurationSeconds, first || null);
+        assert.equal(!!request.includeEpisodeSpan, !first || first > 7200);
+        model.duration = last;
+        api.document.title = "(1) 测试动画";
+        panel.sync();
+        await flush();
+        assert.equal(calls.length, 2, "keep the classification supplied with the ranking");
+        if (last > 7200) {
+          assert.equal(panel.longVideoKind(202), videoKind ?? "unverified");
+          assert.equal(api.getLongVideoBindReadiness(null, 202).action, "prompt");
+        } else assert.equal(api.getLongVideoBindReadiness(null, 202).reason, "short_duration");
+        const automatic = api.setLongVideoEpisodeModeDecision(true, () => true,
+          { subjectId: 202, mode: "bind", automatic: true });
+        saves[0].resolve();
+        assert.equal(await automatic, false);
+        assert.deepEqual(state.longVideoEpisodeModes, {});
+      }
+    }
+    const { model, calls, flush } = automaticFixture(source);
+    model.duration = 7200.25;
+    await flush();
+    assert.equal(calls[0].playlistMatch.videoDurationSeconds, model.duration);
+    assert.equal(calls[0].playlistMatch.includeEpisodeSpan, true);
+  });
+
+  test(label + ": a single candidate waiting for duration cannot save a default ahead of the AI reply", async () => {
+    for (const step of ["before", "pending", "manual single", "manual multi", "done", "disabled"]) {
+      const { api, panel, state, calls, saves, model, flush } = automaticFixture(source, false);
+      const answer = Promise.withResolvers();
+      const response = { choice: 1, videoKind: "commentary", ranges: [], episodeSpan: null };
+      let poll;
+      Object.assign(api, {
+        getAiPlaylistSource: () => null, bindSubject: async id => { state.boundTo = id; },
+        getLongVideoBindReadinessForSubject: async id => api.getLongVideoBindReadiness(null, id),
+        LONG_VIDEO_BIND_WAIT_TIMEOUT_MS: 5000, LONG_VIDEO_BIND_WAIT_POLL_MS: 100, longVideoBindWaitSeq: 0,
+      });
+      api.window.setInterval = callback => { poll = callback; return 1; };
+      runInSandbox(extractFunction(source, "beginLongVideoBindingWait"), api);
+      state.nonMainResults = state.nonMainResults.slice(1);
+      model.duration = 0;
+      model.reply = answer.promise;
+      await flush();
+      assert.equal(calls.length, 1);
+      api.beginLongVideoBindingWait(202, {});
+      await flush();
+      assert.equal(state.longVideoBindingPrompt.phase, "waiting");
+      model.duration = 8100;
+      if (step === "disabled") {
+        api.readAiEnabled = () => false;
+        await panel.refreshSettings();
+      } else if (step !== "before") {
+        panel.sync();
+        await flush();
+        assert.equal(panel.bindingPending(), true);
+      }
+      if (step === "done") {
+        answer.resolve(response);
+        await flush();
+      }
+      await poll();
+      await flush();
+      if (step === "disabled" || step === "done") {
+        assert.equal(saves.length, step === "disabled" ? 1 : 0);
+        saves[0]?.resolve();
+        await flush();
+        assert.equal(state.boundTo, 202);
+        continue;
+      }
+      assert.equal(saves.length, 0, step);
+      assert.equal(state.longVideoBindingPrompt.phase, "prompt");
+      if (step === "before") {
+        panel.sync();
+        await flush();
+      }
+      const manual = step.startsWith("manual") && api.resolveLongVideoBindingPrompt(step === "manual multi");
+      answer.resolve(response);
+      await flush();
+      if (manual) {
+        assert.notEqual(panel.longVideoKind(202), "commentary");
+        saves[0].resolve();
+        await manual;
+        assert.equal(state.boundTo, 202);
+        assert.deepEqual(state.longVideoEpisodeModes, { video: step === "manual multi" });
+      } else {
+        assert.equal(panel.longVideoKind(202), "commentary");
+        assert.deepEqual(state.longVideoEpisodeModes, {});
+      }
+      assert.equal(calls.length, 2);
+    }
+  });
+
   test(label + ": ordinary playlists do not request a long-video span at the two-hour threshold", async () => {
     const { calls, model, panel, flush } = fixture(source);
     model.duration = 7200;

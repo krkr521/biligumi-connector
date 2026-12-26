@@ -1,4 +1,4 @@
-  function refreshAfterRouteChange(seq, previousRawTitle, previousPageKey, force) {
+  function refreshAfterRouteChange(seq, previousRawTitle, previousPageKey, force, clearing = null) {
     if (seq !== routeRefreshSeq) return;
     const currentRawTitle = getPageTitle();
     const titleChanged = normalizeBindingToken(currentRawTitle) !== normalizeBindingToken(previousRawTitle);
@@ -96,9 +96,9 @@
     const owner = state.routeProgressOwner;
     state.routeProgressOwner = null;
     let progress = null;
-    if (owner && owner === state.collectionRefreshContext && owner.progressRefresh
-      && !titleChanged && !pageKeyChanged && !routeSelectionChanged && state.collection
-      && !state.collectionEditContext?.deleting && !state.autoEpisodeSyncing && shouldRenderFullPanel()) {
+    if (owner && owner === state.collectionRefreshContext && (owner.progressRefresh || clearing)
+      && !titleChanged && !pageKeyChanged && !routeSelectionChanged && (state.collection || (clearing && !state.collectionStatusKnown))
+      && !state.collectionEditContext?.deleting && !state.autoEpisodeSyncing?.writing && shouldRenderFullPanel()) {
       // Transfer only the acknowledgement. Old manual callbacks must keep
       // their expired page context, and the original five-minute clock stands.
       const next = {
@@ -118,8 +118,16 @@
         }
         if (marks.length) recordEpisodeSync(marks);
         next.progressRefresh = { ...owner.progressRefresh, confirmed: new Map(confirmed) };
-        if (owner.progressRetry?.tracking) owner.progressRetry.tracking.successor = next;
         progress = next;
+      } else if (clearing && isCollectionOperationContextCurrent(next)) {
+        // A newer read can retire the acknowledgement while the storage
+        // lock is busy. Carry only the right to finish the original cleanup.
+        delete next.progressRefresh;
+        progress = next;
+      }
+      if (progress) {
+        const reset = clearing || owner.progressRetry;
+        if (reset?.tracking) reset.tracking.successor = next;
         state.collectionRefreshContext = next;
         if (state.subjectBundleContext?.collectionRefreshContext === owner) {
           state.subjectBundleContext = { ...state.subjectBundleContext, collectionRefreshContext: next };

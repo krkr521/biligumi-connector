@@ -953,6 +953,82 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(slider.value, "80");
   });
 
+  test(label + ": a rejected pending save cannot drop the queued return to a former baseline", async () => {
+    const { api, inputs, store } = settingsFixture(source);
+    runInSandbox(functions(source, ["syncAutoWatchThresholdsFromStorage", "applyStoredAutoWatchThresholds"]), api);
+    const key = api.STORAGE.autoWatchThresholds;
+    const { waiting, release } = holdSettingsLock(api);
+    let fail = true;
+    const read = api.readValueFresh;
+    api.readValueFresh = async (name, fallback) => {
+      if (name === key && fail) { fail = false; throw Error("temporary read error"); }
+      return read(name, fallback);
+    };
+    const slider = inputs["auto-watch-threshold"];
+    slider.value = "90";
+    const earlier = api.queueApplySettingsFromDialog();
+    await waiting;
+    slider.value = "80";
+    const later = api.queueApplySettingsFromDialog();
+    store.set(key, '{"scope":100,"other":60}');
+    api.syncAutoWatchThresholdsFromStorage(store.get(key));
+    release();
+    assert.equal(await earlier, false);
+    assert.equal(await later, true);
+    await api.closeSettings();
+    assert.deepEqual(JSON.parse(store.get(key)), { scope: 80, other: 60 });
+    assert.equal(slider.value, "80");
+  });
+
+  test(label + ": failure while waiting for settings cannot discard queued edits for the original owner", async () => {
+    const { api, inputs, store, arrive, offset } = waitingOwnerFixture(source);
+    arrive("42");
+    const keys = api.STORAGE;
+    runInSandbox(functions(source, ["syncOpedSkipFromStorage", "syncLongVideoSettingsDraft",
+      ...(label === "userscript" ? ["syncOpedSkipHotkeyFromStorage"] : [])]), api);
+    const { waiting, release } = holdSettingsLock(api);
+    const write = api.writeSettingsValues;
+    api.writeSettingsValues = async () => {
+      api.writeSettingsValues = write;
+      throw Error("temporary write error");
+    };
+    const edit = changed => {
+      offset.value = changed ? "00:03:00" : "00:02:00";
+      inputs["long-video-episode-guess"].checked = changed;
+      inputs["oped-skip-enabled"].checked = !changed;
+      inputs["oped-skip-seconds"].value = changed ? "71" : "85";
+      inputs["oped-skip-hotkey"].dataset.hotkey = changed ? "Alt+G" : "";
+    };
+    edit(true);
+    const earlier = api.queueApplySettingsFromDialog();
+    await waiting;
+    edit(false);
+    const later = api.queueApplySettingsFromDialog();
+    // The peer edits the same fields and one other owner's offset.
+    store.set(keys.longVideoEpisodeOffsets, '{"mid:42":240,"mid:99":600}');
+    store.set(keys.longVideoEpisodeGuess, "1");
+    api.getLongVideoOffsetSeconds = owner => JSON.parse(store.get(keys.longVideoEpisodeOffsets))[owner];
+    api.state.longVideoEpisodeGuessEnabled = true;
+    api.syncLongVideoSettingsDraft();
+    store.set(keys.opedSkipSeconds, "65");
+    api.syncOpedSkipFromStorage(keys.opedSkipSeconds, "65");
+    store.set(keys.opedSkips, '{"default":{"enabled":false},"703":{"enabled":false}}');
+    api.syncOpedSkipFromStorage(keys.opedSkips, store.get(keys.opedSkips));
+    if (label === "userscript") {
+      store.set(keys.opedSkipHotkey, "Alt+K");
+      api.syncOpedSkipHotkeyFromStorage();
+    }
+    release();
+    assert.equal(await earlier, false);
+    assert.equal(await later, true);
+    await api.closeSettings();
+    assert.deepEqual(JSON.parse(store.get(keys.longVideoEpisodeOffsets)), { "mid:42": 120, "mid:99": 600 });
+    assert.equal(store.get(keys.longVideoEpisodeGuess), "0");
+    assert.equal(store.get(keys.opedSkipSeconds), "85");
+    assert.deepEqual(JSON.parse(store.get(keys.opedSkips)), { default: { enabled: true }, 703: { enabled: false } });
+    if (label === "userscript") assert.equal(store.get(keys.opedSkipHotkey), "");
+  });
+
   test(label + ": a failed read releases the draft guard so clean controls still follow other tabs", async () => {
     const { api, inputs } = settingsFixture(source);
     runInSandbox(functions(source, ["syncAutoWatchThresholdsFromStorage", "applyStoredAutoWatchThresholds"]), api);

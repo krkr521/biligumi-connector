@@ -150,10 +150,10 @@
     const input = settings?.querySelector("[data-role='settings-auto-watch-threshold']");
     // Update the baseline with the displayed value so closing the dialog
     // cannot write it back over a later change made in a different tab.
-    if (!snapshot || snapshot.ownerPending || snapshot.pendingReset || snapshot.queuedReset?.autoWatchThresholds
-      || snapshot.savingFields?.has("autoWatchThresholds")
-      || !input || input.value !== String(snapshot.autoWatchThresholds)) return;
-    snapshot.autoWatchThresholds = normalizeAutoWatchThreshold(state.autoWatchThresholds[snapshot.scopeKey]);
+    if (!snapshot || snapshot.ownerPending || snapshot.pendingReset || snapshot.queuedReset?.autoWatchThresholds || !input) return;
+    const threshold = normalizeAutoWatchThreshold(state.autoWatchThresholds[snapshot.scopeKey]);
+    if (snapshot.deferSettingUpdate?.("autoWatchThresholds", threshold) || input.value !== String(snapshot.autoWatchThresholds)) return;
+    snapshot.autoWatchThresholds = threshold;
     input.value = String(snapshot.autoWatchThresholds);
     updateAutoWatchThresholdPreview(settings);
   }
@@ -227,14 +227,16 @@
     const snapshot = settings && settingsDialogSnapshots.get(settings);
     if (!snapshot || snapshot.pendingReset) return;
     const offset = settings.querySelector("[data-role='settings-long-video-offset']");
-    if (offset && snapshot.ownerKey && getLongVideoOffsetSeconds(snapshot.ownerKey) !== snapshot.longVideoEpisodeOffsets
-      && !snapshot.savingFields?.has("longVideoEpisodeOffsets")
-      && offset.value === formatTimecode(snapshot.longVideoEpisodeOffsets)) {
-      snapshot.longVideoEpisodeOffsets = getLongVideoOffsetSeconds(snapshot.ownerKey);
-      offset.value = formatTimecode(snapshot.longVideoEpisodeOffsets);
+    if (offset && snapshot.ownerKey) {
+      const seconds = getLongVideoOffsetSeconds(snapshot.ownerKey);
+      if (seconds !== snapshot.longVideoEpisodeOffsets && !snapshot.deferSettingUpdate?.("longVideoEpisodeOffsets", seconds)
+        && offset.value === formatTimecode(snapshot.longVideoEpisodeOffsets)) {
+        snapshot.longVideoEpisodeOffsets = seconds;
+        offset.value = formatTimecode(seconds);
+      }
     }
     const guess = settings.querySelector("[data-role='settings-long-video-episode-guess']");
-    if (guess && !snapshot.queuedReset && !snapshot.savingFields?.has("longVideoEpisodeGuessEnabled")
+    if (guess && !snapshot.queuedReset && !snapshot.deferSettingUpdate?.("longVideoEpisodeGuessEnabled", state.longVideoEpisodeGuessEnabled)
       && guess.checked === snapshot.longVideoEpisodeGuessEnabled) {
       snapshot.longVideoEpisodeGuessEnabled = guess.checked = state.longVideoEpisodeGuessEnabled;
     }
@@ -257,19 +259,21 @@
     // The open dialog can belong to a different subject from the player.
     const settings = document.getElementById(SETTINGS_ID);
     const snapshot = settings && settingsDialogSnapshots.get(settings);
-    if (!snapshot || snapshot.pendingReset || snapshot.queuedReset
-      || snapshot.savingFields?.has(globalSeconds ? "opedSkipSeconds" : "opedSkips")) return;
+    if (!snapshot || snapshot.pendingReset || snapshot.queuedReset) return;
     if (globalSeconds) {
+      if (snapshot.deferSettingUpdate?.("opedSkipSeconds", state.opedSkipSeconds)) return;
       const input = settings.querySelector("[data-role='settings-oped-skip-seconds']");
       if (!input || input.value !== String(snapshot.opedSkipSeconds)) return;
       snapshot.opedSkipSeconds = state.opedSkipSeconds;
       input.value = String(snapshot.opedSkipSeconds);
     } else {
+      const enabled = getOpedSkipConfig(snapshot.subjectId).enabled;
+      if (snapshot.deferSettingUpdate?.("opedSkips", enabled)) return;
       const mode = settings.querySelector("[data-role='settings-oped-skip-mode']");
       if (mode) mode.textContent = getOpedSkipModeLabel(snapshot.subjectId);
       const input = settings.querySelector("[data-role='settings-oped-skip-enabled']");
       if (!input || input.checked !== snapshot.opedSkips) return;
-      snapshot.opedSkips = getOpedSkipConfig(snapshot.subjectId).enabled;
+      snapshot.opedSkips = enabled;
       input.checked = snapshot.opedSkips;
     }
   }

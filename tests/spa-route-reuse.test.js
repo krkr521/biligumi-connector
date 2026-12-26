@@ -317,7 +317,8 @@ for (const [label, file, extension] of [["userscript", USERSCRIPT_PATH, false], 
   });
 
   test(label + ": a reset crossing a tracking rewrite clears only the old fragments under the notification lock", async () => {
-    for (const mode of ["same", "duplicate", "new fragment", "late rewrite", "during write",
+    for (const mode of ["same", "duplicate", "new fragment", "late rewrite", "during write", "queued automatic",
+      "after bridge", "after read", "after switch", "after binding", "after part",
       "binding", "missed change", "account", "token", "cancelled", "lost storage", "failed cleanup"]) {
       const scope = routeHarness(source, extension, [
         "patchEpisodes", "applyProgressTarget", "inheritPendingEpisodeProgress", "isEpisodeWriteUncertain",
@@ -326,6 +327,7 @@ for (const [label, file, extension] of [["userscript", USERSCRIPT_PATH, false], 
       ]);
       const { state } = scope;
       const network = deferred(), bridge = deferred(), storage = deferred(), events = [];
+      const following = mode.startsWith("after ");
       const entry = { completed: [1], updatedAt: Date.now() };
       let rows = { "BV|old|101|1|11": entry, "BV|split|101|2|11": entry,
         "BV|peer|101|1|12": entry, "BV|other|202|1|11": entry };
@@ -339,7 +341,7 @@ for (const [label, file, extension] of [["userscript", USERSCRIPT_PATH, false], 
         refreshPageInitialState: () => bridge.promise,
         bgmRequest: () => scope.trackCollectionWrite(network.promise, 101, 0),
         withBindingsLock: async task => {
-          if (mode === "late rewrite") await storage.promise;
+          if (mode === "late rewrite" || following) await storage.promise;
           locks++;
           if (held) reentered = true;
           held = true;
@@ -366,6 +368,15 @@ for (const [label, file, extension] of [["userscript", USERSCRIPT_PATH, false], 
       const queue = { latest: owner, tail: null };
       state.manualProgressWrites = new Map([["0:101", queue]]);
       const submit = scope.applyProgressTarget(0, owner, queue, [1001, 1002]);
+      // A new crossing on episode 2 waits for the exclusive reset lock.
+      // Only the reset crossed the network before navigation.
+      let automatic;
+      if (mode === "queued automatic") {
+        scope.navigator = { locks: { request: (_name, _options, task) => storage.promise.then(() => task({})) } };
+        state.autoEpisodeSyncing = scope.captureCollectionOperationContext();
+        automatic = scope.patchEpisodes([1002], 2, "", false, state.autoEpisodeSyncing);
+        assert.equal(state.autoEpisodeSyncing.writing, undefined);
+      }
       scope.next = { pageKey: state.pageKey, rawTitle: state.rawTitle, subjectId: mode === "binding" ? 202 : 101, episodeNo: 1 };
       const rewrite = () => {
         const prior = scope.location.href;
@@ -393,14 +404,31 @@ for (const [label, file, extension] of [["userscript", USERSCRIPT_PATH, false], 
       }
       if (mode === "duplicate") rewrite();
       bridge.resolve();
+      if (following) {
+        await new Promise(setImmediate);
+        assert.equal(state.routeRefreshPending, false, mode);
+        assert.equal(owner.progressRetry.tracking.successor, state.collectionRefreshContext, mode);
+        if (mode === "after switch") state.accountVersion++;
+        if (mode === "after binding") scope.next.subjectId = 202;
+        if (mode === "after part") scope.next.routeSelectionKey = "video:A:p2";
+        if (mode === "after read") scope.getCollectionWriteState(101).readSeq++;
+        rewrite();
+        storage.resolve();
+      }
       await submit;
-      const accepted = ["same", "duplicate", "new fragment", "late rewrite", "during write"].includes(mode);
+      if (automatic) {
+        storage.resolve();
+        assert.equal(await automatic, false, "the queued mark must expire with the route");
+      }
+      if (mode === "after read") assert.equal(state.collectionRefreshContext.progressRefresh, undefined);
+      const accepted = ["same", "duplicate", "new fragment", "late rewrite", "during write", "queued automatic",
+        "after bridge", "after read"].includes(mode);
       assert.equal(reentered, false, mode);
       assert.equal(/本地分段/.test(state.error), mode === "lost storage" || mode === "failed cleanup", mode);
       if (mode === "during write") assert.equal(locks, 1, "cleared fragments and cancellation stay in one lock");
       assert.deepEqual(events, accepted ? [["clear", true], ["notify", true]] : [["notify", true]], mode);
       assert.equal(Object.hasOwn(rows, "BV|old|101|1|11"), !accepted, mode);
-      assert.equal(Object.hasOwn(rows, "BV|split|101|2|11"), mode !== "same" && mode !== "during write", mode);
+      assert.equal(Object.hasOwn(rows, "BV|split|101|2|11"), !accepted || ["new fragment", "duplicate", "late rewrite"].includes(mode), mode);
       if (mode === "new fragment" || mode === "duplicate" || mode === "late rewrite") {
         const split = rows["BV|split|101|2|11"];
         assert.deepEqual(Array.from(split.completed), [mode === "late rewrite" ? 1 : 2], mode);

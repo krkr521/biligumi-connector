@@ -1431,11 +1431,11 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     const cleanupFailure = "未能清除本地分段记录，请重新输入 0 重试。";
     let cleanupError = "", switched = false;
     const accountId = state.accountId;
-    const commitReset = (changed?: readonly number[], snapshot?: unknown, resumed = false) => withBindingsLock(async () => {
+    const commitReset = (changed?: readonly number[], snapshot?: unknown, bridge?: Promise<void>) => withBindingsLock(async () => {
       // The URL may change after the 204 while we wait for this lock.
       // Release it before waiting for the bridge and announce only once.
       let cleanupStarted = false;
-      const interrupted = () => !cleanupStarted && !resumed && context.progressRetry?.tracking;
+      const interrupted = () => !cleanupStarted && bridge !== context.progressRetry?.tracking?.ready;
       if (interrupted()) return true;
       const held: Platform["withBindingsLock"] = task => task();
       const next = context.progressRetry?.tracking?.successor;
@@ -1483,14 +1483,14 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     }).catch(() => { cleanupError = cleanupFailure; return false; });
     const publishReset = async (changed?: readonly number[]) => {
       const snapshot = await context.progressRetry?.segmentSnapshot;
-      if (!context.progressRetry?.tracking) {
-        const interrupted = await commitReset(changed, snapshot);
-        if (!interrupted) return;
+      // Each metadata refresh can finish while we wait for storage. Release
+      // the lock before waiting for the latest bridge, never replay a mutation.
+      let tracking = context.progressRetry?.tracking;
+      for (;;) {
+        if (tracking) await tracking.ready.catch(() => {});
+        if (!await commitReset(changed, tracking ? snapshot ?? null : snapshot, tracking?.ready)) break;
+        tracking = context.progressRetry?.tracking;
       }
-      const tracking = context.progressRetry?.tracking;
-      // Validate the replacement page without holding the local storage lock.
-      await tracking?.ready.catch(() => {});
-      await commitReset(changed, snapshot ?? null, true);
       // The old operation can no longer render its warning after a
       // tracking rewrite. The replacement still owns this same reset.
       const next = tracking?.successor;

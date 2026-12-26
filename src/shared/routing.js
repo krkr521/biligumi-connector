@@ -185,18 +185,24 @@
     // Keep all other query parameters (including cid and t) significant.
     const owner = state.collectionRefreshContext;
     const manual = owner && state.manualProgressWrites?.get(`${owner.accountVersion}:${owner.subjectId}`);
-    const submitted = manual && manual.refreshOwner === owner && manual.submitted?.size && !state.autoEpisodeSyncing
+    // A threshold crossing can queue behind this batch's lock. Its unsent
+    // mark expires with the route, but the submitted batch still owns its reply.
+    const submitted = manual && manual.refreshOwner === owner && manual.submitted?.size && !state.autoEpisodeSyncing?.writing
       ? manual.submitted : null;
+    // A reset may still be queued for fragment cleanup after a previous
+    // metadata refresh accepted its reply. Follow only that direct successor.
+    const retry = manual?.latest?.progressRetry;
+    const clearing = owner && retry?.tracking?.successor === owner ? retry : null;
     const restoringDanmaku = state.danmakuDraftRoute === routeRefreshSeq;
     const submission = state.collectionEditorContext?.saving && state.collectionEditorContext.submission;
     const trackingOnly = unchangedTitle && previousHref && !state.unconfirmedVideoTitle
-      && (state.autoWatchLastVideo || owner?.progressRefresh || submitted || owner?.episodeTrackingReady || restoringDanmaku || submission)
+      && (state.autoWatchLastVideo || owner?.progressRefresh || submitted || clearing || owner?.episodeTrackingReady || restoringDanmaku || submission)
       && getRouteHrefWithoutTracking(previousHref) === getRouteHrefWithoutTracking(location.href);
     // Only the immediately preceding route can supply a confirmed watch or
     // undo. A second tracking rewrite can arrive while the bridge is pending.
     if (!trackingOnly) state.routeProgressOwner = null;
     else if (!state.routeRefreshPending) {
-      state.routeProgressOwner = (owner?.progressRefresh?.confirmed.size || submitted) && owner.pageContext.href === previousHref
+      state.routeProgressOwner = (owner?.progressRefresh?.confirmed.size || submitted || clearing) && owner.pageContext.href === previousHref
         && owner.pageContext.routeSeq === routeRefreshSeq && owner.pageContext.pageKey === state.pageKey
         && !state.collectionEditContext?.deleting ? owner : null;
       if (submitted && state.routeProgressOwner) {
@@ -268,7 +274,7 @@
         ? Promise.allSettled([state.prepareVideoSelection?.(selection), state.aiTitles?.reconcileAccess?.()]) : undefined;
     state.pendingVideoSelection = { selection, ready: preparing };
     const tracking = state.routeProgressOwner?.episodeTrackingReady;
-    const reset = tracking && state.routeProgressOwner.progressRetry;
+    const reset = tracking ? state.routeProgressOwner.progressRetry : state.routeProgressOwner && clearing;
     const pageInitialStateReady = preparing || tracking ? Promise.allSettled([bridge, preparing, tracking]) : bridge;
     // A tracking rewrite or late heading can leave the current editor
     // intact. Recheck its actual binding when the page snapshot arrives.
@@ -317,11 +323,11 @@
           scheduleRouteRefresh(previousRawTitle, previousPageKey);
           return;
         }
-        refreshAfterRouteChange(seq, previousRawTitle, previousPageKey, true);
+        refreshAfterRouteChange(seq, previousRawTitle, previousPageKey, true, clearing);
       };
       const ready = Promise.resolve(pageInitialStateReady).then(refresh, refresh);
       if (playback?.automatic) playback.automatic.trackingReady = ready;
-      if (reset?.publishReset) reset.tracking = { ready };
+      if (reset?.publishReset) reset.tracking = { ready, successor: clearing ? owner : undefined };
       return;
     }
     [350, 900, 1800, 3000].forEach((delay, index, list) => {

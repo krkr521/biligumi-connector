@@ -237,6 +237,17 @@ module.exports = async function playlist({ page, io, isExt, log, panel, action, 
   await page.waitForTimeout(1100);
   log("明确的长视频范围免去多集询问，保留用户选择绑定，不新增模型请求", [0, 2],
     [await panel.locator(".biligumi-long-video-bind-prompt").count(), await count()]);
+  const extended = { ...initial, splitSeason: { subjects: [subject(731, 1, 6, 1)] },
+    titleReply: { ...initial.titleReply, kind: "main", season: 1, episode: 2 },
+    playlistReply: { choice: 1, videoKind: "single", ranges: [], episodeSpan: null } };
+  await open("测试动画 第一季 第2集 加长放送", [], extended, { ...saved,
+    "biligumi.longVideoEpisodeGuess": "1", "biligumi.longVideoEpisodeModes": "{}" }, 7200.25);
+  await enabled.click();
+  await selected(73102);
+  log("略超两小时的单集使用播放器时长核对，自动模式不覆盖单集判断", [7200.25, "{}", 2], [
+    await io.evaluate(() => fixture.ai[1]?.fields.playlistMatch?.videoDurationSeconds),
+    await readStorage("biligumi.longVideoEpisodeModes"), await count(),
+  ]);
   const tail = { ...initial, splitSeason: { subjects: [subject(306, 3, 12, 1)] },
     playlistReply: { choice: 1, videoKind: "multi", ranges: [],
       episodeSpan: { start: 7, end: 12, evidence: "第七回一路看到季终" } } };
