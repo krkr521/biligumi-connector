@@ -291,10 +291,10 @@ module.exports = async function recognition({ page, io, isExt, log, panel, actio
   for (const changed of [false, true]) {
     await open({ bindings: { [video]: 101, [other]: 202 }, auto: true, title: "测试动画 第2集", initialDuration: 5 });
     await current(1002).waitFor();
+    await load(5, 0.1);
     await page.locator(".video-pod").evaluate(el => {
       el.innerHTML = '<div class="video-episode-card__info-playing">旧作 第2集</div>';
     });
-    await load(5, 0.1);
     await page.evaluate(({ other, changed }) => {
       const title = "另一部动画 待确认";
       history.pushState({}, "", "/video/" + other + "/");

@@ -41,8 +41,6 @@
     // Use the normal route pass so binding migration keeps its write context.
     document.addEventListener("loadedmetadata", event => {
       if (state.routeRefreshPending) return;
-      const bvid = /^\/video\/(BV\w+):p\d+$/i.exec(state.routeSelectionKey)?.[1];
-      if (bvid && event.target?.tagName === "VIDEO" && state.routeSelectionKey === getCurrentRouteSelectionKey()) rememberVideoLabels(bvid);
       // Advancing an SS/MD player need not change the URL. An offscreen
       // episode can require a fresh extension snapshot to resolve its ID.
       refreshOwner(event);
@@ -55,6 +53,10 @@
     const checkRoute = (mutations) => {
       state.aiTitles?.observe(mutations);
       const hrefChanged = lastHref !== location.href;
+      if (!hrefChanged && !state.routeRefreshPending && mutations.length) {
+        const bvid = /^\/video\/(BV\w+):p\d+$/i.exec(state.routeSelectionKey)?.[1];
+        if (bvid) rememberVideoLabels(bvid, mutations);
+      }
       // The previous menu can disappear well before the new collection
       // arrives. Resume the ordinary fallback only for an unanswered page.
       if (!hrefChanged && !state.routeRefreshPending && state.staleCollectionHeader
@@ -183,8 +185,9 @@
     // Keep all other query parameters (including cid and t) significant.
     const owner = state.collectionRefreshContext;
     const restoringDanmaku = state.danmakuDraftRoute === routeRefreshSeq;
+    const submission = state.collectionEditorContext?.saving && state.collectionEditorContext.submission;
     const trackingOnly = unchangedTitle && previousHref && !state.unconfirmedVideoTitle
-      && (state.autoWatchLastVideo || owner?.progressRefresh || restoringDanmaku)
+      && (state.autoWatchLastVideo || owner?.progressRefresh || restoringDanmaku || submission)
       && getRouteHrefWithoutTracking(previousHref) === getRouteHrefWithoutTracking(location.href);
     // Only the immediately preceding route can supply a confirmed watch or
     // undo. A second tracking rewrite can arrive while the bridge is pending.
@@ -242,8 +245,11 @@
     const pageInitialStateReady = preparing ? Promise.allSettled([bridge, preparing]) : bridge;
     // A tracking rewrite or late heading can leave the current editor
     // intact. Recheck its actual binding when the page snapshot arrives.
+    // Carry the draft across tracking rewrites, never the authority to send
+    // the old request again. The route snapshot still checks the binding.
+    if (trackingOnly && submission) submission.tracking = true;
     const keepDraft = sameSelection && (unchangedTitle || state.unconfirmedVideoTitle)
-      && !state.collectionEditorContext?.saving;
+      && (!state.collectionEditorContext?.saving || (trackingOnly && submission));
     if (!keepDraft) {
       state.settingsOpen = false;
       state.collectionEditorOpen = false;
@@ -300,12 +306,29 @@
 
   // @shared refresh-after-route-change.js
 
-  function rememberVideoLabels(bvid) {
+  function rememberVideoLabels(bvid, changes) {
     // A numbered H1 can make fallback labels unnecessary until the next
-    // upload. The cards may mount after initial navigation, along with media.
-    for (const node of document.querySelectorAll(".video-episode-card__info-playing, .video-episode-card__info-title--active, "
+    // upload. Remember the labels even if the player mounts them late.
+    const selector = ".video-episode-card__info-playing, .video-episode-card__info-title--active, "
       + ".bpx-player-ctrl-eplist-episodes-title.bpx-state-multi-active-item, .bpx-player-ctrl-eplist-episodes-title-text, "
-      + ".media-title, .media-info-title, .media-name")) isCurrentVideoLabel(node, bvid);
+      + ".media-title, .media-info-title, .media-name, .tit, .cur-list .on, .episode-list .active, .ep-list .active, .list-box .on, "
+      + ".video-pod__item.simple .simple-base-item.active.head .title[title], "
+      + "[class*='eplist'][class*='active'], [class*='episode'][class*='active'], [class*='Episode'][class*='active']";
+    const scan = root => {
+      for (const node of root.querySelectorAll(selector)) isCurrentVideoLabel(node, bvid);
+    };
+    if (!changes) return scan(document);
+    // Seek bars, counters and danmaku change constantly. Only examine new
+    // subtrees or the node whose label changed. Never rescan the document.
+    for (const change of changes) {
+      const target = change.target?.nodeType === 1 ? change.target : change.target?.parentElement;
+      if (target?.matches?.(selector)) isCurrentVideoLabel(target, bvid);
+      for (const node of change.addedNodes || []) {
+        if (node.nodeType !== 1) continue;
+        if (node.matches(selector)) isCurrentVideoLabel(node, bvid);
+        if (node.childElementCount) scan(node);
+      }
+    }
   }
 
   function refreshPageContext() {
@@ -455,9 +478,9 @@
     };
     // An earlier writer can release its lock before this tab's listener
     // fires, with no queueing delay to flag that its local count is stale.
-    state.catchUpEpisodeChange = async () => {
+    state.catchUpEpisodeChange = async stored => {
       const prior = seen, version = state.accountVersion, subject = state.subjectId;
-      const value = await readValueFresh(STORAGE.episodeChange, "").catch(() => null);
+      const value = stored ?? await readValueFresh(STORAGE.episodeChange, "").catch(() => null);
       if (value === null) return false;
       if (value && prior === seen && version === state.accountVersion && subject === state.subjectId) notify(value, true);
       return true;

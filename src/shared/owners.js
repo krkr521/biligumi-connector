@@ -428,6 +428,8 @@
     ];
     for (const selector of titleSelectors) {
       const el = document.querySelector(selector);
+      // A leftover sidebar can outlive the H1 it used to accompany.
+      if (el && (selector === ".media-title" || selector === ".tit") && !isCurrentVideoLabel(el)) continue;
       const text = el && getElementTitleText(el, preservePunctuation);
       if (text) return text;
     }

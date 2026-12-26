@@ -126,7 +126,7 @@ function beginRoute(scope) {
 
 function videoHistoryHarness(source, extension, bindings) {
   const scope = routeHarness(source, extension, [
-    "observeRouteChanges", "hookHistoryNavigation", "getCurrentRouteKey", "getCurrentRouteSelectionKey",
+    "observeRouteChanges", "rememberVideoLabels", "hookHistoryNavigation", "getCurrentRouteKey", "getCurrentRouteSelectionKey",
     "getCurrentPartNoFromUrl", "getBvIdFromUrl", "getConfirmedArchiveTitle", "matchesVideoAid", "getCurrentBinding", "getBindingKeysForCurrentPage",
     "getDirectBindingKeysForCurrentPage", "migrateCurrentBindingKeys", "mergeBindingKeys",
   ]);
@@ -301,6 +301,97 @@ for (const [label, file, extension] of [["userscript", USERSCRIPT_PATH, false], 
       }
     });
   }
+
+  test(label + ": an in-flight editor follows tracking rewrites without losing a failed comment or resending a save", async () => {
+    for (const mode of ["session", "failed", "early failure", "accepted", "early success", "twice", "post", "part", "binding", "token", "seek", "reopened", "removed"]) {
+      const scope = bundleHarness(source, extension);
+      runInSandbox(functions(source, [
+        "saveCollectionEditor", "setCollectionEditorSaving", "closeCollectionEditor", "syncSettingsDialog", "writeCollectionEdit",
+        "ensureToken", "getCollectionType", "hasCollection", "handleCollectionOperationFailure", "setAccessTokenState", "mergePendingCollection",
+      ]), scope);
+      const { state } = scope, gate = deferred(), requests = [];
+      const fields = { type: { value: "3" }, rate: { value: "8" }, tags: { value: "" }, comment: { value: "my draft" }, private: { checked: false } };
+      const notice = { innerHTML: "" };
+      const dialog = { querySelectorAll: () => Object.values(fields), querySelector: () => notice };
+      Object.assign(scope, {
+        URL, SETTINGS_ID: "settings", COLLECTION_COMMENT_MAX_LENGTH: 380, parseTags: () => [], refreshCollectionAfterSave: noop,
+        renderBgmApiRelayPrompt: () => "", renderBgmApiRetryNotice: () => "", escapeHtml: String,
+        bgmRequest: async (path, options) => {
+          if (!options.method) return path.startsWith("/v0/subjects/") ? { id: 101, name: "Series" } : original;
+          requests.push(options);
+          if (requests.length === 1 && mode !== "session") return scope.trackCollectionWrite(gate.promise, 101, 0);
+        },
+      });
+      scope.document.getElementById = id => id === "settings" ? dialog : scope.panel;
+      scope.document.querySelector = key => key.includes("collection-dialog") ? dialog : fields[/edit-(\w+)/.exec(key)?.[1]];
+      const original = mode === "post" ? null : { ...state.collection, tags: [], private: false, comment: "before" };
+      Object.assign(state, { collection: original, collectionStatusKnown: true, collectionEditorOpen: true,
+        collectionEditorContext: { ...scope.captureRouteContext(), subjectId: 101, initialCollection: original } });
+      if (mode === "session") state.confirmCurrentSession = () => gate.promise;
+      const saving = scope.saveCollectionEditor();
+      assert.equal(fields.comment.disabled, true);
+      const bridge = deferred();
+      if (mode.startsWith("early")) scope.refreshPageInitialState = () => bridge.promise;
+      const previous = scope.location.href;
+      scope.next = { pageKey: state.pageKey, rawTitle: state.rawTitle, subjectId: mode === "binding" ? 202 : 101, episodeNo: 1 };
+      scope.location.href += mode === "seek" ? "&t=9" : "&spm_id_from=new";
+      scope.scheduleRouteRefresh(state.rawTitle, state.pageKey, previous);
+      if (mode === "twice") {
+        const before = scope.location.href;
+        scope.location.href += "&vd_source=tracker";
+        scope.scheduleRouteRefresh(state.rawTitle, state.pageKey, before);
+      }
+      if (mode === "part") scope.next.routeSelectionKey = "video:A:p2";
+      if (mode === "token") scope.setAccessTokenState("token-b");
+      const finish = () => ["accepted", "early success", "reopened", "session", "removed"].includes(mode)
+        ? gate.resolve(true) : gate.reject(Object.assign(new Error("denied"), { status: 403 }));
+      if (mode.startsWith("early")) {
+        finish();
+        await saving;
+        if (mode === "early failure") await scope.saveCollectionEditor();
+        bridge.resolve();
+      }
+      await fireTimers(scope);
+      await fireTimers(scope);
+      if (mode === "reopened") state.collectionEditorContext = { ...scope.captureRouteContext(), subjectId: 101, saving: true };
+      if (mode === "removed") {
+        state.collectionEditorContext.removed = true;
+        state.ratingWrite = null;
+        state.pendingCollection = null;
+      }
+      const reload = ["part", "binding", "token", "seek", "reopened"].includes(mode) ? null : scope.loadSubjectBundle();
+      if (!mode.startsWith("early")) finish();
+      await Promise.all([saving, reload]);
+      assert.equal(requests.length, mode === "session" ? 0 : 1, mode);
+      if (reload) {
+        const accepted = mode === "accepted" || mode === "early success";
+        assert.equal(state.collection?.comment, accepted ? "my draft" : original?.comment, mode);
+        assert.equal(state.collectionStatusKnown, true);
+      }
+      if (mode === "reopened") {
+        assert.equal(state.collectionEditorContext.saving, true);
+        assert.equal(fields.comment.disabled, true);
+        continue;
+      }
+      const keep = ["failed", "early failure", "session", "twice", "post", "removed"].includes(mode);
+      assert.equal(state.collectionEditorOpen, keep, mode);
+      if (!keep) continue;
+      assert.equal(fields.comment.disabled, false, mode);
+      assert.equal(fields.comment.value, "my draft", mode);
+      scope.syncSettingsDialog();
+      if (mode === "removed") {
+        assert.match(notice.innerHTML, /收藏记录已变化/);
+        await assert.rejects(scope.saveCollectionEditor(), /收藏记录已变化/);
+        assert.equal(requests.length, 1);
+        continue;
+      }
+      assert.match(notice.innerHTML, /保留编辑内容/);
+      await scope.saveCollectionEditor();
+      assert.equal(requests.at(-1).method, mode === "post" ? "POST" : "PATCH", mode);
+      assert.equal(requests.at(-1).body.comment, "my draft", mode);
+      assert.equal(state.collectionEditorOpen, false, mode);
+    }
+  });
 
   for (const dialog of ["settings", "collection"]) {
     test(label + ": preserve the " + dialog + " draft only while playback and binding stay unchanged", async () => {

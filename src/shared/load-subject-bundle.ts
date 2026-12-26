@@ -45,6 +45,15 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
     }
     const subjectId = Number(state.subjectId);
     const routeContext = captureRouteContext();
+    const firstRead = !state.collection && !state.collectionStatusKnown;
+    // Retire a carried edit before choosing its refresh owner. For an
+    // empty panel, consume older removals only once identity is known.
+    const catchUpAfterIdentity = firstRead && !state.pendingCollection && !state.ratingWrite && !state.collectionRefreshContext?.progressRefresh;
+    if (!catchUpAfterIdentity && (manual || firstRead) && state.token && state.catchUpEpisodeChange) {
+      const account = state.accountVersion;
+      await state.catchUpEpisodeChange();
+      if (account !== state.accountVersion || subjectId !== state.subjectId || !isRouteContextCurrent(routeContext)) return;
+    }
     const requestKey = `${state.accountVersion}|${subjectId}|${state.token || ""}|${routeContext.pageKey}|${routeContext.routeSeq}|${routeContext.href}`;
     const existing = subjectBundleRequests.get(requestKey);
     const automatic = state.apiRelayAutoFallbackEnabled;
@@ -69,7 +78,7 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
     }
     // The scheduled GET can confirm the PATCH, never a failed local cleanup.
     // A retry before the timer fires may already have cleared the warning.
-    const uiContext = { searchSeq: subjectSearchSeq, confirmedEpisodes, refreshing, cleanupError: state.error === cleanupError ? cleanupError : "" };
+    const uiContext = { searchSeq: subjectSearchSeq, confirmedEpisodes, refreshing, catchUpAfterIdentity, cleanupError: state.error === cleanupError ? cleanupError : "" };
     const scope = relayScope || createBgmApiRelayScope();
     if (existing) {
       // A change in consent invalidates even the reservations for pending GETs.
@@ -114,6 +123,12 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
     try {
       const collectionPath = tokenSnapshot ? await getCollectionReadPath(subjectId, tokenSnapshot, relayScope) : "";
       if (!isCurrent()) return;
+      // /me or its token check can outlive a deletion and a replacement.
+      // A late listener must not invalidate the private GET starting now.
+      if (collectionPath && uiContext.catchUpAfterIdentity && state.catchUpEpisodeChange) {
+        await state.catchUpEpisodeChange();
+        if (!isCurrent()) return;
+      }
       if (state.ratingWrite?.carried) {
         await state.ratingWrite.confirmed;
         if (!isCurrent()) return;

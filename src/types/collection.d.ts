@@ -75,10 +75,10 @@ export interface CollectionWriteState {
 export interface CollectionState {
   confirmCurrentSession?: () => Promise<boolean>;
   checkProgressBinding?: (subjectId: number) => boolean;
-  catchUpEpisodeChange?: () => Promise<boolean>;
+  catchUpEpisodeChange?: (stored?: string) => Promise<boolean>;
   resumeEpisodeCheck?: () => void;
   resumeRouteEpisodeCheck?: () => void;
-  notifyEpisodeChange?: (context: CollectionOperationContext, ids?: readonly number[], type?: 0 | 2, batchIds?: readonly number[], waitingForRelay?: boolean) => Promise<string | undefined>;
+  notifyEpisodeChange?: (context: CollectionOperationContext, ids?: readonly number[], type?: 0 | 2 | "deleted", batchIds?: readonly number[], waitingForRelay?: boolean) => Promise<string | undefined>;
   subjectId: number | null;
   username: string;
   accountId: number | null;
@@ -89,6 +89,7 @@ export interface CollectionState {
   pendingCollection: PendingCollection | null;
   ratingWrite: {
     exists: boolean;
+    createdAt: number;
     context: CollectionOperationContext;
     carried?: boolean;
     confirmed: Promise<Pick<CollectionState, "collection" | "pendingCollection">>;

@@ -251,6 +251,36 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.deepEqual(read(), ["", ""]);
   });
 
+  test(label + ": updating a player clock alone does not give the next upload ownership of its episode label", () => {
+    const title = "旧作 第2集";
+    const node = element("video-episode-card__info-playing", {}, [element("title", {}, [], title), element("clock", {}, [], "02:00")]);
+    const api = aiFixture(["旧作"], 1, element("document", {}, [node]));
+    const read = () => [api.getActiveEpisodeText(), api.collectAiTitleFields().selectedVideo];
+    assert.deepEqual(read(), [title, title]);
+    api.location = new URL("https://www.bilibili.com/video/" + FIRST_BVID);
+    node.children[1] = element("clock", {}, [], "01:59");
+    assert.deepEqual(read(), ["", ""]);
+    node.children[0] = element("title", {}, [], "新作 第1集");
+    assert.deepEqual(read(), ["新作 第1集", "新作 第1集"]);
+  });
+
+  test(label + ": a reused secondary title cannot replace the new video's missing H1", () => {
+    for (const name of ["tit", "media-title"]) {
+      const node = element(name, {}, [], "旧作 第2集");
+      const doc = element("document", {}, [node]);
+      const api = aiFixture(["旧作"], 1, doc);
+      loadParsingFixture(source, ["getPageTitle", "rememberVideoLabels", "getElementTitleText"], api, []);
+      api.rememberVideoLabels(CURRENT_BVID);
+      api.location = new URL("https://www.bilibili.com/video/" + FIRST_BVID);
+      api.getConfirmedArchiveTitle = () => "";
+      api.getCurrentRouteSelectionKey = () => "/VIDEO/" + FIRST_BVID.toUpperCase() + ":p1";
+      doc.title = "新作 待确认";
+      assert.equal(api.getPageTitle(), "新作 待确认");
+      doc.children[0] = element(name, {}, [], "新作 第1集");
+      assert.equal(api.getPageTitle(), "新作 第1集");
+    }
+  });
+
   test(label + ": AI omits a stale tab caption but preserves an independent current title or subtitle", () => {
     const titles = ["新作 01", "新作 02"];
     const { document } = ugcFixture(partList(titles, 0));

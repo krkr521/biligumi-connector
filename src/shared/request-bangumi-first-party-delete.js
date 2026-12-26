@@ -15,6 +15,12 @@
       if (!tokenSnapshot || await readValueFresh(STORAGE.token, "") !== tokenSnapshot) {
         throw new Error("当前账号已切换，已停止删除。请刷新后重试。");
       }
+      // A confirmation can outlive the collection it was opened for.
+      // Deletion receipts use this same lock and catch-up only reads storage.
+      if (operationContext?.deleting && state.catchUpEpisodeChange
+        && (!await state.catchUpEpisodeChange() || state.collectionEditContext !== operationContext)) {
+        throw Object.assign(new Error("无法确认原收藏记录，请刷新后重新操作。"), { deleteNotSent: true });
+      }
       const existing = await readJsonValueFresh(STORAGE.deleteBridge, null);
       // Only the extension worker can prove the original tab was closed
       // after an opener reload. A missing opener alone proves nothing.

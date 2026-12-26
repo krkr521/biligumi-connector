@@ -212,7 +212,11 @@
       // Keep the form and draft intact. Only the recovery actions change during a retry.
       const slot = document.getElementById(SETTINGS_ID)?.querySelector("[data-role='collection-recovery']");
       if (slot) {
-        const html = renderBgmApiRelayPrompt(true) || renderBgmApiRetryNotice() || escapeHtml(state.error || "");
+        const editor = state.collectionEditorContext;
+        const interrupted = editor?.submission?.tracking && !editor.saving;
+        const warning = editor?.removed ? "收藏记录已变化，请刷新后重新编辑。"
+          : interrupted ? "页面更新时未能确认保存结果，已保留编辑内容。请核对后再保存。" : "";
+        const html = renderBgmApiRelayPrompt(true) || renderBgmApiRetryNotice() || escapeHtml(state.error || warning);
         if (slot.innerHTML !== html) slot.innerHTML = html;
       }
     }

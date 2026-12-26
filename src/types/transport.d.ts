@@ -33,17 +33,19 @@ export interface TransportRequest {
 export type CollectionEditorContext = PageContext & {
   subjectId: number | null;
   initialCollection: CollectionState["collection"];
+  removed?: boolean;
   selectedTags?: string[];
   saving?: boolean;
+  submission?: { tracking: boolean };
 };
 export type EditorState = Pick<CollectionState,
-  "subjectId" | "collection" | "pendingCollection" | "ratingWrite" | "collectionEditContext" | "collectionRefreshContext" | "busy" | "confirmCurrentSession"
-> & { collectionEditorOpen: boolean; collectionEditorContext: CollectionEditorContext | null };
+  "subjectId" | "token" | "accountVersion" | "collection" | "pendingCollection" | "ratingWrite" | "collectionEditContext" | "collectionRefreshContext" | "busy" | "confirmCurrentSession"
+> & { collectionEditorOpen: boolean; collectionEditorContext: CollectionEditorContext | null; routeRefreshPending?: boolean };
 
 export interface SubjectBundleRequest {
   promise: Promise<void>;
   automatic: boolean;
-  uiContext: { searchSeq: number; confirmedEpisodes?: ReadonlyMap<number, 0 | 2>; cleanupError?: string; refreshing?: CollectionState["pendingCollection"] };
+  uiContext: { searchSeq: number; confirmedEpisodes?: ReadonlyMap<number, 0 | 2>; cleanupError?: string; refreshing?: CollectionState["pendingCollection"]; catchUpAfterIdentity?: boolean };
   relayScope: RelayScope;
   collectionRefreshContext: CollectionOperationContext | null;
   collectionWriteVersion: number | null;
@@ -55,7 +57,8 @@ export interface SubjectCharacters {
 }
 
 export type SubjectBundleState = Pick<CollectionState,
-  "subjectId" | "token" | "collection" | "collectionStatusKnown" | "episodeCollections" | "message" | "error" | "busy" | "confirmCurrentSession"
+  | "catchUpEpisodeChange"
+  | "subjectId" | "token" | "collection" | "collectionStatusKnown" | "episodeCollections" | "message" | "error" | "busy" | "confirmCurrentSession"
   | "collectionRefreshContext" | "collectionEditContext" | "accountVersion" | "subjectBundleContext" | "busyOwner" | "ratingWrite" | "pendingCollection" | "manualProgressWrites"
 > & Pick<EpisodeListState, "episodes"> & {
   pageKey: string;

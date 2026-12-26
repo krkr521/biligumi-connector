@@ -61,7 +61,7 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
 
   // Existing records can show optimistic fields. A first POST must succeed
   // before dependent controls, episode sync or another edit can use the record.
-  async function writeCollectionEdit(context: CollectionOperationContext, patch: CollectionPatch, message: string): Promise<boolean> {
+  async function writeCollectionEdit(context: CollectionOperationContext, patch: CollectionPatch, message: string, accepted?: () => void): Promise<boolean> {
     if (state.collectionEditContext?.deleting) return false;
     const prior = state.ratingWrite;
     const previous = prior && prior.context === state.collectionEditContext && isCollectionOperationContextCurrent(prior.context) ? prior : null;
@@ -119,6 +119,9 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
         method: exists ? "PATCH" : "POST", auth: true, authToken: context.token, body: payload, expectNoContent: true,
         collectionReplay,
       });
+      // A tracking rewrite can retire this edit's UI context while the
+      // server is accepting it. Report that result without refreshing it.
+      accepted?.();
     };
     const write = send();
     const confirmed = write.then(async () => {
@@ -153,7 +156,7 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
       const remaining = ["type", "rate", "comment", "tags", "private"].some(key => Object.hasOwn(pending, key));
       return { ...saved, pendingCollection: conflict && remaining ? pending : null };
     });
-    state.ratingWrite = { context, exists, confirmed };
+    state.ratingWrite = { context, exists, createdAt: metadata.createdAt, confirmed };
     render();
     void confirmed.then((saved) => {
       if (state.ratingWrite?.context !== context) return;
@@ -299,7 +302,7 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
         state.pendingCollection = saved.pendingCollection;
       }
       const tokenUsername = await getCurrentUsername(context.token);
-      if (!isCollectionOperationContextCurrent(context)) return;
+      if (!isCollectionOperationContextCurrent(context) || state.collectionEditContext !== deleting) return;
       if (!tokenUsername) throw new Error("无法读取 Access Token 对应的 Bangumi 账号，已停止删除。");
       // A previous save may still be in backoff. Let a sent request settle
       // but do not dispatch any queued retries across the deletion.
@@ -307,7 +310,7 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
         if (scope.origin.subjectId === subjectId && scope.origin.accountVersion === context.accountVersion) scope.closed = true;
       }
       bridgeStarted = true;
-      await trackCollectionWrite(requestBangumiFirstPartyDelete(subjectId, tokenUsername, context.token, context), subjectId, context.accountVersion);
+      await trackCollectionWrite(requestBangumiFirstPartyDelete(subjectId, tokenUsername, context.token, deleting), subjectId, context.accountVersion);
       // Invalidate outstanding chapter writes even if this subject has already
       // been reopened or a replacement collection is created before they finish.
       writes.deletionVersion = (writes.deletionVersion || 0) + 1;
@@ -317,8 +320,11 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
       delete writes.recoveredProgress;
       writes.progressMissing = false;
       state.manualProgressWrites?.delete(`${context.accountVersion}:${subjectId}`);
+      // The bridge requires an authenticated 404 after the explicit deletion.
+      // A transient 404 during an ordinary collection read never gets here.
+      await state.notifyEpisodeChange?.(context, undefined, "deleted");
     } catch (error) {
-      if (!isCollectionOperationContextCurrent(context)) return;
+      if (!isCollectionOperationContextCurrent(context) || state.collectionEditContext !== deleting) return;
       // Account lookup is read-only. A cancelled bridge advances the
       // version twice, on start and settlement. Recheck reads and expiry
       // under a fresh owner so no old delayed callback can run again.

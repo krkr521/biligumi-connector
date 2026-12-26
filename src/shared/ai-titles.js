@@ -672,8 +672,14 @@
         if (!hasVideoDecision(id) || manual) {
           const stamp = videoStamp();
           // A manual choice made while the model was answering wins.
-          const live = () => active === request && current() && stamp === videoStamp()
-            && getLongVideoEpisodeModeDecision() == null;
+          const acceptDecision = () => {
+            if (active !== request || !current() || stamp !== videoStamp()) return false;
+            if (getLongVideoEpisodeModeDecision() == null) return true;
+            // The user chose a mode while we waited. Keep local episode
+            // matching available even if this reply failed or arrived late.
+            request.fixed = true;
+            return false;
+          };
           const duration = Math.round(getLongVideoDurationSeconds(getActiveVideoElement()));
           const playlistMatch = {
             candidates: aiPlaylistCandidates([state.subject]), parts: [], firstPart: 1, includeEpisodeSpan: true,
@@ -682,14 +688,14 @@
           request.checkingVideo = true;
           try {
             const reply = await requestCurrentTitle({ ...fields, playlistMatch }, raw);
-            if (!live()) return;
+            if (!acceptDecision()) return;
             const prompt = state.longVideoBindingPrompt;
             if (prompt?.saving && prompt.mode === "identify" && prompt.subjectId === id) {
               // Keep the previous retry available if the queued save fails.
               if (!videoDecision?.error) return;
             } else rememberVideoDecision(stamp, id, reply);
           } catch (error) {
-            if (!live()) return;
+            if (!acceptDecision()) return;
             rememberVideoFailure(stamp, id, error);
           } finally {
             request.checkingVideo = false;
@@ -823,6 +829,12 @@
           || (videoDecision.kind === "unavailable" && videoDecision.id == null)) return videoDecision.kind;
         return "unverified";
       }
+      // Another P can change while a long-video preview is running. Its
+      // ranking is obsolete, but that does not authorize the local default.
+      if (!state.subjectId && active?.preview && current()) {
+        if (active.preview.error) return "unavailable";
+        if (active.preview.stale || (active.preview.pending && !preview())) return "unverified";
+      }
       if (confirmedSingle(id) != null) return "single";
       // A failed whitelist read can precede the request signature and
       // even the duration. Leave the mode up to the user in that case.
@@ -865,6 +877,30 @@
       return item;
     }
 
+    // A repeated search can leave just one candidate. Offer a retry only
+    // when the current selection still needs a ranking or a video decision.
+    function previewInput() {
+      const results = state.nonMainResults;
+      if (!active?.result || !current() || state.subjectId || state.nonMainKeyword !== keyword()
+        || !results?.length || results.length > 8 || new Set(results.map(row => row.id)).size !== results.length) return null;
+      const subjectOnly = currentPartIsExtra();
+      const source = subjectOnly ? null : getAiPlaylistSource();
+      const video = /^\/video\/BV/i.test(state.routeSelectionKey);
+      const duration = video ? Math.round(getLongVideoDurationSeconds(getActiveVideoElement())) || null : null;
+      const long = duration > LONG_VIDEO_MIN_DURATION_SECONDS;
+      const recovery = active.result.recovery;
+      if (!source && results.length === 1 && (subjectOnly || !long) && !recovery) return null;
+      return { results, subjectOnly, source, video, duration, long, recovery };
+    }
+
+    // Never reuse an obsolete recommendation or mapping in the retry.
+    function previewStatus() {
+      const item = active?.preview;
+      if (!item || item.pending || (!item.stale && !item.error && !item.issue)) return preview();
+      if (item.keyword !== state.nonMainKeyword || !previewInput()) return null;
+      return preview() || { error: item.error || "将按当前分 P 标题和候选重新核对。", changed: !item.error };
+    }
+
     // A chapter match for a bound subject only affects the highlight.
     // A stale request must never block the next selection's controls.
     function bindingPending() {
@@ -877,25 +913,17 @@
     async function preparePreview(manual = false) {
       const request = active;
       const binding = state.longVideoBindingPrompt;
-      let results = state.nonMainResults;
-      if (!request?.result || !current() || state.subjectId || document.hidden || binding?.saving
-        || state.nonMainKeyword !== keyword() || !results?.length || results.length > 8
-        || new Set(results.map(row => row.id)).size !== results.length) return;
-      const subjectOnly = currentPartIsExtra();
-      const source = subjectOnly ? null : getAiPlaylistSource();
+      if (document.hidden || binding?.saving) return;
+      const input = previewInput();
+      if (!input) return;
+      const { subjectOnly, source, video, duration, long, recovery } = input;
+      let results = input.results;
       const snapshot = JSON.stringify(source);
-      const video = /^\/video\/BV/i.test(state.routeSelectionKey);
-      const duration = video ? Math.round(getLongVideoDurationSeconds(getActiveVideoElement())) || null : null;
-      const long = duration > LONG_VIDEO_MIN_DURATION_SECONDS;
       const before = request.preview;
-      const recovery = request.result.recovery;
       // Fallback and recovery can repeat the same search in a new order.
       // Carry only the retry, and let that retry rank the latest rows.
-      if (!manual && before?.unchecked && before.keyword === state.nonMainKeyword && before.snapshot === snapshot) {
-        before.results = results;
-        before.identity = previewIdentity(results);
-        return;
-      }
+      if (!manual && (before?.error || before?.stale || before?.issue)
+        && before.keyword === state.nonMainKeyword && before.snapshot === snapshot) return;
       if (recovery && before && !manual && !before.ranges) return;
       if (before?.results === results && (before.pending || (!manual && before.snapshot === snapshot))) return;
       // Sidebar edits can fire repeatedly without a selection change.
@@ -903,7 +931,6 @@
       if (!manual && (state.searchResults?.length || (before?.source && (!source
         || before.source.scope !== source.scope || before.source.parts.length >= source.parts.length
         || !before.source.parts.every((title, i) => title === source.parts[i]))))) return;
-      if (!source && results.length === 1 && (subjectOnly || !long) && !recovery) return;
       let candidates = aiPlaylistCandidates(results);
       let identity = previewIdentity(results, candidates);
       const item = { results, source, snapshot, identity, keyword: state.nonMainKeyword, pending: true };
@@ -1066,8 +1093,8 @@
       if (!state.subjectId) return undefined;
       const key = selection();
       if (key === null) return undefined;
-      if (!current(key) || active.pending) return null;
-      if (currentPartIsExtra()) return null;
+      if (!current(key) || currentPartIsExtra()) return null;
+      if (active.pending) return active.checkingVideo && getLongVideoEpisodeModeDecision() === false ? undefined : null;
       if (active.error || active.fixed) return undefined;
       return active.chapter?.id ?? null;
     }
@@ -1099,10 +1126,10 @@
       }
       if (active.pending || active.chapter || active.fixed || state.longVideoBindingPrompt?.saving
         || (active.videoError && getLongVideoEpisodeModeDecision() != null)) return "";
-      const analysis = preview();
+      const analysis = previewStatus();
       const { error, issue } = analysis || active;
       if (!error && !issue) return "";
-      const label = !error ? issue : error.includes("超时") ? "AI 超时"
+      const label = analysis?.changed ? "候选或分 P 已更新" : !error ? issue : error.includes("超时") ? "AI 超时"
         : error.includes("未识别番名") ? "未识别番名"
         : error.includes("授权") ? "AI 未授权" : "AI 识别失败";
       const retryable = error || issue === "未识别集数" || issue === "未识别分篇";
@@ -1127,9 +1154,9 @@
         // A manual choice may have finished during the two storage reads.
         if (!enabled || !allowed() || stamp !== videoStamp() || subject !== state.subjectId
           || prompt !== state.longVideoBindingPrompt || prompt?.saving) return sync();
-        if (current() && !active.error && !preview()?.error) return sync();
+        if (current() && !active.error && !previewStatus()?.error) return sync();
       }
-      const item = preview();
+      const item = previewStatus();
       if (!item && active?.error && !state.subjectId && current() && state.nonMainResults?.length) {
         const recovery = getAiTitleRecovery();
         if (recovery?.season && recovery.keyword === state.nonMainKeyword) {

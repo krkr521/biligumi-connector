@@ -13,6 +13,7 @@ export type {
 };
 
 type AutoWatchFailure = { count: number; retryAt: number; circuitOpen: boolean };
+type VideoSourceOwner = { selection: string; src: string; duration: number; time: number; preload?: boolean };
 type AutoEpisodeOperation = CollectionOperationContext & AutoWatchMapping & Pick<ManualProgressQueue, "progress"> & {
   writing?: boolean;
   failureCancelled?: boolean;
@@ -38,14 +39,15 @@ declare const state: AutoWatchObservation & AutoWatchSync & Pick<import("./long-
   autoWatchEpisodeCheck?: { generation: number; syncKey: string };
   autoWatchEpisodeSrc?: string;
   observedSeasonEpisodeKey?: string;
-  videoSourceSelection?: string;
-  videoSourceOwners?: WeakMap<HTMLVideoElement, { selection: string; src: string }>;
+  videoSourceSelection?: VideoSourceOwner;
+  videoSourceOwners?: WeakMap<HTMLVideoElement, VideoSourceOwner>;
   autoWatchAuthBlocked: boolean;
   autoWatchRateLimitRetryAt: number;
   autoWatchFailures: Record<string, AutoWatchFailure>;
 };
 declare const showError: typeof import("./relay").showError;
 declare const handleAutoWatchSeekEnd: typeof import("./skip-controls").handleAutoWatchSeekEnd;
+declare const getLongVideoDurationSeconds: typeof import("./long-video").getLongVideoDurationSeconds;
 declare const isVideoCollectionSelectionAheadOfRoute: typeof import("./episode-recognition").isVideoCollectionSelectionAheadOfRoute;
 declare const refreshEpisodeContextIfChanged: typeof import("./episode-recognition").refreshEpisodeContextIfChanged;
 declare const isSupportedWatchPage: typeof import("./api").isSupportedWatchPage;
@@ -259,6 +261,12 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
 
   async function checkAutoWatchProgress(): Promise<void> {
     if (state.routeRefreshPending && state.routePlayback) return;
+    // Even an unresolved heading or uploader owns its player. Keep the
+    // source identity separate from permission to sample or write progress.
+    if ((state.waitingForOwnerCard || state.unconfirmedVideoTitle) && state.routeSelectionKey && !state.routeRefreshPending
+      && state.routeSelectionKey === getCurrentRouteSelectionKey() && !isVideoCollectionSelectionAheadOfRoute()) {
+      getActiveVideoElement(false, true);
+    }
     // The page snapshot can confirm a reused card without any DOM mutation.
     // Discard the old sample even when this check resolves the new owner.
     if (state.waitingForOwnerCard && !state.routeRefreshPending && !isVideoCollectionSelectionAheadOfRoute()) {
@@ -679,13 +687,39 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     const route = state.routeSelectionKey;
     const selection = /^\/bangumi\/play\/(?:ss|md)\d+$/i.test(route) ? state.observedSeasonEpisodeKey
       : route?.replace(/^\/bangumi\/play\/ep(\d+)$/i, "bangumi:ep$1");
+    const previous = state.videoSourceSelection;
+    const archive = selection && /^\/video\//i.test(selection);
+    const near = (a: number, b: number) => a > 0 && b > 0 && Math.abs(a - b) <= 3;
     const active = Array.from(document.querySelectorAll("video"))
       .filter((video) => {
         if (video.isConnected === false || video.hidden || !(video.readyState > 0)) return false;
         // A new title, active part and uploader can all precede the player
         // switch. Keep the old duration and playback on their own part or EP.
-        const owner = video.currentSrc && state.videoSourceOwners?.get(video);
-        if (owner && owner.src === video.currentSrc && selection && owner.selection !== selection) return false;
+        const owner = state.videoSourceOwners?.get(video);
+        const sameSource = video.currentSrc && owner?.src === video.currentSrc;
+        if (sameSource && selection && owner.selection !== selection) {
+          if (owner.preload) {
+            // A just-preloaded quality switch still matches the previous
+            // player. Defer to a known conflicting length on the new route.
+            const expected = archive && getLongVideoDurationSeconds(null);
+            if (expected && near(owner.duration, video.duration) && !near(expected, video.duration)) return false;
+          } else {
+            // A reused MediaSource URL alone cannot prove a switch. Require
+            // a reset and a new part duration that excludes the old media.
+            if (!archive || !(video.currentTime < owner.time) || !Number.isFinite(owner.duration)
+              || !(owner.duration > 0) || near(video.duration, owner.duration)) return false;
+            const expected = getLongVideoDurationSeconds(null);
+            if (near(expected, owner.duration) || !near(expected, video.duration)) return false;
+          }
+        } else if ((!sameSource || owner.preload || video.currentTime < owner.time)
+          && archive && video.currentSrc && previous?.selection === selection
+          && previous.duration > 0 && Number.isFinite(video.duration) && video.duration > 0
+          && Math.abs(previous.duration - video.duration) > 3) {
+          // The replacement may start well before navigation. Require the
+          // declared duration to corroborate the previously observed media.
+          const expected = getLongVideoDurationSeconds(null);
+          if (near(expected, previous.duration) && !near(expected, video.duration)) return false;
+        }
         const rect = video.getBoundingClientRect();
         if (!(rect.width > 120 && rect.height > 80)) return false;
         // The previous player can retain a larger layout box after a switch.
@@ -707,18 +741,26 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
       .sort((a, b) => (b.clientWidth * b.clientHeight) - (a.clientWidth * a.clientHeight))[0] || null;
     if (observeSource && active?.currentSrc && selection) {
       const owners = state.videoSourceOwners ||= new WeakMap();
-      if (owners.get(active)?.src !== active.currentSrc) {
+      let owner = owners.get(active);
+      if (owner?.src !== active.currentSrc || owner.selection !== selection || owner.preload) {
+        const source = { selection, src: active.currentSrc, duration: active.duration, time: active.currentTime };
         // Replacement media can start just before navigation. Do not
         // attribute it to an already loaded episode on a preload or
         // the first playing event alone. Wait for a playback sample.
-        if (state.videoSourceSelection === selection) {
+        if (previous?.selection === selection && previous.src !== active.currentSrc) {
           const played = active.played;
           const last = played.length - 1;
-          if (last < 0 || played.end(last) - played.start(last) < AUTO_WATCH_TIMEUPDATE_MIN_INTERVAL_MS / 1000) return active;
+          if (last < 0 || played.end(last) - played.start(last) < AUTO_WATCH_TIMEUPDATE_MIN_INTERVAL_MS / 1000) {
+            if (near(previous.duration, active.duration)) owners.set(active, { ...source, preload: true });
+            return active;
+          }
         }
-        owners.set(active, { selection, src: active.currentSrc });
+        owner = source;
+        owners.set(active, owner);
       }
-      state.videoSourceSelection = selection;
+      if (Number.isFinite(active.duration) && active.duration > 0) owner.duration = active.duration;
+      owner.time = active.currentTime;
+      state.videoSourceSelection = owner;
     }
     return active;
   }

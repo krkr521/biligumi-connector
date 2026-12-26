@@ -15,7 +15,7 @@ declare const parseTags: typeof import("./input").parseTags;
 
   async function saveCollectionEditor(): Promise<void> {
     const editorContext = state.collectionEditorContext;
-    if (editorContext?.saving) return;
+    if (editorContext?.saving || (editorContext?.submission?.tracking && state.routeRefreshPending)) return;
     if (!editorContext?.subjectId || !isRouteContextCurrent(editorContext) || Number(state.subjectId) !== Number(editorContext.subjectId)) {
       if (state.collectionEditorOpen) {
         state.collectionEditorOpen = false;
@@ -42,7 +42,7 @@ declare const parseTags: typeof import("./input").parseTags;
     // form's defaults into edits to fields such as privacy, tags or comment.
     const initial = editorContext.initialCollection;
     const ensureCollection = () => {
-      if (initial !== undefined && Boolean(initial?.type) !== Boolean(state.collection?.type)) {
+      if (editorContext.removed || (initial !== undefined && Boolean(initial?.type) !== Boolean(state.collection?.type))) {
         throw new Error("收藏记录已变化，请刷新后重新编辑。");
       }
     };
@@ -74,6 +74,9 @@ declare const parseTags: typeof import("./input").parseTags;
     }
     const context = captureCollectionOperationContext();
     const searchSeq = subjectSearchSeq;
+    const submission = { tracking: false };
+    editorContext.submission = submission;
+    let accepted = false;
     setCollectionEditorSaving(editorContext, true);
     let saved: boolean;
     try {
@@ -86,10 +89,21 @@ declare const parseTags: typeof import("./input").parseTags;
         if (!confirmed || !current()) return;
         ensureCollection();
       }
-      saved = await writeCollectionEdit(context, payload, "正在保存记录...");
+      saved = await writeCollectionEdit(context, payload, "正在保存记录...", () => { accepted = true; });
     } finally {
-      setCollectionEditorSaving(editorContext, false);
+      // A renewed route owns a copy of the context for this same form.
+      // Never unlock another editor, even for the same subject and token.
+      const live = state.collectionEditorContext;
+      const current = live?.submission === submission ? live : null;
+      setCollectionEditorSaving(current || editorContext, false);
+      if (submission.tracking && current && context.subjectId === state.subjectId
+        && context.accountVersion === state.accountVersion && context.token === state.token) {
+        if (accepted && !current.removed) closeCollectionEditor();
+        else render();
+      }
     }
+    if (submission.tracking) return;
+    if (!saved && state.collectionEditorContext === editorContext) ensureCollection();
     if (!saved || !isCollectionOperationContextCurrent(context) || state.collectionEditContext !== context) return;
     if (state.collectionEditorContext === editorContext) {
       state.collectionEditorOpen = false;

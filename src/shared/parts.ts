@@ -169,7 +169,8 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
       owner = getVideoPartNodeBvid(row, row.getAttribute("href"), bvid);
     }
     if (owner === null || (owner && owner !== bvid)) return false;
-    const text = (node.getAttribute?.("title") || node.getAttribute?.("aria-label") || node.textContent || "").trim();
+    // Match the title the player exposes, not a sibling clock or badge.
+    const text = getVideoPartNodeTitle(node);
     if (!text) return true;
     const labels = isCurrentVideoLabel.owners ||= new WeakMap();
     const prior = labels.get(node);

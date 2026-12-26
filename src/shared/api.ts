@@ -45,7 +45,7 @@ interface WebRequest {
 }
 
 declare const state: Pick<CollectionState,
-  "token" | "username" | "accountVersion" | "collectionWrites" | "subjectBundleContext" | "collectionEditContext" | "confirmCurrentSession"
+  "token" | "username" | "accountVersion" | "collectionWrites" | "subjectBundleContext" | "collectionEditContext" | "confirmCurrentSession" | "catchUpEpisodeChange"
 > & { apiRelayAutoFallbackEnabled: boolean };
 declare const bgmRequest: typeof import("./relay").bgmRequest;
 declare const bgmRequestOnce: Platform["bgmRequestOnce"];
@@ -230,6 +230,13 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
 
   async function assertBgmReplayAllowed<T = void>(options: BgmTransportOptions, send?: () => Promise<T>): Promise<T | void> {
     const { auth, authToken, automaticRelay, relayConsumers } = options;
+    // An explicit removal can be followed by a new collection with the same
+    // field values. A verification GET alone cannot detect that replacement.
+    // Initial episode writes already checked the signal under the progress lock.
+    if (options.writeScope && (options.collectionReplay || options.writeScope.transport)
+      && state.catchUpEpisodeChange && !await state.catchUpEpisodeChange()) {
+      throw new Error("无法核对最新收藏状态，请刷新后重试。");
+    }
     // A different tab can rebind during backoff, the verification GET or a
     // relay prompt. Release the binding lock before reading credentials.
     if (options.revalidateBinding && !await options.revalidateBinding()) {

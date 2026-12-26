@@ -1013,6 +1013,76 @@ for (const [label, source] of [["userscript", userscriptSource], ["extension", e
     }
   });
 
+  test(label + ": the active player keeps its part across a reload, preload or delayed title", async () => {
+    for (const mode of ["preload", "no duration", "reload", "quality", "heading", "uploader",
+      "reuse", "early reuse", "ambiguous", "close", "variable", "ad"]) {
+      const sandbox = createSandbox(source);
+      const { video, state } = sandbox;
+      const listeners = {}, writes = [];
+      let played = 0;
+      Object.assign(video, { readyState: 4, duration: 120, currentSrc: "blob:A", tagName: "VIDEO", isConnected: true,
+        clientWidth: 900, clientHeight: 600, getBoundingClientRect: () => ({ width: 900, height: 600 }),
+        played: { get length() { return played ? 1 : 0; }, start: () => 0, end: () => played } });
+      sandbox.document.querySelectorAll = () => [video];
+      sandbox.getCurrentRouteSelectionKey = () => state.routeSelectionKey;
+      sandbox.getCurrentVideoPartContext = () => ({ partNo: sandbox.currentEpisode.sort, partCount: 2 });
+      sandbox.getPageInitialState = () => {
+        if (mode === "no duration") return {};
+        const pages = [{ page: 1, duration: 117 }, { page: 2, duration: mode === "close" || mode === "ambiguous" ? 118 : 6 }];
+        const data = label === "extension" ? { partDuration: pages[sandbox.currentEpisode.sort - 1] } : { pages };
+        return { videoData: { videos: 2, bvid: "BV1TEST", ...data } };
+      };
+      sandbox.patchImpl = async ([id]) => writes.push(id);
+      sandbox.autoWatchThreshold = 90;
+      sandbox.document.addEventListener = (name, callback) => { listeners[name] = callback; };
+      sandbox.window.setInterval = () => {};
+      runInSandbox(["getActiveVideoElement", "getLongVideoDurationSeconds"].map(name => extractFunction(source, name)).join("\n"), sandbox);
+      sandbox.bindAutoWatchProgressEvents();
+      state.routeSelectionKey = "/VIDEO/BV1TEST:p1";
+      if (mode === "heading") state.unconfirmedVideoTitle = "stale";
+      if (mode === "uploader") state.waitingForOwnerCard = {};
+      await playTo(sandbox, [105]);
+      state.unconfirmedVideoTitle = "";
+      state.waitingForOwnerCard = null;
+      if (mode === "variable") {
+        video.duration = 130;
+        await playTo(sandbox, [112, 119]);
+        assert.deepEqual(writes, [11], mode);
+        continue;
+      }
+      if (["preload", "no duration", "reload", "quality", "close", "ad"].includes(mode)) {
+        listeners.emptied({ target: video });
+        if (mode !== "reload") video.currentSrc = "blob:B";
+        if (mode === "preload" || mode === "no duration") video.duration = 6;
+        if (mode === "close") video.duration = 118;
+        await playTo(sandbox, [0.2]);
+        played = mode === "preload" || mode === "no duration" || mode === "ad" ? 2 : 0.25;
+        if (mode === "ad") {
+          video.duration = 15;
+          await playTo(sandbox, [9, 14]);
+          assert.deepEqual(writes, [], mode);
+          video.duration = 120;
+          await playTo(sandbox, [105, 109]);
+          assert.deepEqual(writes, [11], mode);
+          continue;
+        }
+        await playTo(sandbox, [played]);
+      }
+      if (mode === "early reuse") {
+        video.duration = 6;
+        await playTo(sandbox, [0.2]);
+      }
+      state.routeSelectionKey = "/VIDEO/BV1TEST:p2";
+      sandbox.currentEpisode = { id: 12, sort: 2 };
+      sandbox.routeRefreshSeq++;
+      sandbox.api.resetAutoWatchObservationState();
+      if (mode === "reuse") video.duration = 6;
+      if (mode === "ambiguous") video.duration = 116;
+      await playTo(sandbox, [video.duration * 0.8, video.duration * 0.95]);
+      assert.deepEqual(writes, ["preload", "reuse", "early reuse", "close"].includes(mode) ? [12] : [], mode);
+    }
+  });
+
   test(label + ": an old paused player cannot mask the new part even in a larger box", async () => {
     const sandbox = createSandbox(source);
     const original = "/VIDEO/BV1TEST:p1";

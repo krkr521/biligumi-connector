@@ -1385,6 +1385,28 @@ for (const [label, source] of sources) {
     }
   });
 
+  test(label + ": a verified deletion cannot be missed before a stale first edit or a retry with identical defaults", async () => {
+    for (const after of [0, 1, 2, 3]) {
+      const initial = { type: 3, rate: 0 };
+      const api = setupCollectionEdit(source, initial);
+      api.state.catchUpEpisodeChange = async () => {
+        if (api.calls.length === after) {
+          for (const scope of api.state.collectionWriteScopes.values()) scope.closed = true;
+        }
+        return true;
+      };
+      api.respond = async ({ method }) => {
+        if (api.calls.length === 1) throw Object.assign(new Error("lost"), { status: 503 });
+        return method === "GET" ? { ...initial } : null;
+      };
+      const saving = api.save({ rate: 8 });
+      if (after === 3) assert.equal(await saving, true);
+      else await assert.rejects(saving, /请求已结束/);
+      assert.deepEqual(api.calls.map(call => call.method), ["PATCH", "GET", "PATCH"].slice(0, after));
+      assert.equal(api.state.collectionWriteScopes.size, 0);
+    }
+  });
+
   test(label + ": a conflicting edit cannot be hidden by an older pending rating after refresh", async () => {
     for (const removed of [false, true]) {
       const old = { type: 3, rate: 4, comment: "accepted" };

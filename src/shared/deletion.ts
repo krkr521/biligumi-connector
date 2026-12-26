@@ -28,10 +28,13 @@ type SyncHistory = Record<string, {
 }>;
 type WatchedStatus = 0 | 2;
 type EpisodeRetryReceipt = [key: string, account: number, subject: number, episode: number | null, created: number];
+type CollectionRemoval = [key: string, account: number, subject: number, created: number];
 
 declare const state: Pick<CollectionState,
   "token" | "subjectId" | "accountId" | "accountVersion" | "busy" | "busyOwner" | "message" | "error" | "episodeCollections" | "collectionEditContext" | "collectionRefreshContext" | "manualProgressWrites" | "notifyEpisodeChange" | "checkProgressBinding" | "catchUpEpisodeChange" | "confirmCurrentSession" | "resumeEpisodeCheck" | "resumeRouteEpisodeCheck"
-> & Pick<import("./auto-watch").AutoWatchSync, "autoEpisodeSyncing"> & { subject: SubjectName | null; syncHistory: SyncHistory };
+  | "collection" | "pendingCollection" | "collectionStatusKnown" | "ratingWrite" | "subjectBundleContext" | "collectionDeleteConfirmContext" | "collectionWriteScopes"
+> & Pick<import("../types/transport").EditorState, "collectionEditorContext">
+  & Pick<import("./auto-watch").AutoWatchSync, "autoEpisodeSyncing"> & { subject: SubjectName | null; syncHistory: SyncHistory };
 declare const GM_closeTab: (() => void) | undefined;
 declare const DELETE_BRIDGE_GRACE_MS: number;
 declare function GM_openInTab(
@@ -389,6 +392,21 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     let sequence = 0;
     const waiting = new Set<string>();
     let handledCancellations: Set<string> | undefined;
+    let handledRemovals: Set<string> | undefined;
+    // The tenth field records only explicit, verified collection removals.
+    // Preserve them over the retry window even if another subject changes.
+    const removals = (signal: string): CollectionRemoval[] => {
+      const tail = signal.split("|", 10)[9];
+      if (!tail || tail.length > 4096) return [];
+      let entries: unknown;
+      try { entries = JSON.parse(tail); } catch (_) { return []; }
+      if (!Array.isArray(entries)) return [];
+      const now = Date.now();
+      return entries.slice(-32).filter(row => Array.isArray(row) && row.length === 4
+        && typeof row[0] === "string" && /^[a-z0-9]{1,16}:\d{1,12}$/.test(row[0])
+        && Number.isSafeInteger(row[1]) && row[1] > 0 && Number.isSafeInteger(row[2]) && row[2] > 0
+        && Number.isSafeInteger(row[3]) && row[3] > now - 24 * 60 * 60 * 1000);
+    };
     const invalidate = (ids?: number[], type?: WatchedStatus, missed = false) => {
       delete state.resumeEpisodeCheck;
       if (!state.subjectId || !state.token) return;
@@ -491,6 +509,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       // A preflight GET has not changed any episode. Subject 0 is ignored
       // by older tabs and cannot invalidate another pending save.
       const preflight = waitingForRelay && !ids?.length;
+      const removed = type === "deleted";
       const signal = [preflight ? 0 : context.subjectId, source, ++sequence];
       const key = source + ":" + sequence;
       context.finishEpisodeReceipt?.();
@@ -500,7 +519,8 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       }
       if (state.accountId && context.accountVersion === state.accountVersion && context.token === state.token) {
         signal.push(state.accountId, ids?.join(",") || "");
-        if (ids?.length && type != null) {
+        if (removed) signal.push(type);
+        else if (ids?.length && type != null) {
           const previous = getCollectionWriteState(context.subjectId).progressStale;
           if (previous) for (const id of ids) {
             previous.acknowledged?.confirmed.delete(id);
@@ -514,11 +534,22 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
           }
         }
       }
+      if (removed && !signal[3]) return Promise.resolve(undefined);
+      const writes = !removed && signal[3] && state.catchUpEpisodeChange ? getCollectionWriteState(context.subjectId, context.accountVersion) : undefined;
+      const deletion = writes?.deletionVersion;
       // A storage failure cannot turn a successful PATCH into a retry.
       // Different episodes can finish in parallel. Merge their receipts under
       // a short storage lock, never across a network request or a prompt.
       return withBindingsLock(async () => {
         const previous = await readValueFresh(STORAGE.episodeChange, "").catch(() => "");
+        let deleted = removals(previous);
+        // A successful reply can be older than a deletion already in storage.
+        // Reuse this locked read before publishing it or continuing a batch.
+        if (writes && deleted.some(([, account, subject]) => account === state.accountId && subject === context.subjectId)
+          && isCollectionOperationContextCurrent(context)) {
+          await state.catchUpEpisodeChange?.(previous);
+          if (deletion !== writes.deletionVersion) return;
+        }
         // A no-op target can retire another tab's retry without an authorized
         // PATCH. A token replacement may have won while we waited for storage.
         const unchanged = !waitingForRelay && ids?.length && type == null && context.progressRetry;
@@ -534,11 +565,11 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         const receipts = readEpisodeRetryReceipts(previous)
           .filter(([id]) => !id.startsWith(source + ":") || waiting.has(id));
         const accountId = Number(signal[3]);
-        if (accountId && ids?.length) {
+        if (accountId && (removed || ids?.length)) {
           for (const receipt of receipts) {
             const [, account, subject, id] = receipt;
             if (id !== null && account === accountId && subject === context.subjectId
-              && (!id || ids.includes(id) || batchIds?.includes(id))) receipt[3] = null;
+              && (removed || !id || ids?.includes(id) || batchIds?.includes(id))) receipt[3] = null;
           }
         }
         const target = context.progressRetry ? 0 : ids?.[0];
@@ -564,15 +595,84 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
           while (signal.length < 8) signal.push("");
           signal.push(JSON.stringify(cancelled.slice(-32)));
         }
+        for (const row of deleted) if (row[3] > now) row[3] = now;
+        if (accountId && removed) {
+          deleted = deleted.filter(([, owner, target]) => owner !== accountId || target !== context.subjectId);
+          deleted.push([key, accountId, context.subjectId, now]);
+        }
+        if (deleted.length) {
+          while (signal.length < 9) signal.push("");
+          signal.push(JSON.stringify(deleted.slice(-32)));
+        }
         const value = signal.join("|");
         await writeValueAsync(STORAGE.episodeChange, value);
         return value;
       }).catch(() => undefined);
     };
+    const retireCollection = (removedAt: number) => {
+      const subject = state.subjectId;
+      if (!subject) return;
+      // A former POST may have succeeded before its response went missing.
+      // Only a newer, intentional creation survives this removal.
+      const creation = state.ratingWrite?.exists === false ? state.ratingWrite.createdAt : undefined;
+      if (creation && creation > removedAt && creation <= Date.now()) return;
+      const pending = state.pendingCollection;
+      if (!state.ratingWrite && pending && pending.accountVersion === state.accountVersion && pending.subjectId === subject
+        && pending.createdAt > removedAt && pending.createdAt <= Date.now()) return;
+      const writes = getCollectionWriteState(subject);
+      const editor = state.collectionEditorContext?.subjectId === subject ? state.collectionEditorContext : null;
+      if (!state.collection && !pending && !state.ratingWrite && !writes.activeProgressReads
+        && !editor?.initialCollection?.type && !state.collectionRefreshContext?.progressRefresh) return;
+      writes.deletionVersion = (writes.deletionVersion || 0) + 1;
+      writes.pendingEpisodeReplies?.forEach(reply => { reply.superseded = true; });
+      writes.unverifiedEpisodes?.clear();
+      writes.acknowledgedConflicts?.clear();
+      delete writes.progressStale;
+      delete writes.recoveredProgress;
+      writes.progressMissing = false;
+      for (const scope of state.collectionWriteScopes.values()) {
+        if (scope.origin.subjectId === subject && scope.origin.accountVersion === state.accountVersion) scope.closed = true;
+      }
+      state.manualProgressWrites.delete(state.accountVersion + ":" + subject);
+      cancelPendingAutoWatch(getNormalEpisodes().map(ep => ep.id));
+      state.pendingCollection = null;
+      state.ratingWrite = null;
+      state.collectionEditContext = null;
+      state.collectionDeleteConfirmContext = null;
+      // The draft can survive a tracking-only URL change and a fresh GET
+      // that already sees a replacement. Leave its text available for copying.
+      if (editor) editor.removed = true;
+      state.collectionRefreshContext = captureCollectionOperationContext();
+      state.subjectBundleContext = null;
+      state.episodeCollections = [];
+      state.collection = null;
+      // Another page may already have created a replacement. Only this
+      // page's fresh private read may re-enable editing or creation.
+      state.collectionStatusKnown = false;
+      const owner = state.busyOwner as Partial<CollectionOperationContext> | null;
+      if (owner?.subjectId === subject && owner.accountVersion === state.accountVersion && owner.token === state.token) {
+        state.busy = false;
+        state.busyOwner = null;
+      }
+      if (!state.busy) {
+        state.error = "";
+        state.message = "其他标签页已删除收藏，请刷新后核对当前记录。";
+      }
+      render();
+    };
     return (value, missed = false, previous = "") => {
       if (typeof value !== "string") return;
-      const [subject, sender, sequence, account, affected, action, unchanged, , cancelled] = value.split("|");
+      const [subject, sender, sequence, account, affected, action, unchanged, , cancelled, deleted] = value.split("|");
       if (!sender || !state.subjectId || !state.token) return;
+      handledRemovals ??= new Set(removals(previous).map(([seen]) => seen));
+      if (deleted) {
+        for (const [receipt, owner, target, created] of removals(value)) {
+          if (handledRemovals.has(receipt)) continue;
+          handledRemovals.add(receipt);
+          if (owner === state.accountId && target === state.subjectId && !receipt.startsWith(source + ":")) retireCollection(created);
+        }
+        if (handledRemovals.size > 32) handledRemovals = new Set([...handledRemovals].slice(-32));
+      }
       // Catch-up can overtake several delayed storage events. Remember the
       // handled IDs so they cannot cancel a later rewatch of the same episode.
       handledCancellations ??= new Set(readEpisodeRetryReceipts(previous, true).map(([seen]) => seen));
@@ -597,7 +697,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         if (handledCancellations.size > 32) handledCancellations = new Set([...handledCancellations].slice(-32));
         if (ids.length) cancelPendingAutoWatch(ids);
       }
-      if (sender === source) return;
+      if (sender === source || action === "deleted") return;
       if (account && state.accountId && account !== String(state.accountId)) return;
       if (subject !== String(state.subjectId)) {
         if (missed && account && account === String(state.accountId) && /^[1-9]\d*$/.test(subject)) invalidate(undefined, undefined, true);
@@ -1018,6 +1118,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       queue.verifying = true;
       try {
         const rows = await readEpisodeWriteResult(context, manual);
+        if (manual && active() && state.catchUpEpisodeChange) await state.catchUpEpisodeChange();
         if (!active() || queue.latest !== context) return false;
         if (writes.count || version !== writes.version || publishedRead !== writes.publishedRead
           || (stale !== writes.progressStale && (!context.progressRetry?.resumed || remote !== writes.remoteProgressVersion))
@@ -1345,9 +1446,11 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
           && (!automatic || (state.autoEpisodeSyncing === context && !automatic.failureCancelled && (!canContinue || canContinue())
             && getEpisodeCollectionType(id) !== 2));
         if (acquire) release = await acquire();
-        if (automatic && state.catchUpEpisodeChange) {
+        if (state.catchUpEpisodeChange) {
           // A later sample can try again after a transient local read error.
-          if (!current() || !await state.catchUpEpisodeChange() || !current()) return false;
+          if (!current()) return false;
+          const checked = await state.catchUpEpisodeChange();
+          if (!current() || (automatic && !checked)) return false;
         }
         if (acquire) {
           if (!current()) return false;
@@ -1432,7 +1535,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       // A waiting retry can acquire our lock before an asynchronous
       // notification reaches storage. Publish the newer target first.
       if (state.notifyEpisodeChange) await state.notifyEpisodeChange(context, episodeIds, type, batchIds);
-      if (reply.superseded) return false;
+      if (reply.superseded || deletionVersion !== writes.deletionVersion) return false;
     } catch (error) {
       if (reply.superseded || deletionVersion !== writes.deletionVersion) return false;
       if (isEpisodeWriteUncertain(error)) {

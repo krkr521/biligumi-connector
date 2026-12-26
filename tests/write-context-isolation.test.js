@@ -2639,6 +2639,284 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a verified collection removal retires old progress across tabs without blocking a new collection", async () => {
+    for (const mode of ["auto", "single", "batch", "late", "recreated", "other account", "other subject", "error", "storage"]) {
+      const calls = [], locks = progressLocks(), gate = deferred();
+      let stored = "", now = 1000000;
+      const tab = (accountId = 77, subjectId = 101) => {
+        const scope = progressSandbox(source, extension, {
+          navigator: { locks }, Date: { now: () => now }, window: { setTimeout: noop, addEventListener: noop },
+          document: { addEventListener: noop, querySelector: () => ({ value: "1" }) },
+          readValue: () => stored, readValueFresh: async key => key === scope.STORAGE.token ? scope.state.token : stored,
+          writeValueAsync: async (_key, signal) => {
+            if (mode === "storage") throw new Error("offline");
+            stored = signal;
+          },
+          getCurrentNormalEpisode: () => scope.state.episodes[0],
+          getCurrentUsername: async () => "account_A",
+          requestBangumiFirstPartyDelete: async () => {
+            if (mode === "error") throw new Error("not verified");
+          },
+          bgmRequest: async (_path, { body }) => { if (body.episode_id) calls.push([...body.episode_id]); },
+        }, ["bindEpisodeProgressChanges", "bindPlaybackReturn", "deleteCollection", "mergePendingCollection"]);
+        Object.assign(scope.state, { accountId, subjectId, accountVersion: 1 });
+        const receive = scope.api.bindPlaybackReturn(noop);
+        return { ...scope, receive };
+      };
+      const player = tab(), peer = tab(mode === "other account" ? 88 : 77, mode === "other subject" ? 202 : 101);
+      await player.api.writeCollectionEdit(player.api.captureCollectionOperationContext(), { rate: 5 }, "saving");
+      assert.equal(player.api.mergePendingCollection(null).rate, 5, "a transient 404 is not a deletion");
+      player.state.busy = false;
+      player.state.busyOwner = null;
+      const lock = locks.request("biligumi-connector-progress-v1:101", () => gate.promise);
+      const queued = mode === "single" ? player.api.toggleEpisode(1001, false)
+        : mode === "batch" ? player.api.saveProgressFromInput() : player.api.checkAutoWatchProgress();
+      await new Promise(setImmediate);
+      if (mode === "error") await assert.rejects(peer.api.deleteCollection(101), /not verified/);
+      else {
+        await peer.api.deleteCollection(peer.state.subjectId);
+        assert.equal(peer.state.collection, null, "an unavailable notification cannot undo a successful deletion");
+      }
+      const removed = stored;
+      if (mode === "late") {
+        now += 5 * 60 * 1000 + 1;
+        const other = tab(88, 202);
+        await other.state.notifyEpisodeChange(other.api.captureCollectionOperationContext(), [2002], 2);
+      }
+      if (mode === "recreated") {
+        await peer.api.writeCollectionEdit(peer.api.captureCollectionOperationContext(), { type: 3 }, "creating");
+        peer.receive(removed);
+        assert.equal(peer.state.collection.type, 3);
+        player.receive(removed);
+      }
+      gate.resolve();
+      await Promise.all([queued, lock]);
+      await new Promise(setImmediate);
+      const retired = !["other account", "other subject", "error", "storage"].includes(mode);
+      assert.deepEqual(calls, retired ? [] : [[1001]], mode);
+      if (retired) {
+        assert.equal(player.state.pendingCollection, null);
+        assert.equal(player.state.collection, null);
+        assert.equal(player.state.collectionStatusKnown, false, "require a private read before recreating");
+        assert.equal(player.state.busy, false);
+        player.state.collection = { type: 3, rate: 0 };
+        player.state.collectionStatusKnown = true;
+        player.receive("202|later|1|88|2002|2");
+        player.receive(removed);
+        assert.equal(player.state.collection.rate, 0, "a delayed duplicate cannot remove a replacement");
+      }
+      assert.equal(locks.held.size, 0, mode);
+      assert.doesNotMatch(removed, /TOKEN_A|account_A/);
+    }
+  });
+
+  test(label + ": deletion receipts guard outstanding reads, creations and confirmation under the existing storage lock", async () => {
+    for (const mode of ["read", "create", "newer", "confirmed", "stale delete", "editor", "expired", "wrong owner", "malformed", "already seen"]) {
+      const started = deferred(), resume = deferred();
+      const now = 90_000_000;
+      const receipt = ["peer:1", mode === "wrong owner" ? 66 : 77, 101,
+        mode === "expired" ? now - 24 * 60 * 60 * 1000 : ["newer", "confirmed"].includes(mode) ? now - 1 : now];
+      const signal = '101|peer|1|77||deleted||||' + (mode === "malformed" ? "{" : JSON.stringify([receipt]));
+      let held = false, entered = 0, installed = 0;
+      const scope = progressSandbox(source, extension, {
+        Date: { now: () => now }, window: { setTimeout: noop, addEventListener: noop },
+        document: { addEventListener: noop, querySelector: () => null },
+        readValue: () => mode === "already seen" ? signal : "",
+        readValueFresh: async key => {
+          if (key === scope.STORAGE.token) return scope.state.token;
+          if (mode === "stale delete") assert.equal(held, true);
+          return signal;
+        },
+        withBindingsLock: async task => {
+          assert.equal(held, false, "never request the storage lock recursively");
+          entered++;
+          held = true;
+          try { return await task(); } finally { held = false; }
+        },
+        getCurrentUsername: async () => "account_A", createDeleteBridgeNonce: () => "nonce",
+        writeJsonValueAsync: async () => { installed++; },
+        bgmRequest: async (path, { method }) => {
+          if (path.startsWith("/v0/subjects/")) return { id: 101 };
+          started.resolve();
+          await resume.promise;
+          return method === "POST" ? null : { type: 3, rate: 4 };
+        },
+        parseTags: () => [],
+      }, ["bindEpisodeProgressChanges", "bindPlaybackReturn", "deleteCollection", "requestBangumiFirstPartyDelete", "saveCollectionEditor"], true);
+      const { state, api } = scope;
+      state.accountVersion = 1;
+      api.bindPlaybackReturn(noop);
+      if (mode === "editor") {
+        state.collectionEditorContext = { ...api.captureCollectionOperationContext().pageContext, subjectId: 101, initialCollection: state.collection };
+        await state.catchUpEpisodeChange();
+        state.collection = { type: 3, rate: 0 };
+        state.collectionEditorContext = { ...state.collectionEditorContext };
+        await assert.rejects(api.saveCollectionEditor(), /收藏记录已变化/);
+        continue;
+      }
+      if (mode === "stale delete") {
+        await api.deleteCollection(101);
+        assert.equal(entered, 1);
+        assert.equal(held, false);
+        assert.equal(installed, 0, "an old confirmation may not issue a second bridge task");
+        assert.equal(state.collection, null);
+        continue;
+      }
+      if (["read", "create", "newer", "confirmed"].includes(mode)) {
+        state.collection = null;
+        const request = mode === "read" ? api.loadSubjectBundle()
+          : api.writeCollectionEdit(api.captureCollectionOperationContext(), { type: 3 }, "creating");
+        await started.promise;
+        if (mode === "confirmed") {
+          resume.resolve();
+          await request;
+        }
+        await state.catchUpEpisodeChange();
+        resume.resolve();
+        await request;
+        const active = ["newer", "confirmed"].includes(mode);
+        assert.equal(Boolean(state.collection?.type), active, mode);
+        assert.equal(state.collectionStatusKnown, active, mode);
+        if (!active) assert.equal(state.busy, false);
+      } else {
+        await state.catchUpEpisodeChange();
+        assert.equal(state.collection.rate, 4, mode);
+      }
+    }
+  });
+
+  test(label + ": a deletion during an episode read or PATCH cannot publish a stale mark or resume a two-part batch", async () => {
+    for (const mode of ["preflight", "batch", "single", "older receipt"]) {
+      const calls = [], locks = progressLocks();
+      const removal = '101|peer|1|77||deleted||||' + JSON.stringify([["peer:1", 77, 101, Date.now()]]);
+      let stored = mode === "older receipt" ? removal : "";
+      const scope = progressSandbox(source, extension, {
+        navigator: { locks }, window: { setTimeout: noop, addEventListener: noop },
+        document: { addEventListener: noop, querySelector: () => ({ value: "1" }) },
+        readValue: () => stored, readValueFresh: async key => key === scope.STORAGE.token ? scope.state.token : stored,
+        writeValueAsync: async (_key, signal) => { stored = signal; },
+        bgmRequestPagedData: async () => {
+          if (mode === "preflight") stored = removal;
+          return { data: [{ episode: { id: 1002 }, type: 2 }] };
+        },
+        bgmRequest: async (_path, { body }) => {
+          calls.push([...body.episode_id]);
+          if (mode !== "older receipt") stored = removal;
+        },
+      }, ["bindEpisodeProgressChanges", "bindPlaybackReturn"], true);
+      const { state, api } = scope;
+      state.accountVersion = 1;
+      state.episodeCollections = [{ episode: { id: 1002 }, type: 2 }];
+      api.bindPlaybackReturn(noop);
+      if (mode === "preflight") api.getCollectionWriteState(101).progressStale = {};
+      if (mode === "single") await api.toggleEpisode(1001, false);
+      else await api.saveProgressFromInput();
+      assert.deepEqual(calls, mode === "preflight" ? [] : mode === "older receipt" ? [[1001], [1002]] : [[1001]], mode);
+      if (mode !== "older receipt") {
+        assert.equal(stored, removal, mode);
+        assert.equal(state.collection, null, mode);
+        assert.equal(state.episodeCollections.length, 0);
+        assert.equal(state.busy, false);
+      }
+      assert.equal(locks.held.size, 0);
+    }
+  });
+
+  test(label + ": returning to a fresh collection after a missed deletion never retires the new record or another account", async () => {
+    for (const mode of ["other subject", "delivered elsewhere", "other account", "new owner creates"]) {
+      let stored = "";
+      const scope = progressSandbox(source, extension, {
+        window: { setTimeout: noop, addEventListener: noop }, document: { addEventListener: noop, querySelector: () => null },
+        readValue: () => stored, readValueFresh: async key => key === scope.STORAGE.token ? scope.state.token : stored,
+      }, ["bindEpisodeProgressChanges", "bindPlaybackReturn"], true);
+      const { state, api } = scope;
+      Object.assign(state, { subjectId: 202, accountVersion: 1 });
+      const receive = api.bindPlaybackReturn(noop);
+      stored = '101|peer|1|77||deleted||||' + JSON.stringify([["peer:1", 77, 101, Date.now()]]);
+      if (mode === "delivered elsewhere") receive(stored);
+      if (mode === "other account" || mode === "new owner creates") {
+        Object.assign(state, { accountId: 88, accountVersion: 2, token: "TOKEN_B", username: "account_B" });
+      }
+      Object.assign(state, { subjectId: 101, collection: null, collectionStatusKnown: mode === "new owner creates" });
+      if (mode === "new owner creates") {
+        const creating = api.writeCollectionEdit(api.captureCollectionOperationContext(), { type: 3, rate: 9 }, "creating");
+        await state.catchUpEpisodeChange();
+        assert.equal(await creating, true);
+      } else await api.loadSubjectBundle();
+      assert.equal(state.collection.rate, 9, mode);
+      await state.catchUpEpisodeChange();
+      assert.equal(state.collection?.rate, 9, mode);
+      receive("202|other|2|88|2002|2");
+      receive(stored);
+      assert.equal(state.collection?.rate, 9, mode);
+    }
+  });
+
+  test(label + ": a token renewal scopes deletion receipts around the identity lookup and the first private read", async () => {
+    for (const mode of ["unknown", "other account", "other subject", "lookup retired", "during read", "known", "late", "silent", "carried"]) {
+      let stored = "", reads = 0, checks = 0;
+      const lookup = deferred(), identity = deferred(), privateRead = deferred(), answer = deferred();
+      const owner = mode === "other account" ? 88 : 77;
+      const target = mode === "other subject" ? 202 : 101;
+      const scope = bundleSandbox(source, extension, {
+        window: { setTimeout: noop, addEventListener: noop }, document: { addEventListener: noop, querySelector: () => null },
+        readValue: () => stored, readValueFresh: async key => {
+          if (key === scope.STORAGE.token) return scope.state.token;
+          checks++;
+          return stored;
+        },
+        bgmRequest: async (path, options) => {
+          if (path === "/v0/me") {
+            assert.equal(options.authToken, "TOKEN_B");
+            lookup.resolve();
+            return identity.promise;
+          }
+          if (path.startsWith("/v0/subjects/")) return { id: 101, name: "A" };
+          assert.equal(path, "/v0/users/user" + owner + "/collections/101");
+          reads++;
+          privateRead.resolve();
+          return answer.promise;
+        },
+      }, ["getCurrentUsername", "getCollectionReadPath", "bindEpisodeProgressChanges", "bindPlaybackReturn"]);
+      const { api, state } = scope;
+      state.accountVersion = 1;
+      const receive = api.bindPlaybackReturn(noop);
+      api.setAccessTokenState("TOKEN_B");
+      if (mode === "known") {
+        state.accountId = 77;
+        state.username = "user77";
+        state.confirmCurrentSession = async () => { lookup.resolve(); await identity.promise; return true; };
+      }
+      const loading = api.loadSubjectBundle();
+      await lookup.promise;
+      assert.equal(state.accountId, mode === "known" ? 77 : null);
+      const tail = JSON.stringify([["peer:1", 77, target, Date.now()]]);
+      const removal = target + "|peer|1|77||deleted||||" + tail;
+      if (mode !== "during read") stored = mode === "carried" ? '202|peer|2|88|2001|2||||' + tail : removal;
+      if (mode === "unknown") receive(removal);
+      if (mode === "lookup retired") api.setAccessTokenState("TOKEN_C");
+      identity.resolve({ id: owner, username: "user" + owner });
+      if (mode === "lookup retired") {
+        await loading;
+        assert.equal(reads, 0);
+        assert.equal(state.accountId, null);
+        continue;
+      }
+      await privateRead.promise;
+      assert.equal(checks, 1, "one local read before loading the private collection");
+      if (mode === "during read") receive(removal);
+      answer.resolve({ type: 3, rate: 9 });
+      await loading;
+      if (mode === "silent") await state.catchUpEpisodeChange();
+      else receive(stored);
+      receive("202|older|1|88|2002|2");
+      receive(removal);
+      assert.equal(state.collection?.rate, mode === "during read" ? undefined : 9, mode);
+      assert.equal(reads, 1);
+      assert.equal(state.accountId, owner);
+    }
+  });
+
   test(label + ": a visible player coalesces remote progress checks without overwriting unrelated or newer state", async () => {
     for (const mode of ["complete", "offline", "missing", "newer", "focus lost", "account", "route", "writing", "reading"]) {
       let focused = false, focus, reads = 0, renders = 0;

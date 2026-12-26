@@ -337,7 +337,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     await panel.preparePreview();
     assert.equal(calls.length, 2);
     assert.match(panel.footer(), /ai-recognize/);
-    assert.equal(panel.preview().preferred, undefined);
+    assert.equal(panel.preview(), null, "an old ranking cannot cross a candidate reorder");
     model.reply = multi(2);
     await panel.retry();
     await flush();
@@ -345,6 +345,39 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(panel.preview().preferred.id, 101);
     assert.equal(panel.longVideoKind(101), "multi");
     assert.equal(panel.longVideoKind(202), "unverified");
+  });
+
+  test(label + ": a stale preview retry still needs a live ranking or video decision", async () => {
+    for (const scope of ["short", "long", "recovery", "duplicate", "menu"]) {
+      const { api, panel, state, model, calls, flush } = automaticFixture(source, false);
+      if (scope !== "menu") api.getAiPlaylistSource = () => null;
+      model.duration = scope === "long" ? 10000 : 1200;
+      if (scope === "recovery") model.recovery = { keyword: "测试动画", season: 2 };
+      const held = Promise.withResolvers();
+      model.reply = held.promise;
+      await flush();
+      assert.equal(calls.length, 2);
+      const read = api.readValueFresh;
+      api.readValueFresh = () => { throw new Error("storage unavailable"); };
+      held.resolve(multi(2));
+      await flush();
+      const row = state.nonMainResults[1];
+      state.nonMainResults = scope === "duplicate" ? [row, row] : [row];
+      api.readValueFresh = read;
+      await panel.reconcileAccess();
+      panel.sync();
+      await flush();
+      const eligible = !["short", "duplicate"].includes(scope);
+      assert.equal(Boolean(panel.footer()), eligible, scope);
+      assert.equal(calls.length, 2);
+      if (eligible) {
+        model.reply = { choice: 1, videoKind: "commentary", ranges: [], episodeSpan: null };
+        await panel.retry();
+        await flush();
+        assert.equal(calls.length, 3);
+        assert.equal(panel.preview().preferred.id, 202);
+      }
+    }
   });
 
   test(label + ": an unreadable switch preserves a saved extra exclusion until AI is explicitly disabled", async () => {
@@ -359,6 +392,57 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     await panel.reconcileAccess();
     assert.equal(panel.isNonMain(), false);
     assert.equal(calls.length, 0);
+  });
+
+  test(label + ": a neighboring P changing during preview cannot silently save a compilation or lose retry", async () => {
+    for (const stage of ["pending", "late", "timeout", "earlier failure", "incomplete", "append"]) {
+      const { api, panel, state, model, flush, calls, saves } = automaticFixture(source, false);
+      const held = Promise.withResolvers();
+      const reply = { choice: 2, videoKind: "commentary", ranges: [], episodeSpan: null };
+      model.reply = held.promise;
+      await flush();
+      assert.equal(panel.bindingPending(), true);
+      model.reply = reply;
+      if (stage === "earlier failure") {
+        held.reject(new Error("AI 请求超时"));
+        await flush();
+      } else if (stage === "incomplete") {
+        held.resolve({ choice: 2, videoKind: "single", ranges: [] });
+        await flush();
+        assert.match(panel.footer(), /未识别集数/);
+      }
+      const parts = api.getVideoPartListNodes();
+      if (stage === "append") {
+        parts.push("新增篇章");
+        api.getCurrentVideoPartContext().partCount = parts.length;
+      } else parts[0] = "第一季 标题已更新";
+      panel.sync();
+      await flush();
+      if (stage === "timeout") held.reject(new Error("AI 请求超时"));
+      else if (stage !== "pending") held.resolve(reply);
+      await flush();
+      panel.sync();
+      await flush();
+      if (stage !== "append") {
+        assert.equal(panel.bindingPending(), false);
+        assert.equal(panel.preview(), null);
+        assert.equal(calls.length, 2);
+        assert.equal(api.getLongVideoBindReadiness(null, 202).action, "prompt");
+        const queued = api.setLongVideoEpisodeModeDecision(true, () => true,
+          { subjectId: 202, mode: "bind", automatic: true });
+        saves[0].resolve();
+        assert.equal(await queued, false);
+        held.resolve(reply);
+        await flush();
+        assert.match(panel.footer(), stage.includes("failure") || stage === "timeout" ? /AI 超时/ : /候选或分 P 已更新/);
+        await panel.retry();
+        await flush();
+      }
+      assert.equal(calls.length, 3);
+      assert.deepEqual(Array.from(calls[2].playlistMatch.parts), parts);
+      assert.equal(panel.longVideoKind(202), "commentary");
+      assert.deepEqual(state.longVideoEpisodeModes, {});
+    }
   });
 
   test(label + ": a manual mode retires only the interrupted classification retry, not a chapter retry", async () => {
@@ -585,6 +669,57 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       assert.equal(api.getLongVideoEpisodeModeDecision(), mode);
       assert.equal(saves.length, 1);
       assert.equal(calls.length, retry ? 2 : 1);
+    }
+  });
+
+  test(label + ": ordinary mode keeps the local episode when an earlier classification finishes", async () => {
+    for (const phase of ["other tab", "other tab error", "retry", "retry error", "chapter"]) {
+      const { api, panel, state, model, flush, calls, saves } = automaticFixture(source);
+      runInSandbox(extractFunction(source, "getEpisodeLabelLocalNo"), api);
+      Object.assign(state, { currentEpisodeNumberSource: "label", currentEpisodeNo: 2 });
+      api.getCurrentVideoPartContext().title = api.getVideoPartListNodes()[1] = "第2话";
+      state.episodes.forEach((episode, i) => { episode.id = 1001 + i; });
+      const held = Promise.withResolvers();
+      const retry = phase.startsWith("retry");
+      model.reply = retry ? new Error("AI 请求超时") : held.promise;
+      if (phase === "chapter") {
+        state.longVideoEpisodeModes.video = false;
+        api.matchAiChapter = () => ({ candidates: state.episodes });
+        api.requestAiTitle = fields => { calls.push(fields); return held.promise; };
+      }
+      await flush();
+      if (retry) {
+        assert.equal(api.getCurrentNormalEpisode()?.id, 1002);
+        api.maybeOfferLongVideoAutoIdentify();
+        model.reply = held.promise;
+        panel.retry();
+        await flush();
+      }
+      assert.equal(api.getCurrentNormalEpisode(), null);
+      if (retry) {
+        const save = api.resolveLongVideoBindingPrompt(false);
+        saves[0].resolve();
+        await save;
+      } else state.longVideoEpisodeModes.video = false;
+      panel.sync();
+      await flush();
+      if (phase === "chapter") {
+        assert.ok(calls[0].chapterMatch);
+        assert.equal(api.getCurrentNormalEpisode(), null);
+        held.resolve({ choice: 2 });
+      } else {
+        assert.equal(api.getCurrentNormalEpisode()?.id, 1002);
+        if (phase.endsWith("error")) held.reject(new Error("AI 请求超时"));
+        else held.resolve({ choice: 1, videoKind: "commentary", ranges: [] });
+      }
+      await flush();
+      panel.sync();
+      await flush();
+      assert.equal(calls.length, retry ? 2 : 1);
+      assert.notEqual(panel.longVideoKind(202), "commentary");
+      assert.equal(api.getCurrentNormalEpisode()?.id, 1002);
+      state.currentEpisodeNo = null;
+      assert.equal(api.getCurrentNormalEpisode(), null, "the local label remains mandatory");
     }
   });
 
