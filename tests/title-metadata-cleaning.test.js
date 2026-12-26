@@ -43,6 +43,7 @@ function setup(file, rawTitle = VIDEO_TITLE, collectionTitle = ARCHIVE_TITLE, gr
       },
     },
     isOfficialBangumiPage: () => false,
+    isCurrentVideoLabel: () => true,
     shouldUseRawTitleForPreview: () => false,
     getOfficialBangumiContextTitle: () => "",
     getSeriesTitle: () => "",

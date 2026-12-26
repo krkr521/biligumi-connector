@@ -27,7 +27,7 @@ const numericWorkCollectionNode = {
 };
 let collectionSelectorMode = "overall";
 const collectionSandbox = {
-  state: {},
+  state: {}, isCurrentVideoLabel: () => true,
   isOfficialBangumiPage: () => false,
   document: {
     querySelector(selector) {

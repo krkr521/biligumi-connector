@@ -4259,6 +4259,8 @@
     // Use the normal route pass so binding migration keeps its write context.
     document.addEventListener("loadedmetadata", event => {
       if (state.routeRefreshPending) return;
+      const bvid = /^\/video\/(BV\w+):p\d+$/i.exec(state.routeSelectionKey)?.[1];
+      if (bvid && event.target?.tagName === "VIDEO" && state.routeSelectionKey === getCurrentRouteSelectionKey()) rememberVideoLabels(bvid);
       // Advancing an SS/MD player need not change the URL. An offscreen
       // episode can require a fresh extension snapshot to resolve its ID.
       refreshOwner(event);
@@ -4707,6 +4709,7 @@
       repositionPanel();
       schedulePanelReposition();
       scheduleEpisodeContextRefresh();
+      state.resumeRouteEpisodeCheck?.();
     } else {
       injectWhenReady(true);
     }
@@ -4715,6 +4718,14 @@
     if ((videoChanged && state.unconfirmedVideoTitle) || ((videoChanged || titleChanged) && state.waitingForOwnerCard)) {
       Promise.resolve(refreshPageInitialState()).then(state.resumeOwnerCard, state.resumeOwnerCard);
     }
+  }
+
+  function rememberVideoLabels(bvid) {
+    // A numbered H1 can make fallback labels unnecessary until the next
+    // upload. The cards may mount after initial navigation, along with media.
+    for (const node of document.querySelectorAll(".video-episode-card__info-playing, .video-episode-card__info-title--active, "
+      + ".bpx-player-ctrl-eplist-episodes-title.bpx-state-multi-active-item, .bpx-player-ctrl-eplist-episodes-title-text, "
+      + ".media-title, .media-info-title, .media-name")) isCurrentVideoLabel(node, bvid);
   }
 
   function refreshPageContext() {
@@ -4726,6 +4737,8 @@
       state.waitingForOwnerCard = null;
       state.replacingOwnerCard = false;
     }
+    const bvid = /^\/video\/(BV\w+):p\d+$/i.exec(selection)?.[1];
+    if (bvid && selection.replace(/:p\d+$/, "") !== state.routeSelectionKey.replace(/:p\d+$/, "")) rememberVideoLabels(bvid);
     state.routeSelectionKey = selection;
     state.rawTitle = rawTitle;
     state.pageTitle = resolveCurrentPageTitle(rawTitle);
@@ -4746,7 +4759,7 @@
     }
   }
 
-  function getCurrentBinding(scheduleMigration = run => run()) {
+  function getCurrentBinding(scheduleMigration = run => run(), { requireFresh = false } = {}) {
     if (state.message === state.bindingGuardMessage) state.message = "";
     state.bindingGuardMessage = "";
     if (state.unconfirmedVideoTitle) {
@@ -4756,7 +4769,17 @@
         state.unconfirmedVideoTitle = "";
       }
     }
-    state.bindings = normalizeBindings(readJsonValue(STORAGE.bindings, {}));
+    const bindings = readJsonValue(STORAGE.bindings, {}, null);
+    const mappings = readJsonValue(STORAGE.collectionMappings, {}, null);
+    const failed = bindings === null || mappings === null;
+    // A deleted key is an empty table. An unreadable one can only supply
+    // the last known direct or mapped display, never aliases or writes.
+    if (failed) {
+      state.bindingGuardMessage = "本地绑定或合集映射读取异常，已暂停按标题自动绑定。";
+      state.message = state.bindingGuardMessage;
+      if (requireFresh) return null;
+    }
+    state.bindings = normalizeBindings(bindings ?? state.bindings);
     // Missing metadata is normal on first use. A damaged cache must not let a
     // title match silently create a new direct binding without its evidence.
     const subjectCache = readJsonValue(STORAGE.bindingSubjects, {}, null);
@@ -4766,7 +4789,7 @@
       if (!subjectCache || !Object.hasOwn(subjectCache, id)) return true;
       return isUsableBindingEvidence(subjectCache[id]);
     };
-    state.collectionMappings = normalizeCollectionMappings(readJsonValue(STORAGE.collectionMappings, {}));
+    state.collectionMappings = normalizeCollectionMappings(mappings ?? state.collectionMappings);
     const collectionContext = getCurrentCollectionPartContext();
     if (collectionContext) {
       const collectionRule = getCollectionMappingRule(collectionContext);
@@ -4794,13 +4817,14 @@
       const raw = state.bindings[key];
       const directSubjectId = typeof raw === "string" ? Number(raw) : raw;
       if (!Number.isSafeInteger(directSubjectId) || directSubjectId <= 0 || !canReuseOfficialDirectBinding(directSubjectId, key)) continue;
+      if (failed) return directSubjectId;
       // A later exact key (for example ss after md) can still be valid.
       if (state.message === state.bindingGuardMessage) state.message = "";
       state.bindingGuardMessage = "";
       if (!waitingForPart && hasUsableCache(directSubjectId) && !/^bili:BV[\w]+:range:s\d+:\d+-\d+$/i.test(key)) migrate(directSubjectId, key);
       return directSubjectId;
     }
-    if (collectionLayout || waitingForPart || state.unconfirmedVideoTitle) return null;
+    if (failed || collectionLayout || waitingForPart || state.unconfirmedVideoTitle) return null;
     if (getCurrentLongVideoPartBindingKey()) return null;
     // Even an EP with missing or ambiguous media links must not inherit
     // another season's title and persist it as an exact episode binding.
@@ -4946,8 +4970,21 @@
       const request = ++selectionRevision;
       timelineDeferred = true;
       const previous = state.disabledAutoProgressVideos;
-      const value = await readValueFresh(STORAGE.disabledAutoProgressVideos, "{}").catch(() => null);
+      const version = state.accountVersion, prior = seen;
+      const keys = [STORAGE.disabledAutoProgressVideos, STORAGE.token];
+      if (state.token) keys.push(STORAGE.episodeChange);
+      // The userscript reads these maps directly in getCurrentBinding.
+      // Refresh the extension's mirror before reusing a subject bundle.
+      if (refreshStorage) await refreshStorage([...keys, STORAGE.bindings, STORAGE.bindingSubjects, STORAGE.collectionMappings]);
+      const [value, token, episode] = await Promise.all(keys.map(key => {
+        const fallback = key === STORAGE.disabledAutoProgressVideos ? "{}" : "";
+        return refreshStorage ? readValue(key, fallback, "") : readValueFresh(key, fallback).catch(() => null);
+      }));
       if (request !== selectionRevision || !state.routeRefreshPending || selection !== getCurrentRouteSelectionKey()) return;
+      if (version === state.accountVersion && token !== null) {
+        syncAccessTokenFromStorage(token);
+        if (episode && version === state.accountVersion && prior === seen) notify(episode, true);
+      }
       // The pending route will apply the new scope itself. Do not restart
       // recognition on the old episode or undo a newer live pause event.
       const stored = value && tryParseJson(value);
@@ -5056,7 +5093,7 @@
     // a change, comparing those maps on focus would now hide the stale UI.
     state.checkProgressBinding = subjectId => {
       const current = signature(state.bindings, state.collectionMappings);
-      const matched = getCurrentBinding(() => {}) === subjectId;
+      const matched = getCurrentBinding(() => {}, { requireFresh: true }) === subjectId;
       if (!matched || current !== signature(state.bindings, state.collectionMappings)) {
         recheckBinding(current);
       }
@@ -8578,7 +8615,7 @@
     for (const selector of selectors) {
       for (const node of document.querySelectorAll(selector)) {
         const owner = getVideoPartNodeBvid(node.closest(".video-pod__item, [data-bvid]") || node);
-        if (owner === null || (owner && owner !== bvid)) continue;
+        if (owner === null || (owner && owner !== bvid) || !isCurrentVideoLabel(node, bvid)) continue;
         const title = getVideoPartNodeTitle(node.querySelector(".title") || node);
         if (title) return title;
       }
@@ -8631,6 +8668,7 @@
     let videoDecision = null;
     let nonMainStamp = null;
     const recent = new Map();
+    const routeWaiters = new Set();
 
     // A short visit to another P can retire the panel before the next
     // recognition starts. Reattach only the identical public request, never
@@ -8658,6 +8696,11 @@
       timer = 0;
       active = null;
     }
+    // A whitelist failure can precede both the signature and video metadata.
+    // An existing manual mode still leaves chapter matches eligible for retry.
+    function awaitingVideoDecision(request) {
+      return request.checkingVideo || (request.index && !request.signature && getLongVideoEpisodeModeDecision() == null);
+    }
     // Do not accept a pending answer without access checks, or automatically
     // pay again when storage recovers. Keep completed exclusions and leave a
     // retry on the same selection. The old request must lose its identity.
@@ -8669,14 +8712,34 @@
         const failed = { pending: false, error: "未能核对 AI 设置或白名单，请重试。" };
         if (request.pending) {
           const { key, index, titleStamp } = request;
-          active = { key, index, titleStamp, ...failed };
+          active = { key, index, titleStamp, videoError: awaitingVideoDecision(request), ...failed };
         } else {
           active = { ...request, preview: { ...request.preview, ...failed, unchecked: true } };
         }
       }
       render(true);
     }
-    async function refreshSettings(checkOnly = false) {
+    // A late focus or storage event can supersede a check while the model's
+    // answer is waiting. Wake the previous waiters even if its read hangs.
+    // The revisions below still prevent stale reads from publishing state.
+    const accessReads = {};
+    function trackAccess(kind, task) {
+      const entry = {};
+      entry.done = new Promise((resolve, reject) => {
+        entry.release = resolve;
+        task.then(resolve, reject);
+      });
+      accessReads[kind]?.release();
+      accessReads[kind] = entry;
+      return entry.done;
+    }
+    function refreshSettings(checkOnly = false) {
+      return trackAccess("settings", readSettings(checkOnly));
+    }
+    function refreshWhitelist() {
+      return trackAccess("list", readWhitelist());
+    }
+    async function readSettings(checkOnly) {
       const seq = ++revision;
       if (!checkOnly) {
         reset();
@@ -8709,7 +8772,7 @@
       render(true);
       sync();
     }
-    async function refreshWhitelist() {
+    async function readWhitelist() {
       const seq = ++whitelistRevision;
       let loadBoundSubject = false;
       let stillAllowed = false;
@@ -8741,16 +8804,26 @@
     }
     // A suspended tab may miss changes. Recheck access without retiring
     // an identical result or issuing a model request on every focus.
-    function reconcileAccess() {
-      return Promise.all([refreshSettings(true), refreshWhitelist()]);
+    async function reconcileAccess() {
+      refreshSettings(true);
+      refreshWhitelist();
+      let settings, list;
+      do {
+        ({ settings, list } = accessReads);
+        await Promise.all([settings.done, list.done]);
+      } while (settings !== accessReads.settings || list !== accessReads.list);
     }
     async function requestCurrentTitle(fields, whitelist) {
       try {
         return await requestAiTitle(fields, whitelist);
       } finally {
-        // A revocation while the provider was answering must also retire
-        // a late error or preview. An unrelated whitelist edit is harmless.
-        await reconcileAccess();
+        // A tracking rewrite can briefly hide the same selection. Let the
+        // page settle before checking access and the caller's live identity.
+        // Otherwise a discarded reply can look like a completed decision.
+        do {
+          if (state.routeRefreshPending) await new Promise(resolve => routeWaiters.add(resolve));
+          await reconcileAccess();
+        } while (state.routeRefreshPending);
       }
     }
     watchAiSettings(refreshSettings, refreshWhitelist);
@@ -8897,7 +8970,10 @@
     }
 
     function sync() {
-      if (!enabled || rechecking || accessUnavailable() || state.routeRefreshPending) return;
+      if (state.routeRefreshPending) return;
+      for (const resume of routeWaiters) resume();
+      routeWaiters.clear();
+      if (!enabled || rechecking || accessUnavailable()) return;
       const subject = state.subjectId || null;
       if (lastSubject !== subject) {
         lastSubject = subject;
@@ -9009,6 +9085,7 @@
         }
       } catch (error) {
         request.error = error?.message || "AI 识别失败，请重试。";
+        request.videoError = awaitingVideoDecision(request);
         if (error?.errorKind === "unrecognized-title" && active === request && !request.index && current()) {
           const recovery = getAiTitleRecovery();
           if (recovery) request.result = { title: recovery.keyword, kind: "unknown", recovery };
@@ -9054,6 +9131,7 @@
             candidates: aiPlaylistCandidates([state.subject]), parts: [], firstPart: 1, includeEpisodeSpan: true,
             partCount: getCurrentVideoPartContext()?.partCount || fields.partNumber || 1, videoDurationSeconds: duration,
           };
+          request.checkingVideo = true;
           try {
             const reply = await requestCurrentTitle({ ...fields, playlistMatch }, raw);
             if (!live()) return;
@@ -9065,6 +9143,8 @@
           } catch (error) {
             if (!live()) return;
             rememberVideoFailure(stamp, id, error);
+          } finally {
+            request.checkingVideo = false;
           }
         }
         // Late sidebar metadata may change the request signature. Keep
@@ -9261,10 +9341,11 @@
       const long = duration > LONG_VIDEO_MIN_DURATION_SECONDS;
       const before = request.preview;
       const recovery = request.result.recovery;
-      // Local fallback can reload the same rows into a new array. Keep only
-      // the retry affordance, never an unverified recommendation.
-      if (!manual && before?.unchecked && before.snapshot === snapshot && before.identity === previewIdentity(results)) {
+      // Fallback and recovery can repeat the same search in a new order.
+      // Carry only the retry, and let that retry rank the latest rows.
+      if (!manual && before?.unchecked && before.keyword === state.nonMainKeyword && before.snapshot === snapshot) {
         before.results = results;
+        before.identity = previewIdentity(results);
         return;
       }
       if (recovery && before && !manual && !before.ranges) return;
@@ -9277,7 +9358,7 @@
       if (!source && results.length === 1 && (subjectOnly || !long) && !recovery) return;
       let candidates = aiPlaylistCandidates(results);
       let identity = previewIdentity(results, candidates);
-      const item = { results, source, snapshot, identity, pending: true };
+      const item = { results, source, snapshot, identity, keyword: state.nonMainKeyword, pending: true };
       request.preview = item;
       const live = () => !binding?.saving && active === request && preview() === item;
       const stamp = video && videoStamp();
@@ -12986,6 +13067,7 @@
       const stale = { affected, acknowledged };
       writes.progressStale = stale;
       if (!affected.size || !document.hasFocus?.()) return;
+      stale.checking = true;
       const context = captureCollectionOperationContext();
       const accountId = state.accountId;
       const relevant = () => writes.progressStale === stale && document.hasFocus() && isCollectionOperationContextCurrent(context)
@@ -13025,6 +13107,9 @@
         if (!affected.size) return;
         const rows = await readEpisodeWriteResult(context, false, current).catch(() => null);
         if (!current()) return defer();
+        // A failed check or two agreeing replicas can leave affected rows
+        // for manual verification. Do not poll on unrelated URL rewrites.
+        stale.checking = false;
         if (!rows) return;
         // The first GET can be behind a PATCH, and a delayed signal can
         // itself be stale. Retry a disagreement once. Two agreeing reads may
@@ -13042,7 +13127,10 @@
             display.add(id);
           }
         }
-        if (!first && affected.size) window.setTimeout(() => check(seen), 600);
+        if (!first && affected.size) {
+          stale.checking = true;
+          window.setTimeout(() => check(seen), 600);
+        }
         if (!display.size) return;
         // A lagging replica for a different episode must not replace this
         // tab's own acknowledgement or overwrite an unrelated draft.
@@ -13054,6 +13142,13 @@
     };
     // Covers a suspended tab or an adapter without change listeners.
     window.addEventListener("focus", () => invalidate());
+    // A new route retires the previous 250 ms check even when it keeps
+    // the same subject. Restart only if there are still rows to verify.
+    state.resumeRouteEpisodeCheck = () => {
+      if (!state.token || !state.subjectId) return;
+      const stale = getCollectionWriteState(state.subjectId).progressStale;
+      if (stale?.checking && stale.affected?.size) invalidate();
+    };
     state.notifyEpisodeChange = (context, ids, type, batchIds, waitingForRelay) => {
       // A preflight GET has not changed any episode. Subject 0 is ignored
       // by older tabs and cannot invalidate another pending save.
@@ -14228,15 +14323,33 @@
     const boundary = state.autoWatchBoundary;
     const key = state.autoWatchLastVideoKey;
     const sampled = key && episodeIds.find(id => key.startsWith(`${state.subjectId}:${id}:`));
-    if (sampled && state.autoWatchLastVideoPercent >= getAutoWatchThreshold()) {
+    const threshold = sampled ? getAutoWatchThreshold() : 0;
+    const video = state.autoWatchLastVideo;
+    const seeking = video && (video.seeking || state.autoWatchSeekVideo === video);
+    // A manual reset can arrive between two throttled timeupdates. Include
+    // the live position in the cancellation, even just past a chapter end.
+    // Keep the sampled chapter's clock and never establish a new binding.
+    if (threshold && state.autoWatchLastVideoPercent < threshold && video && video.isConnected !== false
+      && !seeking && video.currentTime > state.autoWatchLastVideoTime
+      && video === getActiveVideoElement()) {
+      const guess = boundary?.guess;
+      const live = guess?.stage === "episode" && guess.episode.id === sampled && boundary?.video === video
+        ? getAutoWatchProgressSample(video, { ...guess, episodeElapsed: guess.episodeElapsed + (video.currentTime - guess.currentTime) })
+        : !boundary && !getLongVideoEpisodeModeDecision() ? getAutoWatchProgressSample(video, null) : null;
+      if (live && live.watchedPercent >= threshold) {
+        state.autoWatchLastVideoTime = video.currentTime;
+        state.autoWatchLastVideoPercent = live.watchedPercent;
+      }
+    }
+    if (threshold && state.autoWatchLastVideoPercent >= threshold) {
       // Keep the old crossing blocked, even after its queue entry is gone.
       state.autoWatchBlockedKey = key;
       state.autoWatchInitialBlockThreshold = 0;
       // Ordinary checks may still be awaiting fragment storage or a retry.
       if (!boundary) state.autoWatchGeneration = (state.autoWatchGeneration || 0) + 1;
-    } else if (sampled && getEpisodeCollectionType(sampled) === 2) {
-      // Watched episodes aren't sampled. A position from before the manual
-      // mark cannot prove a new threshold crossing after the user undoes it.
+    } else if (sampled && (seeking || getEpisodeCollectionType(sampled) === 2)) {
+      // Neither a seek in progress nor a previously watched episode has
+      // a reliable baseline. Require a new observation below the threshold.
       state.autoWatchLastVideoKey = "";
     }
     if (!boundary) return;
@@ -16479,7 +16592,7 @@
     }
     refreshSettingsTokenHelp(settings, { draftToken: input?.value });
     render();
-    if (shouldRenderFullPanel() && state.subjectId) loadSubjectBundle().catch(showError);
+    if (!state.routeRefreshPending && shouldRenderFullPanel() && state.subjectId) loadSubjectBundle().catch(showError);
   }
 
   function beginApiRelayRevocation() {
@@ -20031,6 +20144,7 @@
     ];
     for (const selector of selectors) {
       const element = document.querySelector(selector);
+      if (element && !isCurrentVideoLabel(element)) continue;
       const title = element && getElementTitleText(element);
       const cleanedTitle = title && cleanTitle(title);
       if (cleanedTitle && !isBilibiliCollectionArchiveTitle(cleanedTitle)) return title;
@@ -20070,6 +20184,7 @@
     const initial = getPageInitialState();
     const mediaInfo = initial.mediaInfo || initial.media_info || {};
     const epInfo = initial.epInfo || initial.ep_info || {};
+    const label = document.querySelector(".media-title, .media-info-title, .media-name");
     const candidates = [
       mediaInfo.title,
       mediaInfo.name,
@@ -20079,7 +20194,7 @@
       initial.seasonTitle,
       epInfo.season_title,
       epInfo.seasonTitle,
-      document.querySelector(".media-title, .media-info-title, .media-name")?.textContent,
+      label && (isOfficialBangumiPage() || isCurrentVideoLabel(label)) ? label.textContent : "",
     ];
     return candidates.map((value) => String(value || "").trim()).find(Boolean) || "";
   }
@@ -23138,6 +23253,26 @@
     return owner;
   }
 
+  // Older players expose a standalone episode card or heading without a
+  // part list. Remember its last observed archive until the site replaces
+  // the node, changes its label or explicitly identifies the new upload.
+  function isCurrentVideoLabel(node, archive = getBvIdFromUrl()) {
+    if (!archive) return true;
+    const bvid = archive.toUpperCase();
+    let owner = "";
+    for (let row = node; row && owner === ""; row = row.parentElement) {
+      owner = getVideoPartNodeBvid(row, row.getAttribute("href"), bvid);
+    }
+    if (owner === null || (owner && owner !== bvid)) return false;
+    const text = (node.getAttribute?.("title") || node.getAttribute?.("aria-label") || node.textContent || "").trim();
+    if (!text) return true;
+    const labels = isCurrentVideoLabel.owners ||= new WeakMap();
+    const prior = labels.get(node);
+    if (prior && prior.text === text && prior.bvid !== bvid && !owner) return false;
+    if (prior?.text !== text || prior.bvid !== bvid) labels.set(node, { bvid, text });
+    return true;
+  }
+
   function getArchivePartCount(bvid) {
     // Mirror the page-state bridge. A UGC collection can leave a previous
     // archive's list mounted, so only use counts for the selected BV.
@@ -24860,7 +24995,7 @@
         if (row && !parts.includes(row)
           && !(row.classList.contains("video-pod__item") && getVideoPartNodeBvid(row) === bvid)) continue;
         const text = getActiveEpisodeNodeText(el, visible);
-        if (text) return text;
+        if (text && (row || isCurrentVideoLabel(el, bvid))) return text;
       }
       return "";
     };

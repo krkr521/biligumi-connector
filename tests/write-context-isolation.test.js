@@ -2778,6 +2778,62 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a part switch restarts an interrupted progress check only for the same account and subject", async () => {
+    for (const mode of ["part", "route", "token", "clean"]) {
+      let reads = 0;
+      const scope = progressSandbox(source, extension, {
+        document: { hasFocus: () => true },
+        createBgmApiRelayScope: () => ({}), finishBgmApiRelayScope: noop,
+        bgmRequestPagedData: async (_path, options) => {
+          assert.equal(options.authToken, "TOKEN_A");
+          reads++;
+          return { data: [{ episode: { id: 1002 }, type: 2 }] };
+        },
+      }, ["bindEpisodeProgressChanges"]);
+      scope.state.accountId = 77;
+      scope.window.addEventListener = noop;
+      const notify = scope.api.bindEpisodeProgressChanges();
+      if (mode !== "clean") notify("101|tab|1|77|1002|2");
+      if (mode === "token" || mode === "route") changeContext(scope, mode);
+      else {
+        scope.routeRefreshSeq++;
+        scope.location.href += "?p=2";
+      }
+      for (const timer of scope.timers.splice(0)) await timer();
+      assert.equal(reads, 0, "the previous route cannot finish its check");
+      scope.state.resumeRouteEpisodeCheck();
+      for (const timer of scope.timers.splice(0)) await timer();
+      assert.equal(reads, Number(mode === "part"), mode);
+      assert.equal(scope.api.getEpisodeCollectionType(1002), mode === "part" ? 2 : 0, mode);
+      scope.state.resumeRouteEpisodeCheck();
+      assert.equal(scope.timers.length, 0, "no more reads after verification");
+    }
+  });
+
+  test(label + ": route rewrites cannot replay a completed or failed passive progress check", async () => {
+    for (const offline of [false, true]) {
+      let reads = 0;
+      const scope = progressSandbox(source, extension, {
+        document: { hasFocus: () => true },
+        createBgmApiRelayScope: () => ({}), finishBgmApiRelayScope: noop,
+        bgmRequestPagedData: async () => {
+          reads++;
+          if (offline) throw new Error("offline");
+          return { data: [] };
+        },
+      }, ["bindEpisodeProgressChanges"]);
+      scope.state.accountId = 77;
+      scope.window.addEventListener = noop;
+      const notify = scope.api.bindEpisodeProgressChanges();
+      notify("101|tab|1|77|1002|2");
+      for (let n = 0; n < 2; n++) for (const timer of scope.timers.splice(0)) await timer();
+      assert.equal(reads, offline ? 1 : 2);
+      assert.ok(scope.api.getCollectionWriteState(101).progressStale.affected.has(1002));
+      scope.state.resumeRouteEpisodeCheck();
+      assert.equal(scope.timers.length, 0, "manual verification remains required, the passive check has ended");
+    }
+  });
+
   test(label + ": a remote reset arriving during a refresh survives a slow or failed GET", async () => {
     for (const mode of ["slow", "failed", "changed account", "changed route", "blurred"]) {
       let reads = 0, focused = true, focus;

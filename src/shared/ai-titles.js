@@ -163,7 +163,7 @@
     for (const selector of selectors) {
       for (const node of document.querySelectorAll(selector)) {
         const owner = getVideoPartNodeBvid(node.closest(".video-pod__item, [data-bvid]") || node);
-        if (owner === null || (owner && owner !== bvid)) continue;
+        if (owner === null || (owner && owner !== bvid) || !isCurrentVideoLabel(node, bvid)) continue;
         const title = getVideoPartNodeTitle(node.querySelector(".title") || node);
         if (title) return title;
       }
@@ -216,6 +216,7 @@
     let videoDecision = null;
     let nonMainStamp = null;
     const recent = new Map();
+    const routeWaiters = new Set();
 
     // A short visit to another P can retire the panel before the next
     // recognition starts. Reattach only the identical public request, never
@@ -243,6 +244,11 @@
       timer = 0;
       active = null;
     }
+    // A whitelist failure can precede both the signature and video metadata.
+    // An existing manual mode still leaves chapter matches eligible for retry.
+    function awaitingVideoDecision(request) {
+      return request.checkingVideo || (request.index && !request.signature && getLongVideoEpisodeModeDecision() == null);
+    }
     // Do not accept a pending answer without access checks, or automatically
     // pay again when storage recovers. Keep completed exclusions and leave a
     // retry on the same selection. The old request must lose its identity.
@@ -254,14 +260,34 @@
         const failed = { pending: false, error: "未能核对 AI 设置或白名单，请重试。" };
         if (request.pending) {
           const { key, index, titleStamp } = request;
-          active = { key, index, titleStamp, ...failed };
+          active = { key, index, titleStamp, videoError: awaitingVideoDecision(request), ...failed };
         } else {
           active = { ...request, preview: { ...request.preview, ...failed, unchecked: true } };
         }
       }
       render(true);
     }
-    async function refreshSettings(checkOnly = false) {
+    // A late focus or storage event can supersede a check while the model's
+    // answer is waiting. Wake the previous waiters even if its read hangs.
+    // The revisions below still prevent stale reads from publishing state.
+    const accessReads = {};
+    function trackAccess(kind, task) {
+      const entry = {};
+      entry.done = new Promise((resolve, reject) => {
+        entry.release = resolve;
+        task.then(resolve, reject);
+      });
+      accessReads[kind]?.release();
+      accessReads[kind] = entry;
+      return entry.done;
+    }
+    function refreshSettings(checkOnly = false) {
+      return trackAccess("settings", readSettings(checkOnly));
+    }
+    function refreshWhitelist() {
+      return trackAccess("list", readWhitelist());
+    }
+    async function readSettings(checkOnly) {
       const seq = ++revision;
       if (!checkOnly) {
         reset();
@@ -294,7 +320,7 @@
       render(true);
       sync();
     }
-    async function refreshWhitelist() {
+    async function readWhitelist() {
       const seq = ++whitelistRevision;
       let loadBoundSubject = false;
       let stillAllowed = false;
@@ -326,16 +352,26 @@
     }
     // A suspended tab may miss changes. Recheck access without retiring
     // an identical result or issuing a model request on every focus.
-    function reconcileAccess() {
-      return Promise.all([refreshSettings(true), refreshWhitelist()]);
+    async function reconcileAccess() {
+      refreshSettings(true);
+      refreshWhitelist();
+      let settings, list;
+      do {
+        ({ settings, list } = accessReads);
+        await Promise.all([settings.done, list.done]);
+      } while (settings !== accessReads.settings || list !== accessReads.list);
     }
     async function requestCurrentTitle(fields, whitelist) {
       try {
         return await requestAiTitle(fields, whitelist);
       } finally {
-        // A revocation while the provider was answering must also retire
-        // a late error or preview. An unrelated whitelist edit is harmless.
-        await reconcileAccess();
+        // A tracking rewrite can briefly hide the same selection. Let the
+        // page settle before checking access and the caller's live identity.
+        // Otherwise a discarded reply can look like a completed decision.
+        do {
+          if (state.routeRefreshPending) await new Promise(resolve => routeWaiters.add(resolve));
+          await reconcileAccess();
+        } while (state.routeRefreshPending);
       }
     }
     watchAiSettings(refreshSettings, refreshWhitelist);
@@ -482,7 +518,10 @@
     }
 
     function sync() {
-      if (!enabled || rechecking || accessUnavailable() || state.routeRefreshPending) return;
+      if (state.routeRefreshPending) return;
+      for (const resume of routeWaiters) resume();
+      routeWaiters.clear();
+      if (!enabled || rechecking || accessUnavailable()) return;
       const subject = state.subjectId || null;
       if (lastSubject !== subject) {
         lastSubject = subject;
@@ -594,6 +633,7 @@
         }
       } catch (error) {
         request.error = error?.message || "AI 识别失败，请重试。";
+        request.videoError = awaitingVideoDecision(request);
         if (error?.errorKind === "unrecognized-title" && active === request && !request.index && current()) {
           const recovery = getAiTitleRecovery();
           if (recovery) request.result = { title: recovery.keyword, kind: "unknown", recovery };
@@ -639,6 +679,7 @@
             candidates: aiPlaylistCandidates([state.subject]), parts: [], firstPart: 1, includeEpisodeSpan: true,
             partCount: getCurrentVideoPartContext()?.partCount || fields.partNumber || 1, videoDurationSeconds: duration,
           };
+          request.checkingVideo = true;
           try {
             const reply = await requestCurrentTitle({ ...fields, playlistMatch }, raw);
             if (!live()) return;
@@ -650,6 +691,8 @@
           } catch (error) {
             if (!live()) return;
             rememberVideoFailure(stamp, id, error);
+          } finally {
+            request.checkingVideo = false;
           }
         }
         // Late sidebar metadata may change the request signature. Keep
@@ -846,10 +889,11 @@
       const long = duration > LONG_VIDEO_MIN_DURATION_SECONDS;
       const before = request.preview;
       const recovery = request.result.recovery;
-      // Local fallback can reload the same rows into a new array. Keep only
-      // the retry affordance, never an unverified recommendation.
-      if (!manual && before?.unchecked && before.snapshot === snapshot && before.identity === previewIdentity(results)) {
+      // Fallback and recovery can repeat the same search in a new order.
+      // Carry only the retry, and let that retry rank the latest rows.
+      if (!manual && before?.unchecked && before.keyword === state.nonMainKeyword && before.snapshot === snapshot) {
         before.results = results;
+        before.identity = previewIdentity(results);
         return;
       }
       if (recovery && before && !manual && !before.ranges) return;
@@ -862,7 +906,7 @@
       if (!source && results.length === 1 && (subjectOnly || !long) && !recovery) return;
       let candidates = aiPlaylistCandidates(results);
       let identity = previewIdentity(results, candidates);
-      const item = { results, source, snapshot, identity, pending: true };
+      const item = { results, source, snapshot, identity, keyword: state.nonMainKeyword, pending: true };
       request.preview = item;
       const live = () => !binding?.saving && active === request && preview() === item;
       const stamp = video && videoStamp();

@@ -140,6 +140,51 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a tracking rewrite cannot discard a paid long-video answer or reuse it on a new selection", async () => {
+    for (const change of ["tracking", "during check", "failure", "part", "account", "model", "off", "revoked", "manual"]) {
+      const { api, state, panel, model, calls, saves, flush, select } = automaticFixture(source);
+      const held = Promise.withResolvers(), check = Promise.withResolvers();
+      model.reply = held.promise;
+      await flush();
+      assert.equal(calls.length, 1);
+      const raw = api.readValueFresh();
+      if (change === "during check") api.readValueFresh = () => check.promise;
+      else state.routeRefreshPending = true;
+      if (change === "failure") held.reject(new Error("AI 请求超时"));
+      else held.resolve({ choice: 1, videoKind: "commentary", ranges: [], episodeSpan: null });
+      await flush();
+      state.routeRefreshPending = true;
+      check.resolve(raw);
+      await flush();
+      api.readValueFresh = () => change === "revoked" ? "[]" : raw;
+      model.reply = multi(1);
+      if (change === "part") await select(3);
+      if (change === "account") state.accountVersion++;
+      if (change === "manual") state.longVideoEpisodeModes.video = false;
+      if (change === "off" || change === "model") {
+        api.readAiEnabled = () => change !== "off";
+        await panel.refreshSettings();
+      }
+      panel.sync();
+      await flush();
+      assert.equal(calls.length, 1);
+      state.routeRefreshPending = false;
+      panel.sync();
+      if (change === "tracking") {
+        assert.equal(api.maybeOfferLongVideoAutoIdentify(), true);
+        assert.equal(saves.length, 0, "the ordinary default cannot run before the delayed decision");
+      }
+      await flush();
+      const changed = ["part", "account", "model"].includes(change);
+      const expected = changed ? "multi" : ["tracking", "during check"].includes(change) ? "commentary"
+        : change === "failure" ? "unavailable" : null;
+      assert.equal(panel.longVideoKind(202), expected, change);
+      if (change === "failure") assert.match(panel.footer(), /ai-recognize/);
+      assert.equal(calls.length, changed ? 2 : 1, change);
+      assert.equal(saves.length, 0, change);
+    }
+  });
+
   test(label + ": a failed access recheck cannot turn commentary into an automatic watch", async () => {
     for (const setting of ["settings", "whitelist"]) {
       for (const phase of ["commentary", "error", "in flight"]) {
@@ -191,6 +236,40 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         await panel.reconcileAccess();
         assert.equal(panel.longVideoKind(202), null);
         assert.equal(panel.footer(), "");
+      }
+    }
+  });
+
+  test(label + ": a paid answer waits for the latest access checks, never a superseded read", async () => {
+    for (const settings of [true, false]) {
+      for (const result of ["revoke", "error", "allow", "hung"]) {
+        const { api, panel, state, flush, model } = automaticFixture(source, false);
+        state.nonMainResults = [];
+        const reply = Promise.withResolvers(), old = Promise.withResolvers(), latest = Promise.withResolvers();
+        let calls = 0, reads = 0;
+        api.requestAiTitle = () => { calls++; return reply.promise; };
+        await flush();
+        api[settings ? "readAiEnabled" : "readValueFresh"] = () => ++reads === 1 ? old.promise : latest.promise;
+        reply.resolve({ title: "测试动画", kind: "main", episode: 2 });
+        await flush();
+        const focus = settings ? panel.reconcileAccess() : model.refreshWhitelist();
+        assert.equal(reads, 2);
+        if (result !== "hung") old.resolve(settings ? false : "[]");
+        await flush();
+        assert.equal(panel.keyword(), "", "a superseded read cannot release the pending title");
+        if (result === "error") latest.reject(new Error("temporary storage failure"));
+        else if (result === "revoke") latest.resolve(settings ? false : "[]");
+        else latest.resolve(settings ? true : JSON.stringify([...state.whitelist, "BVOTHER"]));
+        await focus;
+        await flush();
+        const expected = ["allow", "hung"].includes(result) ? "测试动画" : undefined;
+        assert.equal(panel.keyword(), expected, result);
+        assert.equal(panel.bindingPending(), false);
+        old.resolve(settings ? false : "[]");
+        await flush();
+        assert.equal(panel.keyword(), expected);
+        assert.equal(calls, 1);
+        assert.equal(reads, 2);
       }
     }
   });
@@ -254,11 +333,18 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     await panel.preparePreview();
     assert.equal(calls.length, 2);
     assert.match(panel.footer(), /ai-recognize/);
+    state.nonMainResults = [...state.nonMainResults].reverse();
+    await panel.preparePreview();
+    assert.equal(calls.length, 2);
+    assert.match(panel.footer(), /ai-recognize/);
+    assert.equal(panel.preview().preferred, undefined);
     model.reply = multi(2);
     await panel.retry();
     await flush();
     assert.equal(calls.length, 3);
-    assert.equal(panel.longVideoKind(202), "multi");
+    assert.equal(panel.preview().preferred.id, 101);
+    assert.equal(panel.longVideoKind(101), "multi");
+    assert.equal(panel.longVideoKind(202), "unverified");
   });
 
   test(label + ": an unreadable switch preserves a saved extra exclusion until AI is explicitly disabled", async () => {
@@ -273,6 +359,42 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     await panel.reconcileAccess();
     assert.equal(panel.isNonMain(), false);
     assert.equal(calls.length, 0);
+  });
+
+  test(label + ": a manual mode retires only the interrupted classification retry, not a chapter retry", async () => {
+    for (const step of ["classification", "chapter"]) {
+      for (const mode of step === "chapter" ? [false] : [true, false]) {
+        const { api, panel, state, flush, saves } = automaticFixture(source);
+        const held = Promise.withResolvers();
+        const read = api.readValueFresh;
+        if (step === "chapter") {
+          state.longVideoEpisodeModes.video = mode;
+          api.matchAiChapter = () => ({ candidates: [{ id: 1 }, { id: 2 }] });
+        }
+        const calls = [];
+        api.requestAiTitle = fields => { calls.push(Boolean(fields.chapterMatch)); return held.promise; };
+        await flush();
+        assert.deepEqual(calls, [step === "chapter"]);
+        api.readValueFresh = () => { throw new Error("storage unavailable"); };
+        held.resolve(step === "chapter" ? { choice: 1 } : multi(1));
+        await flush();
+        if (step === "classification") {
+          api.maybeOfferLongVideoAutoIdentify();
+          assert.match(panel.footer(), /ai-recognize/);
+          const save = api.resolveLongVideoBindingPrompt(mode);
+          saves[0].resolve();
+          await save;
+        }
+        api.readValueFresh = read;
+        await panel.reconcileAccess();
+        panel.sync();
+        await flush();
+        assert.equal(state.longVideoEpisodeModes.video, mode);
+        assert.equal(calls.length, 1);
+        if (step === "chapter") assert.match(panel.footer(), /ai-recognize/);
+        else assert.equal(panel.footer(), "");
+      }
+    }
   });
 
   test(label + ": an unreadable whitelist before classification requires a verified retry or a manual choice", async () => {
@@ -306,7 +428,10 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       await retry;
       await flush();
       assert.equal(calls.length, change === "retry" || change === "later duration" ? 1 : 0, change);
-      if (change === "manual") assert.deepEqual(state.longVideoEpisodeModes, { video: false });
+      if (change === "manual") {
+        assert.deepEqual(state.longVideoEpisodeModes, { video: false });
+        assert.equal(panel.footer(), "");
+      }
       if (change === "unreadable") assert.match(panel.footer(), /AI 状态未确认/);
       if (calls.length) assert.equal(panel.longVideoKind(202), "commentary");
     }

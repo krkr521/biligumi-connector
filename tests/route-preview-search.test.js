@@ -77,7 +77,7 @@ function harness(source, mode = "inline") {
       return scope.timers.length;
     },
   };
-  scope.document = { getElementById: () => scope.panel };
+  scope.document = { getElementById: () => scope.panel, querySelectorAll: () => [] };
   scope.getPageTitle = () => scope.nextRawTitle;
   scope.resolveCurrentPageTitle = scope.cleanTitle;
   scope.getCurrentSeasonSearchKeyword = () => "";
@@ -103,7 +103,7 @@ function harness(source, mode = "inline") {
   ]) scope[name] = () => "<div>preview panel</div>";
   scope.isPanelLoadActive = () => scope.state.busy;
   runInSandbox(functions(source, [
-    "scheduleRouteRefresh", "refreshAfterRouteChange", "getStaleVideoCaption", "refreshPageContext", "normalizeTitleText",
+    "scheduleRouteRefresh", "refreshAfterRouteChange", "getStaleVideoCaption", "rememberVideoLabels", "refreshPageContext", "normalizeTitleText",
     "getPageKey", "getCurrentRouteSelectionKey", "getCurrentRouteKey", "getCurrentPartNoFromUrl",
     "getNonMainPreviewKeyword", "getInlineAutoPreviewKeyword", "shouldAutoShowOfficialBangumiPanel",
     "suggestSearchKeyword", "getCurrentPageSearchKeyword",

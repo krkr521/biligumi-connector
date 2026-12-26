@@ -165,7 +165,7 @@ const constants = [
 ];
 const functions = [
   "getBvIdFromUrl", "getCurrentPartNoFromUrl", "getArchivePartCount", "getVideoPartListNodes", "getVideoPartNodeHref", "getVideoPartNodeBvid", "isActiveVideoPartNode",
-  "isVideoCollectionSelectionAheadOfRoute", "getActiveEpisodeText", "getActiveEpisodeNodeText", "isVisible",
+  "isVideoCollectionSelectionAheadOfRoute", "isCurrentVideoLabel", "getActiveEpisodeText", "getActiveEpisodeNodeText", "isVisible",
   "getVideoPartNodeTitle", "getCurrentVideoPartContext", "getLongVideoPartCacheKey", "getCollectionPartRows", "getQualifiedCollectionPartRows",
   "getCurrentCollectionLayoutContext", "getCurrentCollectionPartContext", "parseCollectionPartTitle",
   "parseBareCollectionEpisodeTitle", "parseChineseNumber", "parseCollectionFragment", "parseLongVideoPartTitle",
@@ -230,6 +230,26 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     });
     return api;
   }
+
+  test(label + ": legacy episode labels stay with the upload that supplied them until updated", () => {
+    const attrs = {};
+    const title = "旧作 第2集";
+    const node = element("video-episode-card__info-playing", {}, [], title);
+    const doc = element("document", {}, [element("video-episode-card", attrs, [node])]);
+    const api = aiFixture(["旧作"], 1, doc);
+    const read = () => [api.getActiveEpisodeText(), api.collectAiTitleFields().selectedVideo];
+    assert.deepEqual(read(), [title, title]);
+    api.location = new URL("https://www.bilibili.com/video/" + FIRST_BVID);
+    api.getPageTitle = () => "新作";
+    assert.deepEqual(read(), ["", ""]);
+    attrs["data-bvid"] = CURRENT_BVID;
+    assert.deepEqual(read(), ["", ""]);
+    attrs["data-bvid"] = FIRST_BVID;
+    assert.deepEqual(read(), [title, title], "an explicit match permits the same label");
+    delete attrs["data-bvid"];
+    api.location = new URL("https://www.bilibili.com/video/" + CURRENT_BVID);
+    assert.deepEqual(read(), ["", ""]);
+  });
 
   test(label + ": AI omits a stale tab caption but preserves an independent current title or subtitle", () => {
     const titles = ["新作 01", "新作 02"];

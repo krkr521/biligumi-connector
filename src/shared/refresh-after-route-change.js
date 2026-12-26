@@ -191,6 +191,7 @@
       repositionPanel();
       schedulePanelReposition();
       scheduleEpisodeContextRefresh();
+      state.resumeRouteEpisodeCheck?.();
     } else {
       injectWhenReady(true);
     }

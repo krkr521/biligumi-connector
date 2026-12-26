@@ -41,6 +41,8 @@
     // Use the normal route pass so binding migration keeps its write context.
     document.addEventListener("loadedmetadata", event => {
       if (state.routeRefreshPending) return;
+      const bvid = /^\/video\/(BV\w+):p\d+$/i.exec(state.routeSelectionKey)?.[1];
+      if (bvid && event.target?.tagName === "VIDEO" && state.routeSelectionKey === getCurrentRouteSelectionKey()) rememberVideoLabels(bvid);
       // Advancing an SS/MD player need not change the URL. An offscreen
       // episode can require a fresh extension snapshot to resolve its ID.
       refreshOwner(event);
@@ -298,6 +300,14 @@
 
   // @shared refresh-after-route-change.js
 
+  function rememberVideoLabels(bvid) {
+    // A numbered H1 can make fallback labels unnecessary until the next
+    // upload. The cards may mount after initial navigation, along with media.
+    for (const node of document.querySelectorAll(".video-episode-card__info-playing, .video-episode-card__info-title--active, "
+      + ".bpx-player-ctrl-eplist-episodes-title.bpx-state-multi-active-item, .bpx-player-ctrl-eplist-episodes-title-text, "
+      + ".media-title, .media-info-title, .media-name")) isCurrentVideoLabel(node, bvid);
+  }
+
   function refreshPageContext() {
     const rawTitle = getPageTitle();
     state.pageKey = getPageKey();
@@ -307,6 +317,8 @@
       state.waitingForOwnerCard = null;
       state.replacingOwnerCard = false;
     }
+    const bvid = /^\/video\/(BV\w+):p\d+$/i.exec(selection)?.[1];
+    if (bvid && selection.replace(/:p\d+$/, "") !== state.routeSelectionKey.replace(/:p\d+$/, "")) rememberVideoLabels(bvid);
     state.routeSelectionKey = selection;
     state.rawTitle = rawTitle;
     state.pageTitle = resolveCurrentPageTitle(rawTitle);
@@ -327,7 +339,7 @@
     }
   }
 
-  function getCurrentBinding(scheduleMigration = run => run()) {
+  function getCurrentBinding(scheduleMigration = run => run(), { requireFresh = false } = {}) {
     if (state.message === state.bindingGuardMessage) state.message = "";
     state.bindingGuardMessage = "";
     if (state.unconfirmedVideoTitle) {
@@ -337,7 +349,17 @@
         state.unconfirmedVideoTitle = "";
       }
     }
-    state.bindings = normalizeBindings(readJsonValue(STORAGE.bindings, {}));
+    const bindings = readJsonValue(STORAGE.bindings, {}, null);
+    const mappings = readJsonValue(STORAGE.collectionMappings, {}, null);
+    const failed = bindings === null || mappings === null;
+    // A deleted key is an empty table. An unreadable one can only supply
+    // the last known direct or mapped display, never aliases or writes.
+    if (failed) {
+      state.bindingGuardMessage = "本地绑定或合集映射读取异常，已暂停按标题自动绑定。";
+      state.message = state.bindingGuardMessage;
+      if (requireFresh) return null;
+    }
+    state.bindings = normalizeBindings(bindings ?? state.bindings);
     // Missing metadata is normal on first use. A damaged cache must not let a
     // title match silently create a new direct binding without its evidence.
     const subjectCache = readJsonValue(STORAGE.bindingSubjects, {}, null);
@@ -347,7 +369,7 @@
       if (!subjectCache || !Object.hasOwn(subjectCache, id)) return true;
       return isUsableBindingEvidence(subjectCache[id]);
     };
-    state.collectionMappings = normalizeCollectionMappings(readJsonValue(STORAGE.collectionMappings, {}));
+    state.collectionMappings = normalizeCollectionMappings(mappings ?? state.collectionMappings);
     const collectionContext = getCurrentCollectionPartContext();
     if (collectionContext) {
       const collectionRule = getCollectionMappingRule(collectionContext);
@@ -375,13 +397,14 @@
       const raw = state.bindings[key];
       const directSubjectId = typeof raw === "string" ? Number(raw) : raw;
       if (!Number.isSafeInteger(directSubjectId) || directSubjectId <= 0 || !canReuseOfficialDirectBinding(directSubjectId, key)) continue;
+      if (failed) return directSubjectId;
       // A later exact key (for example ss after md) can still be valid.
       if (state.message === state.bindingGuardMessage) state.message = "";
       state.bindingGuardMessage = "";
       if (!waitingForPart && hasUsableCache(directSubjectId) && !/^bili:BV[\w]+:range:s\d+:\d+-\d+$/i.test(key)) migrate(directSubjectId, key);
       return directSubjectId;
     }
-    if (collectionLayout || waitingForPart || state.unconfirmedVideoTitle) return null;
+    if (failed || collectionLayout || waitingForPart || state.unconfirmedVideoTitle) return null;
     if (getCurrentLongVideoPartBindingKey()) return null;
     // Even an EP with missing or ambiguous media links must not inherit
     // another season's title and persist it as an exact episode binding.
@@ -527,8 +550,21 @@
       const request = ++selectionRevision;
       timelineDeferred = true;
       const previous = state.disabledAutoProgressVideos;
-      const value = await readValueFresh(STORAGE.disabledAutoProgressVideos, "{}").catch(() => null);
+      const version = state.accountVersion, prior = seen;
+      const keys = [STORAGE.disabledAutoProgressVideos, STORAGE.token];
+      if (state.token) keys.push(STORAGE.episodeChange);
+      // The userscript reads these maps directly in getCurrentBinding.
+      // Refresh the extension's mirror before reusing a subject bundle.
+      if (refreshStorage) await refreshStorage([...keys, STORAGE.bindings, STORAGE.bindingSubjects, STORAGE.collectionMappings]);
+      const [value, token, episode] = await Promise.all(keys.map(key => {
+        const fallback = key === STORAGE.disabledAutoProgressVideos ? "{}" : "";
+        return refreshStorage ? readValue(key, fallback, "") : readValueFresh(key, fallback).catch(() => null);
+      }));
       if (request !== selectionRevision || !state.routeRefreshPending || selection !== getCurrentRouteSelectionKey()) return;
+      if (version === state.accountVersion && token !== null) {
+        syncAccessTokenFromStorage(token);
+        if (episode && version === state.accountVersion && prior === seen) notify(episode, true);
+      }
       // The pending route will apply the new scope itself. Do not restart
       // recognition on the old episode or undo a newer live pause event.
       const stored = value && tryParseJson(value);
@@ -637,7 +673,7 @@
     // a change, comparing those maps on focus would now hide the stale UI.
     state.checkProgressBinding = subjectId => {
       const current = signature(state.bindings, state.collectionMappings);
-      const matched = getCurrentBinding(() => {}) === subjectId;
+      const matched = getCurrentBinding(() => {}, { requireFresh: true }) === subjectId;
       if (!matched || current !== signature(state.bindings, state.collectionMappings)) {
         recheckBinding(current);
       }

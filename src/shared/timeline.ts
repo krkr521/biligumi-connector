@@ -44,6 +44,7 @@ declare const getActiveEpisodeNodeText: typeof import("./episodes").getActiveEpi
 declare const getCurrentPartNoFromUrl: typeof import("./episodes").getCurrentPartNoFromUrl;
 declare const getVideoPartListNodes: typeof import("./parts").getVideoPartListNodes;
 declare const getVideoPartNodeBvid: typeof import("./parts").getVideoPartNodeBvid;
+declare const isCurrentVideoLabel: typeof import("./parts").isCurrentVideoLabel;
 declare const getOfficialBangumiProgressEpisodeNo: typeof import("./episodes").getOfficialBangumiProgressEpisodeNo;
 
   function buildLongVideoEpisodeTimeline(episodes: Episode[], offsetSeconds: number, firstEpisodeNo = 1): EpisodeTimeline {
@@ -318,7 +319,7 @@ declare const getOfficialBangumiProgressEpisodeNo: typeof import("./episodes").g
         if (row && !parts.includes(row)
           && !(row.classList.contains("video-pod__item") && getVideoPartNodeBvid(row) === bvid)) continue;
         const text = getActiveEpisodeNodeText(el, visible);
-        if (text) return text;
+        if (text && (row || isCurrentVideoLabel(el, bvid))) return text;
       }
       return "";
     };

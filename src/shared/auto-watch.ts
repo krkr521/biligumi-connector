@@ -145,15 +145,33 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     const boundary = state.autoWatchBoundary;
     const key = state.autoWatchLastVideoKey;
     const sampled = key && episodeIds.find(id => key.startsWith(`${state.subjectId}:${id}:`));
-    if (sampled && state.autoWatchLastVideoPercent >= getAutoWatchThreshold()) {
+    const threshold = sampled ? getAutoWatchThreshold() : 0;
+    const video = state.autoWatchLastVideo;
+    const seeking = video && (video.seeking || state.autoWatchSeekVideo === video);
+    // A manual reset can arrive between two throttled timeupdates. Include
+    // the live position in the cancellation, even just past a chapter end.
+    // Keep the sampled chapter's clock and never establish a new binding.
+    if (threshold && state.autoWatchLastVideoPercent < threshold && video && video.isConnected !== false
+      && !seeking && video.currentTime > state.autoWatchLastVideoTime
+      && video === getActiveVideoElement()) {
+      const guess = boundary?.guess;
+      const live = guess?.stage === "episode" && guess.episode.id === sampled && boundary?.video === video
+        ? getAutoWatchProgressSample(video, { ...guess, episodeElapsed: guess.episodeElapsed + (video.currentTime - guess.currentTime) })
+        : !boundary && !getLongVideoEpisodeModeDecision() ? getAutoWatchProgressSample(video, null) : null;
+      if (live && live.watchedPercent >= threshold) {
+        state.autoWatchLastVideoTime = video.currentTime;
+        state.autoWatchLastVideoPercent = live.watchedPercent;
+      }
+    }
+    if (threshold && state.autoWatchLastVideoPercent >= threshold) {
       // Keep the old crossing blocked, even after its queue entry is gone.
       state.autoWatchBlockedKey = key;
       state.autoWatchInitialBlockThreshold = 0;
       // Ordinary checks may still be awaiting fragment storage or a retry.
       if (!boundary) state.autoWatchGeneration = (state.autoWatchGeneration || 0) + 1;
-    } else if (sampled && getEpisodeCollectionType(sampled) === 2) {
-      // Watched episodes aren't sampled. A position from before the manual
-      // mark cannot prove a new threshold crossing after the user undoes it.
+    } else if (sampled && (seeking || getEpisodeCollectionType(sampled) === 2)) {
+      // Neither a seek in progress nor a previously watched episode has
+      // a reliable baseline. Require a new observation below the threshold.
       state.autoWatchLastVideoKey = "";
     }
     if (!boundary) return;

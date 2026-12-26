@@ -716,6 +716,55 @@ for (const [label, source] of [["userscript", userscriptSource], ["extension", e
     }
   });
 
+  test(label + ": a reset between timeupdates cancels only a crossing that has already happened", async () => {
+    for (const mode of ["ordinary", "chapter", "chapter end"]) {
+      const threshold = mode === "chapter end" ? 100 : 80;
+      for (const action of ["reset", "before threshold", "another episode", "rewind immediately"]) {
+        const sandbox = mode === "ordinary" ? ordinaryPlaybackWithControls(source)
+          : createLongPlayback(threshold, source, [100, 100, 1440, 1440, 1440, 1440, 1440]).sandbox;
+        const marks = [];
+        sandbox.patchImpl = async ([id]) => { marks.push(id); };
+        await playTo(sandbox, [threshold - 0.35]);
+        sandbox.video.currentTime = threshold + (action === "before threshold" ? -0.05 : 0.05);
+        sandbox.cancelPendingAutoWatch([action === "another episode" ? 12 : 11]);
+        if (action !== "rewind immediately") {
+          await playTo(sandbox, [threshold + 0.4, threshold + 0.8]);
+          assert.deepEqual(marks, action === "reset" ? [] : [11], mode + " " + action);
+          if (action !== "reset") continue;
+        }
+        // The new position is below the threshold but still *after* the
+        // last timeupdate. This is a new crossing, not the cancelled one.
+        await playTo(sandbox, [threshold - 0.1, threshold + 0.7]);
+        assert.deepEqual(marks, [11], mode + " " + action);
+      }
+    }
+  });
+
+  test(label + ": a reset during a seek or OP/ED skip retires the previous sample", async () => {
+    for (const long of [false, true]) for (const skip of [false, true]) for (const target of [79, 81]) {
+      const { sandbox, listeners, writes } = createLongPlayback(80, source, [100, 100, 1440, 1440, 1440, 1440]);
+      if (!long) {
+        sandbox.longVideoMode = false;
+        sandbox.refreshLongVideoEpisodeGuess = () => null;
+        sandbox.video.duration = 100;
+      }
+      await playTo(sandbox, [67, 70]);
+      sandbox.video.seeking = true;
+      if (skip) {
+        sandbox.getOpedSkipConfig = () => ({ enabled: true, seconds: target - 70 });
+        sandbox.skipOpedForActiveVideo();
+      } else sandbox.video.currentTime = target;
+      listeners.seeking({ target: sandbox.video });
+      sandbox.cancelPendingAutoWatch([11]);
+      sandbox.video.seeking = false;
+      listeners.seeked({ target: sandbox.video });
+      await new Promise(setImmediate);
+      assert.deepEqual(writes, []);
+      await playTo(sandbox, [82]);
+      assert.deepEqual(writes, target < 80 ? [11] : []);
+    }
+  });
+
   test(label + ": a manual reset supersedes a retry for the ordinary episode already at threshold", async () => {
     for (const status of [429, 503]) {
       for (const action of ["batch", "undo", "other"]) {

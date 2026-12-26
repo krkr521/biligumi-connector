@@ -402,6 +402,65 @@ for (const [platform, file] of [["userscript", USERSCRIPT_PATH], ["extension", E
     assert.deepEqual(api.writes, []);
   });
 
+  test(platform + ": a damaged binding table can display the last exact key but cannot authorize a write or migration", () => {
+    const api = fixture(file, ["getCurrentBinding"]);
+    const key = api.STORAGE.bindings, mappings = api.STORAGE.collectionMappings;
+    const set = (name, value) => { api.store[name] = api.storageCache[name] = value; };
+    Object.assign(api, {
+      getCurrentCollectionPartContext: () => null, getCurrentVideoPartContext: () => null,
+      getDirectBindingKeysForCurrentPage: () => ["BVtest"], canReuseOfficialDirectBinding: () => true,
+      getCurrentLongVideoPartBindingKey: () => "", isOfficialBangumiPage: () => false,
+      getTitleBindingKey: () => "title:123|series", canReuseTitleBinding: () => true,
+      getCrossOwnerTitleBinding: () => null, getNonMainTitleBinding: () => null, getTitleBindingInfo: () => ({}),
+    });
+    const read = (requireFresh = false) => api.getCurrentBinding(() => assert.fail("cannot migrate"), { requireFresh });
+    set(key, JSON.stringify({ BVtest: 101, "title:123|series": 202 }));
+    assert.equal(api.getCurrentBinding(() => {}), 101);
+    for (const invalid of ["{", "[]", {}, null]) {
+      set(key, invalid);
+      assert.equal(read(), 101);
+      assert.match(api.state.bindingGuardMessage, /读取异常/);
+      assert.equal(read(true), null);
+    }
+    api.getDirectBindingKeysForCurrentPage = () => ["BVother"];
+    assert.equal(read(), null, "a different archive cannot inherit a cached title");
+    api.getDirectBindingKeysForCurrentPage = () => ["BVtest"];
+    set(key, JSON.stringify({ BVtest: 303 }));
+    set(mappings, "{");
+    assert.equal(read(), 303, "do not ignore a readable replacement");
+    assert.equal(read(true), null);
+    set(mappings, "{}");
+    set(key, "{}");
+    assert.equal(read(), null);
+    assert.equal(api.state.bindingGuardMessage, "");
+    set(key, JSON.stringify({ BVtest: 101 }));
+    assert.equal(api.getCurrentBinding(() => {}), 101);
+    delete api.store[key];
+    delete api.storageCache[key];
+    assert.equal(read(), null, "an actual deletion does not revive a cached direct key");
+    assert.deepEqual(api.writes, []);
+  });
+
+  test(platform + ": damaged mappings retain the displayed range until a readable update", () => {
+    const api = fixture(file, ["getCurrentBinding"]);
+    const key = api.STORAGE.collectionMappings;
+    Object.assign(api, {
+      getCurrentCollectionPartContext: () => ({}),
+      getCollectionMappingRule: () => api.state.collectionMappings.BVOLD?.[0],
+      getCollectionPartDirectBindingSubjectId: () => null, getCurrentDirectBindingSubjectId: () => null,
+      getStoredSubjectDeclaredTotalEpisodeCount: () => null,
+    });
+    const [, , rules] = rows.find(([field]) => field === "collectionMappings");
+    api.store[key] = api.storageCache[key] = JSON.stringify({ BVOLD: rules });
+    assert.equal(api.getCurrentBinding(), 123);
+    api.store[key] = api.storageCache[key] = "{";
+    assert.equal(api.getCurrentBinding(), 123);
+    assert.equal(api.getCurrentBinding(undefined, { requireFresh: true }), null);
+    api.store[key] = api.storageCache[key] = "{}";
+    assert.equal(api.getCurrentBinding(), null);
+    assert.deepEqual(api.writes, []);
+  });
+
   test(platform + ": editing a pending P cannot replace or remove the archive and title bindings", async () => {
     const api = fixture(file, [
       "getCurrentBinding", "bindSubject", "unbindSubject", "ensureRouteContext",

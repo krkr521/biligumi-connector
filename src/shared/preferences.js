@@ -122,7 +122,7 @@
     }
     refreshSettingsTokenHelp(settings, { draftToken: input?.value });
     render();
-    if (shouldRenderFullPanel() && state.subjectId) loadSubjectBundle().catch(showError);
+    if (!state.routeRefreshPending && shouldRenderFullPanel() && state.subjectId) loadSubjectBundle().catch(showError);
   }
 
   function beginApiRelayRevocation() {

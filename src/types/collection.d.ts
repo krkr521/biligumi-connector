@@ -64,7 +64,7 @@ export interface CollectionWriteState {
   acknowledgedConflicts?: Set<number>;
   progressMissing?: boolean;
   remoteProgressVersion?: number;
-  progressStale?: { affected?: Set<number>; acknowledged?: EpisodeAcknowledgements; onReadIdle?: () => void };
+  progressStale?: { affected?: Set<number>; acknowledged?: EpisodeAcknowledgements; onReadIdle?: () => void; checking?: boolean };
   activeProgressReads?: number;
   // Only another complete progress read can supersede a recovery.
   recoveredProgress?: { stale?: CollectionWriteState["progressStale"] };
@@ -77,6 +77,7 @@ export interface CollectionState {
   checkProgressBinding?: (subjectId: number) => boolean;
   catchUpEpisodeChange?: () => Promise<boolean>;
   resumeEpisodeCheck?: () => void;
+  resumeRouteEpisodeCheck?: () => void;
   notifyEpisodeChange?: (context: CollectionOperationContext, ids?: readonly number[], type?: 0 | 2, batchIds?: readonly number[], waitingForRelay?: boolean) => Promise<string | undefined>;
   subjectId: number | null;
   username: string;

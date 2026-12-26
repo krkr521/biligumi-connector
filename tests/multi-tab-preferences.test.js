@@ -125,7 +125,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       "syncApiRelayAutoFallbackFromStorage", "syncOpedSkipFromStorage", "getOpedSkipConfig", "getOpedSkipModeLabel",
       "initialOpedSkip", "normalizeOpedSkipSeconds", "hasOpedSkipSecondsOverride", "getGlobalOpedSkipSeconds",
       "applyStoredAutoWatchThresholds", "normalizeAutoWatchThreshold"].map(name => extractFunction(source, name)).join("\n"), api);
-    const refresh = batch ? async keys => { batches.push(Array.from(keys)); } : undefined;
+    const refresh = batch ? async keys => { batches.push(Array.from(keys)); await api.beforeRead?.(keys); } : undefined;
     if (label === "userscript") {
       api.DEFAULT_OPED_SKIP_HOTKEY = "Ctrl+Alt+ArrowRight";
       state.opedSkipHotkey = api.DEFAULT_OPED_SKIP_HOTKEY;
@@ -213,12 +213,50 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(bindings.length, 2, "an already loaded long player needs no further metadata event");
   });
 
+  test(label + ": switching parts recovers the current session before reusing a subject", async () => {
+    const { api, state, STORAGE, values, accounts, signals, batches } = resumeTab(label === "extension");
+    const part = "/VIDEO/BVTEST:p2";
+    api.getCurrentRouteSelectionKey = () => part;
+    state.routeRefreshPending = true;
+    values[STORAGE.token] = "fixture-b";
+    values[STORAGE.episodeChange] = "101|tab|1|11|1001|2";
+    await state.prepareVideoSelection(part);
+    assert.deepEqual(accounts, ["fixture-b"]);
+    assert.deepEqual(signals, [], "the new session loads its own progress");
+    if (label === "extension") assert.deepEqual(batches, [[STORAGE.disabledAutoProgressVideos, STORAGE.token,
+      STORAGE.episodeChange, STORAGE.bindings, STORAGE.bindingSubjects, STORAGE.collectionMappings]]);
+    values[STORAGE.episodeChange] = "101|tab|2|22|1002|2";
+    await state.prepareVideoSelection(part);
+    await state.prepareVideoSelection(part);
+    assert.deepEqual(signals, [values[STORAGE.episodeChange]], "an unchanged signal is not replayed");
+    assert.deepEqual(accounts, ["fixture-b"]);
+  });
+
+  test(label + ": subsequent account and progress events win over the selection read", async () => {
+    const { api, state, STORAGE, values, accounts, signals, notify } = resumeTab();
+    const part = "/VIDEO/BVTEST:p2";
+    api.getCurrentRouteSelectionKey = () => part;
+    state.routeRefreshPending = true;
+    values[STORAGE.episodeChange] = "101|tab|1|11|1001|2";
+    const preparing = state.prepareVideoSelection(part);
+    api.syncAccessTokenFromStorage("fixture-b");
+    notify("101|tab|2|22|1002|2");
+    await preparing;
+    assert.deepEqual(accounts, ["fixture-b"]);
+    assert.deepEqual(signals, ["101|tab|2|22|1002|2"]);
+  });
+
   test(label + ": an old part read cannot erase a live pause or restart an abandoned route", async () => {
-    const { api, state } = resumeTab(label === "extension");
+    const { api, state, values, STORAGE } = resumeTab(label === "extension");
     const reads = [];
     const part = "/VIDEO/BVTEST:p2";
     api.getCurrentRouteSelectionKey = () => part;
-    api.readValueFresh = () => new Promise(resolve => reads.push(resolve));
+    api.readValueFresh = (key, fallback) => key === api.STORAGE.disabledAutoProgressVideos
+      ? new Promise(resolve => reads.push(resolve)) : Promise.resolve(api.readValue(key, fallback));
+    api.beforeRead = () => new Promise(resolve => reads.push(value => {
+      values[STORAGE.disabledAutoProgressVideos] = value;
+      resolve();
+    }));
     state.routeRefreshPending = true;
     const first = state.prepareVideoSelection(part);
     const second = state.prepareVideoSelection(part);

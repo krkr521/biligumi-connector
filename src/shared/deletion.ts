@@ -30,7 +30,7 @@ type WatchedStatus = 0 | 2;
 type EpisodeRetryReceipt = [key: string, account: number, subject: number, episode: number | null, created: number];
 
 declare const state: Pick<CollectionState,
-  "token" | "subjectId" | "accountId" | "accountVersion" | "busy" | "busyOwner" | "message" | "error" | "episodeCollections" | "collectionEditContext" | "collectionRefreshContext" | "manualProgressWrites" | "notifyEpisodeChange" | "checkProgressBinding" | "catchUpEpisodeChange" | "confirmCurrentSession" | "resumeEpisodeCheck"
+  "token" | "subjectId" | "accountId" | "accountVersion" | "busy" | "busyOwner" | "message" | "error" | "episodeCollections" | "collectionEditContext" | "collectionRefreshContext" | "manualProgressWrites" | "notifyEpisodeChange" | "checkProgressBinding" | "catchUpEpisodeChange" | "confirmCurrentSession" | "resumeEpisodeCheck" | "resumeRouteEpisodeCheck"
 > & Pick<import("./auto-watch").AutoWatchSync, "autoEpisodeSyncing"> & { subject: SubjectName | null; syncHistory: SyncHistory };
 declare const GM_closeTab: (() => void) | undefined;
 declare const DELETE_BRIDGE_GRACE_MS: number;
@@ -405,6 +405,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       const stale: NonNullable<CollectionWriteState["progressStale"]> = { affected, acknowledged };
       writes.progressStale = stale;
       if (!affected.size || !document.hasFocus?.()) return;
+      stale.checking = true;
       const context = captureCollectionOperationContext();
       const accountId = state.accountId;
       const relevant = () => writes.progressStale === stale && document.hasFocus() && isCollectionOperationContextCurrent(context)
@@ -444,6 +445,9 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         if (!affected.size) return;
         const rows = await readEpisodeWriteResult(context, false, current).catch(() => null);
         if (!current()) return defer();
+        // A failed check or two agreeing replicas can leave affected rows
+        // for manual verification. Do not poll on unrelated URL rewrites.
+        stale.checking = false;
         if (!rows) return;
         // The first GET can be behind a PATCH, and a delayed signal can
         // itself be stale. Retry a disagreement once. Two agreeing reads may
@@ -461,7 +465,10 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
             display.add(id);
           }
         }
-        if (!first && affected.size) window.setTimeout(() => check(seen), 600);
+        if (!first && affected.size) {
+          stale.checking = true;
+          window.setTimeout(() => check(seen), 600);
+        }
         if (!display.size) return;
         // A lagging replica for a different episode must not replace this
         // tab's own acknowledgement or overwrite an unrelated draft.
@@ -473,6 +480,13 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     };
     // Covers a suspended tab or an adapter without change listeners.
     window.addEventListener("focus", () => invalidate());
+    // A new route retires the previous 250 ms check even when it keeps
+    // the same subject. Restart only if there are still rows to verify.
+    state.resumeRouteEpisodeCheck = () => {
+      if (!state.token || !state.subjectId) return;
+      const stale = getCollectionWriteState(state.subjectId).progressStale;
+      if (stale?.checking && stale.affected?.size) invalidate();
+    };
     state.notifyEpisodeChange = (context, ids, type, batchIds, waitingForRelay) => {
       // A preflight GET has not changed any episode. Subject 0 is ignored
       // by older tabs and cannot invalidate another pending save.

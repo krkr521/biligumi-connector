@@ -15,6 +15,7 @@ export type {
   getVideoPartNodeHref,
   getVideoPartNodeTitle,
   isActiveVideoPartNode,
+  isCurrentVideoLabel,
   isExplicitLongVideoPartRange,
   parseLongVideoPartTitle,
   selectLongVideoEpisodeSegment,
@@ -22,6 +23,10 @@ export type {
 
 declare namespace getVideoPartListNodes {
   let rowOwners: WeakMap<Element, { bvid: string; identity: string }> | undefined;
+}
+
+declare namespace isCurrentVideoLabel {
+  let owners: WeakMap<Element, { bvid: string; text: string }> | undefined;
 }
 
 type ParsedPart = VideoPartRange & { seasonNo: number; rangeLabel: string };
@@ -151,6 +156,26 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
       owner = id;
     }
     return owner;
+  }
+
+  // Older players expose a standalone episode card or heading without a
+  // part list. Remember its last observed archive until the site replaces
+  // the node, changes its label or explicitly identifies the new upload.
+  function isCurrentVideoLabel(node: Element, archive = getBvIdFromUrl()): boolean {
+    if (!archive) return true;
+    const bvid = archive.toUpperCase();
+    let owner: string | null = "";
+    for (let row: Element | null = node; row && owner === ""; row = row.parentElement) {
+      owner = getVideoPartNodeBvid(row, row.getAttribute("href"), bvid);
+    }
+    if (owner === null || (owner && owner !== bvid)) return false;
+    const text = (node.getAttribute?.("title") || node.getAttribute?.("aria-label") || node.textContent || "").trim();
+    if (!text) return true;
+    const labels = isCurrentVideoLabel.owners ||= new WeakMap();
+    const prior = labels.get(node);
+    if (prior && prior.text === text && prior.bvid !== bvid && !owner) return false;
+    if (prior?.text !== text || prior.bvid !== bvid) labels.set(node, { bvid, text });
+    return true;
   }
 
   function getArchivePartCount(bvid: string): number {

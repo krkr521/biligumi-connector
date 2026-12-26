@@ -286,6 +286,35 @@ module.exports = async function recognition({ page, io, isExt, log, panel, actio
     log(season ? "季页面只记录切换后的新媒体" : "EP 直链换源后正常记录", [[1000 + episode]], await writes());
   }
 
+  // The numbered heading means that even an active card mounted alongside
+  // the first player need not have been used for episode recognition yet.
+  for (const changed of [false, true]) {
+    await open({ bindings: { [video]: 101, [other]: 202 }, auto: true, title: "测试动画 第2集", initialDuration: 5 });
+    await current(1002).waitFor();
+    await page.locator(".video-pod").evaluate(el => {
+      el.innerHTML = '<div class="video-episode-card__info-playing">旧作 第2集</div>';
+    });
+    await load(5, 0.1);
+    await page.evaluate(({ other, changed }) => {
+      const title = "另一部动画 待确认";
+      history.pushState({}, "", "/video/" + other + "/");
+      document.querySelector("h1").textContent = title;
+      document.title = title + "_哔哩哔哩_bilibili";
+      window.__INITIAL_STATE__.bvid = other;
+      Object.assign(window.__INITIAL_STATE__.videoData, { bvid: other, title, duration: 3 });
+      if (changed) document.querySelector(".video-episode-card__info-playing").textContent = "另一部动画 第1集";
+    }, { other, changed });
+    await panel.locator('[data-episode-id="2001"]').waitFor();
+    await finishShortVideo();
+    if (changed) {
+      await current(2001).and(panel.locator('[data-done="1"]')).waitFor();
+      log("独立选集卡片更新后仍可补充新视频集号", [[2001]], await writes());
+    } else {
+      log("切换视频后不沿用旧选集卡片的集号", [0, []],
+        [await panel.locator(".biligumi-episode.current").count(), await writes()]);
+    }
+  }
+
   // This time the new player is already ready while the route is settling.
   // Only the page snapshot changes after the heading, not the uploader DOM.
   await open({ bindings: { [video]: 101, [other]: 202 }, auto: true, initialDuration: 3 });

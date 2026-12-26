@@ -489,6 +489,7 @@
     ];
     for (const selector of selectors) {
       const element = document.querySelector(selector);
+      if (element && !isCurrentVideoLabel(element)) continue;
       const title = element && getElementTitleText(element);
       const cleanedTitle = title && cleanTitle(title);
       if (cleanedTitle && !isBilibiliCollectionArchiveTitle(cleanedTitle)) return title;
@@ -528,6 +529,7 @@
     const initial = getPageInitialState();
     const mediaInfo = initial.mediaInfo || initial.media_info || {};
     const epInfo = initial.epInfo || initial.ep_info || {};
+    const label = document.querySelector(".media-title, .media-info-title, .media-name");
     const candidates = [
       mediaInfo.title,
       mediaInfo.name,
@@ -537,7 +539,7 @@
       initial.seasonTitle,
       epInfo.season_title,
       epInfo.seasonTitle,
-      document.querySelector(".media-title, .media-info-title, .media-name")?.textContent,
+      label && (isOfficialBangumiPage() || isCurrentVideoLabel(label)) ? label.textContent : "",
     ];
     return candidates.map((value) => String(value || "").trim()).find(Boolean) || "";
   }
