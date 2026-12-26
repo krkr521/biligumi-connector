@@ -37,6 +37,7 @@
     let lastError = null;
     let synchronized = false;
     let progressUnavailable = false;
+    const observed = {};
     try {
       for (let attempt = 0; attempt < 3; attempt += 1) {
         if (attempt) await sleep(800 * Math.pow(2, attempt - 1));
@@ -83,7 +84,7 @@
           if (state.confirmCurrentSession && (!await state.confirmCurrentSession() || !isCurrent())) return;
           if (writes.count || writes.version !== readVersion) continue;
           if (readSeq > writes.publishedRead) {
-            state.collection = mergePendingCollection(parseCollectionResponse(collection, context.subjectId));
+            state.collection = mergePendingCollection(parseCollectionResponse(collection, context.subjectId), undefined, observed);
             const currentProgress = episodeCollections && (!writes.progressReadBarrier || readSeq > writes.progressReadBarrier);
             const pending = context.progressRefresh && getPendingEpisodeProgress(writes);
             if (!alreadyRechecked) progressUnavailable = Boolean(currentProgress && state.collection && episodeCollections?.notFound);

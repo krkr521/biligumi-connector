@@ -237,9 +237,28 @@ module.exports = async function ai({ ctx, page, io, isExt, log, panel, action, r
   await modelStatus("请检查 API Key");
   log("刷新失败不暴露服务端错误或密钥", false, await options.evaluate(() => testForm.textContent.includes("fixture-only")));
   await options.evaluate(() => { fixture.badCatalog = false; });
+  // A partial model ID can also be the exact name of a different model.
+  // A refresh already in flight must not turn it into a selection, or
+  // throw away a half-entered custom reasoning level.
+  const typeDuringRefresh = async (name, text) => {
+    await options.evaluate(() => { fixture.holdCatalog = true; });
+    await (await field("refresh")).click();
+    await options.waitForFunction(() => fixture.releaseCatalog != null);
+    const input = await field(name);
+    await input.fill(text);
+    await options.evaluate(() => {
+      fixture.holdCatalog = false;
+      fixture.releaseCatalog();
+      delete fixture.releaseCatalog;
+    });
+    await options.waitForFunction(() => !testForm.querySelector("#refresh").disabled);
+    return [await input.isVisible(), await input.inputValue()];
+  };
   await (await field("model")).selectOption(" ");
+  log("刷新列表时保留输入中的模型 ID", [true, "plain"], await typeDuringRefresh("model-id", "plain"));
   await (await field("model-id")).fill("vendor/custom");
   await (await field("effort")).selectOption(" ");
+  log("刷新列表时保留手填的推理强度", [true, "h"], await typeDuringRefresh("effort-id", "h"));
   await (await field("effort-id")).fill("high");
   await (await field("test")).click();
   await status("已连通 · 葬送的芙莉莲 · 第 3 集");

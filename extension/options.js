@@ -625,13 +625,13 @@
     let draftKeyEndpoint = "";
     let readingDetails = false;
 
-    function invalidate() {
+    function invalidate(resetLabel = true) {
       window.clearTimeout(timer);
       if (readingDetails) showEfforts(selectedEffort());
       else if (refresh.disabled) note("models-status");
       readingDetails = false;
       refresh.disabled = false;
-      refresh.textContent = models.size ? "刷新模型" : "获取模型";
+      if (resetLabel) refresh.textContent = models.size ? "刷新模型" : "获取模型";
       return ++revision;
     }
 
@@ -758,8 +758,11 @@
       if (!event.isTrusted || fieldset.disabled) return;
       confirm.hidden = true;
       status("尚未保存，关闭前请点击「保存 AI 设置」。");
-      if (event.target === field("model-id")) {
-        showEfforts();
+      if (event.target === field("model-id") || event.target === effort || event.target === field("effort-id")) {
+        // A late catalog can match a partially typed model ID or clear the
+        // custom effort input. Editing does not change site permissions.
+        invalidate(false);
+        if (event.target === field("model-id")) showEfforts();
         return;
       }
       if (event.target !== endpoint && event.target !== key) return;
@@ -795,7 +798,7 @@
     });
     model.addEventListener("change", event => {
       if (fieldset.disabled) return;
-      const seq = invalidate();
+      const seq = invalidate(false);
       root.querySelector("#custom").hidden = model.value !== manual;
       showEfforts();
       if (event.isTrusted && models.get(model.value) === null && !checked.has(model.value)) void getModels(seq, false, model.value);

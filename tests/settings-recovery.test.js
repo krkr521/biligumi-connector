@@ -100,6 +100,16 @@ function settingsFixture(source, store = new Map()) {
   return { api, inputs, errors, store, toggleRelay, reads: () => reads.length, writes, reopen };
 }
 
+function holdSettingsLock(api) {
+  const gate = Promise.withResolvers();
+  const waiting = Promise.withResolvers();
+  api.withBindingsLock = run => {
+    waiting.resolve();
+    return gate.promise.then(run);
+  };
+  return { waiting: waiting.promise, release: gate.resolve };
+}
+
 function waitingOwnerFixture(source) {
   const fixture = settingsFixture(source);
   const { api, inputs, store } = fixture;
@@ -762,6 +772,78 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(store.get(keys.token), "A".repeat(40));
   });
 
+  test(label + ": a queued reset cannot be undone on close by another tab's earlier notification", async () => {
+    const { api, inputs, store } = settingsFixture(source);
+    runInSandbox(functions(source, ["syncAutoWatchThresholdsFromStorage", "applyStoredAutoWatchThresholds",
+      "syncOpedSkipFromStorage", "syncLongVideoSettingsDraft",
+      ...(label === "userscript" ? ["syncOpedSkipHotkeyFromStorage"] : [])]), api);
+    api.refreshLongVideoSettingsHelp = noop;
+    const key = api.STORAGE.autoWatchThresholds;
+    const { waiting, release } = holdSettingsLock(api);
+    store.set(api.STORAGE.opedSkips, "{}");
+    // An unrelated save holds up the reset.
+    inputs["character-strip"].checked = false;
+    const prior = api.queueApplySettingsFromDialog();
+    await waiting;
+    const reset = api.resetSettingsToDefaults();
+    await new Promise(setImmediate);
+    store.set(key, '{"scope":100,"other":60}');
+    api.syncAutoWatchThresholdsFromStorage(store.get(key));
+    api.state.longVideoEpisodeGuessEnabled = true;
+    api.syncLongVideoSettingsDraft();
+    api.syncOpedSkipFromStorage(api.STORAGE.opedSkipSeconds, "50");
+    if (label === "userscript") {
+      store.set(api.STORAGE.opedSkipHotkey, "Alt+K");
+      api.syncOpedSkipHotkeyFromStorage();
+    }
+    assert.equal(inputs["oped-skip-seconds"].value, "85");
+    assert.equal(inputs["long-video-episode-guess"].checked, false);
+    inputs["oped-skip-seconds"].value = "67";
+    inputs["oped-skip-seconds"].change();
+    release();
+    assert.equal(await prior, true);
+    await reset;
+    assert.deepEqual(JSON.parse(store.get(key)), { scope: 80, other: 60 });
+    await api.closeSettings();
+    assert.deepEqual(JSON.parse(store.get(key)), { scope: 80, other: 60 });
+    assert.equal(inputs["auto-watch-threshold"].value, "80");
+    assert.equal(store.get(api.STORAGE.longVideoEpisodeGuess), "0");
+    assert.equal(store.get(api.STORAGE.opedSkipSeconds), "67", "a later manual edit wins");
+    if (label === "userscript") assert.equal(store.get(api.STORAGE.opedSkipHotkey), "");
+  });
+
+  test(label + ": an earlier save queued before reset cannot publish a partial new draft", async () => {
+    const { api, inputs, store, offset, arrive } = waitingOwnerFixture(source);
+    arrive("42");
+    const { waiting, release } = holdSettingsLock(api);
+    const { opedSkipSeconds, longVideoEpisodeOffsets } = api.STORAGE;
+    const durations = [];
+    const write = api.writeSettingsValues;
+    api.writeSettingsValues = async (values, committed) => {
+      if (opedSkipSeconds in values) durations.push(values[opedSkipSeconds]);
+      return write(values, committed);
+    };
+    inputs["character-strip"].checked = false;
+    const first = api.queueApplySettingsFromDialog();
+    await waiting;
+    offset.value = "00:03:00"; // an owner preference unaffected by the reset
+    const queued = api.queueApplySettingsFromDialog();
+    const reset = api.resetSettingsToDefaults();
+    await new Promise(setImmediate);
+    const seconds = inputs["oped-skip-seconds"];
+    api.document.activeElement = seconds;
+    seconds.value = "6"; // still typing; no blur/change has been emitted
+    release();
+    await Promise.all([first, queued, reset]);
+    assert.equal(JSON.parse(store.get(longVideoEpisodeOffsets))["mid:42"], 180);
+    assert.equal(seconds.value, "6");
+    seconds.value = "67";
+    seconds.change();
+    await api.closeSettings();
+    assert.equal(store.get(opedSkipSeconds), "67");
+    assert.deepEqual(durations, ["85", "67"]);
+  });
+
   test(label + ": reset protects stored consent, pending confirmation and in-flight enable", async () => {
     for (const mode of ["remote", "confirm", "enable"]) {
       const { api, store, toggleRelay, inputs } = settingsFixture(source);
@@ -848,6 +930,40 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.deepEqual(writes, [key, key]);
     assert.equal(store.get(key), "85");
     assert.equal(api.state.opedSkipSeconds, 85);
+  });
+
+  test(label + ": a late notification cannot replace a slider edit queued while waiting for the lock", async () => {
+    const { api, inputs, store } = settingsFixture(source);
+    runInSandbox(functions(source, ["syncAutoWatchThresholdsFromStorage", "applyStoredAutoWatchThresholds"]), api);
+    const key = api.STORAGE.autoWatchThresholds;
+    const { waiting, release } = holdSettingsLock(api);
+    const slider = inputs["auto-watch-threshold"];
+    slider.value = "90";
+    const earlier = api.queueApplySettingsFromDialog();
+    await waiting;
+    slider.value = "80";
+    const later = api.queueApplySettingsFromDialog();
+    // The other tab owns the lock and is finishing a change to this uploader.
+    store.set(key, '{"scope":100,"other":60}');
+    api.syncAutoWatchThresholdsFromStorage(store.get(key));
+    release();
+    assert.equal(await earlier, true);
+    assert.equal(await later, true);
+    assert.deepEqual(JSON.parse(store.get(key)), { scope: 80, other: 60 });
+    assert.equal(slider.value, "80");
+  });
+
+  test(label + ": a failed read releases the draft guard so clean controls still follow other tabs", async () => {
+    const { api, inputs } = settingsFixture(source);
+    runInSandbox(functions(source, ["syncAutoWatchThresholdsFromStorage", "applyStoredAutoWatchThresholds"]), api);
+    const slider = inputs["auto-watch-threshold"];
+    slider.value = "90";
+    assert.equal(await api.queueApplySettingsFromDialog(), false);
+    api.syncAutoWatchThresholdsFromStorage('{"scope":100}');
+    assert.equal(slider.value, "90", "the failed draft remains visible");
+    slider.value = "80";
+    api.syncAutoWatchThresholdsFromStorage('{"scope":60}');
+    assert.equal(slider.value, "60");
   });
 
   test(label + ": a retry writes only fields omitted from the last successful storage callback", async () => {

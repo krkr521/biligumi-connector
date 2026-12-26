@@ -143,10 +143,14 @@
       // A later click, a settings dialog or a navigation can supersede
       // this intention while another tab's account change is still in transit.
       const context = captureCollectionOperationContext();
+      // The click targeted an existing record. A late 404 must not turn
+      // its editor into a POST, or a replacement inherit the old click.
+      const writes = getCollectionWriteState(context.subjectId);
+      const deletion = writes.deletionVersion;
       const marker = handlePanelClick.pendingCollectionDialog = {};
       const current = () => handlePanelClick.pendingCollectionDialog === marker
         && !state.routeRefreshPending && !state.settingsOpen && !state.collectionEditorOpen
-        && isCollectionOperationContextCurrent(context);
+        && isCollectionOperationContextCurrent(context) && hasCollection() && writes.deletionVersion === deletion;
       return state.confirmCurrentSession().then(confirmed => {
         if (confirmed && current()) open();
       }).catch(error => { if (current()) showError(error); });

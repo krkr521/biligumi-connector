@@ -40,6 +40,7 @@ export interface CollectionOperationContext {
     attempts?: ReadonlyMap<number, 0 | 2>;
     publishReset?: (changed?: readonly number[]) => Promise<void>;
     segmentSnapshot?: Promise<unknown>;
+    canPublishCleanup?: () => boolean;
     tracking?: { ready: Promise<void>; successor?: CollectionOperationContext };
   };
   progressRefresh?: Pick<CollectionWriteState, "version" | "readSeq" | "publishedRead"> & EpisodeAcknowledgements;

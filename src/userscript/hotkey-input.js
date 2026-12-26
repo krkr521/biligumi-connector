@@ -23,7 +23,7 @@
     state.opedSkipHotkey = hotkey;
     const settings = document.getElementById(SETTINGS_ID);
     const snapshot = settings && settingsDialogSnapshots.get(settings);
-    if (!snapshot || snapshot.pendingReset || snapshot.savingFields?.has("opedSkipHotkey")
+    if (!snapshot || snapshot.pendingReset || snapshot.queuedReset || snapshot.savingFields?.has("opedSkipHotkey")
       || readSettingsHotkey(settings) !== snapshot.opedSkipHotkey) return;
     const input = settings.querySelector("[data-role='settings-oped-skip-hotkey']");
     if (!input) return;

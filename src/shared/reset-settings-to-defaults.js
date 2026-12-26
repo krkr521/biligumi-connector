@@ -38,7 +38,11 @@
       || state.apiRelayAutoFallbackConfirmationPending || state.apiRelayEnablePending) {
       beginApiRelayRevocation();
     }
+    // Protect the displayed defaults immediately. An older queued save
+    // must not treat the new reset as one of its partial-write retries.
+    snapshot.queuedReset = defaults;
     const reset = settingsPersistQueue.then(async () => {
+      if (snapshot.queuedReset === defaults) delete snapshot.queuedReset;
       // An older queued save may have advanced the baseline in the meantime.
       Object.assign(snapshot, defaults, { pendingReset: intent });
       await persistSettingsReset(settings, snapshot);

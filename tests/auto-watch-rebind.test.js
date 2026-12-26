@@ -1256,8 +1256,10 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
-  for (const undo of [false, true]) {
-    test(label + ": a " + (undo ? "remote undo keeps a rewatch" : "no-op reset retires a crossing") + " queued during split cleanup", async () => {
+  for (const mode of ["unchanged", "tracking", "switch", "late switch", "deletion", "undo"]) {
+    const undo = mode === "undo";
+    test(label + ": " + (undo ? "a remote undo keeps a rewatch" : "a no-op reset only retires a current crossing")
+      + " queued during split cleanup (" + mode + ")", async () => {
       const source = readSource(file);
       const stored = { event: "", fragments: {} }, entered = Promise.withResolvers(), release = Promise.withResolvers();
       let tail = Promise.resolve();
@@ -1312,8 +1314,22 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       if (undo) first.receive(stored.event);
       const crossing = first.crossThreshold();
       await flush();
+      if (mode !== "unchanged" && !undo) {
+        peer.scope.location.href += "&spm_id_from=changed";
+        peer.scope.routeRefreshSeq++;
+        if (mode === "switch") peer.scope.state.accountVersion++;
+        if (mode === "deletion") peer.scope.getCollectionWriteState(peer.scope.state.subjectId).deletionVersion = 1;
+        peer.scope.state.confirmCurrentSession = async () => {
+          if (mode === "late switch") peer.scope.state.accountVersion++;
+          return true;
+        };
+      }
       release.resolve();
       await Promise.all([clearing, crossing]);
+      if (["switch", "late switch", "deletion"].includes(mode)) {
+        assert.equal(stored.event, "", "a retired account or deletion cannot publish the old reset");
+        return;
+      }
       assert.deepEqual(Object.values(stored.fragments).map(item => item.completed), undo ? [[1]] : []);
       const last = open(4);
       await last.crossThreshold();

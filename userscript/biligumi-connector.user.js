@@ -3965,13 +3965,13 @@
     let draftKeyEndpoint = "";
     let readingDetails = false;
 
-    function invalidate() {
+    function invalidate(resetLabel = true) {
       window.clearTimeout(timer);
       if (readingDetails) showEfforts(selectedEffort());
       else if (refresh.disabled) note("models-status");
       readingDetails = false;
       refresh.disabled = false;
-      refresh.textContent = models.size ? "刷新模型" : "获取模型";
+      if (resetLabel) refresh.textContent = models.size ? "刷新模型" : "获取模型";
       return ++revision;
     }
 
@@ -4098,8 +4098,11 @@
       if (!event.isTrusted || fieldset.disabled) return;
       confirm.hidden = true;
       status("尚未保存，关闭前请点击「保存 AI 设置」。");
-      if (event.target === field("model-id")) {
-        showEfforts();
+      if (event.target === field("model-id") || event.target === effort || event.target === field("effort-id")) {
+        // A late catalog can match a partially typed model ID or clear the
+        // custom effort input. Editing does not change site permissions.
+        invalidate(false);
+        if (event.target === field("model-id")) showEfforts();
         return;
       }
       if (event.target !== endpoint && event.target !== key) return;
@@ -4135,7 +4138,7 @@
     });
     model.addEventListener("change", event => {
       if (fieldset.disabled) return;
-      const seq = invalidate();
+      const seq = invalidate(false);
       root.querySelector("#custom").hidden = model.value !== manual;
       showEfforts();
       if (event.isTrusted && models.get(model.value) === null && !checked.has(model.value)) void getModels(seq, false, model.value);
@@ -10258,10 +10261,14 @@
       // A later click, a settings dialog or a navigation can supersede
       // this intention while another tab's account change is still in transit.
       const context = captureCollectionOperationContext();
+      // The click targeted an existing record. A late 404 must not turn
+      // its editor into a POST, or a replacement inherit the old click.
+      const writes = getCollectionWriteState(context.subjectId);
+      const deletion = writes.deletionVersion;
       const marker = handlePanelClick.pendingCollectionDialog = {};
       const current = () => handlePanelClick.pendingCollectionDialog === marker
         && !state.routeRefreshPending && !state.settingsOpen && !state.collectionEditorOpen
-        && isCollectionOperationContextCurrent(context);
+        && isCollectionOperationContextCurrent(context) && hasCollection() && writes.deletionVersion === deletion;
       return state.confirmCurrentSession().then(confirmed => {
         if (confirmed && current()) open();
       }).catch(error => { if (current()) showError(error); });
@@ -12380,7 +12387,7 @@
     });
   }
 
-  function mergePendingCollection(collection, refreshing) {
+  function mergePendingCollection(collection, refreshing, observed) {
     const pending = state.pendingCollection;
     if (!pending || Number(pending.subjectId) !== Number(state.subjectId) || pending.accountVersion !== state.accountVersion) return collection;
     if (Date.now() - Number(pending.createdAt || 0) > 5 * 60 * 1000) {
@@ -12398,18 +12405,33 @@
           || prior.some(row => !collectionMatchesPatch(row, row) || collectionMatchesPatch(collection, row))) continue;
         delete pending[key];
         delete pending.before[key];
-        pending.snapshot = { ...pending.snapshot, ...observed };
       }
     }
     const synchronized = collectionMatchesPatch(collection, pending);
-    if (synchronized) {
-      state.pendingCollection = null;
-      return collection;
-    }
-    // A temporary 404 has no base fields of its own. The confirmed snapshot
-    // supplies those fields without adding them to the patch being verified.
+    // A replica can show a different comment or privacy setting before our
+    // rating appears. Even the response acknowledging that rating may be
+    // partial. At confirmation only fill gaps from actual readbacks in this
+    // save, never from the pre-edit cache or a previous save.
     const { subjectId, createdAt, accountVersion, snapshot, before, ...fields } = pending;
-    return { ...(collection ?? snapshot), ...fields };
+    if (!collection) return { ...snapshot, ...fields };
+    let displayed = synchronized ? collection : { ...collection, ...fields };
+    for (const key of ["type", "rate", "tags", "comment", "private"]) {
+      if (Object.hasOwn(fields, key)) continue;
+      const current = { [key]: collection[key] };
+      if (collectionMatchesPatch(collection, current)) {
+        if (observed && !synchronized) Object.assign(observed, current);
+        continue;
+      }
+      const prior = synchronized ? observed : snapshot;
+      const fallback = prior && collectionMatchesPatch(prior, { [key]: prior[key] });
+      if (!fallback && (synchronized || !Object.hasOwn(collection, key))) continue;
+      if (displayed === collection) displayed = { ...collection };
+      if (fallback) Object.assign(displayed, { [key]: prior[key] });
+      else delete displayed[key];
+    }
+    if (synchronized) state.pendingCollection = null;
+    else pending.snapshot = displayed;
+    return displayed;
   }
 
   async function getCollectionReadPath(subjectId = state.subjectId, tokenSnapshot = state.token || "", relayScope = null) {
@@ -13597,7 +13619,7 @@
             unchanged.stopped = new Error("无法确认当前账号，请刷新后重试。");
             return false;
           });
-          if (!confirmed || !isCollectionOperationContextCurrent(context)) return;
+          if (!confirmed || (!isCollectionOperationContextCurrent(context) && !unchanged.canPublishCleanup?.())) return;
         }
         // Retire this tab's finished waits with its next real notification.
         // Cancelling a prompt must not itself broadcast a new watch action.
@@ -14399,7 +14421,7 @@
             cleanupStarted = true;
             return true;
           };
-          await clearCollectionSegmentProgressForSubject(context.subjectId, accountId, beginCleanup, async () => {
+          const cleared = await clearCollectionSegmentProgressForSubject(context.subjectId, accountId, beginCleanup, async () => {
             if (!current()) return false;
             if (next && !await isManualProgressBindingCurrent(next, undefined, undefined, held)) return false;
             if (state.catchUpEpisodeChange && !await state.catchUpEpisodeChange()) {
@@ -14409,13 +14431,20 @@
             switched = await readValueFresh(STORAGE.token, "") !== context.token;
             return !switched && current();
           }, held, snapshot);
+          // Even an already-zero count may have removed split records.
+          // A URL change during that write must not let a queued crossing
+          // recreate them. Only the local notice may outlive this route.
+          if (cleared && !changed && context.progressRetry) {
+            context.progressRetry.canPublishCleanup = () => state.accountId === accountId && state.token === context.token
+              && state.accountVersion === context.accountVersion && deletionVersion === writes.deletionVersion;
+          }
         } catch (_) {
           cleanupError = cleanupFailure;
         }
       }
       if (interrupted()) return true;
       if (changed) await state.notifyEpisodeChange?.(context, changed, 0, episodeIds, false, held);
-      else if (!switched && current() && episodeIds.length) {
+      else if (!switched && episodeIds.length && (current() || context.progressRetry?.canPublishCleanup?.())) {
         await state.notifyEpisodeChange?.(context, episodeIds, undefined, undefined, false, held);
       }
       return false;
@@ -17410,7 +17439,8 @@
     const input = settings?.querySelector("[data-role='settings-auto-watch-threshold']");
     // Update the baseline with the displayed value so closing the dialog
     // cannot write it back over a later change made in a different tab.
-    if (!snapshot || snapshot.ownerPending || snapshot.pendingReset || snapshot.savingFields?.has("autoWatchThresholds")
+    if (!snapshot || snapshot.ownerPending || snapshot.pendingReset || snapshot.queuedReset?.autoWatchThresholds
+      || snapshot.savingFields?.has("autoWatchThresholds")
       || !input || input.value !== String(snapshot.autoWatchThresholds)) return;
     snapshot.autoWatchThresholds = normalizeAutoWatchThreshold(state.autoWatchThresholds[snapshot.scopeKey]);
     input.value = String(snapshot.autoWatchThresholds);
@@ -17493,7 +17523,7 @@
       offset.value = formatTimecode(snapshot.longVideoEpisodeOffsets);
     }
     const guess = settings.querySelector("[data-role='settings-long-video-episode-guess']");
-    if (guess && !snapshot.savingFields?.has("longVideoEpisodeGuessEnabled")
+    if (guess && !snapshot.queuedReset && !snapshot.savingFields?.has("longVideoEpisodeGuessEnabled")
       && guess.checked === snapshot.longVideoEpisodeGuessEnabled) {
       snapshot.longVideoEpisodeGuessEnabled = guess.checked = state.longVideoEpisodeGuessEnabled;
     }
@@ -17516,7 +17546,8 @@
     // The open dialog can belong to a different subject from the player.
     const settings = document.getElementById(SETTINGS_ID);
     const snapshot = settings && settingsDialogSnapshots.get(settings);
-    if (!snapshot || snapshot.pendingReset || snapshot.savingFields?.has(globalSeconds ? "opedSkipSeconds" : "opedSkips")) return;
+    if (!snapshot || snapshot.pendingReset || snapshot.queuedReset
+      || snapshot.savingFields?.has(globalSeconds ? "opedSkipSeconds" : "opedSkips")) return;
     if (globalSeconds) {
       const input = settings.querySelector("[data-role='settings-oped-skip-seconds']");
       if (!input || input.value !== String(snapshot.opedSkipSeconds)) return;
@@ -17682,10 +17713,15 @@
       autoWatchThresholds: autoWatchThresholdInput && !snapshot.ownerPending ? normalizeAutoWatchThreshold(thresholdDraft) : snapshot.autoWatchThresholds,
       opedSkips: opedSkipEnabledInput?.checked ?? snapshot.opedSkips,
     };
-    const changes = Object.fromEntries(Object.entries(draft).filter(([field, value]) => value !== snapshot[field]));
+    // This save may be ahead of a confirmed reset in the queue, while
+    // the form already contains edits made after that reset. Leave those
+    // fields for the reset and the following saves. Other drafts still apply.
+    const resetting = snapshot.queuedReset || {};
+    const changes = Object.fromEntries(Object.entries(draft).filter(([field, value]) =>
+      value !== snapshot[field] && !Object.hasOwn(resetting, field)));
     if (hasValidReplacementToken && replacementToken !== originalToken) changes.token = replacementToken;
     if (Object.keys(changes).length || snapshot.whitelistLabelsPending) {
-      const saved = await withBindingsLock(async () => {
+      const persist = async () => {
         let whitelist;
         if ("whitelist" in changes || snapshot.whitelistLabelsPending) {
           whitelist = await prepareWhitelistUpdate(snapshot.whitelist, draft.whitelist);
@@ -17733,9 +17769,6 @@
             snapshot.whitelistLabelsPending = false;
           }
         };
-        // A local storage notification can arrive before the save callback.
-        // The user may already have edited a field back to its original value.
-        snapshot.savingFields = new Set(Object.keys(changes));
         if ("token" in changes) snapshot.savingToken = changes.token;
         try {
           await persistDialogSettings(changes, committed);
@@ -17744,11 +17777,19 @@
             snapshot.tokenDraftAccountVersion = state.accountVersion;
           }
         } finally {
-          delete snapshot.savingFields;
           delete snapshot.savingToken;
         }
         return true;
-      });
+      };
+      // A second edit can return to the displayed baseline even before the
+      // lock is acquired. A notification must not replace that queued edit.
+      snapshot.savingFields = new Set(Object.keys(changes));
+      let saved;
+      try {
+        saved = await withBindingsLock(persist);
+      } finally {
+        delete snapshot.savingFields;
+      }
       if (!saved || settings !== document.getElementById(SETTINGS_ID)) return false;
       if ("whitelistLabels" in changes) refreshSavedWhitelist(settings);
       const reset = snapshot.pendingReset;
@@ -17779,7 +17820,7 @@
       autoWatchThresholdInput.value = String(draft.autoWatchThresholds);
       updateAutoWatchThresholdPreview(settings);
     }
-    if (opedSkipSecondsInput && opedSkipSecondsInput.value === secondsDraft
+    if (opedSkipSecondsInput && !snapshot.queuedReset && opedSkipSecondsInput.value === secondsDraft
       && (secondsDraft || document.activeElement !== opedSkipSecondsInput)) {
       opedSkipSecondsInput.value = String(draft.opedSkipSeconds);
     }
@@ -17850,7 +17891,11 @@
       || state.apiRelayAutoFallbackConfirmationPending || state.apiRelayEnablePending) {
       beginApiRelayRevocation();
     }
+    // Protect the displayed defaults immediately. An older queued save
+    // must not treat the new reset as one of its partial-write retries.
+    snapshot.queuedReset = defaults;
     const reset = settingsPersistQueue.then(async () => {
+      if (snapshot.queuedReset === defaults) delete snapshot.queuedReset;
       // An older queued save may have advanced the baseline in the meantime.
       Object.assign(snapshot, defaults, { pendingReset: intent });
       await persistSettingsReset(settings, snapshot);
@@ -18320,6 +18365,7 @@
     let lastError = null;
     let synchronized = false;
     let progressUnavailable = false;
+    const observed = {};
     try {
       for (let attempt = 0; attempt < 3; attempt += 1) {
         if (attempt) await sleep(800 * Math.pow(2, attempt - 1));
@@ -18366,7 +18412,7 @@
           if (state.confirmCurrentSession && (!await state.confirmCurrentSession() || !isCurrent())) return;
           if (writes.count || writes.version !== readVersion) continue;
           if (readSeq > writes.publishedRead) {
-            state.collection = mergePendingCollection(parseCollectionResponse(collection, context.subjectId));
+            state.collection = mergePendingCollection(parseCollectionResponse(collection, context.subjectId), undefined, observed);
             const currentProgress = episodeCollections && (!writes.progressReadBarrier || readSeq > writes.progressReadBarrier);
             const pending = context.progressRefresh && getPendingEpisodeProgress(writes);
             if (!alreadyRechecked) progressUnavailable = Boolean(currentProgress && state.collection && episodeCollections?.notFound);
@@ -20497,7 +20543,7 @@
     state.opedSkipHotkey = hotkey;
     const settings = document.getElementById(SETTINGS_ID);
     const snapshot = settings && settingsDialogSnapshots.get(settings);
-    if (!snapshot || snapshot.pendingReset || snapshot.savingFields?.has("opedSkipHotkey")
+    if (!snapshot || snapshot.pendingReset || snapshot.queuedReset || snapshot.savingFields?.has("opedSkipHotkey")
       || readSettingsHotkey(settings) !== snapshot.opedSkipHotkey) return;
     const input = settings.querySelector("[data-role='settings-oped-skip-hotkey']");
     if (!input) return;
@@ -23803,9 +23849,9 @@
     run, snapshot,
   ) {
     const prior = snapshot === undefined ? null : normalizeCollectionSegmentProgress(snapshot);
+    let changed = false;
     await updateStoredCollectionSegmentProgress((progress) => {
       if (!isCurrent()) return false;
-      let changed = false;
       for (const key of Object.keys(progress)) {
         const parts = key.split("|");
         if (parts.length !== 5 || parts[2] !== String(subjectId) || parts[4] !== String(accountId)) continue;
@@ -23830,6 +23876,7 @@
       }
       return changed;
     }, canCommit, run);
+    return changed;
   }
 
   function getCollectionSegmentProgressKey(context, rule) {

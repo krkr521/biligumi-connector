@@ -277,7 +277,7 @@ declare const bgmWebRequest: typeof import("./api").bgmWebRequest;
     });
   }
 
-  function mergePendingCollection(collection: CollectionPatch | null, refreshing?: CollectionState["pendingCollection"]): CollectionPatch | null {
+  function mergePendingCollection(collection: CollectionPatch | null, refreshing?: CollectionState["pendingCollection"], observed?: CollectionPatch): CollectionPatch | null {
     const pending = state.pendingCollection;
     if (!pending || Number(pending.subjectId) !== Number(state.subjectId) || pending.accountVersion !== state.accountVersion) return collection;
     if (Date.now() - Number(pending.createdAt || 0) > 5 * 60 * 1000) {
@@ -295,16 +295,31 @@ declare const bgmWebRequest: typeof import("./api").bgmWebRequest;
           || prior.some(row => !collectionMatchesPatch(row, row) || collectionMatchesPatch(collection, row))) continue;
         delete pending[key];
         delete pending.before[key];
-        pending.snapshot = { ...pending.snapshot, ...observed };
       }
     }
     const synchronized = collectionMatchesPatch(collection, pending);
-    if (synchronized) {
-      state.pendingCollection = null;
-      return collection;
-    }
-    // A temporary 404 has no base fields of its own. The confirmed snapshot
-    // supplies those fields without adding them to the patch being verified.
+    // A replica can show a different comment or privacy setting before our
+    // rating appears. Even the response acknowledging that rating may be
+    // partial. At confirmation only fill gaps from actual readbacks in this
+    // save, never from the pre-edit cache or a previous save.
     const { subjectId, createdAt, accountVersion, snapshot, before, ...fields } = pending;
-    return { ...(collection ?? snapshot), ...fields };
+    if (!collection) return { ...snapshot, ...fields };
+    let displayed = synchronized ? collection : { ...collection, ...fields };
+    for (const key of ["type", "rate", "tags", "comment", "private"] as const) {
+      if (Object.hasOwn(fields, key)) continue;
+      const current = { [key]: collection[key] };
+      if (collectionMatchesPatch(collection, current)) {
+        if (observed && !synchronized) Object.assign(observed, current);
+        continue;
+      }
+      const prior = synchronized ? observed : snapshot;
+      const fallback = prior && collectionMatchesPatch(prior, { [key]: prior[key] });
+      if (!fallback && (synchronized || !Object.hasOwn(collection, key))) continue;
+      if (displayed === collection) displayed = { ...collection };
+      if (fallback) Object.assign(displayed, { [key]: prior[key] });
+      else delete displayed[key];
+    }
+    if (synchronized) state.pendingCollection = null;
+    else pending.snapshot = displayed;
+    return displayed;
   }

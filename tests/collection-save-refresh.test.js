@@ -158,7 +158,7 @@ function replaceContext(harness, kind) {
 
 for (const [label, sourcePath] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
   test(label + ": only a current, confirmed click opens the collection or deletion dialog", async () => {
-    for (const change of ["same", "later delete", "token", "settings", "failed", "late failure"]) {
+    for (const change of ["same", "refreshed", "missing", "recreated", "recreated before delete", "later delete", "token", "settings", "failed", "late failure"]) {
       const { scope, state } = createHarness(sourcePath);
       const gate = deferred();
       const seen = [];
@@ -174,8 +174,13 @@ for (const [label, sourcePath] of [["userscript", USERSCRIPT_PATH], ["extension"
       });
       vm.runInContext(extractFunction(readSource(sourcePath), "handlePanelClick"), scope);
       const click = action => scope.handlePanelClick({ isTrusted: true, target: { dataset: { action }, closest() { return this; } } });
-      const pending = click("edit-collection");
+      const pending = click(change === "recreated before delete" ? "delete-collection" : "edit-collection");
       assert.deepEqual(seen, []);
+      // A private read can finish, or a peer can delete and recreate the
+      // record, while this click is still checking its original account.
+      if (change === "missing") state.collection = null;
+      if (change.startsWith("recreated")) scope.api.getCollectionWriteState(state.subjectId).deletionVersion = 1;
+      if (change === "refreshed" || change.startsWith("recreated")) state.collection = { ...savedFields };
       if (change === "later delete" || change === "late failure") {
         state.confirmCurrentSession = async () => true;
         await click("delete-collection");
@@ -185,8 +190,8 @@ for (const [label, sourcePath] of [["userscript", USERSCRIPT_PATH], ["extension"
       if (change === "failed" || change === "late failure") gate.reject(new Error("storage failure"));
       else gate.resolve(true);
       await pending;
-      assert.deepEqual(seen, change === "same" ? ["edit"] : change === "failed" ? ["storage failure"]
-        : change === "token" || change === "settings" ? [] : ["delete"], change);
+      assert.deepEqual(seen, change === "same" || change === "refreshed" ? ["edit"] : change === "failed" ? ["storage failure"]
+        : change === "later delete" || change === "late failure" ? ["delete"] : [], change);
     }
   });
 
@@ -726,6 +731,55 @@ for (const [label, sourcePath] of [["userscript", USERSCRIPT_PATH], ["extension"
       assertReadOptions(harness);
     });
   }
+
+  test(label + ": a partial rating confirmation still preserves the last valid editor fields", async () => {
+    for (const partial of [
+      { type: 2, rate: 9 },
+      { type: 2, rate: 9, tags: [1], comment: null, private: "0" },
+      { type: 2, rate: 9, tags: [], comment: "", private: false },
+    ]) {
+      const previous = { type: 2, rate: oldFields.rate, tags: ["上一页"], comment: "正文", private: true };
+      const harness = createHarness(sourcePath, { collection: attempt => attempt === 1 ? previous : partial });
+      const { state, scope, calls, controls, counts } = harness;
+      state.collection = { ...oldFields };
+      openRenderedEditor(sourcePath, harness);
+      controls.rate.value = "9";
+      await scope.api.saveCollectionEditor();
+      assert.equal(counts.write, 1);
+      assert.deepEqual(plain(calls[0].options.body), { rate: 9 });
+      assert.equal(state.pendingCollection, null);
+      assert.deepEqual(plain(state.collection), partial.private === false ? partial : { ...previous, rate: 9 });
+    }
+  });
+
+  test(label + ": a temporary 404 during rating sync preserves the last displayed unrelated fields", async () => {
+    for (const remote of [
+      { type: 2, rate: oldFields.rate, tags: ["其他标签页"], comment: "改过的吐槽", private: true },
+      { type: 2, rate: oldFields.rate, tags: [], comment: "", private: false },
+    ]) {
+      const expected = { ...remote, rate: 9 };
+      const displayed = state => assert.deepEqual(plain(state.collection), expected);
+      for (const partial of [null, { type: 2, rate: oldFields.rate }, { type: 2, tags: [1], comment: null, private: "0" }]) {
+        const harness = createHarness(sourcePath, {
+          collection: attempt => attempt === 1 ? remote : attempt === 2 ? partial : null,
+          sleep: (_ms, scope) => displayed(scope.state),
+        });
+        const { scope, state, controls, calls, counts } = harness;
+        state.collection = { ...oldFields, private: !remote.private };
+        openRenderedEditor(sourcePath, harness);
+        controls.rate.value = "9";
+        await scope.api.saveCollectionEditor();
+        assert.equal(counts.write, 1);
+        assert.deepEqual(plain(calls[0].options.body), { rate: 9 });
+        assert.equal(counts.collection, 3);
+        displayed(state);
+        assert.equal(state.pendingCollection.rate, 9);
+        const recovered = { ...oldFields, rate: 9, comment: "再次修改" };
+        assert.equal(scope.api.mergePendingCollection(recovered), recovered);
+        assert.equal(state.pendingCollection, null, "only the submitted rating needs acknowledgement");
+      }
+    }
+  });
 
   test(`${label}: stale equal-rate data and a temporary 404 cannot roll back saved fields`, async () => {
     const harness = createHarness(sourcePath, {

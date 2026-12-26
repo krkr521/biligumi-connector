@@ -150,7 +150,8 @@
     const input = settings?.querySelector("[data-role='settings-auto-watch-threshold']");
     // Update the baseline with the displayed value so closing the dialog
     // cannot write it back over a later change made in a different tab.
-    if (!snapshot || snapshot.ownerPending || snapshot.pendingReset || snapshot.savingFields?.has("autoWatchThresholds")
+    if (!snapshot || snapshot.ownerPending || snapshot.pendingReset || snapshot.queuedReset?.autoWatchThresholds
+      || snapshot.savingFields?.has("autoWatchThresholds")
       || !input || input.value !== String(snapshot.autoWatchThresholds)) return;
     snapshot.autoWatchThresholds = normalizeAutoWatchThreshold(state.autoWatchThresholds[snapshot.scopeKey]);
     input.value = String(snapshot.autoWatchThresholds);
@@ -233,7 +234,7 @@
       offset.value = formatTimecode(snapshot.longVideoEpisodeOffsets);
     }
     const guess = settings.querySelector("[data-role='settings-long-video-episode-guess']");
-    if (guess && !snapshot.savingFields?.has("longVideoEpisodeGuessEnabled")
+    if (guess && !snapshot.queuedReset && !snapshot.savingFields?.has("longVideoEpisodeGuessEnabled")
       && guess.checked === snapshot.longVideoEpisodeGuessEnabled) {
       snapshot.longVideoEpisodeGuessEnabled = guess.checked = state.longVideoEpisodeGuessEnabled;
     }
@@ -256,7 +257,8 @@
     // The open dialog can belong to a different subject from the player.
     const settings = document.getElementById(SETTINGS_ID);
     const snapshot = settings && settingsDialogSnapshots.get(settings);
-    if (!snapshot || snapshot.pendingReset || snapshot.savingFields?.has(globalSeconds ? "opedSkipSeconds" : "opedSkips")) return;
+    if (!snapshot || snapshot.pendingReset || snapshot.queuedReset
+      || snapshot.savingFields?.has(globalSeconds ? "opedSkipSeconds" : "opedSkips")) return;
     if (globalSeconds) {
       const input = settings.querySelector("[data-role='settings-oped-skip-seconds']");
       if (!input || input.value !== String(snapshot.opedSkipSeconds)) return;

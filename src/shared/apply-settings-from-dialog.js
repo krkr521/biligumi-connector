@@ -86,10 +86,15 @@
       autoWatchThresholds: autoWatchThresholdInput && !snapshot.ownerPending ? normalizeAutoWatchThreshold(thresholdDraft) : snapshot.autoWatchThresholds,
       opedSkips: opedSkipEnabledInput?.checked ?? snapshot.opedSkips,
     };
-    const changes = Object.fromEntries(Object.entries(draft).filter(([field, value]) => value !== snapshot[field]));
+    // This save may be ahead of a confirmed reset in the queue, while
+    // the form already contains edits made after that reset. Leave those
+    // fields for the reset and the following saves. Other drafts still apply.
+    const resetting = snapshot.queuedReset || {};
+    const changes = Object.fromEntries(Object.entries(draft).filter(([field, value]) =>
+      value !== snapshot[field] && !Object.hasOwn(resetting, field)));
     if (hasValidReplacementToken && replacementToken !== originalToken) changes.token = replacementToken;
     if (Object.keys(changes).length || snapshot.whitelistLabelsPending) {
-      const saved = await withBindingsLock(async () => {
+      const persist = async () => {
         let whitelist;
         if ("whitelist" in changes || snapshot.whitelistLabelsPending) {
           whitelist = await prepareWhitelistUpdate(snapshot.whitelist, draft.whitelist);
@@ -137,9 +142,6 @@
             snapshot.whitelistLabelsPending = false;
           }
         };
-        // A local storage notification can arrive before the save callback.
-        // The user may already have edited a field back to its original value.
-        snapshot.savingFields = new Set(Object.keys(changes));
         if ("token" in changes) snapshot.savingToken = changes.token;
         try {
           await persistDialogSettings(changes, committed);
@@ -148,11 +150,19 @@
             snapshot.tokenDraftAccountVersion = state.accountVersion;
           }
         } finally {
-          delete snapshot.savingFields;
           delete snapshot.savingToken;
         }
         return true;
-      });
+      };
+      // A second edit can return to the displayed baseline even before the
+      // lock is acquired. A notification must not replace that queued edit.
+      snapshot.savingFields = new Set(Object.keys(changes));
+      let saved;
+      try {
+        saved = await withBindingsLock(persist);
+      } finally {
+        delete snapshot.savingFields;
+      }
       if (!saved || settings !== document.getElementById(SETTINGS_ID)) return false;
       if ("whitelistLabels" in changes) refreshSavedWhitelist(settings);
       const reset = snapshot.pendingReset;
@@ -183,7 +193,7 @@
       autoWatchThresholdInput.value = String(draft.autoWatchThresholds);
       updateAutoWatchThresholdPreview(settings);
     }
-    if (opedSkipSecondsInput && opedSkipSecondsInput.value === secondsDraft
+    if (opedSkipSecondsInput && !snapshot.queuedReset && opedSkipSecondsInput.value === secondsDraft
       && (secondsDraft || document.activeElement !== opedSkipSecondsInput)) {
       opedSkipSecondsInput.value = String(draft.opedSkipSeconds);
     }

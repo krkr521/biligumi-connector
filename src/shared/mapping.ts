@@ -403,11 +403,11 @@ declare const withBindingsLock: Platform["withBindingsLock"];
   async function clearCollectionSegmentProgressForSubject(
     subjectId: number, accountId: number, isCurrent: () => boolean, canCommit?: () => Promise<boolean>,
     run?: Platform["withBindingsLock"], snapshot?: unknown,
-  ): Promise<void> {
+  ): Promise<boolean> {
     const prior = snapshot === undefined ? null : normalizeCollectionSegmentProgress(snapshot);
+    let changed = false;
     await updateStoredCollectionSegmentProgress((progress) => {
       if (!isCurrent()) return false;
-      let changed = false;
       for (const key of Object.keys(progress)) {
         const parts = key.split("|");
         if (parts.length !== 5 || parts[2] !== String(subjectId) || parts[4] !== String(accountId)) continue;
@@ -432,6 +432,7 @@ declare const withBindingsLock: Platform["withBindingsLock"];
       }
       return changed;
     }, canCommit, run);
+    return changed;
   }
 
   function getCollectionSegmentProgressKey(context: CollectionPart | null, rule: MappingRule | null): string {

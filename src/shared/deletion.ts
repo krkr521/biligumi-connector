@@ -651,7 +651,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
             unchanged.stopped = new Error("无法确认当前账号，请刷新后重试。");
             return false;
           });
-          if (!confirmed || !isCollectionOperationContextCurrent(context)) return;
+          if (!confirmed || (!isCollectionOperationContextCurrent(context) && !unchanged.canPublishCleanup?.())) return;
         }
         // Retire this tab's finished waits with its next real notification.
         // Cancelling a prompt must not itself broadcast a new watch action.
@@ -1453,7 +1453,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
             cleanupStarted = true;
             return true;
           };
-          await clearCollectionSegmentProgressForSubject(context.subjectId, accountId, beginCleanup, async () => {
+          const cleared = await clearCollectionSegmentProgressForSubject(context.subjectId, accountId, beginCleanup, async () => {
             if (!current()) return false;
             if (next && !await isManualProgressBindingCurrent(next, undefined, undefined, held)) return false;
             if (state.catchUpEpisodeChange && !await state.catchUpEpisodeChange()) {
@@ -1463,13 +1463,20 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
             switched = await readValueFresh(STORAGE.token, "") !== context.token;
             return !switched && current();
           }, held, snapshot);
+          // Even an already-zero count may have removed split records.
+          // A URL change during that write must not let a queued crossing
+          // recreate them. Only the local notice may outlive this route.
+          if (cleared && !changed && context.progressRetry) {
+            context.progressRetry.canPublishCleanup = () => state.accountId === accountId && state.token === context.token
+              && state.accountVersion === context.accountVersion && deletionVersion === writes.deletionVersion;
+          }
         } catch (_) {
           cleanupError = cleanupFailure;
         }
       }
       if (interrupted()) return true;
       if (changed) await state.notifyEpisodeChange?.(context, changed, 0, episodeIds, false, held);
-      else if (!switched && current() && episodeIds.length) {
+      else if (!switched && episodeIds.length && (current() || context.progressRetry?.canPublishCleanup?.())) {
         await state.notifyEpisodeChange?.(context, episodeIds, undefined, undefined, false, held);
       }
       return false;
