@@ -1,5 +1,5 @@
 import type { Platform } from "../types/platform";
-import type { CollectionPatch } from "../types/collection";
+import type { CollectionPatch, CollectionState } from "../types/collection";
 import type { Episode, EpisodeListState } from "../types/episodes";
 
 export type {
@@ -15,7 +15,9 @@ export type {
   getEpisodeDisplayNo,
   getEpisodeSortValue,
   getNormalEpisodes,
+  getOfficialBangumiProgress,
   getOfficialBangumiProgressEpisodeNo,
+  hasOfficialOrdinalConflict,
   getRateLevel,
   hasCollection,
   isCurrentEpisodeNumber,
@@ -32,11 +34,13 @@ export type {
 
 type EpisodeAirState = "aired" | "onair" | "unaired" | "unknown";
 type EpisodeButton = Element & { dataset?: DOMStringMap };
-type EpisodeProgress = { total: number; watched: number; percent: number; summary: string };
+type EpisodeProgress = { total: number; watched: number; percent: number; summary: string; incomplete: boolean };
 type SubjectName = { id: number; name?: string; name_cn?: string };
 
-declare const state: EpisodeListState & {
+declare const state: EpisodeListState & Pick<CollectionState, "subjectId" | "accountVersion" | "collectionWrites"> & {
   officialBangumiPlayingSection: import("../types/initial-state").ConnectorState["officialBangumiPlayingSection"];
+  routeSelectionKey: string;
+  subject?: Pick<import("../types/inference").InferenceSubject, "total_episodes" | "eps"> | null;
   collection: (CollectionPatch & { updated_at?: string | number }) | null;
 };
 declare const SUBJECT_TYPES: Readonly<Record<number, string>>;
@@ -62,7 +66,14 @@ declare const writeValueAsync: Platform["writeValueAsync"];
     return getOfficialBangumiProgress()?.position ?? null;
   }
 
-  function getOfficialBangumiProgress(): { position: number; text: string } | null {
+  function hasOfficialOrdinalConflict(): boolean {
+    const saved = state.officialEpisodeOrdinal;
+    const playing = state.officialBangumiPlayingSection;
+    return Boolean(saved?.section && saved.routeKey === state.routeSelectionKey && playing?.href === location.href
+      && playing.episodeId && playing.title && saved.section !== playing.title);
+  }
+
+  function getOfficialBangumiProgress(): { position: number; text: string; section?: string } | null {
     if (!isOfficialBangumiPage()) return null;
     const selectors = [
       "#eplist_module [class*='eplist_ep_list_progress']",
@@ -88,13 +99,28 @@ declare const writeValueAsync: Platform["writeValueAsync"];
       }
     }
     const progress = Array.from(candidates.values());
-    if (progress.length < 2) return progress[0] || null;
-    // Multiple sections can be visible, and the selected tab can be unrelated to playback.
+    if (!progress.length) {
+      if (state.officialEpisodeOrdinal?.section) getOfficialBangumiPlayingSectionTitle();
+      return null;
+    }
+    // A different section's counter can be the only one still mounted.
+    // Preserve unlabeled counters and older players without a playing row.
+    const single = progress.length === 1 ? progress[0] : null;
+    if (single && /^(?:选集|選集|剧集|劇集|全部|全集)?\s*[（(]\s*\d/.test(single.text)) return single;
     const section = getOfficialBangumiPlayingSectionTitle();
     const playing = state.officialBangumiPlayingSection;
-    if (!section || !playing?.episodeId || playing.episodeConflict) return null;
+    if (!section || !playing?.episodeId) {
+      return single ? { ...single, section: stripOfficialBangumiProgressSuffix(single.text) } : null;
+    }
+    if (playing.episodeConflict) return null;
     const matches = progress.filter(item => stripOfficialBangumiProgressSuffix(item.text) === section);
-    return matches.length === 1 ? matches[0] : null;
+    if (matches.length === 1) return { ...matches[0], section };
+    // A film panel may use the work name as its heading and 正片 as its
+    // single playing row. Its own 1/1 counter still describes that row.
+    if (single && playing.episodeText === "正片" && /^正片\s*[（(]\s*1\s*\/\s*1\s*[）)]$/.test(single.text)
+      && !(Number(state.subject?.total_episodes) > 1 || Number(state.subject?.eps) > 1)
+      && getNormalEpisodes().length === 1) return { ...single, section };
+    return null;
   }
 
   function parseOfficialBangumiProgressEpisodeNo(text: string | null): number | null {
@@ -417,11 +443,15 @@ declare const writeValueAsync: Platform["writeValueAsync"];
     const total = episodes.length;
     const watched = getWatchedCount(episodes, collectionTypes);
     const percent = total ? Math.min(100, Math.round((watched / total) * 100)) : 0;
+    const writes = state.collectionWrites?.get(`${state.accountVersion}:${state.subjectId}`);
+    const incomplete = !!(state.collection && writes?.progressMissing && writes.progressUnknown);
     return {
       total,
       watched,
       percent,
-      summary: total ? `${watched}/${total} 已看` : "未读取章节",
+      incomplete,
+      summary: !total ? "未读取章节" : !incomplete ? `${watched}/${total} 已看`
+        : watched ? `已确认 ${watched} 集，进度待刷新` : "进度待刷新",
     };
   }
 

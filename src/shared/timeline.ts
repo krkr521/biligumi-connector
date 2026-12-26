@@ -19,6 +19,7 @@ declare const state: EpisodeListState & Pick<import("./long-video").LongVideoSta
   pageKey: string;
   unconfirmedVideoTitle: string;
   rawTitle: string;
+  officialBangumiPlayingSection: import("../types/initial-state").ConnectorState["officialBangumiPlayingSection"];
   subjectId: number | null;
   longVideoDetectionKeyMemo: { cheapKey: string; fullKey: string; stamp: number } | null;
   longVideoDetectionCache: { key: string; value: ActiveDetection } | null;
@@ -310,11 +311,28 @@ declare const getOfficialBangumiProgressEpisodeNo: typeof import("./episodes").g
     const bvid = String(archiveBvid || "").toUpperCase();
     const parts = bvid ? getVideoPartListNodes(bvid) : [];
     if (urlPart && parts.length) return getActiveEpisodeNodeText(parts[urlPart - 1] || null, false);
+    // A legacy menu and the preload can still name the preceding EP after
+    // a history resume. Neither may contradict the route or the playing row.
+    const playing = state.officialBangumiPlayingSection;
+    const episodeId = bvid ? "" : /^\/bangumi\/play\/ep0*([1-9]\d*)\/?$/i.exec(location.pathname)?.[1]
+      || (playing && playing.href === location.href ? playing.episodeId : "");
     const readActive = (selector: string, visible = true) => {
-      if (!bvid) return getActiveEpisodeNodeText(document.querySelector(selector), visible);
+      if (!bvid && !episodeId) return getActiveEpisodeNodeText(document.querySelector(selector), visible);
       // A generic active selector must not revive a rejected or stale P
       // list. UGC headers identify the current archive independently.
       for (const el of Array.from(document.querySelectorAll(selector))) {
+        if (episodeId) {
+          const link = "a[href*='/bangumi/play/ep']";
+          const href = el.getAttribute("href") || el.closest(link)?.getAttribute("href");
+          const hrefs = href ? [href] : Array.from(el.querySelectorAll(link), node => node.getAttribute("href"));
+          if (hrefs.some(value => {
+            const id = /\/bangumi\/play\/ep0*([1-9]\d*)(?:[/?#]|$)/i.exec(value || "")?.[1];
+            return id && id !== episodeId;
+          })) continue;
+          const text = getActiveEpisodeNodeText(el, visible);
+          if (text) return text;
+          continue;
+        }
         const row = el.closest(".page-item, .bpx-player-ctrl-eplist-multi-menu-item, .video-pod__item");
         if (row && !parts.includes(row)
           && !(row.classList.contains("video-pod__item") && getVideoPartNodeBvid(row) === bvid)) continue;
@@ -362,5 +380,10 @@ declare const getOfficialBangumiProgressEpisodeNo: typeof import("./episodes").g
     if (domOnly) return "";
     const initial = getPageInitialState();
     const epInfo = initial.epInfo || initial.ep_info || initial.epInfoV2 || {};
+    if (episodeId) {
+      const rawId = epInfo.id || epInfo.ep_id || epInfo.epId || initial.ep_id || initial.epId;
+      const id = /^(?:ep)?0*([1-9]\d*)$/i.exec(String(rawId || ""))?.[1];
+      if (id && id !== episodeId) return "";
+    }
     return epInfo.long_title || epInfo.title || epInfo.share_copy || "";
   }

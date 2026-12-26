@@ -44,6 +44,7 @@
       const collectionTitle = getOfficialBangumiPlayingSectionTitle();
       const playing = state.officialBangumiPlayingSection;
       const selectedVideo = playing?.episodeText || "";
+      const stale = playing?.staleHeading && playing.staleHeading === getPageTitle();
       // A resumed season may still preload another EP. Keep the current
       // label separate from both the page heading and the list position.
       const initial = getOfficialBangumiInitialEpisode();
@@ -51,7 +52,8 @@
         ? [initial.title, initial.longTitle].filter(Boolean).join(" ") : "";
       const position = getOfficialBangumiProgressEpisodeNo();
       return {
-        pageTitle, videoTitle, seriesTitle: getSeriesTitle(), collectionTitle,
+        pageTitle: stale && repeatsHeading(pageTitle) ? "" : pageTitle, videoTitle: stale ? "" : videoTitle,
+        seriesTitle: getSeriesTitle(), collectionTitle,
         selectedVideo, partTitle: "", partNumber: null,
         episodeLabel: label || (selectedVideo ? "" : getActiveEpisodeText(undefined, true)),
         ...(position ? { officialEpisodePosition: position } : {}),
@@ -89,8 +91,10 @@
     // If a menu only exposes its active heading, don't pass a multi-P
     // archive label to the model as though it were the playing episode.
     // Before the menu loads, the P in the URL is only a lower bound.
-    const currentPartCount = Math.max(part?.partCount || 0, sameArchive ? getArchivePartCount(part.bvid) : 0,
+    const currentPartCount = Math.max(part?.partCount || 0, sameArchive ? getArchivePartCount(part.bvid, initial) : 0,
       ...nearbyParts.map(row => row.partNumber));
+    const countKnown = (sameArchive && !video.pageCountInferred && Number(video.videos) === currentPartCount)
+      || (nodes.length === currentPartCount && !nodes.pendingCount);
     const outer = uploads || (currentPartCount > 1 && selectedVideo && selectedVideo !== partTitle
       ? { currentTitle: selectedVideo, otherTitles: [] } : null);
     return {
@@ -100,7 +104,9 @@
       // Retain the same count for playlistMatch before the sidebar loads,
       // even on a standalone upload with no collection heading.
       ...(Number.isSafeInteger(currentPartCount) && currentPartCount > 1 && currentPartCount <= 10000 ? { currentPartCount } : {}),
-      ...(outer ? { collectionUploads: { currentTitle: outer.currentTitle, otherTitles: outer.otherTitles, currentPartCount } } : {}),
+      ...(part && !countKnown ? { currentPartCountInferred: true } : {}),
+      ...(outer ? { collectionUploads: { currentTitle: outer.currentTitle, otherTitles: outer.otherTitles,
+        ...(countKnown ? { currentPartCount } : {}) } } : {}),
       ...(nearbyParts.length ? { nearbyParts } : {}),
     };
   }
@@ -400,7 +406,7 @@
 
     function settled() {
       if (state.routeRefreshPending || state.unconfirmedVideoTitle || state.routeSelectionKey !== getCurrentRouteSelectionKey()) return false;
-      if (!isOfficialBangumiPage()) return !isVideoCollectionSelectionAheadOfRoute();
+      if (!isOfficialBangumiPage()) return !isVideoCollectionSelectionAheadOfRoute({ requireArchive: true });
       getOfficialBangumiPlayingSectionTitle();
       return !state.officialBangumiPlayingSection?.episodeConflict;
     }
@@ -509,9 +515,11 @@
         if (part?.partCount > 1 && part.title) return isPromotionOrClipTitle(part.title);
       }
       const row = fields || collectAiTitleFields();
-      if (row.partTitle && (row.partNumber > 1 || row.currentPartCount > 1
-        || row.collectionUploads?.currentPartCount > 1 || row.nearbyParts?.length)) {
-        return isPromotionOrClipTitle(row.partTitle);
+      if (row.partNumber > 1 || row.currentPartCount > 1
+        || row.collectionUploads?.currentPartCount > 1 || row.nearbyParts?.length) {
+        // A missing P label gives no evidence that this is the trailer
+        // mentioned in the archive heading or the outer directory.
+        return Boolean(row.partTitle && isPromotionOrClipTitle(row.partTitle));
       }
       const official = isOfficialBangumiPage();
       return [row.partTitle, row.selectedVideo, row.episodeLabel, row.videoTitle].some(text => isPromotionOrClipTitle(text, official));

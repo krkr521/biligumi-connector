@@ -220,6 +220,7 @@ declare const isCurrentEpisodeNumber: typeof import("./episodes").isCurrentEpiso
   }
 
   function resetAutoWatchObservationState(options?: { keepBelowThreshold?: boolean }): void {
+    delete state.autoWatchPendingSection;
     // A pause and immediate resume must still invalidate an older pending mark.
     state.autoWatchGeneration = (state.autoWatchGeneration || 0) + 1;
     // A delayed event can arrive after playback resumed. Keep a safe

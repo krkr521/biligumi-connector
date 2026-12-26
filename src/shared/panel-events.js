@@ -81,7 +81,7 @@
     if (action === "add-edit-tag") addEditorTag(target.dataset.tag || "");
     if (action === "add-whitelist") addCurrentPageToWhitelist().catch(showError);
     if (action === "refresh") {
-      collapsedPanelDrafts.delete(panel);
+      if (!collapsedPanelDrafts.get(panel)?.waitingForProgress) collapsedPanelDrafts.delete(panel);
       refreshBangumiStatus();
       const pending = pruneBgmApiRelayPrompt();
       if (pending) settleBgmApiRelayPrompt("official", { readsOnly: true });

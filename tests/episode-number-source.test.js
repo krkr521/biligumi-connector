@@ -13,7 +13,7 @@ const constants = [
   "LONG_VIDEO_AUTO_MARK_OVERFLOW_TOLERANCE_SECONDS", "MAX_COLLECTION_SEGMENTS",
 ];
 const functions = [
-  "detectCurrentEpisodeNo", "detectEpisodeNo", "isNonMainEpisodeTitle", "isOfficialBangumiExtraTitle", "isAutoPreviewTitle", "normalizeTitleText", "isTotalEpisodeCountMatch",
+  "detectCurrentEpisodeNo", "hasOfficialOrdinalConflict", "detectEpisodeNo", "isNonMainEpisodeTitle", "isOfficialBangumiExtraTitle", "isPromotionOrClipTitle", "isAutoPreviewTitle", "normalizeTitleText", "isTotalEpisodeCountMatch",
   "isEpisodeRangeMatch", "hasEpisodeRangeMarker", "normalizeEpisodeSeparators", "isSeasonMarker", "hasMultipleEpisodeLabels", "parseChineseNumber", "isCommonResolutionNumber",
   "getEpisodeSortValue", "getNormalEpisodes", "getCurrentNormalEpisode", "isCurrentEpisodeNumber", "getEpisodeLabelLocalNo", "getEpisodeCollectionTypes",
   "getCollectionMappedEpisodeNo", "parseLongVideoPartTitle", "isExplicitLongVideoPartRange", "getLongVideoPartCacheKey",
@@ -39,6 +39,7 @@ function setup(source) {
     getCollectionMappingRule: () => api.rule,
     getCurrentCollectionLayoutContext: () => null,
     getOfficialBangumiProgressEpisodeNo: () => api.officialOrdinal,
+    getOfficialBangumiProgress: () => api.officialOrdinal ? { position: api.officialOrdinal } : null,
     getActiveEpisodeText: () => "",
     getCurrentVideoPartEpisodeNo: () => null,
     getCurrentVideoPartContext: () => api.part,
@@ -767,6 +768,191 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       return { api, marked, sample, links, initial, row };
     }
 
+    test(label + ": " + path + " a foreign section's lone counter cannot supply an AI ordinal or earn progress", async () => {
+      for (const direct of path.startsWith("ss") ? [false, true] : [false]) {
+        for (const phase of ["ready", "preview", "late", "unmounted", "queued", "same", "bare"]) {
+          const { api, marked, sample, links, initial, row } = seasonPlayback();
+          if (direct) {
+            const route = "/bangumi/play/ep307455";
+            api.location = new URL("https://www.bilibili.com" + route);
+            api.getCurrentRouteSelectionKey = () => route;
+            api.state.routeSelectionKey = route;
+          }
+          api.rawTitle = "测试动画 第2集";
+          initial.epInfo = { id: 307455, title: "第2集" };
+          const counter = { textContent: ({
+            preview: "预告 (3/4)", same: "正片 (3/6)", bare: "(3/6)",
+          })[phase] || "元祖迷你动画 (3/6)" };
+          const showRow = () => { links[0] = row(307455, "第2集"); };
+          const late = ["late", "unmounted", "queued"].includes(phase);
+          if (late) links.length = 0;
+          else showRow();
+          api.document.querySelectorAll = selector => selector.includes("eplist_") ? [counter] : links;
+          runInSandbox(["getOfficialBangumiProgressEpisodeNo", "getOfficialBangumiProgress",
+            "parseOfficialBangumiProgressEpisodeNo", "collectAiTitleFields"]
+            .map(name => extractFunction(source, name)).join("\n"), api);
+          api.refreshEpisodeContextIfChanged(1);
+          if (late) assert.equal(api.state.currentEpisodeNo, 3);
+          if (phase === "queued") {
+            api.recordCurrentCollectionSegmentProgressIfNeeded = async () => { showRow(); return true; };
+            await sample(79);
+            await sample(81);
+            assert.deepEqual(marked, [], "the late row retires the queued mark");
+          } else if (late) {
+            showRow();
+            if (phase === "unmounted") counter.textContent = "";
+            await sample(10);
+          }
+          const trusted = phase === "same" || phase === "bare";
+          const fields = api.collectAiTitleFields();
+          assert.equal(fields.selectedVideo, "第2集");
+          assert.equal(fields.officialEpisodePosition, trusted ? 3 : undefined, phase);
+          assert.equal(api.state.currentEpisodeNo, trusted ? 3 : 2, phase);
+          await sample(79);
+          await sample(81);
+          assert.deepEqual(marked, [trusted ? 1002 : 1001], phase);
+        }
+      }
+    });
+
+    test(label + ": " + path + " a late section correction can only reuse the same continuous playback", async () => {
+      for (const mode of ["same", "unrelated undo", "undo", "seek", "source", "account", "pause", "first", "other EP", "trailer",
+        "watched counter", "waiting", "waiting undo", "sent", "lost"]) {
+        const { api, marked, sample, links, initial, row } = seasonPlayback();
+        api.rawTitle = "测试动画 第2集";
+        initial.epInfo = { id: 307455, title: "第2集" };
+        links.length = 0;
+        const video = api.getActiveVideoElement();
+        video.currentSrc = "media-1";
+        api.state.accountVersion = 1;
+        const counter = { textContent: "元祖迷你动画 (3/6)" };
+        api.document.querySelectorAll = selector => selector.includes("eplist_") ? [counter] : links;
+        runInSandbox(["getOfficialBangumiProgress", "parseOfficialBangumiProgressEpisodeNo", "cancelPendingAutoWatch"]
+          .map(name => extractFunction(source, name)).join("\n"), api);
+        api.refreshEpisodeContextIfChanged(1);
+        assert.equal(api.state.currentEpisodeNo, 3);
+        if (mode === "watched counter") api.applySingleEpisodeProgress(1002, 2);
+        if (mode !== "first") await sample(79);
+        const append = () => {
+          links[0] = row(mode === "other EP" ? 307456 : 307455, mode === "trailer" ? "第2集 预告" : "第2集");
+        };
+        const held = ["waiting", "waiting undo", "sent", "lost"].includes(mode);
+        const reached = Promise.withResolvers(), resume = Promise.withResolvers();
+        if (held) {
+          api.captureCollectionOperationContext = () => ({ subjectId: 111, accountVersion: 1 });
+          api.handleAutoWatchSyncFailure = () => {};
+          api.patchEpisodes = async ([id], _type, _message, _reload, _context, current) => {
+            if (id === 1002) {
+              reached.resolve();
+              await resume.promise;
+              if (mode === "lost") {
+                api.getCollectionWriteState(111, 1).unverifiedEpisodes = new Map([[id, 2]]);
+                throw new Error("reply lost");
+              }
+              if (mode !== "sent" && !current()) return false;
+            }
+            marked.push(id);
+            return true;
+          };
+        } else api.recordCurrentCollectionSegmentProgressIfNeeded = async () => { append(); return true; };
+        const pending = sample(81);
+        await (held ? reached.promise : pending);
+        assert.deepEqual(marked, [], mode);
+        append();
+        if (mode.endsWith("undo")) api.cancelPendingAutoWatch([mode === "unrelated undo" ? 1004 : 1001]);
+        if (mode === "seek") api.state.autoWatchBlockedKey = api.state.autoWatchLastVideoKey;
+        if (mode === "source") video.currentSrc = "media-2";
+        if (mode === "account") api.state.accountVersion++;
+        if (mode === "pause") api.resetAutoWatchObservationState();
+        api.refreshEpisodeContextIfChanged(1);
+        await sample(82);
+        resume.resolve();
+        await pending;
+        await sample(83);
+        const recover = ["same", "unrelated undo", "waiting", "watched counter"].includes(mode);
+        assert.deepEqual(marked, recover ? [1001] : mode === "sent" ? [1002] : [], mode);
+      }
+    });
+
+    test(label + ": " + path + " an old EP in a secondary menu or preload cannot identify the playing EP", async () => {
+      for (const direct of path.startsWith("ss") ? [false, true] : [false]) {
+        for (const mode of ["stale", "nested", "hidden", "preload", "current", "unlinked"]) {
+          const { api, initial, links, row, marked, sample } = seasonPlayback();
+          if (direct) {
+            const route = "/bangumi/play/ep307455";
+            api.location = new URL("https://www.bilibili.com" + route);
+            api.getCurrentRouteSelectionKey = () => route;
+            api.state.routeSelectionKey = route;
+          }
+          api.rawTitle = "测试动画";
+          api.state.currentEpisodeNo = null;
+          api.state.disabledAutoProgressVideos = {};
+          links[0] = row(307455, "");
+          initial.epInfo = mode === "preload" ? { id: 307455, title: "第2集" }
+            : direct ? {} : { id: 307454, title: "第1集" };
+          const old = row(3074553, "第1集");
+          const current = row(307455, "第2集");
+          const active = mode === "nested" ? [{ ...old, getAttribute: () => null, closest: () => old }]
+            : mode === "current" ? [old, current]
+            : mode === "unlinked" ? [{ ...current, getAttribute: () => null, closest: () => null }] : [old];
+          for (const item of active) item.querySelectorAll = () => [];
+          api.getCurrentPartNoFromUrl = () => null;
+          api.document.querySelectorAll = selector => selector.includes("SectionPanel_panel") ? links
+            : selector.includes(mode === "hidden" ? "bpx-player-ctrl-eplist-menu-item" : ".ep-list .active") ? active : [];
+          api.document.querySelector = selector => api.document.querySelectorAll(selector)[0];
+          runInSandbox(["getOfficialBangumiProgressEpisodeNo", "getActiveEpisodeText", "getActiveEpisodeNodeText", "collectAiTitleFields"]
+            .map(name => extractFunction(source, name)).join("\n"), api);
+          api.refreshEpisodeContextIfChanged(1);
+          const found = ["preload", "current", "unlinked"].includes(mode);
+          assert.equal(api.collectAiTitleFields().episodeLabel, found ? "第2集" : "", mode);
+          await sample(79);
+          await sample(81);
+          assert.deepEqual(marked, found ? [1001] : [], mode);
+        }
+      }
+    });
+
+    test(label + ": " + path + " a resumed episode cannot inherit the old heading or its blank-page highlight", async () => {
+      for (const mode of ["subtitle", "blank", "resumed", "trailer", "current", "preview", "first-preview", "different-preview"]) {
+        const { api, initial, links, row, marked, sample } = seasonPlayback();
+        const old = ["trailer", "different-preview"].includes(mode) ? "第1集 预告片" : "第1集";
+        api.rawTitle = "测试动画 " + (mode === "different-preview" ? "第2集 预告片" : old);
+        api.state.currentEpisodeNo = null;
+        api.state.disabledAutoProgressVideos = {};
+        initial.epInfo.title = old;
+        links[0] = row(307454, old);
+        api.getActiveEpisodeText = () => "";
+        runInSandbox(["getOfficialBangumiProgressEpisodeNo", "collectAiTitleFields"]
+          .map(name => extractFunction(source, name)).join("\n"), api);
+        if (!["resumed", "first-preview"].includes(mode)) api.refreshEpisodeContextIfChanged(1);
+        links[0] = row(307455, mode === "trailer" || mode.endsWith("preview") ? "第2集" : "樱花开了");
+        if (mode === "blank") api.rawTitle = "";
+        if (mode === "current") api.rawTitle = "测试动画 第2集";
+        if (mode === "preview") api.rawTitle = "测试动画 第2集 预告片";
+        if (mode === "first-preview") api.rawTitle = "测试动画 第1集 Trailer";
+        api.document.title = api.rawTitle;
+        api.refreshEpisodeContextIfChanged(1);
+        const fields = api.collectAiTitleFields();
+        assert.equal(fields.selectedVideo, links[0].textContent);
+        assert.equal(fields.videoTitle, mode === "current" || mode.endsWith("preview") ? api.rawTitle : "", mode);
+        assert.equal(fields.pageTitle, fields.videoTitle);
+        await sample(79);
+        await sample(81);
+        const ready = ["trailer", "current"].includes(mode);
+        assert.deepEqual(marked, ready ? [1001] : [], mode);
+        if (!ready) {
+          assert.equal(api.state.currentEpisodeNo, null, mode);
+          api.rawTitle = "测试动画 第2集";
+          api.refreshEpisodeContextIfChanged(1);
+          assert.equal(api.collectAiTitleFields().videoTitle, api.rawTitle);
+          await sample(10);
+          await sample(79);
+          await sample(81);
+          assert.deepEqual(marked, [1001], mode);
+        }
+      }
+    });
+
     function singleFeaturePlayback() {
       const playback = seasonPlayback();
       const { api, links } = playback;
@@ -781,6 +967,20 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         .map(name => extractFunction(source, name)).join("\n"), api);
       return { ...playback, progress };
     }
+
+    test(label + ": " + path + " a film panel can show the single feature's counter beside the work name", async () => {
+      for (const label of ["正片 (1/1)", "剧场版 (1/1)", "预告 (1/1)", "正片 (1/12)"]) {
+        const { api, links, initial, row, marked, sample, progress } = singleFeaturePlayback();
+        links[0] = row(307455, "正片");
+        links[0].closest = () => ({ querySelector: () => ({ textContent: "剧场版" }) });
+        initial.epInfo = { id: 307455, title: "正片" };
+        progress.textContent = label;
+        api.refreshEpisodeContextIfChanged(1);
+        await sample(79);
+        await sample(81);
+        assert.deepEqual(marked, ["正片 (1/1)", "剧场版 (1/1)"].includes(label) ? [1000] : [], label);
+      }
+    });
 
     test(label + ": " + path + " an offscreen trailer cannot block its verified single feature", async () => {
       const { api, links, initial, row, marked, sample } = singleFeaturePlayback();
@@ -1180,11 +1380,11 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
 
   test(label + ": official episode labels distinguish complete extras from subtitle prefixes", () => {
     const { isOfficialBangumiExtraTitle } = loadParsingFixture(source,
-      ["isOfficialBangumiExtraTitle", "normalizeTitleText"], {}, ["NON_MAIN_EPISODE_PATTERN"]);
+      ["isOfficialBangumiExtraTitle", "isPromotionOrClipTitle", "normalizeTitleText"], {}, ["NON_MAIN_EPISODE_PATTERN"]);
     for (const title of ["第2集 幕后的黑手", "情报战", "OPERATION STRIX", "EDEN", "插入曲的故事"]) {
       assert.equal(isOfficialBangumiExtraTitle(title), false, title);
     }
-    for (const title of ["第2集 预告片", "幕后 (1/1)", "情报【第二季】", "ＮＣＯＰ", "ED2", "OP完整版", "OP/ED", "插入曲「测试」", "插入歌"]) {
+    for (const title of ["第2集 预告片", "第2集 Trailer", "片段", "花絮！", "幕后 (1/1)", "情报【第二季】", "ＮＣＯＰ", "ED2", "OP完整版", "OP/ED", "插入曲「测试」", "插入歌"]) {
       assert.equal(isOfficialBangumiExtraTitle(title), true, title);
     }
   });

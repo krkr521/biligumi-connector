@@ -47,7 +47,7 @@ module.exports = async function recognition({ page, io, isExt, log, panel, actio
   const readBindings = async () => JSON.parse(await readStorage("biligumi.bindings"));
   const open = async ({ title = "测试动画 第1集", bindings = { [video]: 101 }, names = ["测试动画"],
     bvid = video, seconds = 360, long = false, official = false, initialEpisode, auto = false, parts, partNo = parts?.length, paired = Boolean(parts),
-    initialDuration = 1440, corrupt = false, pendingSeason = false, implicitPart = false, savedFragments, paused = {} } = {}) => {
+    initialDuration = 1440, corrupt = false, pendingSeason = false, implicitPart = false, savedFragments, paused = {}, counter } = {}) => {
     await page.goto("about:blank");
     const key = "bvid:" + bvid.toUpperCase();
     const values = {
@@ -86,8 +86,11 @@ module.exports = async function recognition({ page, io, isExt, log, panel, actio
         const initial = { mediaInfo: { media_id: 100, season_id: 42, title: "测试动画" }, epInfo: initialEpisode };
         body = body.replace(/window\.__INITIAL_STATE__=.*?<\/script>/, "window.__INITIAL_STATE__=" + JSON.stringify(initial) + "</script>");
       }
-      body = body.replace("<aside", '<a class="mediainfo_mediaTitle" href="/bangumi/media/md100">测试动画</a>' +
-        '<div id="eplist_module"><div class="eplist_ep_list_progress">正片 (3/6)</div></div><aside');
+      body = body.replace("<aside", '<a class="mediainfo_mediaTitle" href="/bangumi/media/md100">测试动画</a><aside');
+    }
+    if (counter || (official && !season)) {
+      body = body.replace("<aside", '<div id="eplist_module"><div class="eplist_ep_list_progress">' +
+        (counter || "正片 (3/6)") + "</div></div><aside");
     }
     if (isExt) {
       await io.evaluate(async values => {
@@ -490,6 +493,35 @@ module.exports = async function recognition({ page, io, isExt, log, panel, actio
   await finishShortVideo();
   await panel.locator('[data-episode-id="1003"][data-done="1"]').waitFor();
   log("官方 3/6 消失后仍标记第 3 集，忽略标题的第 2 集", [[1003]], await writes());
+
+  // Until the playing row mounts, the only visible counter belongs to
+  // another section. Let the original mark reach the storage queue first.
+  for (const season of [false, true]) {
+    const id = season ? 102 : 123;
+    await open({ official: season ? "season" : true, title: "测试动画 第2集", counter: "元祖迷你动画 (3/6)",
+      initialEpisode: { id, title: "2" }, bindings: { "bili:md100": 101, "bili:ss42": 101 } });
+    await current(1003).waitFor();
+    await load(3, 0.1);
+    await page.evaluate(() => new Promise(resolve => {
+      navigator.locks.request("biligumi-connector-bindings-v1", () => new Promise(release => {
+        window.releaseCounter = release;
+        resolve();
+      }));
+    }));
+    try {
+      await playToEnd();
+      await page.evaluate(id => {
+        document.querySelector("aside").insertAdjacentHTML("beforebegin",
+          '<section class="SectionPanel_panel"><h3>正片</h3><a class="EpisodeVirtualList_activeItem" ' +
+          'href="/bangumi/play/ep' + id + '">第2集</a></section>');
+      }, id);
+    } finally {
+      await page.evaluate(() => window.releaseCounter());
+    }
+    await current(1002).waitFor();
+    await panel.locator('[data-episode-id="1002"][data-done="1"]').waitFor({ timeout: 9000 });
+    log((season ? "季页面" : "EP 直链") + "播放结束才挂载正片列表时只记录更正后的集数", [[1002]], await writes());
+  }
 
   // The public episode data can fill in after every startup read. Neither
   // the URL, the series heading nor the visible ordinal changes.

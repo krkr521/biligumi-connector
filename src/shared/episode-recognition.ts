@@ -27,6 +27,7 @@ declare const isCurrentOrdinaryEpisodeCollection: typeof import("./collection-la
 declare const getCollectionMappingRule: typeof import("./collection-layout").getCollectionMappingRule;
 declare const isActiveVideoPartNode: typeof import("./parts").isActiveVideoPartNode;
 declare const getVideoPartListNodes: typeof import("./parts").getVideoPartListNodes;
+declare const getCurrentVideoPartContext: typeof import("./parts").getCurrentVideoPartContext;
 declare const getCurrentPartNoFromUrl: typeof import("./episodes").getCurrentPartNoFromUrl;
 declare const refreshCurrentEpisodeRecognitionState: typeof import("./long-video").refreshCurrentEpisodeRecognitionState;
 declare const loadSubjectBundle: Platform["loadSubjectBundle"];
@@ -63,6 +64,7 @@ declare const showError: typeof import("./relay").showError;
     }
     if (getLongVideoEpisodeModeDecision() === true || (state.longVideoEpisodeGuess && state.longVideoEpisodeGuess.active)) return;
     const previousNumberSource = state.currentEpisodeNumberSource;
+    const previousOrdinal = state.officialEpisodeOrdinal;
     const officialOrdinal = previousNumberSource === "ordinal" && /^\/bangumi\/play\/ep\d+$/i.test(state.routeSelectionKey);
     const nextEpisodeNo = detectCurrentEpisodeNo(rawTitle);
     const safeNextEpisodeNo = Number(nextEpisodeNo);
@@ -72,13 +74,15 @@ declare const showError: typeof import("./relay").showError;
       const part = layout?.currentKind === "episode" ? getCurrentCollectionPartContext() : null;
       // The official episode list can briefly disappear while the subtitle
       // stays visible. A season's page key is shared by many different EPs.
+      const invalidated = officialOrdinal && previousOrdinal?.section && !state.officialEpisodeOrdinal;
       const keepEpisode = officialOrdinal
         ? state.routeSelectionKey === getCurrentRouteSelectionKey()
           && (!rawTitle.trim() || (normalizeTitleText(rawTitle) === normalizeTitleText(state.rawTitle) && !isOfficialBangumiExtraTitle(rawTitle)))
         // A blank heading alone is transient. A menu that now names an
         // extra or loses the selected P also invalidates the old episode.
-        : !rawTitle.trim() && (!previousPartKey || previousPartKey === state.currentEpisodePartKey);
-      if (!keepEpisode || layout?.currentKind === "unmapped" || layout?.currentKind === "long-range"
+        : !rawTitle.trim() && previousEpisode === state.observedSeasonEpisodeKey
+          && (!previousPartKey || previousPartKey === state.currentEpisodePartKey);
+      if (invalidated || !keepEpisode || layout?.currentKind === "unmapped" || layout?.currentKind === "long-range"
         || (part && !isCurrentOrdinaryEpisodeCollection(part) && !getCollectionMappingRule(part))) {
         state.rawTitle = rawTitle;
         state.currentEpisodeNo = null;
@@ -105,8 +109,11 @@ declare const showError: typeof import("./relay").showError;
     render(true);
   }
 
-  function isVideoCollectionSelectionAheadOfRoute() {
+  function isVideoCollectionSelectionAheadOfRoute({ requireArchive = false } = {}) {
     const routeBvid = String(getBvIdFromUrl() || "").toUpperCase();
+    // A mixed page snapshot can settle after the player starts. Defer
+    // automatic recognition and progress, without blocking manual controls.
+    if (requireArchive && getPageInitialState().archiveConflict && (!routeBvid || !getCurrentVideoPartContext()?.title)) return true;
     if (!routeBvid || !document || typeof document.querySelectorAll !== "function") return false;
     const selectedItems = Array.from(document.querySelectorAll(
       ".video-pod__list .video-pod__item[data-key] .simple-base-item.active:is(.head, .normal)"

@@ -939,6 +939,41 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(panel.isNonMain(), true);
   });
 
+  test(label + ": an empty current P does not inherit a trailer verdict from the archive or directory", async () => {
+    for (const bound of [true, false]) {
+      for (const evidence of ["heading", "directory", "preloaded", "model", "single"]) {
+        const { api, panel, state, model, calls, saves, flush } = automaticFixture(source, bound);
+        const single = evidence === "single";
+        const part = api.getCurrentVideoPartContext();
+        Object.assign(part, { partNo: 1, partCount: single ? 1 : 12, title: "" });
+        state.routeSelectionKey = "/video/BVTEST:p1";
+        const fields = {
+          videoTitle: single || evidence === "heading" ? "测试动画 正片+预告片" : "测试动画",
+          selectedVideo: evidence === "directory" ? "正式 PV1" : "第1话",
+          partNumber: 1, currentPartCount: part.partCount,
+          partTitle: evidence === "preloaded" ? "预告片" : "",
+        };
+        api.getVideoPartListNodes = () => [];
+        api.collectAiTitleFields = () => fields;
+        api.getAiPagePartTitle = () => fields.partTitle;
+        model.kind = evidence === "model" ? "preview" : "main";
+        model.reply = { choice: 1, videoKind: "single", ranges: [], episodeSpan: null };
+        await flush();
+        const extra = single || evidence === "preloaded" || (!bound && evidence === "model");
+        assert.equal(panel.isNonMain(), extra, evidence);
+        if (bound) {
+          assert.equal(calls.length, extra ? 0 : 1);
+          assert.equal(panel.episodeId(), null);
+          api.maybeOfferLongVideoAutoIdentify();
+          assert.equal(saves.length, 0);
+        } else {
+          assert.equal(calls.length, 2);
+          assert.equal(Boolean(calls[1].playlistMatch.subjectOnly), extra, evidence);
+        }
+      }
+    }
+  });
+
   test(label + ": locally recognized extras skip all chapter work even on a bound long video", async () => {
     for (const title of ["正式 PV1", "第2集CM", "Official Trailer", "预告片", "OP", "ED", "花絮"]) {
       const { api, panel, state, calls, flush, select } = fixture(source, true, title);

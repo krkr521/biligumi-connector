@@ -281,6 +281,26 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(scope.getAutoWatchThreshold(), 20);
   });
 
+  test(label + ": conflicting archive IDs cannot authorize a recycled uploader card or its replacement link", () => {
+    const { scope, anchor, snapshot } = ownerHarness(source, label);
+    const slot = {};
+    anchor.closest = selector => selector === ".up-info-container, .up-panel-container" ? slot : null;
+    snapshot("BV1TEST", { mid: 420 });
+    assert.equal(scope.isWhitelistedPage(["420"], true), true);
+    scope.location.href = "https://www.bilibili.com/video/BV1D4bV6AE8p/";
+    scope.state.pageKey = scope.getPageKey();
+    scope.state.routeSelectionKey = scope.getCurrentRouteSelectionKey();
+    snapshot("BV1D4bV6AE8p", { mid: 420 }, undefined, { bvid: "BV1TEST" });
+    for (const link of [anchor, { ...anchor }]) {
+      scope.document.querySelector = selector => selector.startsWith(".up-name[") ? link : null;
+      assert.equal(scope.isWhitelistedPage(["420"], true), false);
+      assert.equal(scope.state.waitingForOwnerCard, link);
+    }
+    snapshot("BV1D4bV6AE8p", { mid: 42 });
+    assert.equal(scope.isWhitelistedPage(["42"], true), true);
+    assert.equal(scope.getAutoWatchThreshold(), 90);
+  });
+
   test(label + ": AV navigation cannot use a missing or conflicting archive identity for its uploader", () => {
     const { scope, anchor, snapshot } = ownerHarness(source, label);
     const old = { mid: 420, name: "旧频道" };

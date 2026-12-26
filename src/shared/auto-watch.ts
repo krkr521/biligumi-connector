@@ -30,6 +30,9 @@ declare const window: Window & { __biligumiAutoWatchEventsBound?: boolean };
 declare const state: AutoWatchObservation & AutoWatchSync & Pick<import("./long-video").LongVideoState, "aiTitles"> & Pick<CollectionState,
   "token" | "busy" | "collectionRefreshContext" | "collectionEditContext" | "accountVersion" | "manualProgressWrites" | "resumeEpisodeCheck" | "catchUpEpisodeChange"> & {
   routeSelectionKey: string;
+  currentEpisodeNumberSource: import("../types/episodes").EpisodeListState["currentEpisodeNumberSource"];
+  officialEpisodeOrdinal?: import("../types/episodes").EpisodeListState["officialEpisodeOrdinal"];
+  officialBangumiPlayingSection: import("../types/initial-state").ConnectorState["officialBangumiPlayingSection"];
   routePlayback?: object | null;
   waitingForOwnerCard?: Element | null;
   resumeOwnerCard?: () => void;
@@ -48,6 +51,7 @@ declare const state: AutoWatchObservation & AutoWatchSync & Pick<import("./long-
 declare const showError: typeof import("./relay").showError;
 declare const handleAutoWatchSeekEnd: typeof import("./skip-controls").handleAutoWatchSeekEnd;
 declare const getLongVideoDurationSeconds: typeof import("./long-video").getLongVideoDurationSeconds;
+declare const hasOfficialOrdinalConflict: typeof import("./episodes").hasOfficialOrdinalConflict;
 declare const isVideoCollectionSelectionAheadOfRoute: typeof import("./episode-recognition").isVideoCollectionSelectionAheadOfRoute;
 declare const refreshEpisodeContextIfChanged: typeof import("./episode-recognition").refreshEpisodeContextIfChanged;
 declare const isSupportedWatchPage: typeof import("./api").isSupportedWatchPage;
@@ -136,6 +140,12 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
   // only supersedes an earned retry once the write has succeeded.
   function cancelPendingAutoWatch(episodeIds: readonly number[]): void {
     if (!episodeIds.length) return;
+    // An undo may name the corrected episode before the row has mounted.
+    const section = state.autoWatchPendingSection;
+    if (section) {
+      const cancelled = section.cancelled ??= new Set<number>();
+      for (const id of episodeIds) cancelled.add(id);
+    }
     // Remember a manual cancellation even if the player is replaced before
     // the outstanding PATCH settles and its observation is discarded.
     const previous = state.autoEpisodeSyncLastKey;
@@ -276,7 +286,7 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     }
     // A direct BV binding may load before Bilibili replaces the old heading
     // and player. Never transfer that player's threshold to the new subject.
-    if (state.routeRefreshPending || state.unconfirmedVideoTitle || isVideoCollectionSelectionAheadOfRoute()
+    if (state.routeRefreshPending || state.unconfirmedVideoTitle || isVideoCollectionSelectionAheadOfRoute({ requireArchive: true })
       || !isSupportedWatchPage()) {
       state.autoWatchBoundary = null;
       return;
@@ -315,8 +325,16 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     const directId = /^\/bangumi\/play\/ep(\d+)$/i.exec(state.routeSelectionKey)?.[1];
     const isOfficialExtra = () => {
       if (!/^\/bangumi\/play\//i.test(state.routeSelectionKey)) return false;
-      if (isOfficialBangumiExtraTitle(getPageTitle() || state.rawTitle)) return true;
-      return isOfficialBangumiEpisodeExtra(directId || "");
+      const heading = getPageTitle() || state.rawTitle;
+      const playing = state.officialBangumiPlayingSection;
+      if (isOfficialBangumiExtraTitle(heading) && !(playing?.staleHeading === heading && playing.href === location.href)) return true;
+      const extra = isOfficialBangumiEpisodeExtra(directId || "");
+      if (state.officialEpisodeOrdinal?.section && hasOfficialOrdinalConflict()) {
+        // The playing row can mount after the last scheduled context check.
+        refreshEpisodeContextIfChanged(episodeContextRefreshSeq);
+        return extra || hasOfficialOrdinalConflict();
+      }
+      return extra;
     };
     if (isOfficialExtra()) {
       resetAutoWatchObservationState();
@@ -391,7 +409,17 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     }
     if (longVideoModeEnabled && (!longVideoGuess || !longVideoGuess.active || !longVideoGuess.episode || !longVideoGuess.autoMarkSafe)) return;
     const currentEpisode = boundary ? longVideoGuess?.episode : getCurrentNormalEpisode();
-    if (!currentEpisode || getEpisodeCollectionType(currentEpisode.id) === 2) return;
+    if (!currentEpisode) return;
+    const watched = getEpisodeCollectionType(currentEpisode.id) === 2;
+    const playing = state.officialBangumiPlayingSection;
+    const ordinal = state.officialEpisodeOrdinal;
+    const episode = directId ? "bangumi:ep" + directId : state.observedSeasonEpisodeKey;
+    // A sidebar can provisionally point to an already watched episode.
+    // Observe the player until its own section appears, without writing.
+    const provisional = !boundary && ordinal?.section && ordinal.routeKey === state.routeSelectionKey && episode
+      && (!playing?.episodeId || (playing.offscreen && !playing.title && !playing.episodeConflict
+        && episode === "bangumi:ep" + playing.episodeId));
+    if (watched && !provisional) return;
     if (longVideoGuess && longVideoGuess.active && (!longVideoGuess.episode || !longVideoGuess.autoMarkSafe)) return;
     const context: AutoEpisodeOperation = captureCollectionOperationContext();
     const scopeKey = getAutoWatchScopeKey();
@@ -400,14 +428,39 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
       const progress = getAutoWatchProgressSample(video, longVideoGuess);
       if (!progress) return;
       const recorded = state.autoWatchRecordedFragment;
+      const previous = state.autoWatchPendingSection;
+      if (previous && (!ordinal || previous.key !== syncKey)) {
+        // The old target may be queued behind another tab. Its outcome
+        // decides whether the next sample can reuse this playback clock.
+        if (state.autoEpisodeSyncing && previous.key === state.autoEpisodeSyncLastKey) return;
+        delete state.autoWatchPendingSection;
+        // The same Bilibili episode can lose an unrelated sidebar counter
+        // while waiting for storage. Carry only the playback clock, never
+        // the write or its eligibility, into the corrected label's checks.
+        if (!ordinal && state.currentEpisodeNumberSource === "label" && episode === previous.episode
+          && playing?.episodeId && !playing.offscreen && playing.episodeText && playing.href === location.href
+          && episode === "bangumi:ep" + playing.episodeId && !previous.cancelled?.has(currentEpisode.id)
+          && playing.title && playing.title !== previous.section && !playing.episodeConflict
+          && previous.key === state.autoWatchLastVideoKey && previous.generation === state.autoWatchGeneration
+          && previous.subjectId === state.subjectId && previous.accountVersion === state.accountVersion
+          && previous.scopeKey === scopeKey && previous.threshold === threshold && previous.src === video.currentSrc
+          && !state.autoWatchBlockedKey && !state.autoEpisodeSyncing && previous.key !== state.autoEpisodeSyncLastKey) {
+          state.autoWatchLastVideoKey = syncKey;
+        }
+      }
       const waitForPlayback = updateAutoWatchJumpState(video, syncKey, progress.watchedPercent);
+      if (provisional && ordinal?.section && episode && video.currentSrc && progress.watchedPercent < threshold
+        && !state.autoWatchBlockedKey) {
+        state.autoWatchPendingSection = { key: syncKey, episode, section: ordinal.section, src: video.currentSrc,
+          subjectId: state.subjectId, accountVersion: state.accountVersion, scopeKey, threshold, generation: state.autoWatchGeneration };
+      }
       // A rewind retires this fragment. Consume a missed reset while still
       // below the threshold so it cannot cancel the next genuine crossing.
       if (recorded && progress.watchedPercent < threshold) {
         await state.catchUpEpisodeChange?.();
         return;
       }
-      if (waitForPlayback || state.autoWatchBlockedKey === syncKey || progress.watchedPercent < threshold) return;
+      if (watched || waitForPlayback || state.autoWatchBlockedKey === syncKey || progress.watchedPercent < threshold) return;
     }
     const manualProgressPending = () => {
       const queue = state.manualProgressWrites?.get(`${state.accountVersion}:${state.subjectId}`);
@@ -429,7 +482,8 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
       && videoKind() === sampledKind && videoPosition() === sampledPosition
       && (!directId || (!episodeReadFailed && state.routeSelectionKey === getCurrentRouteSelectionKey()
         && video.isConnected !== false && video.currentSrc === src && getActiveVideoElement() === video && !video.seeking))
-      && !state.routeRefreshPending && !state.unconfirmedVideoTitle && !isVideoCollectionSelectionAheadOfRoute() && !isOfficialExtra()
+      && !state.routeRefreshPending && !state.unconfirmedVideoTitle
+      && !isVideoCollectionSelectionAheadOfRoute({ requireArchive: true }) && !isOfficialExtra()
       && isCollectionOperationContextCurrent(context) && hasCollection() && !state.collectionEditContext?.deleting
       && getAutoWatchThreshold() === threshold && getAutoWatchScopeKey() === scopeKey && !state.waitingForOwnerCard
       && partKey === getLongVideoPartCacheKey()
@@ -540,6 +594,9 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
         if (!ownsSync()) return;
         const active = state.autoEpisodeSyncLastKey === syncKey;
         state.autoEpisodeSyncLastKey = "";
+        if (state.autoWatchPendingSection?.key === syncKey && writes.unverifiedEpisodes?.has(currentEpisode.id)) {
+          delete state.autoWatchPendingSection;
+        }
         // A rejected automatic mark changes the refresh owner too. Preserve
         // unrelated acknowledgements without extending their expiry.
         if (state.collectionRefreshContext === context && writes.readSeq === previousRead) {

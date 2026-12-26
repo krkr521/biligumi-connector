@@ -230,8 +230,9 @@
       // Trust a new link normally unless its container and the lingering
       // page snapshot both still identify the previous archive.
       const slot = domOwner.node.closest?.(".up-info-container, .up-panel-container");
-      const priorSlot = currentAid && !aidMatches && initialBvid && slot && cards.get(slot);
-      const previous = cards.get(domOwner.node) || (priorSlot?.archive === initialBvid ? priorSlot : null);
+      const priorSlot = slot && cards.get(slot);
+      const previous = cards.get(domOwner.node) || (initial.archiveConflict
+        || (currentAid && !aidMatches && initialBvid && priorSlot?.archive === initialBvid) ? priorSlot : null);
       const identity = domMid || domOwner.name;
       // A real uploader slot may still be empty on first paint. Pages with
       // no slot at all retain their ordinary per-archive fallback.
@@ -598,7 +599,8 @@
   function getOfficialBangumiPlayingSectionTitle() {
     const href = location.href;
     const liveMedia = getOfficialBangumiMediaIdFromDom();
-    const mediaIdentity = `${liveMedia}|${getSeriesTitle()}`;
+    const seriesTitle = getSeriesTitle();
+    const mediaIdentity = `${liveMedia}|${seriesTitle}`;
     const cached = state.officialBangumiPlayingSection;
     if (cached && cached.mediaIdentity !== mediaIdentity) state.officialBangumiPlayingSection = null;
     else if (cached && cached.href !== href) {
@@ -650,6 +652,7 @@
       state.officialBangumiPlayingSection = {
         href, mediaIdentity, title, episodeId, episodeText, episodeConflict: episodeIds.size > 1, offscreen: false,
         initialEpisodeId: sameRow ? previous.initialEpisodeId : "", pageTitle: sameRow ? previous.pageTitle : heading,
+        staleHeading: sameRow ? previous.staleHeading : "",
       };
     }
     const playing = state.officialBangumiPlayingSection;
@@ -662,6 +665,22 @@
       if (initial && (!playing.initialEpisodeId || initial.id === playing.episodeId)) playing.initialEpisodeId = initial.id;
       const nextNo = heading !== playing.pageTitle ? detectEpisodeNo(heading, { allowZero: true, official: true }) : null;
       const options = { allowBare: true, allowZero: true, official: true };
+      // On SS/MD the player can resume a different EP while the H1 still
+      // names the previous row or the preloaded EP. Keep the live subtitle
+      // available even when it does not provide a number of its own.
+      const newRow = previous?.episodeId !== playing.episodeId;
+      if (heading && heading !== seriesTitle && (newRow || (!previous?.initialEpisodeId && initial))) {
+        const previousRow = newRow && previous?.episodeId && previous.pageTitle === heading ? previous.episodeText : "";
+        const preload = initial && initial.id !== playing.episodeId ? initial.title : "";
+        const oldNo = previousRow || preload ? detectEpisodeNo(heading, { allowZero: true, official: true }) : null;
+        const sameNumber = oldNo != null && detectEpisodeNo(playing.episodeText, options) !== oldNo
+          && [previousRow, preload].some(text => text && detectEpisodeNo(text, options) === oldNo);
+        const oldPreview = previousRow && (heading === previousRow || heading === seriesTitle + " " + previousRow)
+          && isOfficialBangumiExtraTitle(previousRow) && isOfficialBangumiExtraTitle(heading)
+          && playing.title === "正片" && detectEpisodeNo(playing.episodeText, options) != null;
+        if (sameNumber || oldPreview) playing.staleHeading = heading;
+      }
+      if (playing.staleHeading && heading && heading !== playing.staleHeading) playing.staleHeading = "";
       if (nextNo != null && nextNo === detectEpisodeNo(playing.episodeText, options)) playing.pageTitle = heading;
       if (playing.offscreen) {
         const headingChanged = nextNo != null && nextNo !== detectEpisodeNo(playing.pageTitle, { allowZero: true, official: true });
@@ -754,7 +773,7 @@
     // Episode subtitles can begin with an apparent keyword (情报战, EDEN).
     // Require a label boundary, including for insert songs.
     const title = normalizeTitleText(value).normalize("NFKC");
-    return NON_MAIN_EPISODE_PATTERN.test(title)
+    return isPromotionOrClipTitle(value, true) || NON_MAIN_EPISODE_PATTERN.test(title)
       || /(?:^|[^A-Za-z])(?:PV|(?:NC\s*[-_ ]?\s*)?(?:OP|ED))(?=[\u3400-\u9FFF/])/i.test(title)
       || /(?:^|[^A-Za-z])插入[曲歌](?:$|[\s\d【】\[\]()「」『』《》._&+-])/.test(title);
   }

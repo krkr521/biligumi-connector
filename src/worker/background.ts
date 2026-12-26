@@ -102,6 +102,7 @@ declare const fetchAiRequest: typeof import("./ai-fetch").fetchAiRequest;
   type RawPageState = {
     schemaVersion: 1;
     href: string;
+    archiveConflict?: boolean;
     identity?: Partial<Record<"bvid" | "seasonId" | "mediaId" | "episodeId", unknown>> & { avMatched?: boolean };
     titles?: Partial<Record<"videoTitle" | "mediaTitle" | "seasonTitle" | "episodeTitle" | "episodeLongTitle" | "shareCopy" | "collectionTitle", unknown>>
       & { partTitles?: Record<number, string>; collectionUploads?: PublicCollectionUploads };
@@ -384,6 +385,12 @@ declare const fetchAiRequest: typeof import("./ai-fetch").fetchAiRequest;
     // Only send titles for the current P and its two closest rows on
     // either side. Keep absolute indices so missing rows never shift labels.
     const url = new URL(location.href);
+    // A conflict must survive the bridge. Missing data alone would allow
+    // the content script to keep a cached snapshot for the same URL.
+    if (/^\/video\//i.test(url.pathname) && initial.bvid && videoData.bvid
+      && String(initial.bvid).toUpperCase() !== String(videoData.bvid).toUpperCase()) {
+      return { schemaVersion: 1, href: location.href, archiveConflict: true };
+    }
     const rawPart = url.searchParams.get("p") || "1";
     const partNo = /^\d+$/.test(rawPart) ? Number(rawPart) : 0;
     const partTitles: Record<number, string> = {};
@@ -507,6 +514,7 @@ declare const fetchAiRequest: typeof import("./ai-fetch").fetchAiRequest;
     return {
       schemaVersion: 1,
       href,
+      ...(input.archiveConflict === true && /^\/video\//i.test(url.pathname) ? { archiveConflict: true } : {}),
       identity: {
         bvid: /^BV[a-z0-9]{5,20}$/i.test(String(identity.bvid || "")) ? String(identity.bvid) : "",
         ...(identity.avMatched === true ? { avMatched: true } : {}),

@@ -274,6 +274,7 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
       const superseded = readSeq < writes.publishedRead;
       let progressUnavailable = false;
       if (!superseded && stableRead) {
+        const hadCollection = state.collectionStatusKnown && !!state.collection;
         state.collection = mergePendingCollection(collection, uiContext.refreshing);
         // A null collection permits creation only after a private GET
         // confirmed its absence. Public subject reads also yield null.
@@ -294,7 +295,12 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
         // any acknowledged changes that the replica may still lack.
         const scheduled = state.collection && currentSnapshot && (overlappedWrite || progressMissing || confirmed)
           ? getPendingEpisodeProgress(writes) : undefined;
-        if (progressMissing) writes.progressMissing = true;
+        if (progressMissing) {
+          // The first missing page is not evidence of zero watched episodes.
+          // A previous complete page, including an empty one, remains usable.
+          writes.progressUnknown = !hadCollection || !!(writes.progressMissing && writes.progressUnknown);
+          writes.progressMissing = true;
+        }
         if (currentProgress && !progressUnavailable && (collection || !state.collection || episodeCollections?.data.length)) {
           state.episodeCollections = episodeCollections?.data ?? [];
           writes.recoveredProgress = collection && (writes.progressMissing || writes.unverifiedEpisodes?.size)

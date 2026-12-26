@@ -74,6 +74,7 @@ export type ConnectorState = CollectionState & EpisodeListState & BindingStore &
       offscreen: boolean;
       initialEpisodeId: string;
       pageTitle: string;
+      staleHeading?: string;
     } | null;
     officialBangumiSeasonMedia: { season: string; mediaId: string; aliases: Map<string, string> } | null;
     standaloneEpisodeInference: StandaloneCache | null;
@@ -106,7 +107,7 @@ export type ConnectorState = CollectionState & EpisodeListState & BindingStore &
       standalone: boolean;
       expanded: boolean;
       context: RouteContext & Pick<CollectionState, "subjectId" | "token" | "accountVersion">
-        & { routeSelectionKey: string; editedDuring: null };
+        & { routeSelectionKey: string; editedDuring: null; deletionVersion?: number };
     } | null;
     settingsOpen: boolean;
     subjectInfoPanelEnabled: boolean;

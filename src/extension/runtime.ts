@@ -12,6 +12,7 @@ export type {
 type PageOwner = { mid: string; uid: string; name: string; username: string };
 type PageSnapshot = {
   schemaVersion?: number;
+  archiveConflict?: boolean;
   href?: string;
   identity?: { bvid?: string; avMatched?: boolean; episodeId?: string; seasonId?: string; mediaId?: string };
   titles?: { videoTitle?: string; mediaTitle?: string; seasonTitle?: string; episodeTitle?: string; episodeLongTitle?: string; shareCopy?: string; collectionTitle?: string; partTitles?: Record<number, string>; collectionUploads?: PublicCollectionUploads };
@@ -21,7 +22,7 @@ type PageSnapshot = {
   pageCount?: number;
   pageCountInferred?: boolean;
 };
-type BridgedVideo = { partDuration?: PageSnapshot["partDuration"]; bvid: string; aid?: string; title: string; duration: number; videos: number; owner: PageOwner; partTitles?: Record<number, string>; ugc_season?: { title: string }; collectionUploads?: PublicCollectionUploads };
+type BridgedVideo = { partDuration?: PageSnapshot["partDuration"]; bvid: string; aid?: string; title: string; duration: number; videos: number; pageCountInferred?: boolean; owner: PageOwner; partTitles?: Record<number, string>; ugc_season?: { title: string }; collectionUploads?: PublicCollectionUploads };
 type BridgedPageState = BilibiliPageState & {
   bvid?: string;
   duration?: number;
@@ -150,7 +151,7 @@ declare let cancelBridgedInitialState: (() => void) | null;
   }
 
   function refreshBridgedInitialStateWithRetry(retryDelays = [0, 350, 900], maxWaitMs = 2500,
-    purpose: "load" | "check" = "load"): Promise<BridgedPageState | null> {
+    purpose: "load" | "check" = "load", conflictDelay = 3000): Promise<BridgedPageState | null> {
     // A check before an automatic mark must not cancel a navigation or
     // replace its snapshot. A missing reply is distinct from an older page
     // that successfully answered but has no EP metadata.
@@ -222,12 +223,13 @@ declare let cancelBridgedInitialState: (() => void) | null;
     };
     const delays = retryDelays.map(Number).filter((delay) => Number.isFinite(delay) && delay >= 0);
     if (!delays.length) delays.push(0);
-    // A slow first response can still win after another attempt has started.
+    // Slow replies remain useful until a newer snapshot provides evidence.
     // All attempts share a deadline and are invalidated together on navigation.
     return new Promise((resolve) => {
       let settled = false;
       let remaining = delays.length;
       let partial: BridgedPageState | undefined;
+      let attempts = 0, accepted = 0;
       const timerIds: number[] = [];
       const finish = (value: BridgedPageState | null) => {
         if (settled) return;
@@ -238,15 +240,44 @@ declare let cancelBridgedInitialState: (() => void) | null;
           bridgedInitialState = value;
           bridgedInitialStateHref = requestHref;
         }
+        // The page may finish replacing its archive IDs without another DOM
+        // or player event. Recheck only this visible page, backing off if
+        // the disagreement persists and resuming on return from a hidden tab.
+        if (publish && value?.archiveConflict && isCurrent() && isExtensionRuntimeAvailable()) {
+          let timer: number | undefined;
+          const cancel = () => {
+            window.clearTimeout(timer);
+            document.removeEventListener("visibilitychange", retry);
+            cancelBridgedInitialState = null;
+          };
+          const retry = () => {
+            if (cancelBridgedInitialState !== cancel) return;
+            if (!isCurrent() || !isExtensionRuntimeAvailable()) return cancel();
+            if (document.hidden) return window.clearTimeout(timer);
+            void refreshBridgedInitialStateWithRetry([0], undefined, "load", Math.min(30000, conflictDelay * 2));
+          };
+          cancelBridgedInitialState = cancel;
+          document.addEventListener("visibilitychange", retry);
+          if (!document.hidden) timer = window.setTimeout(retry, conflictDelay);
+        }
         resolve(value);
       };
       const isCurrent = () => requestSeq === bridgedInitialStateRequestSeq && location.href === requestHref;
       const finishAvailable = () => finish(publish && isCurrent() ? partial || getBridgedInitialState() : unavailable);
-      const receive = (snapshot?: PageSnapshot) => {
+      const receive = (attempt: number, snapshot?: PageSnapshot) => {
         if (settled || !isCurrent()) return finish(unavailable);
         const compatible = toInitialStateCompat(snapshot, requestHref);
         if (!publish) return finish(snapshot?.schemaVersion === 1 && snapshot.href === requestHref ? compatible : null);
-        if (compatible.videoData) {
+        if (compatible.archiveConflict && attempt > accepted) {
+          // Discard stale data as soon as the conflict is known. Keep the
+          // scheduled reads so a coherent snapshot can still replace it.
+          accepted = attempt;
+          partial = bridgedInitialState = compatible;
+          bridgedInitialStateHref = requestHref;
+        } else if (compatible.videoData && attempt > accepted) {
+          // An inferred count can already prove the old single-P page wrong.
+          // Failed replies never disqualify a slower usable snapshot.
+          accepted = attempt;
           if (!needsVideoParts(compatible.videoData, snapshot?.pageCountInferred === true)) return finish(compatible);
           // Keep useful owner or duration data if subsequent reads fail.
           // Do not publish a provisional snapshot across a route change.
@@ -256,12 +287,13 @@ declare let cancelBridgedInitialState: (() => void) | null;
       };
       const attempt = () => {
         if (settled || !isCurrent() || !isExtensionRuntimeAvailable()) return finish(unavailable);
+        const id = ++attempts;
         try {
           chrome.runtime.sendMessage({ type: PAGE_STATE_MESSAGE }, (result?: WorkerReply<{ state: PageSnapshot }>) => {
-            receive(!chrome.runtime.lastError && result?.ok ? result.state : undefined);
+            receive(id, !chrome.runtime.lastError && result?.ok ? result.state : undefined);
           });
         } catch (_error) {
-          receive();
+          receive(id);
         }
       };
       if (publish) cancelBridgedInitialState = () => finish({});
@@ -296,6 +328,7 @@ declare let cancelBridgedInitialState: (() => void) | null;
       return {};
     }
     if (expectedUrl.protocol !== "https:" || expectedUrl.hostname !== "www.bilibili.com") return {};
+    if (snapshot.archiveConflict === true && /^\/video\//i.test(expectedUrl.pathname)) return { archiveConflict: true };
     const videoPath = expectedUrl.pathname.match(/^\/video\/(BV[a-z0-9]+)/i);
     const episodePath = expectedUrl.pathname.match(/^\/bangumi\/play\/ep(\d+)/i);
     const seasonPath = expectedUrl.pathname.match(/^\/bangumi\/play\/ss(\d+)/i);
@@ -338,6 +371,7 @@ declare let cancelBridgedInitialState: (() => void) | null;
       duration: Number(snapshot.durationSeconds) || 0,
       ...(snapshot.partDuration && (videoPath || aid) ? { partDuration: snapshot.partDuration } : {}),
       videos: Number.isInteger(snapshot.pageCount) && snapshot.pageCount! > 0 && snapshot.pageCount! <= 500 ? snapshot.pageCount! : 0,
+      ...(snapshot.pageCountInferred === true ? { pageCountInferred: true } : {}),
       owner: normalizedOwner,
     };
     // Legacy AV paths have no BV or episode identity to check. Do not turn

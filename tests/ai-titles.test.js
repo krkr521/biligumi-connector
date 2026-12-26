@@ -75,6 +75,26 @@ for (const [platform, source] of [["userscript", user], ["worker", worker]]) {
     assert.throws(() => api.aiTitleFields({ partNumber: 3, nearbyParts: [row(2)] }), /还未加载/);
   });
 
+  test(platform + ": an incomplete directory keeps its local bounds without telling the model a false total", () => {
+    const playlistMatch = { candidates: [{ titleCn: "碧蓝之海 第三季", episodes: 12 }], firstPart: 1, partCount: 3, parts: [] };
+    for (const collectionUploads of [undefined, { currentTitle: "第11话", otherTitles: ["第9话"] }]) {
+      const base = { videoTitle: "整季", partNumber: 3, partTitle: "(3)", currentPartCount: 3,
+        currentPartCountInferred: true, collectionUploads };
+      for (const fields of [base, { ...base, playlistMatch }]) {
+        const { messages } = JSON.parse(api.aiChatBody(config, fields));
+        const data = JSON.parse(messages[1].content);
+        assert.equal(data.partNumber, 3);
+        assert.equal(data.partTitle, "(3)");
+        assert.doesNotMatch(messages[1].content, /partCount|currentPartCount/);
+        assert.doesNotMatch(messages[0].content, /currentPartCount 是/);
+        if (collectionUploads || fields.playlistMatch) assert.match(messages[0].content, /分 P 总数未知/);
+      }
+      assert.equal(api.aiTitleFields({ ...base, playlistMatch }).playlistMatch.partCount, 3);
+      const known = JSON.parse(api.aiChatBody(config, { ...base, currentPartCountInferred: false, playlistMatch }));
+      assert.equal(JSON.parse(known.messages[1].content).playlistMatch.partCount, 3);
+    }
+  });
+
   test(platform + ": AI separates the collection directory from the playing P in every recognition pass", () => {
     const fields = {
       videoTitle: "『正后方的神威』周更 全12话", selectedVideo: "『正后方的神威』第1话", partTitle: "(3)", partNumber: 3,
@@ -955,7 +975,8 @@ for (const [platform, source] of [["userscript", user], ["extension", content]])
       isOfficialBangumiPage: () => true, getOfficialBangumiPlayingSectionTitle: () => "正片", getSeriesTitle: () => "动画",
       getPageTitle: () => "动画 第2集 幕后的黑手", getOfficialBangumiProgressEpisodeNo: () => 3,
       getOfficialBangumiInitialEpisode: () => null,
-      document: { title: "动画 第2集_哔哩哔哩", querySelector: () => null },
+      location: new URL("https://www.bilibili.com/bangumi/play/ep222"),
+      document: { title: "动画 第2集_哔哩哔哩", querySelectorAll: () => [] },
     });
     assert.equal(api.getActiveEpisodeText(), "第3话", "the original local ordinal fallback is preserved");
     const fields = api.collectAiTitleFields();

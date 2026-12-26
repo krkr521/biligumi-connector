@@ -302,6 +302,123 @@ for (const [label, file, extension] of [["userscript", USERSCRIPT_PATH, false], 
     });
   }
 
+  test(label + ": retrying a failed tracking rewrite restores only the same progress draft", async () => {
+    for (const mode of ["ok", "failed", "twice", "zero", "focus", "account", "part", "binding", "returned",
+      "search", "removed", "unmounted", "folded"]) {
+      const scope = routeHarness(source, extension, ["showError", "renderSearchOrSubject", "handlePanelClick"]);
+      const { state } = scope;
+      Object.assign(scope, {
+        URL, SETTINGS_ID: "settings", API_RELAY_ID: "relay", shouldHandleModalAction: () => true,
+        blockPanelEvent: noop, handlePlatformAction: noop, pruneBgmApiRelayPrompt: noop,
+        getCurrentBgmApiRelayRetryNotice: noop, captureFailedSubjectImageRetry: noop,
+        loadSubjectBundle: async () => { state.error = ""; scope.render(); },
+        renderPanelNoticeSlot: () => "", renderSubjectLoadingSkeleton: () => "loading",
+        renderSearchForm: () => '<input data-role="search-keyword">', renderInlineAutoPreview: () => "",
+        renderLongVideoBindingPrompt: () => "", renderInlineConfirm: () => "", renderSearchResults: () => "",
+        normalizeScoreDetailMode: () => "", renderCollectionSection: () => state.collection ? '<input data-role="progress">' : "",
+        renderScoreBox: () => "",
+      });
+      // A missing progress page prevents reuse even if only the URL tracking
+      // parameters have changed. The next panel starts with no input field.
+      state.subjectBundleContext = null;
+      const prior = scope.location.href;
+      const original = mode === "zero" ? { value: "0", defaultValue: "" } : { value: "2", defaultValue: "1" };
+      scope.panel.querySelector = selector => selector.includes("progress") ? original : null;
+      scope.bindPanelInputDrafts(scope.panel);
+      scope.next = { pageKey: state.pageKey, rawTitle: state.rawTitle, subjectId: 101, episodeNo: 1 };
+      scope.location.href += "&spm_id_from=tracking";
+      scope.scheduleRouteRefresh(state.rawTitle, state.pageKey, prior);
+      await fireTimers(scope);
+      await fireTimers(scope);
+      assert.equal(state.subject, null);
+      assert.equal(scope.injections.length, 1);
+      let field, role;
+      const refresh = { dataset: { action: "refresh" }, closest: () => refresh };
+      scope.document.getElementById = id => id === scope.PANEL_ID ? scope.panel : null;
+      scope.panel = { contains: node => node === refresh, querySelector: selector => role && selector.includes(role) ? field : null };
+      scope.render = () => {
+        const drafts = scope.capturePanelInputDrafts(scope.panel);
+        const html = state.panelCollapsed ? "" : scope.renderSearchOrSubject();
+        role = html.match(/data-role="([^"]+)"/)?.[1];
+        const value = role === "progress" ? "1" : "";
+        field = role && { value, defaultValue: value, focus: noop };
+        scope.bindPanelInputDrafts(scope.panel);
+        scope.restorePanelInputDrafts(scope.panel, drafts);
+      };
+      scope.render();
+      if (mode !== "ok") {
+        scope.showError(new Error("temporary failure"));
+        assert.equal(role, "search-keyword");
+        if (mode === "focus") scope.document.activeElement = field;
+        if (mode === "account") state.accountVersion++;
+        if (mode === "part") state.routeSelectionKey = "video:A:p2";
+        if (mode === "binding" || mode === "returned") {
+          state.subjectId = 202;
+          scope.render();
+          if (mode === "returned") state.subjectId = 101;
+        }
+        if (mode === "search") {
+          field.value = "another title";
+          assert.equal(scope.capturePanelRouteDraft().value, field.value);
+        }
+        if (mode === "unmounted") scope.panel = { ...scope.panel };
+        if (mode === "folded") { state.panelCollapsed = true; scope.render(); }
+        if (mode === "removed") { state.subject = { id: 101 }; state.collection = null; scope.render(); }
+        const retry = () => scope.handlePanelClick({ isTrusted: true, target: refresh });
+        if (mode === "twice") { retry(); scope.showError(new Error("temporary failure")); }
+        retry();
+        assert.equal(state.error, "");
+      }
+      state.panelCollapsed = false;
+      state.subject = { id: state.subjectId };
+      state.collection = { type: 3 };
+      scope.render();
+      const keep = ["ok", "failed", "twice", "zero", "focus"].includes(mode);
+      assert.equal(field.value, keep ? original.value : "1", mode);
+    }
+  });
+
+  test(label + ": a folded progress draft belongs to the original collection even after a tracking rewrite", async () => {
+    for (const mode of ["deleted", "other", "same"]) {
+      const scope = routeHarness(source, extension, ["bindEpisodeProgressChanges", "readEpisodeRetryReceipts",
+        "getNormalEpisodes", "getEpisodeSortValue", "cancelPendingAutoWatch"]);
+      const { state } = scope;
+      scope.URL = URL;
+      scope.window.addEventListener = noop;
+      state.accountId = 77;
+      state.manualProgressWrites = new Map();
+      const receive = scope.bindEpisodeProgressChanges();
+      let input = { value: "0", defaultValue: "1" };
+      scope.panel.querySelector = selector => selector.includes("progress") ? input : null;
+      scope.bindPanelInputDrafts(scope.panel);
+      scope.render = () => {
+        const drafts = scope.capturePanelInputDrafts(scope.panel);
+        input = state.panelCollapsed ? null : { value: "1", defaultValue: "1" };
+        scope.bindPanelInputDrafts(scope.panel);
+        scope.restorePanelInputDrafts(scope.panel, drafts);
+      };
+      state.panelCollapsed = true;
+      scope.render();
+      const id = mode === "other" ? 202 : 101;
+      if (mode !== "same") receive(id + "|peer|1|77||deleted||||" + JSON.stringify([["peer:1", 77, id, Date.now()]]));
+      if (mode === "deleted") assert.equal(state.collection, null);
+      const prior = scope.location.href;
+      scope.next = { pageKey: state.pageKey, rawTitle: state.rawTitle, subjectId: 101, episodeNo: 1 };
+      scope.location.href += "&spm_id_from=tracking";
+      scope.scheduleRouteRefresh(state.rawTitle, state.pageKey, prior);
+      await fireTimers(scope);
+      await fireTimers(scope);
+      if (scope.injections.length) scope.panel = { querySelector: scope.panel.querySelector };
+      state.subject = { id: 101 };
+      state.collection = { type: 3 };
+      state.collectionStatusKnown = true;
+      scope.render();
+      state.panelCollapsed = false;
+      scope.render();
+      assert.equal(input.value, mode === "deleted" ? "1" : "0", mode);
+    }
+  });
+
   test(label + ": an in-flight editor follows tracking rewrites without losing a failed comment or resending a save", async () => {
     for (const mode of ["session", "failed", "early failure", "accepted", "early success", "twice", "post", "part", "binding", "token", "seek", "reopened", "removed"]) {
       const scope = bundleHarness(source, extension);

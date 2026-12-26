@@ -169,7 +169,7 @@ const functions = [
   "getVideoPartNodeTitle", "getCurrentVideoPartContext", "getLongVideoPartCacheKey", "getCollectionPartRows", "getQualifiedCollectionPartRows",
   "getCurrentCollectionLayoutContext", "getCurrentCollectionPartContext", "parseCollectionPartTitle",
   "parseBareCollectionEpisodeTitle", "parseChineseNumber", "parseCollectionFragment", "parseLongVideoPartTitle",
-  "normalizeTitleText", "isNonMainEpisodeTitle", "isOfficialBangumiExtraTitle", "stripTrailingDurationText", "getCollectionLogicalEpisodeCount",
+  "normalizeTitleText", "isNonMainEpisodeTitle", "isOfficialBangumiExtraTitle", "isPromotionOrClipTitle", "stripTrailingDurationText", "getCollectionLogicalEpisodeCount",
   "isCollectionRangeMappingEligible", "isOrdinaryEpisodeCollectionForTotal", "isCurrentOrdinaryEpisodeCollection",
   "normalizeBindingEpisodeTotal", "getDeclaredTotalEpisodeCount", "getStoredSubjectDeclaredTotalEpisodeCount", "getCollectionMappingRules",
   "getCollectionMappingResolution", "getCollectionMappingRule", "getCollectionMappedEpisodeNo",
@@ -198,6 +198,7 @@ function setup(source, document, { titles = [CURRENT_TITLE], urlPart = null, leg
     getPageTitle: () => CURRENT_TITLE,
     getCurrentDirectBindingSubjectId: () => 999,
     getOfficialBangumiProgressEpisodeNo: () => null,
+    getOfficialBangumiProgress: () => null,
     formatEpisodeSort: (value) => String(value),
     escapeHtml: (value) => String(value),
     state: {
@@ -230,6 +231,33 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     });
     return api;
   }
+
+  test(label + ": a mixed archive waits for the current BV's own menu instead of trusting the H1", () => {
+    const titles = ["第3话", "第4话"];
+    const links = titles.map((_, i) => "/video/" + CURRENT_BVID + "/?p=" + (i + 1));
+    const api = aiFixture(titles, 1, element("document"));
+    const read = api.getPageInitialState;
+    api.getPageInitialState = () => ({ archiveConflict: true });
+    api.getPageTitle = () => "作品 第1话";
+    api.state.routeSelectionKey = "/VIDEO/" + CURRENT_BVID.toUpperCase() + ":p1";
+    for (const rows of [[], [partList(titles).root]]) {
+      api.document = element("document", {}, rows);
+      assert.equal(api.isVideoCollectionSelectionAheadOfRoute(), false);
+      assert.equal(api.isVideoCollectionSelectionAheadOfRoute({ requireArchive: true }), true);
+      assert.equal(api.detectCurrentEpisodeNo(api.getPageTitle()), null);
+      assert.equal(api.collectAiTitleFields().partTitle, "");
+    }
+    api.document = element("document", {}, [partList(titles, 0, false, links).root]);
+    assert.equal(api.isVideoCollectionSelectionAheadOfRoute({ requireArchive: true }), false);
+    assert.equal(api.detectCurrentEpisodeNo(api.getPageTitle()), 3);
+    assert.equal(api.collectAiTitleFields().partTitle, "第3话");
+    api.getPageInitialState = read;
+    api.document = element("document", {}, [partList(titles).root]);
+    assert.equal(api.detectCurrentEpisodeNo(api.getPageTitle()), 3);
+    api.document = element("document");
+    Object.assign(read().videoData, { videos: 1, pages: [] });
+    assert.equal(api.detectCurrentEpisodeNo(api.getPageTitle()), 1);
+  });
 
   test(label + ": legacy episode labels stay with the upload that supplied them until updated", () => {
     const attrs = {};
@@ -371,6 +399,27 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     rows[10].children[0].className = "simple-base-item head";
     rows[0].children[0].className = "simple-base-item head active";
     assert.equal(api.collectAiTitleFields().collectionUploads, undefined);
+  });
+
+  test(label + ": the outer directory cannot turn a URL P or partial page array into a declared total", () => {
+    const titles = Array.from({ length: 12 }, (_, i) => "(" + (i + 1) + ")");
+    const api = aiFixture(titles, 3, ugcFixture().document);
+    const initial = api.getPageInitialState();
+    for (const video of [{}, { pages: initial.videoData.pages.slice(0, 4) },
+      { videos: 4, partTitles: { 3: "(3)", 4: "(4)" }, pageCountInferred: true }]) {
+      initial.videoData = { bvid: CURRENT_BVID, ...video };
+      const fields = api.collectAiTitleFields();
+      assert.equal(fields.collectionUploads.currentTitle, CURRENT_TITLE);
+      assert.equal(fields.collectionUploads.currentPartCount, undefined);
+      assert.equal(fields.partNumber, 3);
+      assert.equal(fields.currentPartCountInferred, true);
+      assert.equal(fields.partTitle, video.pages || video.partTitles ? "(3)" : "");
+    }
+    initial.videoData = { bvid: CURRENT_BVID, videos: 12 };
+    assert.equal(api.collectAiTitleFields().collectionUploads.currentPartCount, 12);
+    initial.videoData = { bvid: CURRENT_BVID };
+    api.document = ugcFixture(partList(titles, 2, true)).document;
+    assert.equal(api.collectAiTitleFields().collectionUploads.currentPartCount, 12);
   });
 
   test(label + ": AI reads only public titles for the current BV, from full state or the worker snapshot", () => {

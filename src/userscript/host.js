@@ -123,6 +123,10 @@
     // SPA navigation can update the URL before replacing the page's data.
     // Only reject an explicit conflict, as older pages omit some IDs.
     const video = initial.videoData || initial.videoInfo || {};
+    // During a SPA change the nested archive can update before the root.
+    // A mixed snapshot cannot identify the current owner, menu or duration.
+    if (/^\/video\//i.test(location.pathname) && initial.bvid && video.bvid
+      && String(initial.bvid).toUpperCase() !== String(video.bvid).toUpperCase()) return { archiveConflict: true };
     const pathBvid = /^\/video\/(BV\w+)(?:\/|$)/i.exec(location.pathname)?.[1];
     const bvid = video.bvid || initial.bvid;
     if (pathBvid && bvid && String(bvid).toUpperCase() !== pathBvid.toUpperCase()) return {};

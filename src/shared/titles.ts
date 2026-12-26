@@ -51,7 +51,8 @@ declare const getCurrentCollectionLayoutContext: typeof import("./collection-lay
 declare const isCurrentOrdinaryEpisodeCollection: typeof import("./collection-layout").isCurrentOrdinaryEpisodeCollection;
 declare const getCollectionMappingRule: typeof import("./collection-layout").getCollectionMappingRule;
 declare const getCollectionMappedEpisodeNo: typeof import("./collection-layout").getCollectionMappedEpisodeNo;
-declare const getOfficialBangumiProgressEpisodeNo: typeof import("./episodes").getOfficialBangumiProgressEpisodeNo;
+declare const getOfficialBangumiProgress: typeof import("./episodes").getOfficialBangumiProgress;
+declare const hasOfficialOrdinalConflict: typeof import("./episodes").hasOfficialOrdinalConflict;
 declare const getCurrentRouteSelectionKey: typeof import("./api").getCurrentRouteSelectionKey;
 declare const getCurrentVideoPartEpisodeNo: typeof import("./episodes").getCurrentVideoPartEpisodeNo;
 declare const parseChineseNumber: typeof import("./collection-layout").parseChineseNumber;
@@ -607,19 +608,28 @@ declare const refreshEpisodeContextIfChanged: typeof import("./episode-recogniti
     // Official Bangumi pages expose the current item as a 1-based position
     // such as "(2/13)". Prefer that ordinal over a visible label such as
     // "第1集": a season with a real episode 0 uses label 1 for item 2.
-    const officialProgressNo = getOfficialBangumiProgressEpisodeNo();
-    if (officialProgressNo) {
-      if (/^\/bangumi\/play\/ep\d+$/i.test(routeKey) && routeKey === getCurrentRouteSelectionKey()) {
-        state.officialEpisodeOrdinal = { routeKey, position: officialProgressNo };
+    const progress = getOfficialBangumiProgress();
+    if (progress?.position) {
+      // The counter can mount before the playing row. Remember its section
+      // so a later row can disprove it, including during an automatic write.
+      if (official && routeKey === getCurrentRouteSelectionKey()) {
+        state.officialEpisodeOrdinal = { routeKey, position: progress.position, section: progress.section };
       }
-      return recognized(officialProgressNo, "ordinal");
+      return recognized(progress.position, "ordinal");
     }
+    // A season URL can advance to another EP. Only the same direct EP
+    // may retain its confirmed ordinal while its list is unmounted.
+    if (official && state.officialEpisodeOrdinal && (!/^\/bangumi\/play\/ep/i.test(routeKey)
+      || (state.officialEpisodeOrdinal.section && hasOfficialOrdinalConflict()))) {
+      delete state.officialEpisodeOrdinal;
+    }
+    const playing = official ? state.officialBangumiPlayingSection : null;
+    if (playing?.staleHeading && playing.href === location.href && playing.staleHeading === rawTitle) rawTitle = "";
     if (official && isOfficialBangumiExtraTitle(rawTitle)) return null;
     const excludedHeading = !official && isNonMainEpisodeTitle(rawTitle);
     if (excludedHeading && !(typeof state !== "undefined" && state.aiTitles?.canUsePartTitle?.(rawTitle))) return null;
-    // SS/MD can advance without replacing the heading or initial EP. Use
-    // the same playing row as the pause key, even while it is off screen.
-    const playing = /^\/bangumi\/play\/(?:ss|md)\d+$/i.test(routeKey) ? state.officialBangumiPlayingSection : null;
+    // The playing row identifies the selected EP even if a different
+    // section owns the only visible counter or the heading is still stale.
     if (playing?.episodeId && playing.href === location.href && playing.episodeText) {
       if (isOfficialBangumiExtraTitle(playing.episodeText) || hasEpisodeRangeMarker(playing.episodeText)) return null;
       const allowBare = /^[\d０-９]+(?:[.．][\d０-９]+)?$/.test(playing.episodeText);

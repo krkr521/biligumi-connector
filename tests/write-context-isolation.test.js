@@ -3268,6 +3268,97 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a missing first progress page leaves the count blank until a complete read", async () => {
+    const input = { value: "" };
+    let missing = true;
+    const pages = [], episodes = Array.from({ length: 240 }, (_, i) => ({ id: 1001 + i, type: 0, sort: i + 1 }));
+    let rows = [];
+    const scope = progressSandbox(source, extension, {
+      document: { querySelector: () => input },
+      getCollectionReadPath: async id => "/v0/users/user/collections/" + id,
+      bgmRequest: async (path, options) => {
+        if (options?.method === "PATCH") return null;
+        if (path.startsWith("/v0/subjects/")) return { id: scope.state.subjectId };
+        if (!path.includes("/episodes?")) return { type: 3 };
+        const params = new URL(path, "https://example.invalid").searchParams;
+        const limit = Number(params.get("limit")), offset = Number(params.get("offset"));
+        const progress = path.startsWith("/v0/users/");
+        if (progress) {
+          pages.push(offset);
+          if (missing) return null;
+        }
+        const list = progress ? rows : episodes;
+        return { data: list.slice(offset, offset + limit), total: list.length, limit, offset };
+      },
+      getCurrentNormalEpisode: () => null, getEpisodeDisplayNo: ep => ep.sort, getEpisodeAirState: () => "aired",
+      renderLongVideoEpisodeHint: () => "", renderAutoProgressModeToggle: () => "", escapeHtml: String,
+    }, ["renderEpisodeGrid", "getEpisodeCollectionTypes", "getWatchedCount", "getProgressInfo",
+      "bgmRequestPagedData", "readEpisodePages", "appendQuery", "isEpisodePage", "refreshCollectionAfterSave"], true);
+    const { state, api } = scope;
+    const open = subjectId => Object.assign(state, {
+      subjectId, subject: null, collection: null, collectionStatusKnown: false,
+      collectionRefreshContext: null, subjectBundleContext: null, episodes: [], episodeCollections: [],
+    });
+    const refresh = () => api.loadSubjectBundle(null, undefined, "", true);
+    const refreshEdit = async () => {
+      const context = api.captureCollectionOperationContext();
+      state.collectionRefreshContext = state.collectionEditContext = context;
+      await api.refreshCollectionAfterSave(context);
+      state.collectionEditContext = null;
+    };
+    const check = (value, summary, ids) => {
+      const grid = api.renderEpisodeGrid();
+      assert.equal(grid.match(/data-role="progress"[^>]*value="([^"]*)"/)?.[1], value);
+      assert.deepEqual([...grid.matchAll(/data-episode-id="(\d+)" data-done="1"/g)].map(row => Number(row[1])), ids);
+      assert.equal(api.getProgressInfo().summary, summary);
+      assert.ok(grid.includes(summary));
+    };
+    open(101);
+    await refresh();
+    check("", "进度待刷新", []);
+    assert.equal(pages.length, 1);
+    await api.saveProgressFromInput();
+    assert.equal(pages.length, 1, "blank is not a reset");
+    await refresh();
+    check("", "进度待刷新", []);
+    await api.toggleEpisode(1001, false);
+    check("", "已确认 1 集，进度待刷新", [1001]);
+    await refreshEdit();
+    check("", "已确认 1 集，进度待刷新", [1001]);
+    missing = false;
+    rows = episodes.map(episode => ({ episode, type: [1001, 1202].includes(episode.id) ? 2 : 0 }));
+    await refresh();
+    assert.deepEqual(pages.slice(-2), [0, 200]);
+    check("2", "2/240 已看", [1001, 1202]);
+    missing = true;
+    await refreshEdit();
+    check("2", "2/240 已看", [1001, 1202]);
+    await refresh();
+    check("2", "2/240 已看", [1001, 1202]);
+    open(202);
+    await refresh();
+    check("", "进度待刷新", []);
+    missing = false;
+    rows = [];
+    await refresh();
+    check("0", "0/240 已看", []);
+    missing = true;
+    await refresh();
+    check("0", "0/240 已看", []);
+    open(101);
+    await refresh();
+    check("", "进度待刷新", []);
+    missing = false;
+    input.value = "0";
+    const before = pages.length;
+    await api.saveProgressFromInput();
+    assert.equal(pages.length, before + 1, "an explicit zero still verifies the progress");
+    check("0", "0/240 已看", []);
+    missing = true;
+    await refresh();
+    check("0", "0/240 已看", []);
+  });
+
   test(label + ": a visible player coalesces remote progress checks without overwriting unrelated or newer state", async () => {
     for (const mode of ["complete", "offline", "missing", "newer", "focus lost", "account", "route", "writing", "reading"]) {
       let focused = false, focus, reads = 0, renders = 0;

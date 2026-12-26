@@ -15,13 +15,20 @@ export interface BilibiliVideo {
   partDuration?: { page: number; duration: number };
 }
 
-interface InitialEpisode {
+interface InitialEpisodeReference {
+  ep_id?: string | number;
+  epId?: string | number;
+}
+
+interface InitialEpisode extends InitialEpisodeReference {
+  id?: string | number;
   long_title?: string;
   title?: string;
   share_copy?: string;
 }
 
-export interface BilibiliPageState extends BilibiliVideo {
+export interface BilibiliPageState extends BilibiliVideo, InitialEpisodeReference {
+  archiveConflict?: boolean;
   season_id?: string | number;
   media_id?: string | number;
   mediaInfo?: BilibiliMediaInfo;

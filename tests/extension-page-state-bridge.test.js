@@ -182,7 +182,8 @@ test("the bridge separates the current upload and sibling uploads from internal 
   assert.equal(content.toInitialStateCompat(snapshot, location.href.replace(bvid, "BV1BkNs6EEp8")).videoData, undefined);
 
   initial.bvid = "BV1BkNs6EEp8";
-  assert.equal(read().titles.collectionUploads, undefined);
+  assert.equal(read().archiveConflict, true);
+  assert.equal(read().titles, undefined);
   initial.bvid = bvid;
   location.pathname = "/video/BV1BkNs6EEp8";
   assert.equal(read().titles.collectionUploads, undefined);
@@ -305,6 +306,8 @@ test("page counts cross the bridge as bounded numbers without exposing the page 
   const normalized = api.normalizeBilibiliPublicPageState(collected);
   assert.equal(api.normalizeBilibiliPublicPageState({ ...collected, pageCountInferred: "true" }).pageCountInferred, undefined);
   assert.equal(content.toInitialStateCompat(normalized, href).videoData.videos, 8);
+  assert.equal(content.toInitialStateCompat(normalized, href).videoData.pageCountInferred, undefined);
+  assert.equal(content.toInitialStateCompat({ ...normalized, pageCountInferred: true }, href).videoData.pageCountInferred, true);
   for (const invalid of [501, 2.5, Infinity, "invalid"]) {
     const state = loadBackgroundApi({
       location: { href }, __INITIAL_STATE__: { videoData: { videos: invalid, pages: [{}, {}] } },
@@ -342,6 +345,44 @@ test("userscript ignores a conflicting page identity while preserving matching o
 });
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
+  test(label + ": mixed BV metadata cannot supply titles, owner, duration or a part count", () => {
+    const source = readSource(file);
+    const bvid = "BV1wnUizLE8M";
+    const location = new URL("https://www.bilibili.com/video/" + bvid + "/?p=1");
+    const videoData = { bvid, aid: 123, videos: 1, duration: 12600, owner: { mid: 420 },
+      pages: [{ page: 1, part: "第1话", duration: 12200 }], ugc_season: { title: "前一季" } };
+    const initial = { bvid: "BV1D4bV6AE8p", videoData };
+    const scope = { URL, location, window: { __INITIAL_STATE__: initial },
+      getCurrentPartNoFromUrl: () => 1, getCurrentVideoPartContext: () => null };
+    if (file === EXTENSION_PATH) {
+      const background = loadBackgroundApi({ location, __INITIAL_STATE__: initial }).api;
+      runInSandbox(extractFunction(source, "toInitialStateCompat"), scope);
+      scope.getBridgedInitialState = () => scope.toInitialStateCompat(
+        background.normalizeBilibiliPublicPageState(background.collectBilibiliPublicPageState()));
+    }
+    runInSandbox(["getPageInitialState", "getLongVideoDurationSeconds", "getArchivePartCount", "getAiPagePartTitle"]
+      .map(name => extractFunction(source, name)).join("\n"), scope);
+    for (const path of ["/video/" + bvid, "/video/av123"]) {
+      location.pathname = path;
+      for (const count of [1, 6]) {
+        videoData.videos = count;
+        assert.equal(scope.getPageInitialState().archiveConflict, true);
+        assert.equal(scope.getPageInitialState().videoData, undefined);
+        assert.equal(scope.getArchivePartCount(bvid.toUpperCase()), 0);
+        assert.equal(scope.getAiPagePartTitle(bvid.toUpperCase(), 1), "");
+        assert.equal(scope.getLongVideoDurationSeconds(null), 0);
+        assert.equal(scope.getLongVideoDurationSeconds({ duration: 1440 }), 1440);
+      }
+    }
+    location.pathname = "/video/" + bvid;
+    for (const root of [undefined, bvid.toLowerCase(), bvid]) {
+      initial.bvid = root;
+      assert.equal(scope.getArchivePartCount(bvid.toUpperCase()), 6);
+      assert.equal(scope.getAiPagePartTitle(bvid.toUpperCase(), 1), "第1话");
+      assert.equal(scope.getLongVideoDurationSeconds(null), 12200);
+    }
+  });
+
   test(label + ": a legacy AV navigation rejects the old owner and duration without requiring an aid", () => {
     const source = readSource(file);
     const location = new URL("https://www.bilibili.com/video/av0001001/?p=1");
@@ -499,10 +540,14 @@ globalThis.convert = toInitialStateCompat;`,
 });
 
 function createBridge() {
-  const timers = new Map(), callbacks = [];
+  const timers = new Map(), callbacks = [], listeners = new Set();
   const sandbox = {
     URL, location: { hostname: "www.bilibili.com", href: "https://www.bilibili.com/video/BV1FIRST" },
-    document: { querySelectorAll: () => [] },
+    document: {
+      querySelectorAll: () => [],
+      addEventListener(type, fn) { if (type === "visibilitychange") listeners.add(fn); },
+      removeEventListener(type, fn) { if (type === "visibilitychange") listeners.delete(fn); },
+    },
     window: {
       setTimeout(callback, ms) { timers.set(ms, callback); return ms; },
       clearTimeout(ms) { timers.delete(ms); },
@@ -522,8 +567,139 @@ function createBridge() {
   const reply = (bvid, title = "current") => ({
     ok: true, state: { schemaVersion: 1, href: api.location.href, identity: { bvid }, titles: { mediaTitle: title }, pageCount: 1 },
   });
-  return { api, timers, callbacks, reply };
+  return { api, timers, callbacks, reply, listeners };
 }
+
+test("an explicit archive conflict evicts the same URL's cache and leaves later retries active", async () => {
+  for (const end of ["complete", "unavailable", "timeout"]) {
+    const { api, timers, callbacks, reply } = createBridge();
+    const first = api.refreshBridgedInitialStateWithRetry([0]);
+    callbacks.shift()(reply("BV1FIRST", "过期标题"));
+    assert.equal((await first).mediaInfo.title, "过期标题");
+    const next = api.refreshBridgedInitialStateWithRetry();
+    const old = callbacks.shift();
+    timers.get(350)();
+    callbacks.shift()({ ok: true, state: { schemaVersion: 1, href: api.location.href, archiveConflict: true } });
+    assert.equal(api.getBridgedInitialState().archiveConflict, true);
+    old(reply("BV1FIRST", "迟到的旧数据"));
+    timers.get(900)();
+    if (end === "timeout") timers.get(2500)();
+    else callbacks.shift()(end === "complete" ? reply("BV1FIRST", "恢复") : undefined);
+    const latest = await next;
+    assert.equal(latest, api.getBridgedInitialState());
+    assert.equal(latest.mediaInfo?.title, end === "complete" ? "恢复" : undefined);
+    if (end !== "complete") {
+      assert.equal(latest.archiveConflict, true);
+      // A page-world update alone need not dispatch playing or change the DOM.
+      callbacks.length = 0;
+      timers.get(3000)();
+      assert.equal(callbacks.length, 1);
+      callbacks.shift()(reply("BV1FIRST", "继续播放"));
+      assert.equal(api.getBridgedInitialState().mediaInfo.title, "继续播放");
+    }
+    assert.equal(timers.size, 0);
+  }
+});
+
+test("an earlier complete reply cannot shrink newer evidence of multiple parts on the same page", async () => {
+  const { api, timers, callbacks, reply } = createBridge();
+  const loading = api.refreshBridgedInitialStateWithRetry();
+  const earlier = callbacks.shift();
+  timers.get(350)();
+  const later = reply("BV1FIRST", "新目录");
+  Object.assign(later.state, { pageCount: 4, pageCountInferred: true });
+  later.state.titles.partTitles = { 1: "第1话", 2: "第2话", 3: "第3话", 4: "第4话" };
+  callbacks.shift()(later);
+  earlier(reply("BV1FIRST", "旧的单集资料"));
+  timers.get(900)?.();
+  callbacks.shift()?.({ ok: false });
+  const snapshot = await loading;
+  assert.equal(snapshot.videoData.videos, 4);
+  assert.equal(snapshot.mediaInfo.title, "新目录");
+  assert.equal(snapshot.videoData.partTitles[1], "第1话");
+  assert.equal(timers.size, 0);
+});
+
+test("a slow archive reply remains usable after newer empty or mismatched reads", async () => {
+  const { api, timers, callbacks, reply } = createBridge();
+  const loading = api.refreshBridgedInitialStateWithRetry();
+  const earlier = callbacks.shift();
+  timers.get(350)();
+  callbacks.shift()({ ok: false });
+  timers.get(900)();
+  callbacks.shift()(reply("BV1OTHER"));
+  earlier(reply("BV1FIRST", "本页唯一可用资料"));
+  assert.equal((await loading).mediaInfo.title, "本页唯一可用资料");
+  assert.equal(timers.size, 0);
+});
+
+test("a delayed archive read retires with its original navigation", async () => {
+  const { api, timers, callbacks, reply } = createBridge();
+  const read = api.refreshBridgedInitialStateWithRetry([0]);
+  callbacks.shift()({ ok: true, state: { schemaVersion: 1, href: api.location.href, archiveConflict: true } });
+  assert.equal((await read).archiveConflict, true);
+  const stale = timers.get(3000);
+  api.invalidateBridgedInitialState();
+  assert.equal(timers.size, 0);
+  const fresh = api.refreshBridgedInitialStateWithRetry([0]);
+  callbacks.shift()(reply("BV1FIRST", "重返同页"));
+  await fresh;
+  stale();
+  assert.equal(callbacks.length, 0);
+  assert.equal(api.getBridgedInitialState().mediaInfo.title, "重返同页");
+});
+
+test("persistent archive conflicts back off, pause while hidden and stop on recovery", async () => {
+  const { api, timers, callbacks, listeners, reply } = createBridge();
+  const mixed = () => callbacks.shift()({ ok: true, state: { schemaVersion: 1, href: api.location.href, archiveConflict: true } });
+  const initial = api.refreshBridgedInitialStateWithRetry([0]);
+  mixed();
+  await initial;
+  for (const delay of [3000, 6000, 12000, 24000, 30000, 30000]) {
+    assert.deepEqual([...timers.keys()], [delay]);
+    assert.equal(listeners.size, 1);
+    timers.get(delay)();
+    assert.equal(listeners.size, 0);
+    assert.equal(callbacks.length, 1);
+    mixed();
+  }
+  const [visibility] = listeners;
+  const stale = timers.get(30000);
+  api.document.hidden = true;
+  visibility();
+  stale();
+  assert.equal(timers.size, 0);
+  assert.equal(callbacks.length, 0);
+  api.document.hidden = false;
+  visibility();
+  stale();
+  assert.equal(callbacks.length, 1);
+  callbacks.shift()(reply("BV1FIRST", "恢复"));
+  assert.equal(api.getBridgedInitialState().mediaInfo.title, "恢复");
+  assert.equal(listeners.size, 0);
+  assert.equal(timers.size, 0);
+});
+
+test("a hidden archive conflict cannot restart after navigation or runtime shutdown", async () => {
+  for (const end of ["navigate", "shutdown", "normal"]) {
+    const { api, timers, callbacks, listeners, reply } = createBridge();
+    api.document.hidden = true;
+    const read = api.refreshBridgedInitialStateWithRetry([0]);
+    callbacks.shift()(end === "normal" ? reply("BV1FIRST") :
+      { ok: true, state: { schemaVersion: 1, href: api.location.href, archiveConflict: true } });
+    await read;
+    assert.equal(timers.size, 0);
+    assert.equal(listeners.size, end === "normal" ? 0 : 1);
+    const [resume] = listeners;
+    if (end === "navigate") api.invalidateBridgedInitialState();
+    if (end === "shutdown") api.chrome.runtime.id = "";
+    api.document.hidden = false;
+    resume?.();
+    assert.equal(callbacks.length, 0);
+    assert.equal(listeners.size, 0);
+    assert.equal(timers.size, 0);
+  }
+});
 
 test("a fresh EP read sees late preview labels without replacing the route snapshot", async () => {
   const { api, timers, callbacks } = createBridge();

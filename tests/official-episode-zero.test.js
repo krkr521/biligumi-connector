@@ -32,7 +32,7 @@ function loadCurrentEpisodeDetector({ official, officialOrdinal }) {
     getCurrentCollectionLayoutContext: () => null,
     getCollectionMappingRule: () => null,
     getCollectionMappedEpisodeNo: () => null,
-    getOfficialBangumiProgressEpisodeNo: () => officialOrdinal,
+    getOfficialBangumiProgress: () => officialOrdinal ? { position: officialOrdinal } : null,
     detectEpisodeNo: (text) => {
       const match = String(text || "").match(/第\s*(\d+)\s*集/);
       const value = match ? Number(match[1]) : 0;

@@ -179,10 +179,9 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
     return true;
   }
 
-  function getArchivePartCount(bvid: string): number {
+  function getArchivePartCount(bvid: string, initial = getPageInitialState()): number {
     // Mirror the page-state bridge. A UGC collection can leave a previous
     // archive's list mounted, so only use counts for the selected BV.
-    const initial = getPageInitialState();
     const videoData = initial.videoData || initial.videoInfo || {};
     return bvid && String(videoData.bvid || initial.bvid || "").toUpperCase() === bvid
       ? Math.max(Array.isArray(videoData.pages) ? videoData.pages.length : 0, Number(videoData.videos) || 0)
@@ -192,7 +191,8 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
   function getVideoPartListNodes(archiveBvid = getBvIdFromUrl()): Element[] & { pendingCount?: number } {
     if (!document || typeof document.querySelectorAll !== "function") return [];
     const bvid = String(archiveBvid || "").toUpperCase();
-    const pageCount = getArchivePartCount(bvid);
+    const initial = getPageInitialState();
+    const pageCount = getArchivePartCount(bvid, initial);
     // Rows share an ancestor chain, but can carry their own BV. Keep even
     // empty parent results local to this scan as the SPA reuses menus.
     const parentOwners = new Map<Element, string | null>();
@@ -304,7 +304,7 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
           return false;
         }
         if (owner) return owner === bvid;
-        if (playerRequiresOwner) return false;
+        if (playerRequiresOwner || initial.archiveConflict) return false;
         const previous = rowOwners.get(node);
         return !previous || previous.bvid === bvid || previous.identity !== rowIdentity(node);
       });
@@ -402,6 +402,9 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
       if (activeList) return rememberList(activeList, true);
       if (lists.length === 1) return rememberList(lists[0]);
     }
+    // Do not infer a one-part archive from a temporary loss of metadata.
+    // A verified menu above can still identify the playing P independently.
+    if (initial.archiveConflict) pendingCount = Math.max(2, pendingCount);
     return pendingCount ? pendingRows() : [];
   }
 
@@ -476,6 +479,7 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
     if (!aid) return null;
     const partNo = getCurrentPartNoFromUrl() || 1;
     const initial = getPageInitialState();
+    if (initial.archiveConflict) return null;
     const video = initial.videoData || initial.videoInfo || {};
     const aids = [video.aid, initial.aid].filter((id) => id != null);
     if (aids.some((id) => (typeof id !== "string" && !Number.isSafeInteger(id))

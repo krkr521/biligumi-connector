@@ -201,7 +201,7 @@
         </div>
         <div class="biligumi-progress-edit">
           <div class="biligumi-progress-value">
-            <input class="biligumi-progress-input" data-role="progress" type="number" min="0" max="${progress.total}" value="${progress.watched}"${disabled}>
+            <input class="biligumi-progress-input" data-role="progress" type="number" min="0" max="${progress.total}" value="${progress.incomplete ? "" : progress.watched}"${disabled}>
             <span class="biligumi-progress-slash">/</span>
             <span class="biligumi-progress-total">${escapeHtml(String(progress.total || "??"))}</span>
           </div>

@@ -87,7 +87,10 @@
             const currentProgress = episodeCollections && (!writes.progressReadBarrier || readSeq > writes.progressReadBarrier);
             const pending = context.progressRefresh && getPendingEpisodeProgress(writes);
             if (!alreadyRechecked) progressUnavailable = Boolean(currentProgress && state.collection && episodeCollections?.notFound);
-            if (currentProgress && state.collection && initialProgress?.notFound) writes.progressMissing = true;
+            if (currentProgress && state.collection && initialProgress?.notFound) {
+              if (!writes.progressMissing) delete writes.progressUnknown;
+              writes.progressMissing = true;
+            }
             if (episodeCollections && currentProgress && !progressUnavailable
               && (collection || !state.collection || episodeCollections.data?.length)) {
               state.episodeCollections = episodeCollections.data || [];

@@ -68,6 +68,8 @@ export interface CollectionWriteState {
   unverifiedEpisodes?: Map<number, 0 | 2>;
   acknowledgedConflicts?: Set<number>;
   progressMissing?: boolean;
+  /** When progressMissing, this panel has no complete count to display. */
+  progressUnknown?: boolean;
   remoteProgressVersion?: number;
   progressStale?: {
     affected?: Set<number>;

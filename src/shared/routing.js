@@ -1460,8 +1460,8 @@
     // Search and progress are mutually exclusive. An intermediate loading
     // skeleton can span several rewrites before either field is available.
     const folded = collapsedPanelDrafts.get(panel);
-    const drafts = folded?.drafts || capturePanelInputDrafts(panel, true);
-    const draft = drafts.find(item => item.edited);
+    const draft = capturePanelInputDrafts(panel, true).find(item => item.edited)
+      || folded?.drafts.find(item => item.edited);
     if (!draft || !isPanelInputDraftContextCurrent(draft.context, true)) return null;
     return {
       role: draft.role, value: draft.value, edited: true, focused: false,
@@ -1514,14 +1514,18 @@
       state.routePanelDraft = null;
       if (pending.standalone === standalone && !drafts.some(draft => draft.edited)) drafts = [pending];
     }
-    if (!drafts.length && saved?.standalone === standalone) drafts = saved.drafts;
+    if (saved?.standalone === standalone && (!drafts.length
+      || (saved.waitingForProgress && !drafts.some(draft => draft.edited)))) drafts = saved.drafts;
     if (!drafts.length) return;
-    const awaitingField = state.subjectId && !state.subject && !state.error
+    // A failed load can temporarily show a search box in place of the
+    // progress field. Keep the count unless the user edits that search.
+    const waitingForProgress = !collapsed && !standalone && !state.subjectSearchOpen && drafts[0].role === "progress";
+    const awaitingField = state.subjectId && !state.subject && (!state.error || waitingForProgress)
       && !panel.querySelector(`[data-role='${drafts[0].role}']`);
     if (collapsed || awaitingField) {
       const edits = drafts.filter(draft => draft.edited && isPanelInputDraftContextCurrent(draft.context))
         .map(draft => ({ ...draft, focused: false }));
-      if (edits.length) collapsedPanelDrafts.set(panel, { standalone, drafts: edits });
+      if (edits.length) collapsedPanelDrafts.set(panel, { standalone, drafts: edits, waitingForProgress });
       return;
     }
     drafts.forEach((draft) => {
@@ -1579,6 +1583,9 @@
         subjectId: state.subjectId,
         token: state.token,
         accountVersion: state.accountVersion,
+        // A replacement collection can share the same subject and page.
+        deletionVersion: role === "progress"
+          ? state.collectionWrites?.get(`${state.accountVersion}:${state.subjectId}`)?.deletionVersion ?? 0 : undefined,
       });
     });
   }
@@ -1591,6 +1598,8 @@
       && (allowHrefChange || context.href === location.href)
       && context.subjectId === state.subjectId
       && context.token === state.token
+      && (context.deletionVersion === undefined
+        || context.deletionVersion === (state.collectionWrites?.get(`${state.accountVersion}:${state.subjectId}`)?.deletionVersion ?? 0))
       && context.accountVersion === state.accountVersion);
   }
 
