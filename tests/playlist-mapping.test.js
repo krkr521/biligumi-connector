@@ -23,8 +23,9 @@ function fixture(source) {
     ...extractConstants(source, ["MAX_COLLECTION_SEGMENTS", "MIN_COLLECTION_PARSED_PARTS",
       "NON_MAIN_EPISODE_PATTERN", "NON_MAIN_KEYWORD_PATTERN",
       "COLLECTION_SEGMENT_PROGRESS_MAX_AGE_MS", "COLLECTION_SEGMENT_PROGRESS_MAX_ENTRIES"]),
-    COLLECTION_PART_ROWS_CACHE_MS: 0, STORAGE: { bindings: "bindings", collectionMappings: "mappings", collectionSegmentProgress: "progress" },
-    state: { accountId: 31, routeSelectionKey: "/VIDEO/" + bvid, collectionMappings: {} },
+    COLLECTION_PART_ROWS_CACHE_MS: 0, STORAGE: { token: "token", bindings: "bindings", collectionMappings: "mappings", collectionSegmentProgress: "progress" },
+    state: { accountId: 31, accountVersion: 1, token: "first", routeSelectionKey: "/VIDEO/" + bvid, collectionMappings: {} },
+    readValueFresh: async () => api.state.token,
     readJsonValue: key => structuredClone(storage[key]), readJsonValueFresh: async key => structuredClone(storage[key]),
     normalizeBindingSubjects: () => ({}), getBvIdFromUrl: () => bvid,
     getPageInitialState: () => ({}), getPageTitle: () => "第三季及第四季合集", getCurrentPartNoFromUrl: () => active,
@@ -165,6 +166,53 @@ for (const [platform, path] of [["userscript", USERSCRIPT_PATH], ["extension", E
       assert.deepEqual(select(6), [101, 3, false]);
       assert.equal(api.getCurrentNormalEpisode(), null);
     }
+  });
+
+  test(platform + ": a separate playlist preserves an existing season P and rechecks direct ownership on retries", async () => {
+    const { api, titles, storage, select } = fixture(source);
+    select(2);
+    titles.splice(0, titles.length, "第三季 第1集", "第三季 第2集", "第3集预告片");
+    Object.assign(api, { getCurrentLongVideoRangeGroupKey: () => "", canReuseOfficialDirectBinding: () => true });
+    runInSandbox(["getCurrentLongVideoPartBindingKey", "getQualifiedCollectionPartRows", "getCurrentDirectBindingSubjectId",
+      "isAutoWatchDirectBindingCurrent"]
+      .map(name => extractFunction(source, name)).join("\n"), api);
+    const key = "bili:" + bvid + ":p2";
+    const other = { ...range(1, 1, 202), partTitles: [titles[0]] };
+    const covered = { ...range(2, 2, 202), partTitles: ["第三季 第2集（旧源）"] };
+    storage.bindings = { [key]: 101, [bvid]: 999 };
+    storage.mappings = { [bvid]: [other] };
+    Object.assign(api.state, { bindings: { ...storage.bindings }, subjectId: 101, collectionMappings: structuredClone(storage.mappings) });
+    const layout = () => api.getCurrentCollectionLayoutContext();
+    assert.equal(layout(), null);
+    assert.equal(api.isCurrentCollectionPartAutoMarkEligible(), true);
+    const operation = {};
+    assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(undefined, operation), true);
+    storage.mappings[bvid] = [{ ...other, subjectId: 303 }];
+    assert.equal(await operation.revalidateBinding(), true, "another P changed");
+    storage.mappings[bvid].push(covered);
+    assert.equal(await operation.revalidateBinding(), false, "a fresh but changed title still owns the P");
+    storage.mappings[bvid].pop();
+    delete storage.bindings[key];
+    assert.equal(await operation.revalidateBinding(), false, "a fresh unbind wins over a stale direct key");
+    for (const bindings of [{}, { [bvid]: 101 }, { [key]: 101, ["unbound:" + key]: 1 }]) {
+      api.state.bindings = bindings;
+      assert.equal(layout().currentKind, "unmapped");
+      assert.equal(api.isCurrentCollectionPartAutoMarkEligible(), false);
+    }
+    api.state.bindings = { [key]: 101 };
+    for (const label of ["第三季 第2集上", "第四季 第2集", "加载中…"]) {
+      titles[1] = label;
+      assert.equal(layout().currentKind, "unmapped", label);
+    }
+    titles[1] = "第三季 第2集";
+    api.state.collectionMappings[bvid].push(covered);
+    assert.equal(layout().currentKind, "unmapped");
+    api.state.collectionMappings[bvid].push({ ...covered, id: "overlap", partTitles: [titles[1]] });
+    assert.equal(layout().currentKind, "unmapped", "conflicting mappings remain paused");
+    api.state.collectionMappings[bvid] = [other];
+    const nodes = api.getVideoPartListNodes();
+    api.getVideoPartListNodes = () => Object.assign(nodes, { pendingCount: 4 });
+    assert.equal(layout().currentKind, "unmapped", "an incomplete menu cannot restore automatic progress");
   });
 
   test(platform + ": a matching preview explains an unnumbered part without enabling progress", () => {

@@ -264,6 +264,7 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
         (offset) => read(pathname + "?episode_type=0&limit=200&offset=" + offset),
         { progress: true, mainOnly: true, limit: 200, subjectId, label: "写入超时，核对时读取的观看进度" },
       );
+      options.validateEpisodeProgress?.(entries);
       for (const { episode, type } of entries) {
         if (wanted.has(episode.id) && type !== body.type) return false;
         wanted.delete(episode.id);

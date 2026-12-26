@@ -391,6 +391,75 @@ module.exports = async function playlist({ page, io, isExt, log, panel, action, 
       ]);
   }
 
+  const shortTitle = "测试动画 第三季 合集";
+  const shortParts = ["第三季 第1集", "第三季 第2集", "第3集预告片"];
+  const shortList = { ...initial, splitSeason: { subjects: [subject(313, 3, 3, 1)] },
+    titleReply: { ...initial.titleReply, title: "测试动画 第3季", kind: "main", season: 3, episode: 2 },
+    playlistReply: { choice: 1, videoKind: "single", ranges: [
+      { first: 1, last: 2, choice: 1, episode: 1, segments: 1 },
+    ] } };
+  await open(shortTitle, shortParts, shortList, saved, 120, 2);
+  await enabled.click();
+  await panel.getByRole("button", { name: "常规绑定", exact: true }).click();
+  await selected(31302);
+  const partKey = "bili:" + video.toUpperCase() + ":p2";
+  const partStorage = { ...saved, "biligumi.bindings": await readStorage("biligumi.bindings"),
+    "biligumi.bindingSubjects": await readStorage("biligumi.bindingSubjects") };
+  const marked = async () => (await requests()).filter(row => row.method === "PATCH").flatMap(row => row.body.episode_id);
+  await crossThreshold();
+  await panel.locator('[data-episode-id="31302"][data-done="1"]').waitFor();
+  log("短列表 P2 常规绑定可独立记进度", [313, [31302]], [
+    JSON.parse(partStorage["biligumi.bindings"])[partKey], await marked(),
+  ]);
+  await open(shortTitle, shortParts, { ...shortList, titleReply: { ...shortList.titleReply, episode: 1 } }, partStorage, 120);
+  await enabled.click();
+  await confirm.click();
+  await selected(31301);
+  const combined = { ...partStorage, [key]: await readStorage(key), "biligumi.bindings": await readStorage("biligumi.bindings") };
+  await open(shortTitle, shortParts, shortList, combined, 120, 2);
+  await selected(31302);
+  await crossThreshold();
+  await panel.locator('[data-episode-id="31302"][data-done="1"]').waitFor();
+  log("只给 P1 绑定播放列表后 P2 保持原来的独立进度", [[shortParts[0]], 313, [31302]], [
+    (await mappings()).flatMap(row => row.partTitles), JSON.parse(combined["biligumi.bindings"])[partKey], await marked(),
+  ]);
+  await action("unbind").first().click();
+  await action("inline-confirm-accept").click();
+  await input.waitFor();
+  const removed = { ...combined, [key]: await readStorage(key), "biligumi.bindings": await readStorage("biligumi.bindings") };
+  await open(shortTitle, shortParts, shortList, removed, 120, 2);
+  await enabled.waitFor();
+  await crossThreshold();
+  log("解除 P2 手绑后不再自动记录，P1 映射仍在", [false, [1], []], [
+    Boolean(JSON.parse(removed["biligumi.bindings"])[partKey]), (await mappings()).map(row => row.sourceStart), await marked(),
+  ]);
+
+  for (const first of [1, 0]) {
+    const entry = subject(314, 1, 4, first);
+    for (const episode of entry.episodes) episode.ep = episode.sort;
+    const complete = { ...initial, splitSeason: { subjects: [entry] },
+      titleReply: { ...initial.titleReply, title: entry.name_cn, kind: "main", season: 1, episode: 2 },
+      playlistReply: { choice: 1, videoKind: "single", ranges: [
+        { first: 1, last: 4, choice: 1, episode: 1, segments: 1 },
+      ] } };
+    await open("测试动画 第一季", ["第1集", "第2集", "第3集", "第4集"], complete, saved, 120, 2);
+    await enabled.click();
+    if (first === 0) {
+      await confirm.waitFor();
+      log("从 1 编号的整季遇到 EP0，保存前提示 P2 实际是第 1 集", [true, [], "{}"], [
+        /当前第 1 集/.test(await panel.locator(".biligumi-inline-confirm-text").innerText()), await mappings(),
+        await readStorage("biligumi.bindings"),
+      ]);
+      await confirm.click();
+    }
+    await selected(31402);
+    await crossThreshold();
+    await panel.locator('[data-episode-id="31402"][data-done="1"]').waitFor();
+    log(first ? "普通整季保留直接绑定" : "确认整季 EP0 映射后 P2 不多记一集", [first ? 0 : 1, 2, [31402]], [
+      (await mappings()).length, await count(), (await requests()).filter(row => row.method === "PATCH").flatMap(row => row.body.episode_id),
+    ]);
+  }
+
   const numbered = async (current, total, season, ranges) => {
     const labels = Array.from({ length: total }, (_, i) => season === 1 ? "(" + (i + 1) + ")" : "0" + (i + 1));
     const hits = [subject(310 + season, season, total, 1)];

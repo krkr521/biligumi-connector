@@ -1300,6 +1300,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         API_BASE: "https://api.bgm.tv", BGM_API_RELAYS: { "api.bgmapi.com": "https://api.bgmapi.com" },
         getCurrentRouteSelectionKey: () => "page-A", bgmApiRetryRequests: new Map(),
         requestBgmApiFallbackChoice: async () => { prompts++; return choice; },
+        readValueFresh: async key => key === scope.STORAGE.token ? "TOKEN_A" : "", getCurrentBinding: () => 101,
         hasAutomaticRelayConsent: async () => choice === "auto",
         bgmRequestWithRetry: async (method, url, _data, options) => {
           requests.push([method, new URL(url).hostname, options.authToken]);
@@ -1842,10 +1843,15 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
   test(label + ": a later action in another tab can retire a single waiting for the relay decision", async () => {
     for (const mode of ["undo", "unchanged reset", "different episode", "different account", "without locks"]) {
       const locks = progressLocks(), entered = deferred(), choice = deferred();
+      const pendingSignals = [];
       let attempts = 0;
       const scope = progressSandbox(source, extension, {
         navigator: mode === "without locks" ? {} : { locks },
-        window: { addEventListener: noop, setTimeout: noop }, writeValueAsync: async () => {},
+        window: { addEventListener: noop, setTimeout: noop },
+        writeValueAsync: async (_key, value) => {
+          await new Promise(setImmediate);
+          pendingSignals.push({ signal: value.split("|").slice(3), held: locks.held.size > 0 });
+        },
         API_BASE: "https://api.bgm.tv", BGM_API_RELAYS: {}, getCurrentRouteSelectionKey: () => "page-A",
         requestBgmApiFallbackChoice: () => { entered.resolve(); return choice.promise; },
         bgmRequestWithRetry: async () => {
@@ -1859,6 +1865,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       const pending = scope.api.toggleEpisode(1001, false);
       await entered.promise;
       await new Promise(setImmediate);
+      assert.deepEqual(pendingSignals, [{ signal: ["77", "1001"], held: mode !== "without locks" }]);
       assert.equal(locks.held.size, 0);
       const account = mode === "different account" ? 88 : 77;
       const target = mode === "different episode" ? "1002|0" : mode === "unchanged reset" ? "1001,1002" : "1001|0";
@@ -1872,6 +1879,125 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       assert.equal(locks.held.size, 0);
       assert.equal(scope.state.manualProgressWrites.size, 0);
       assert.equal(scope.api.getCollectionWriteState(101).pendingEpisodeReplies.size, 0);
+    }
+  });
+
+  test(label + ": a pending episode invalidates only the earlier confirmation for that account and ID", () => {
+    const scope = progressSandbox(source, extension, {
+      window: { addEventListener: noop, setTimeout: noop },
+    }, ["bindEpisodeProgressChanges"]);
+    scope.state.accountId = 77;
+    const receive = scope.api.bindEpisodeProgressChanges();
+    receive("101|tab|1|77|1001,1002|2");
+    const writes = scope.api.getCollectionWriteState(101);
+    const confirmations = () => Array.from(writes.progressStale.acknowledged.confirmed, ([id, type]) => [id, type]);
+    receive("101|another|2|88|1002");
+    assert.deepEqual(confirmations(), [[1001, 2], [1002, 2]]);
+    receive("101|tab|3|77|1002");
+    assert.deepEqual(confirmations(), [[1001, 2]]);
+    assert.deepEqual([...writes.progressStale.affected], [1001, 1002]);
+    receive("101|tab|4|77|1002|0");
+    assert.deepEqual(confirmations(), [[1001, 2], [1002, 0]]);
+  });
+
+  test(label + ": manual batch recovery releases the lock, then checks the saved target before replay", async () => {
+    for (const mode of ["retry", "read", "read changed", "lost success", "undo", "cancel", "undo cancelled", "lock failure", "storage failure",
+      "signal", "newer", "different account", "rebound", "token", "stored token", "chapters", "missed change"]) {
+      const locks = progressLocks(), asked = deferred(), choice = deferred(), calls = [];
+      const verify = mode.startsWith("read");
+      const undo = mode.startsWith("undo"), cancel = mode === "cancel" || mode === "undo cancelled";
+      let signal = "", token = "TOKEN_A", binding = 101, failed = false, focus;
+      const remote = new Set(undo ? [1002] : [1001]);
+      const scope = progressSandbox(source, extension, {
+        navigator: { locks }, API_BASE: "https://api.bgm.tv", BGM_API_RELAYS: { "api.bgmapi.com": "https://api.bgmapi.com" },
+        document: { querySelector: () => ({ value: undo ? "1" : "2" }) },
+        window: { addEventListener: (_name, callback) => { focus = callback; }, setTimeout: noop },
+        URL, bgmApiRetryRequests: new Map(), REQUEST_MAX_RETRIES: 0,
+        writeValueAsync: async (_key, value) => { signal = value; },
+        getCurrentRouteSelectionKey: () => "page-A", getCurrentBinding: () => binding,
+        readValueFresh: async key => key === scope.STORAGE.token ? token : signal,
+        requestBgmApiFallbackChoice: () => { asked.resolve(); return choice.promise; },
+        bgmRequestOnce: async (method, url, data) => {
+          assert.deepEqual([...locks.held].map(lock => lock.mode), ["exclusive"], mode);
+          const body = data && JSON.parse(data);
+          calls.push([method, new URL(url).hostname, body?.type]);
+          if (!failed && (!undo || body?.type === 0)) {
+            failed = true;
+            if (mode === "lost success") remote.add(1002);
+            throw Object.assign(new Error("lost"), { status: 0, isTransportFailure: true, transportKind: "connection" });
+          }
+          if (method === "GET") return { data: [...remote].map(id => ({ episode: { id }, type: 2 })) };
+          for (const id of body.episode_id) body.type === 2 ? remote.add(id) : remote.delete(id);
+          return null;
+        },
+      }, ["bindEpisodeProgressChanges", "bgmRequest", "bgmRequestWithRetry", "assertBgmReplayAllowed", "beginCollectionWrite",
+        "verifyTimedOutCollectionWrite", "bgmRequestPagedData", "readEpisodePages", "isEpisodePage", "appendQuery",
+        "buildBgmApiUrl", "isRelayEligibleTransportError", "isRetryableApiError", "isBgmApiRelayScopeActive",
+        "createBgmApiRelayScope", "finishBgmApiRelayScope", "captureBgmApiRetryContext", "isBgmApiRetryContextCurrent", "applyBgmApiRequestScope"]);
+      scope.state.accountId = 77;
+      const receive = scope.api.bindEpisodeProgressChanges();
+      if (verify) scope.api.getCollectionWriteState(101).progressStale = {};
+      for (const id of remote) scope.api.applySingleEpisodeProgress(id, 2);
+      const batch = scope.api.saveProgressFromInput();
+      await asked.promise;
+      await new Promise(setImmediate);
+      assert.equal(locks.held.size, 0, mode);
+      if (verify) assert.equal(signal, "");
+      else assert.match(signal, /^101\|[^|]+\|\d+\|77\|1002$/, mode);
+      const first = calls.length;
+      await locks.request("biligumi-connector-progress-v1:101", async () => {
+        if (mode === "newer" || mode === "read changed") receive("101|tab|1|77|1002|0");
+        if (mode === "different account") receive("101|tab|1|99|1002|0");
+        if (mode === "signal") signal = "101|other|2|77|1001,1002";
+        if (mode === "rebound") binding = 202;
+        if (mode === "stored token") token = "TOKEN_B";
+        if (mode === "token") changeContext(scope, "token");
+        if (mode === "chapters") scope.state.episodes[0].id = 1003;
+        if (mode === "missed change") remote.delete(1001);
+        focus();
+      });
+      const gate = deferred();
+      const held = cancel && locks.request("biligumi-connector-progress-v1:101", () => gate.promise);
+      if (mode === "lock failure") locks.request = async () => { throw new Error("lock unavailable"); };
+      if (mode === "storage failure") scope.readValueFresh = async () => { throw new Error("storage unavailable"); };
+      choice.resolve(cancel ? "cancel" : "api.bgmapi.com");
+      const blocked = ["signal", "newer", "read changed", "rebound", "stored token", "chapters", "missed change"].includes(mode);
+      if (blocked) await assert.rejects(batch, /已变化|无法确认/, mode);
+      else if (mode.endsWith("failure")) {
+        await assert.rejects(batch, /unavailable/);
+        assert.ok(scope.api.getCollectionWriteState(101).progressStale);
+      } else if (cancel) {
+        let message = "blocked";
+        const failure = batch.catch(error => { message = error.message; });
+        await new Promise(setImmediate);
+        const early = message;
+        gate.resolve();
+        await held;
+        await failure;
+        assert.match(early, /取消.*核对/, mode);
+        assert.ok(scope.api.getCollectionWriteState(101).unverifiedEpisodes.has(1002));
+        assert.equal(calls.length, first);
+        if (undo) {
+          assert.equal(scope.api.getEpisodeCollectionType(1001), 2);
+          await scope.api.saveProgressFromInput();
+          assert.deepEqual(calls.slice(first).map(([method, , type]) => [method, type]), [["GET", undefined], ["PATCH", 0]]);
+          assert.deepEqual([...remote], [1001]);
+        }
+        assert.equal(locks.held.size, 0);
+        assert.equal(scope.state.manualProgressWrites.size, 0);
+        continue;
+      } else await batch;
+      const after = calls.slice(first);
+      if (blocked || mode.endsWith("failure") || mode === "token") {
+        assert.equal(after.some(([method]) => method === "PATCH"), false, mode);
+        if (mode !== "missed change") assert.equal(after.some(([, host]) => host === "api.bgmapi.com"), false, mode);
+      } else {
+        assert.deepEqual(after.map(([method]) => method), mode === "lost success" ? ["GET"] : ["GET", "PATCH"], mode);
+        assert.equal(after[0][1], "api.bgmapi.com", mode);
+        assert.deepEqual([...remote].sort(), mode === "undo" ? [1001] : [1001, 1002], mode);
+      }
+      assert.equal(locks.held.size, 0, mode);
+      assert.equal(scope.state.manualProgressWrites.size, 0, mode);
     }
   });
 
@@ -2089,6 +2215,112 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         assert.equal(scope.timers.length, 0, "ordinary focus alone does not poll");
       }
     }
+  });
+
+  test(label + ": a remote reset arriving during a refresh survives a slow or failed GET", async () => {
+    for (const mode of ["slow", "failed", "changed account", "changed route", "blurred"]) {
+      let reads = 0, focused = true, focus;
+      const gate = deferred();
+      const scope = progressSandbox(source, extension, {
+        document: { hasFocus: () => focused },
+        bgmRequestPagedData: async path => {
+          if (path.startsWith("/v0/episodes?")) return { data: scope.state.episodes };
+          if (++reads === 1) return gate.promise;
+          return { data: [] };
+        },
+      }, ["bindEpisodeProgressChanges"], true);
+      scope.state.accountId = 77;
+      const initial = scope.state.episodes.map(episode => ({ episode, type: 2 }));
+      scope.state.episodeCollections = initial;
+      scope.window.addEventListener = (event, listener) => { if (event === "focus") focus = listener; };
+      const notify = scope.api.bindEpisodeProgressChanges();
+      const loading = scope.api.loadSubjectBundle().catch(scope.api.showError);
+      await new Promise(setImmediate);
+      assert.equal(reads, 1);
+      notify("101|other|1|77|1002|0");
+      for (const timer of scope.timers.splice(0)) await timer();
+      assert.equal(reads, 1, "do not overlap the foreground GET");
+      if (mode === "changed account") changeContext(scope, "token");
+      if (mode === "changed route") changeContext(scope, "route");
+      if (mode === "blurred") focused = false;
+      if (mode === "failed") gate.reject(new Error("offline"));
+      else gate.resolve({ data: initial });
+      await loading;
+      for (const timer of scope.timers.splice(0)) await timer();
+      if (mode.startsWith("changed")) {
+        assert.equal(reads, 1, mode);
+        continue;
+      }
+      if (mode === "blurred") {
+        assert.equal(reads, 1);
+        focused = true;
+        focus();
+        for (const timer of scope.timers.splice(0)) await timer();
+      }
+      assert.equal(reads, 2, mode);
+      assert.equal(scope.api.getEpisodeCollectionType(1001), 2, mode);
+      assert.equal(scope.api.getEpisodeCollectionType(1002), 0, mode);
+    }
+  });
+
+  test(label + ": an earlier rating does not strand a remote episode update on a lagging replica", async () => {
+    for (const mode of ["caught up", "still stale", "local reset", "deleting"]) {
+      let reads = 0, focus;
+      const scope = progressSandbox(source, extension, {
+        document: { hasFocus: () => true },
+        createBgmApiRelayScope: () => ({}), finishBgmApiRelayScope: noop, writeValueAsync: async () => {},
+        bgmRequestPagedData: async () => {
+          reads++;
+          const count = reads === 1 || (reads === 2 && mode === "still stale") ? 1 : 2;
+          return { data: scope.state.episodes.slice(0, count).map(episode => ({ episode, type: 2 })) };
+        },
+      }, ["bindEpisodeProgressChanges"]);
+      scope.state.accountId = 77;
+      const owner = scope.api.captureCollectionOperationContext();
+      scope.state.collectionEditContext = scope.state.collectionRefreshContext = owner;
+      scope.window.addEventListener = (event, listener) => { if (event === "focus") focus = listener; };
+      const notify = scope.api.bindEpisodeProgressChanges();
+      notify("101|other|1|77|1001,1002|2");
+      for (const timer of scope.timers.splice(0)) await timer();
+      assert.equal(reads, 1);
+      assert.equal(scope.api.getEpisodeCollectionType(1001), 2);
+      assert.equal(scope.api.getEpisodeCollectionType(1002), 0, "a signal alone is not an episode read");
+      if (mode === "local reset") scope.state.notifyEpisodeChange(owner, [1002], 0);
+      if (mode === "deleting") owner.deleting = true;
+      for (const timer of scope.timers.splice(0)) await timer();
+      assert.equal(reads, ["caught up", "still stale"].includes(mode) ? 2 : 1, mode);
+      assert.equal(scope.timers.length, 0, "do not poll");
+      assert.equal(scope.api.getEpisodeCollectionType(1002), mode === "caught up" ? 2 : 0);
+      if (mode === "still stale") {
+        focus();
+        for (const timer of scope.timers.splice(0)) await timer();
+        assert.equal(scope.api.getEpisodeCollectionType(1002), 2);
+      }
+    }
+  });
+
+  test(label + ": an out-of-order signal cannot hide two agreeing server reads indefinitely", async () => {
+    let reads = 0;
+    const scope = progressSandbox(source, extension, {
+      document: { hasFocus: () => true },
+      createBgmApiRelayScope: () => ({}), finishBgmApiRelayScope: noop,
+      bgmRequestPagedData: async () => {
+        reads++;
+        return { data: [{ episode: scope.state.episodes[1], type: 2 }] };
+      },
+    }, ["bindEpisodeProgressChanges"]);
+    scope.state.accountId = 77;
+    scope.window.addEventListener = noop;
+    const notify = scope.api.bindEpisodeProgressChanges();
+    notify("101|other|2|77|1002|2");
+    notify("101|other|1|77|1002|0");
+    for (const timer of scope.timers.splice(0)) await timer();
+    assert.equal(scope.api.getEpisodeCollectionType(1002), 0, "wait for confirmation of the conflict");
+    for (const timer of scope.timers.splice(0)) await timer();
+    assert.equal(reads, 2);
+    assert.equal(scope.api.getEpisodeCollectionType(1002), 2);
+    assert.equal(scope.timers.length, 0);
+    assert.equal(scope.api.getCollectionWriteState(101).progressStale.affected.has(1002), true);
   });
 
   test(label + ": changing an episode locally supersedes its pending passive check", async () => {

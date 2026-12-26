@@ -39,7 +39,7 @@ type GroupProposal = RangeGroup & {
   alreadyBound: boolean;
 };
 
-declare const state: Pick<CollectionState, "accountId" | "subjectId"> & Pick<EpisodeListState, "currentEpisodeNo" | "currentEpisodeNumberSource"> & Pick<AutoWatchObservation, "autoWatchRecordedFragment"> & {
+declare const state: Pick<CollectionState, "accountId" | "accountVersion" | "token" | "subjectId"> & Pick<EpisodeListState, "currentEpisodeNo" | "currentEpisodeNumberSource"> & Pick<AutoWatchObservation, "autoWatchRecordedFragment"> & {
   subject: InferenceSubject | null;
   aiTitles?: { keyword(): string | undefined; isNonMain?(bindings?: Record<string, number>): boolean };
   bindings: Record<string, number>;
@@ -75,6 +75,7 @@ declare const isEpisodePage: typeof import("./api").isEpisodePage;
 
 declare const bgmRequestPagedData: typeof import("./api").bgmRequestPagedData;
 declare const updateStoredCollectionSegmentProgress: Platform["updateStoredCollectionSegmentProgress"];
+declare const readValueFresh: Platform["readValueFresh"];
 declare const readJsonValueFresh: Platform["readJsonValueFresh"];
 declare const withBindingsLock: Platform["withBindingsLock"];
 
@@ -509,6 +510,17 @@ declare const withBindingsLock: Platform["withBindingsLock"];
     if (!rule || (segmentCount <= 1 && context.fragmentCount <= 1)) return !options.fragmentsOnly && withBindingsLock(stillMapped);
     const fragmentIndex = Math.max(1, Number(context.fragmentIndex) || 1);
     const key = getCollectionSegmentProgressKey(context, rule);
+    // A partial watch never reaches the authenticated PATCH guard. Confirm
+    // its session under the binding lock, even before a token event arrives.
+    // Persist only the account ID so a renewed token can resume prior parts.
+    const { token, accountVersion, accountId } = state;
+    const sameSession = () => state.token === token && state.accountVersion === accountVersion && state.accountId === accountId;
+    const stillOwned = async () => {
+      if (!await stillMapped()) return false;
+      if (token && await readValueFresh(STORAGE.token, "") === token && sameSession()) return true;
+      options.onBindingChange?.();
+      return false;
+    };
     const fragment = key + "|" + fragmentIndex;
     const alreadyRecorded = () => state.autoWatchRecordedFragment === fragment;
     const matchingSegmentCount = (live: CollectionPart | null) => {
@@ -539,7 +551,7 @@ declare const withBindingsLock: Platform["withBindingsLock"];
       return count;
     };
     const currentSegment = () => {
-      if (canRecord && !canRecord()) return null;
+      if (!sameSession() || (canRecord && !canRecord())) return null;
       const live = getCurrentCollectionPartContext();
       const count = matchingSegmentCount(live);
       // More rows can arrive while waiting for storage without changing
@@ -555,13 +567,13 @@ declare const withBindingsLock: Platform["withBindingsLock"];
           operation.segmentProgressKey = key;
           operation.segmentProgressSnapshot = snapshot;
         }
-        const confirmed = (part: CollectionPart | null) => !part?.pendingSplit && matchingSegmentCount(part) === count;
+        const confirmed = (part: CollectionPart | null) => sameSession() && !part?.pendingSplit && matchingSegmentCount(part) === count;
         operation.isSegmentCurrent = confirmed;
         // Another tab can reset progress or consume this split during
         // backoff without changing the mapping. Never replay the old mark
         // from the in-memory copy or recreate a fragment during verification.
         const stillComplete = async () => {
-          if (!await stillMapped()) return false;
+          if (!await stillOwned()) return false;
           const stored = await readJsonValueFresh(STORAGE.collectionSegmentProgress, {});
           if (JSON.stringify(normalizeCollectionSegmentProgress(stored)[key]) === snapshot) return true;
           options.onBindingChange?.();
@@ -607,7 +619,7 @@ declare const withBindingsLock: Platform["withBindingsLock"];
       completedPrefix = 0;
       while (completedPrefix < current.count && completed.includes(completedPrefix + 1)) completedPrefix++;
       return changed;
-    }, stillMapped);
+    }, stillOwned);
     if (completedPrefix === undefined) return false;
     const current = currentSegment();
     if (!current) return false;

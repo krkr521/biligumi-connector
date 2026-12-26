@@ -154,6 +154,37 @@ function ordinaryPlaylist(file) {
   return { ...watch, rule, titles };
 }
 
+function splitPlaylist(file) {
+  const watch = ordinaryPlaylist(file);
+  const { scope, storage, rule, titles } = watch;
+  const { state } = scope;
+  const source = readSource(file);
+  titles.splice(2, 2, "第1话 上", "第1话 下");
+  Object.assign(rule, { subjectId: 101, sourceEnd: 3, segmentCount: 2, partTitles: titles.slice(2), targetEpisodeIds: [1011] });
+  Object.assign(storage, { token: state.token, progress: {}, mappings: { BVTEST: [rule] } });
+  Object.assign(state, { accountId: 11, currentEpisodeNumberSource: "ordinal", collectionSegmentProgress: {},
+    collectionMappings: scope.normalizeCollectionMappings(storage.mappings) });
+  Object.assign(scope.STORAGE, { token: "token", collectionSegmentProgress: "progress" });
+  Object.assign(scope, extractConstants(source, ["COLLECTION_SEGMENT_PROGRESS_MAX_AGE_MS", "COLLECTION_SEGMENT_PROGRESS_MAX_ENTRIES"]),
+    { isCurrentOrdinaryEpisodeCollection: () => false, getCurrentRouteSelectionKey: () => state.routeSelectionKey });
+  const names = ["getCollectionMappingRules", "getCollectionMappingResolution", "getCollectionMappingRule",
+    "getCollectionMappedEpisodeNo", "isPlaylistTargetCurrent", "isCurrentCollectionPartAutoMarkEligible",
+    "getCollectionSegmentProgressKey", "getCollectionSegmentCount", "normalizeCollectionSegmentProgress",
+    "updateStoredCollectionSegmentProgress", "clearCurrentCollectionSegmentProgress"];
+  runInSandbox(names.map(name => extractFunction(source, name, {
+    async: source.includes("  async function " + name + "("),
+  })).join("\n"), scope);
+  const move = partNo => {
+    Object.assign(scope.getCurrentVideoPartContext(), { partNo, title: titles[partNo - 1] });
+    scope.location.search = "?p=" + partNo;
+    state.routeSelectionKey = "/VIDEO/BVTEST:p" + partNo;
+    state.currentEpisodePartKey = "";
+    scope.resetAutoWatchObservationState();
+  };
+  move(3);
+  return { ...watch, move };
+}
+
 function watchPreferences(file, draft = "80") {
   const watch = directWatch(file);
   const { scope, storage } = watch;
@@ -553,6 +584,36 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       assert.deepEqual(patches, [], "removing the playlist cannot reuse the rejected sample");
       await crossThreshold();
       assert.deepEqual(patches, [["/v0/users/-/collections/101/episodes", 1011]], change);
+    }
+  });
+
+  test(label + ": an account change before a playlist fragment save cannot credit the old account", async () => {
+    for (const change of ["switch", "logout", "rotate", "cooldown"]) {
+      const { scope, storage, patches, crossThreshold, move } = splitPlaylist(file);
+      const gate = Promise.withResolvers();
+      scope.bindingsUpdateQueue = gate.promise;
+      if (change === "cooldown") scope.state.autoWatchRateLimitRetryAt = Date.now() + 60000;
+      const pending = crossThreshold();
+      await flush();
+      // The token write won the lock, but its event has not reached the player.
+      storage.token = change === "logout" ? "" : change === "rotate" ? "renewed" : "other";
+      gate.resolve();
+      await pending;
+      assert.deepEqual(storage.progress, {}, change);
+      assert.equal(storage.writes, 0, change);
+      scope.state.autoWatchRateLimitRetryAt = 0;
+      storage.token = scope.state.token;
+      scope.getActiveVideoElement().currentTime = 90;
+      await scope.checkAutoWatchProgress();
+      assert.deepEqual(storage.progress, {}, "returning cannot replay the rejected crossing");
+      move(4);
+      await crossThreshold();
+      assert.deepEqual(patches, [], "the second P alone cannot complete this episode");
+      assert.deepEqual(Object.values(storage.progress)[0].completed, [2]);
+      move(3);
+      await crossThreshold();
+      assert.deepEqual(patches, [["/v0/users/-/collections/101/episodes", 1011]]);
+      assert.deepEqual(storage.progress, {});
     }
   });
 

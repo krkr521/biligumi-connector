@@ -153,6 +153,7 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
       const pending = snapshot && getPendingEpisodeProgress(writes);
       const confirmed = uiContext.confirmedEpisodes ?? (preserveLocal || toggleRead ? pending : undefined);
       const staleAtRead = writes.progressStale;
+      writes.activeProgressReads = (writes.activeProgressReads ?? 0) + 1;
       const subjectRead = ++writes.readSeq;
       readSeq = subjectRead;
       // A failed request cannot retire a mark. A successful independent
@@ -318,6 +319,17 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
         }
       }
     } finally {
+      // An overlapping refresh can finish (or fail) after another page's
+      // notification. Let the pending passive check observe the final state.
+      if (readSeq && writes.activeProgressReads) {
+        writes.activeProgressReads--;
+        const stale = writes.progressStale;
+        if (!writes.activeProgressReads && stale?.onReadIdle) {
+          const resume = stale.onReadIdle;
+          delete stale.onReadIdle;
+          resume();
+        }
+      }
       const interrupted = !preserveLocal && !relayScope.closed && (supersededFailure || state.collectionRefreshContext !== collectionRefreshContext)
         && uiContext.searchSeq === subjectSearchSeq && state.busyOwner === relayScope && isRouteContextCurrent(routeContext)
         && state.accountVersion === accountVersion && Number(state.subjectId) === subjectId && String(state.token || "") === tokenSnapshot;

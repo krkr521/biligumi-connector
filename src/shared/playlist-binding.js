@@ -68,7 +68,7 @@
     }
   }
 
-  async function verifyPlaylistBinding(parts, results, ranges, isCurrent) {
+  async function verifyPlaylistBinding(parts, results, ranges, isCurrent, ordinary = false) {
     if (!validateAiPlaylistLabels(parts, ranges, results)) return false;
     const choices = [...new Set(ranges.map(range => range.choice))];
     // Check actual type-0 chapters for every selected entry, in sequence.
@@ -92,6 +92,11 @@
       ]);
       const spans = ranges.filter(row => row.choice === choice);
       if (!isCurrent()) return false;
+      // A full 1–N menu can still be an upload of EP0–EP(N-1). Only the
+      // chapter list can resolve that offset. Other ordinary uploads keep
+      // their direct binding and share these public GETs with the panel.
+      if (ordinary && subject?.id === expected.id && page?.total >= parts.length && page.data?.length === page.total
+        && (page.total > parts.length || !page.data.some(ep => getEpisodeSortValue(ep) === 0))) return null;
       const media = aiPlaylistMedia(expected.platform);
       if (media && spans.every(row => aiPlaylistMedia(parts[row.first - 1]) === media)) {
         if (aiPlaylistMedia(subject?.platform) !== media) return false;
@@ -162,10 +167,12 @@
     // continuity and air dates. Keep its manually adjustable single-part path.
     if (context && getCompleteSeasonSource(context, state.aiTitles.keyword())
       && new Set(ranges.map(range => range.choice)).size > 1) return;
-    if (ranges.length === 1 && current.first === 1 && current.last === source.parts.length
+    const ordinary = ranges.length === 1 && current.first === 1 && current.last === source.parts.length
       && current.episode === 1 && current.segments === 1 && !rules.length
       && (!context || context.seasonKey === "default")
-      && source.parts.every((title, i) => detectEpisodeNo(title, { allowBare: true }) === i + 1)) return;
+      && source.parts.every((title, i) => detectEpisodeNo(title, { allowBare: true }) === i + 1);
+    const count = results[current.choice - 1].eps;
+    if (ordinary && count && count !== source.parts.length) return;
     const available = getUnboundPlaylistRanges(source, ranges, rules, state.bindings);
     if (!aiPlaylistRangeAt(available, source.partNo)) return;
     const live = () => isCurrent() && state.aiTitles?.preview() === item;
@@ -174,7 +181,7 @@
     };
     let verified;
     try {
-      verified = await verifyPlaylistBinding(source.parts, results, available, live);
+      verified = await verifyPlaylistBinding(source.parts, results, available, live, ordinary);
     } catch (error) {
       if (!live()) return false;
       if (error?.transportKind === "timeout") throw new Error("Bangumi 章节或关联条目请求超时，未保存映射。可重新点击绑定。");
@@ -183,6 +190,7 @@
     }
     if (!isCurrent()) return false;
     ensureLive();
+    if (verified === null) return;
     if (!verified) {
       // Never save an unchecked playlist, or silently turn a failed plan
       // into a binding for the entire archive.
@@ -194,8 +202,10 @@
       ensureLive();
       return;
     }
+    const offsetHint = ordinary
+      ? "\n分 P 从第 1 集开始，Bangumi 从第 0 集开始。绑定播放列表按上面的顺序对应，常规绑定沿用标题集号。" : "";
     const confirmed = await requestInlineConfirm({
-      message: formatPlaylistBindingPrompt(source, results, available), isCurrent: live, confirmLabel: "绑定播放列表",
+      message: formatPlaylistBindingPrompt(source, results, available) + offsetHint, isCurrent: live, confirmLabel: "绑定播放列表",
       secondaryLabel: "常规绑定",
     });
     if (confirmed === null || !isCurrent()) return false;

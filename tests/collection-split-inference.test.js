@@ -53,7 +53,7 @@ function setup(source, format = (episode, fragment) => `4.${episode}.${fragment}
     ...extractConstants(source, ["NON_MAIN_EPISODE_PATTERN", "NON_MAIN_KEYWORD_PATTERN", "MAX_COLLECTION_SEGMENTS", "MIN_COLLECTION_PARSED_PARTS"]),
     ...extractConstants(source, ["COLLECTION_SEGMENT_PROGRESS_MAX_AGE_MS", "COLLECTION_SEGMENT_PROGRESS_MAX_ENTRIES"]),
     COLLECTION_PART_ROWS_CACHE_MS: 0, Date: FixedDate,
-    state: { accountId: 100, collectionMappings: {} },
+    state: { accountId: 100, accountVersion: 1, token: "first", collectionMappings: {} },
     getBvIdFromUrl: () => "BVTEST", getVideoPartListNodes: () => nodes,
     getVideoPartNodeTitle: (node) => node.title, isActiveVideoPartNode: (node) => node === nodes[active - 1],
     getCurrentVideoPartContext: () => ({ bvid: "BVTEST", partCount: nodes.length, partNo: active, title: nodes[active - 1].title }),
@@ -61,7 +61,8 @@ function setup(source, format = (episode, fragment) => `4.${episode}.${fragment}
     getSubjectDeclaredTotalEpisodeCountForMapping: async () => 8,
     getSubjectMainEpisodeInfoForMapping: async () => ({ episodeCount: 8, hasEpisodeZero: false }),
     isCurrentOrdinaryEpisodeCollection: () => false,
-    STORAGE: { bindings: "bindings", collectionMappings: "mappings", collectionSegmentProgress: "progress" },
+    STORAGE: { token: "token", bindings: "bindings", collectionMappings: "mappings", collectionSegmentProgress: "progress" },
+    readValueFresh: async () => api.state.token,
     getDirectBindingKeysForCurrentPage: () => ["BVTEST"], canReuseOfficialDirectBinding: () => true,
     isAutoWatchLongVideoContextCurrent: async () => true,
     isAutoWatchPageAllowed: async () => true,
@@ -542,6 +543,70 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(progress[first], undefined);
     assert.deepEqual(Array.from(progress[second].completed), [2]);
     assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(), false);
+  });
+
+  test(label + ": stale token reads cannot authorize split writes after logout, renewal or an interrupted session", async () => {
+    for (const change of ["switch", "logout", "renew", "return", "coalesced", "read-error"]) {
+      const { api, move } = setup(source);
+      const storage = { mappings: {}, progress: {}, token: api.state.token };
+      const { rule } = await api.buildCollectionRangeBindingProposal(200);
+      api.putCollectionMappingRule(storage.mappings, rule);
+      shareProgress(source, storage, api);
+      move(31);
+      Object.assign(api.state, { collectionWriteScopes: new Map(), collectionWrites: new Map() });
+      Object.assign(api, { pendingRequests: new Map(), subjectBundleRequests: new Map() });
+      runInSandbox(["setAccessTokenState", "resetAutoWatchObservationState"]
+        .map(name => extractFunction(source, name)).join("\n"), api);
+      const read = Promise.withResolvers();
+      let reads = 0;
+      api.readValueFresh = key => { assert.equal(key, "token"); reads++; return read.promise; };
+      const pending = api.recordCurrentCollectionSegmentProgressIfNeeded(undefined, {});
+      await new Promise(setImmediate);
+      assert.equal(reads, 1, change);
+      if (change === "read-error") {
+        read.reject(new Error("token unavailable"));
+        await assert.rejects(pending, /token unavailable/);
+      } else {
+        const old = storage.token;
+        if (change === "coalesced") api.setAccessTokenState(old, true);
+        else api.setAccessTokenState(change === "logout" ? "" : "replacement");
+        if (change === "return") api.setAccessTokenState(old);
+        storage.token = api.state.token;
+        if (change !== "logout") api.state.accountId = change === "switch" ? 202 : 100;
+        read.resolve(old);
+        assert.equal(await pending, false, change);
+      }
+      assert.deepEqual(storage.progress, {}, change);
+    }
+  });
+
+  test(label + ": renewed tokens resume saved fragments by account ID, but old retries cannot follow them", async () => {
+    const { api, move } = setup(source);
+    const storage = { mappings: {}, progress: {}, token: api.state.token };
+    const { rule } = await api.buildCollectionRangeBindingProposal(200);
+    api.putCollectionMappingRule(storage.mappings, rule);
+    shareProgress(source, storage, api);
+    api.readValueFresh = async key => storage[key];
+    move(31);
+    await api.recordCurrentCollectionSegmentProgressIfNeeded();
+    const [key] = Object.keys(storage.progress);
+    assert.ok(key.endsWith("|100"));
+    storage.token = api.state.token = "renewed";
+    api.state.accountVersion++;
+    move(32);
+    const operation = {};
+    assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(undefined, operation), true);
+    assert.equal(operation.segmentProgressKey, key);
+    assert.deepEqual(storage.progress[key].completed, [1, 2]);
+    assert.doesNotMatch(JSON.stringify(storage.progress), /first|renewed/);
+    assert.equal(await operation.revalidateBinding(), true);
+    const before = structuredClone(storage.progress);
+    storage.token = "other";
+    assert.equal(await operation.revalidateBinding(), false, "missed switch notification");
+    storage.token = api.state.token;
+    api.state.accountVersion += 2;
+    assert.equal(await operation.revalidateBinding(), false, "return to the original account");
+    assert.deepEqual(storage.progress, before);
   });
 
   test(label + ": segment writes recheck the part and account after waiting for storage", async () => {

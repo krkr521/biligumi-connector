@@ -253,6 +253,65 @@ for (const [platform, path] of [["userscript", USERSCRIPT_PATH], ["extension", E
     assert.ok(await verify(["1", "2"], [range(1, 2, 2)]));
   });
 
+  test(platform + ": a complete 1-N menu checks for EP0 before choosing a direct binding", async () => {
+    const subject = { ...show, episodes: [] };
+    const item = { results: [subject], preferred: subject, source: { bvid: "BV123", parts: [], partNo: 2 }, ranges: [] };
+    const prompts = [], writes = [];
+    let choice = true, reads = 0, failure;
+    const scope = playlistValidator([subject]);
+    const read = scope.bgmRequestPagedData;
+    Object.assign(scope, {
+      state: { bindings: {}, aiTitles: { preview: () => item, keyword: () => "测试动画" } },
+      getCollectionMappingRules: () => [], getCompleteSeasonSource: () => null,
+      getCurrentCollectionPartContext: () => item.source.parts.length === 3 ? null : { seasonKey: "default" },
+      displaySubjectName: row => row.name_cn, requestInlineConfirm: async options => { prompts.push(options); return choice; },
+      bgmRequestPagedData: async (...args) => {
+        reads++;
+        if (failure) throw Object.assign(new Error(), { transportKind: failure });
+        return read(...args);
+      },
+      updateStoredCollectionMappings: async update => update({}, {}),
+      putCollectionMappingRule: (table, rule) => writes.push(rule), validateCollectionRangeBindingWrite() {},
+    });
+    runInSandbox(["confirmAiPlaylistBinding", "aiPlaylistRangeAt", "formatPlaylistBindingPrompt", "aiPlaylistPartLabel"]
+      .map(name => extractFunction(source, name, { async: name === "confirmAiPlaylistBinding" })).join("\n"), scope);
+    const save = () => scope.confirmAiPlaylistBinding(item, subject.id, () => true);
+    for (const length of [3, 4]) {
+      item.source.parts = Array.from({ length }, (_, i) => length === 3 ? String(i + 1) : "第" + (i + 1) + "集");
+      item.ranges = [range(1, length, 1)];
+      subject.eps = length + 3;
+      reads = 0;
+      assert.equal(await save(), undefined);
+      assert.equal(reads, 0, "a known partial upload keeps the ordinary path");
+      subject.eps = length;
+      subject.episodes = chapters.slice(0, length).map((ep, i) => ({ ...ep, sort: i + 1 }));
+      assert.equal(await save(), undefined);
+      assert.equal(reads, 1);
+      assert.equal(prompts.length, 0);
+      subject.episodes = subject.episodes.map((ep, i) => ({ ...ep, sort: i, ep: i })).reverse();
+      for (failure of ["timeout", "network"]) await assert.rejects(save(), /未保存映射/);
+      failure = null;
+      assert.equal(prompts.length, 0, "a failed read cannot offer an unchecked shortcut");
+      const full = subject.episodes;
+      subject.episodes = full.slice(0, -1);
+      choice = null;
+      assert.equal(await save(), false);
+      assert.match(prompts.pop().message, /未保存播放列表映射/);
+      assert.equal(writes.length, 0);
+      subject.episodes = full;
+      for (choice of [null, false, true]) {
+        assert.equal(await save(), choice === false ? undefined : Boolean(choice));
+        assert.equal(writes.length, choice === true ? 1 : 0);
+        const prompt = prompts.pop();
+        assert.match(prompt.message, /当前第 1 集.*\s+.*常规绑定沿用标题集号/);
+        assert.equal(prompt.secondaryLabel, "常规绑定");
+      }
+      const confirmed = writes.pop();
+      assert.equal(confirmed.targetEpisodeZero, true);
+      assert.equal(confirmed.targetEpisodeIds[1], 1002);
+    }
+  });
+
   test(platform + ": changing a manual binding or source during approval retires the entire playlist draft", async () => {
     const bvid = "BV123";
     const item = { results: [show], preferred: show, source: { bvid, parts, partNo: 1 }, ranges };

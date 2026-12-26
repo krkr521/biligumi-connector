@@ -53,6 +53,7 @@ declare const isActiveVideoPartNode: typeof import("./parts").isActiveVideoPartN
 declare const getVideoPartListNodes: typeof import("./parts").getVideoPartListNodes;
 declare const parseLongVideoPartTitle: typeof import("./parts").parseLongVideoPartTitle;
 declare const getCurrentVideoPartContext: typeof import("./parts").getCurrentVideoPartContext;
+declare const getCurrentLongVideoPartBindingKey: typeof import("./parts").getCurrentLongVideoPartBindingKey;
 declare const normalizeCollectionMappingRule: typeof import("./episode-recognition").normalizeCollectionMappingRule;
 declare const sameCollectionMappingRule: typeof import("./episode-recognition").sameCollectionMappingRule;
 declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").normalizeBindingEpisodeTotal;
@@ -512,7 +513,18 @@ declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").nor
     // rather than falling through to the ordinary-video progress path.
     const rejectedStructuredList = currentRow && currentRow.parsed && !currentRow.bareNumeric
       && rows.filter((row) => row.parsed && !row.bareNumeric).length >= MIN_COLLECTION_PARSED_PARTS;
-    const shortList = !playlist && parsedRows.length < MIN_COLLECTION_PARSED_PARTS && !rejectedStructuredList;
+    // A playlist can skip an explicitly bound P in a short season. Preserve
+    // its original direct route only if no saved range owns the physical P,
+    // even when a stale title or overlapping ranges hide that ownership.
+    const directKey = playlist && !playlistRule && currentRow?.parsed && currentRow.title === part.title
+      && (part.episodeStart == null || part.episodeStart === part.episodeEnd)
+      && !nodes.pendingCount && nodes.length === part.partCount ? getCurrentLongVideoPartBindingKey(part) : "";
+    const directPart = directKey && state.bindings?.[directKey] && !state.bindings["unbound:" + directKey]
+      && rules?.every(rule => rule.seasonKey === "playlist" && rule.partTitles
+        && (part.partNo < rule.sourceStart || part.partNo >= rule.sourceStart + rule.partTitles.length));
+    const shortList = !rejectedStructuredList && (playlist
+      ? directPart && getQualifiedCollectionPartRows(rows).length < MIN_COLLECTION_PARSED_PARTS
+      : parsedRows.length < MIN_COLLECTION_PARSED_PARTS);
     if (shortList) {
       // An explicit half or Part label rules out a whole-episode mark
       // immediately. Decimal suffixes need a matching pair of fragments.

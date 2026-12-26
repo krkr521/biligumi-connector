@@ -30,6 +30,7 @@ export interface EpisodeAcknowledgements {
 }
 
 export interface CollectionOperationContext {
+  progressRetry?: Pick<BgmRequestOptions, "withoutProgressLock" | "validateEpisodeProgress"> & { resumed?: boolean; stopped?: Error };
   progressRefresh?: Pick<CollectionWriteState, "version" | "readSeq" | "publishedRead"> & EpisodeAcknowledgements;
   progressRechecked?: boolean;
   readonly deleting?: boolean;
@@ -60,7 +61,9 @@ export interface CollectionWriteState {
   unverifiedEpisodes?: Map<number, 0 | 2>;
   acknowledgedConflicts?: Set<number>;
   progressMissing?: boolean;
-  progressStale?: { affected?: Set<number>; acknowledged?: EpisodeAcknowledgements };
+  remoteProgressVersion?: number;
+  progressStale?: { affected?: Set<number>; acknowledged?: EpisodeAcknowledgements; onReadIdle?: () => void };
+  activeProgressReads?: number;
   // Only another complete progress read can supersede a recovery.
   recoveredProgress?: { stale?: CollectionWriteState["progressStale"] };
   progressReadBarrier?: number;
@@ -68,7 +71,7 @@ export interface CollectionWriteState {
 }
 
 export interface CollectionState {
-  notifyEpisodeChange?: (context: CollectionOperationContext, ids?: readonly number[], type?: 0 | 2, batchIds?: readonly number[]) => void;
+  notifyEpisodeChange?: (context: CollectionOperationContext, ids?: readonly number[], type?: 0 | 2, batchIds?: readonly number[]) => void | Promise<void>;
   subjectId: number | null;
   username: string;
   accountId: number | null;
@@ -170,6 +173,7 @@ export type BgmRequestBody = CollectionBody | {
 
 export interface BgmRequestOptions {
   withoutProgressLock?: (ask: () => Promise<RelayDecision>) => Promise<RelayDecision>;
+  validateEpisodeProgress?: (rows: EpisodeCollection[]) => void;
   canContinue?: () => boolean;
   revalidateBinding?: () => Promise<boolean>;
   method?: BgmMethod;

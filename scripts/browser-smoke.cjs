@@ -225,7 +225,13 @@ function mock({ isExt, store, scenario }) {
           if (!isExt) localStorage.setItem("mockProgress", JSON.stringify(log.progress));
           return answer(null, 204);
         }
-        return answer(list(episodes.filter(ep => log.progress.includes(ep.id)).map(episode => ({ episode, type: 2 }))));
+        const snapshot = episodes.filter(ep => log.progress.includes(ep.id)).map(episode => ({ episode, type: 2 }));
+        if (log.holdProgressRead) {
+          log.holdProgressRead = false;
+          await new Promise(resolve => { log.releaseProgressRead = resolve; });
+          delete log.releaseProgressRead;
+        }
+        return answer(list(snapshot));
       }
       if (method === "PATCH") {
         if (log.scenario === "edit-offline") throw new TypeError("fixture offline");
@@ -840,11 +846,30 @@ async function tabs({ ctx, io, page, isExt, log }) {
   };
   for (const tab of [page, second]) await tab.locator(".biligumi-foot").filter({ hasText: "2/2 已看" }).waitFor();
   const draft = second.locator("#biligumi-connector-panel [data-role=progress]");
-  await draft.fill("1");
-  log("首页清空两集", [[], 0], await save(page, 0));
+  const waitForGate = async (owner, key) => {
+    const deadline = Date.now() + 5000;
+    while (!(await owner.evaluate(key => !!fixture[key], key)) && Date.now() < deadline) await wait(30);
+    assert.ok(await owner.evaluate(key => !!fixture[key], key), key);
+  };
+  // Start a refresh while the other tab is resetting both episodes, then
+  // let the obsolete 2/2 snapshot arrive after the notification timer fires.
+  await io.evaluate(() => { fixture.holdBatch = true; });
+  const clearing = await submit(page, 0);
+  await waitForGate(io, "releaseBatch");
   await second.bringToFront();
+  await draft.fill("1");
+  const reader = isExt ? io : second;
+  await reader.evaluate(() => { fixture.holdProgressRead = true; });
+  await second.locator('#biligumi-connector-panel [data-action="refresh"]').click();
+  await waitForGate(reader, "releaseProgressRead");
+  await io.evaluate(() => fixture.releaseBatch());
+  await clearing.getByText(/章节进度已提交为/).first().waitFor();
+  await wait(450);
+  await reader.evaluate(() => fixture.releaseProgressRead());
+  await clearing.getByText("已同步 Bangumi 数据。").waitFor();
+  log("首页清空两集", [[], 0], [await readProgress(), await clearing.locator(".biligumi-episode.done").count()]);
   await second.locator(".biligumi-foot").filter({ hasText: "0/2 已看" }).waitFor();
-  log("另一页显示已清零，保留输入的集数", ["1", "0"], await draft.evaluate(field => [field.value, field.defaultValue]));
+  log("另一页晚到的旧回读未覆盖清零，保留输入的集数", ["1", "0"], await draft.evaluate(field => [field.value, field.defaultValue]));
   log("另一页提交两集，补回已撤销的集数", [[1001, 1002], 2], await save(second, 2));
   log("首页再次清零，撤销另一页刚标记的两集", [[], 0], await save(page, 0));
   // Starting with only EP2 watched, two independent diffs would cancel
@@ -858,11 +883,7 @@ async function tabs({ ctx, io, page, isExt, log }) {
     await tab.locator('#biligumi-connector-panel [data-action="refresh"]').click();
     await tab.locator(".biligumi-foot").filter({ hasText: "1/2 已看" }).waitFor();
   }
-  const waitForPatch = async () => {
-    const deadline = Date.now() + 5000;
-    while (!(await io.evaluate(() => !!fixture.releaseBatch)) && Date.now() < deadline) await wait(30);
-    assert.ok(await io.evaluate(() => !!fixture.releaseBatch));
-  };
+  const waitForPatch = () => waitForGate(io, "releaseBatch");
   const resetting = await submit(page, 0);
   await waitForPatch();
   const marking = await submit(second, 2);
