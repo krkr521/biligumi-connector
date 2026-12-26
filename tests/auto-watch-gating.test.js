@@ -792,7 +792,7 @@ for (const [label, source] of [["userscript", userscriptSource], ["extension", e
 
   for (const long of [false, true]) {
     test(label + ": a sent " + (long ? "long-video" : "ordinary") + " PATCH keeps account limits across playback changes", async () => {
-      for (const change of ["threshold", "player", "account", "owner", "pause", "cancel"]) {
+      for (const change of ["threshold", "player", "account", "token", "owner", "pause", "resume", "cancel"]) {
         for (const status of [429, 401, 403, 503]) {
           const sandbox = long ? createLongPlayback(80, source, [100, 100, 1440, 1440, 1440, 1440, 1440]).sandbox
             : ordinaryPlaybackWithControls(source);
@@ -806,8 +806,13 @@ for (const [label, source] of [["userscript", userscriptSource], ["extension", e
           assert.equal(sandbox.patchCalls, 1);
           if (change === "threshold") sandbox.autoWatchThreshold = 90;
           if (change === "account") state.accountVersion = 2;
+          if (change === "token") state.token = "new-token";
           if (change === "owner") state.autoEpisodeSyncing = {};
           if (change === "pause") sandbox.autoProgressDisabled = true;
+          if (change === "resume") {
+            state.autoEpisodeSyncLastKey = "";
+            sandbox.api.resetAutoWatchObservationState();
+          }
           if (change === "cancel") sandbox.cancelPendingAutoWatch([11]);
           const next = long && change === "player" ? 100 : 0;
           if (change === "player" || change === "cancel") {
@@ -816,13 +821,17 @@ for (const [label, source] of [["userscript", userscriptSource], ["extension", e
           }
           gate.reject(Object.assign(new Error("rejected"), { status, retryAfterSeconds: 75 }));
           await saving;
-          const active = change === "threshold" || change === "player";
+          const paused = change === "pause" || change === "resume";
+          const active = change === "threshold" || change === "player" || paused;
           assert.equal(state.autoWatchRateLimitRetryAt, active && status === 429 ? now + 75000 : 0, change);
           assert.equal(state.autoWatchAuthBlocked, active && (status === 401 || status === 403), change);
           assert.deepEqual(Object.keys(state.autoWatchFailures), [], "do not retry a stale episode");
-          if (!active || status === 503) {
-            assert.equal(state.error, "", change);
-            continue;
+          if (!active || paused || status === 503) assert.equal(state.error, "", change);
+          if (!active || status === 503) continue;
+          if (paused) {
+            sandbox.autoProgressDisabled = false;
+            sandbox.api.resetAutoWatchObservationState();
+            await playTo(sandbox, [79]);
           }
           const writes = [];
           sandbox.patchImpl = async ([id]) => { writes.push(id); };

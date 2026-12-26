@@ -140,6 +140,16 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a known multi-part upload uses the first P even before any neighbor loads", () => {
+    const hints = { currentPartCount: 3, partTitle: "第1话" };
+    for (const title of ["测试动画 第3集", "测试动画 1–3集", "测试动画 PV"]) {
+      assert.equal(match(title, episodes, 1440, hints).chapter.id, 110, title);
+    }
+    assert.equal(match("测试动画 第3集", episodes, 1440, { ...hints, partTitle: "" }).issue, "缺少分 P 标题");
+    assert.deepEqual(Object.keys(match("测试动画 第3集", episodes, 1440, { ...hints, partTitle: "正式 PV" })), []);
+    assert.equal(match("测试动画 第3集", episodes, 1440, { currentPartCount: 1, partTitle: "" }).chapter.id, 130);
+  });
+
   test(label + ": a mixed upload uses the playing row, including P1, for promo detection", () => {
     const heading = "测试动画 第1-3集 + PV / CM 合集";
     const nearbyParts = [{ partNumber: 2, partTitle: "Official Trailer 1" }];

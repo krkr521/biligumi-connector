@@ -223,7 +223,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
   function aiFixture(titles, urlPart, document) {
     const api = setup(source, document, { titles, urlPart });
     loadParsingFixture(source, ["collectAiTitleFields", "getStaleVideoCaption", "normalizeBindingToken", "getAiSelectedVideo", "getAiPartEpisodeHint",
-      "getAiCollectionUploads", "collectPublicCollectionUploads"], api, []);
+      "getAiPagePartTitle", "getAiCollectionUploads", "collectPublicCollectionUploads"], api, []);
     Object.assign(api, {
       getPageTitle: () => titles[urlPart - 1], getSeriesTitle: () => "", getBilibiliCollectionTitle: () => "",
       isOfficialBangumiPage: () => false,

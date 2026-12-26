@@ -445,6 +445,43 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a late menu can complete a ranking but cannot replay a failed model call", async () => {
+    for (const phase of ["timeout", "late error", "append", "success", "different P"]) {
+      const { api, panel, calls, model, flush, select } = automaticFixture(source, false);
+      const menu = api.getAiPlaylistSource;
+      if (phase !== "append") api.getAiPlaylistSource = () => null;
+      const held = Promise.withResolvers();
+      const timeout = new Error("AI 请求超时");
+      const reply = { choice: 2, videoKind: "commentary", ranges: [], episodeSpan: null };
+      model.reply = phase === "success" ? reply : phase === "late error" ? held.promise : timeout;
+      await flush();
+      assert.equal(calls.length, 2);
+      const parts = api.getVideoPartListNodes();
+      if (phase === "append") {
+        parts.push("新增篇章");
+        api.getCurrentVideoPartContext().partCount = parts.length;
+      }
+      api.getAiPlaylistSource = menu;
+      model.reply = reply;
+      if (phase === "different P") await select(3);
+      panel.sync();
+      await flush();
+      if (phase === "late error") held.reject(timeout);
+      await flush();
+      panel.sync();
+      await flush();
+      if (phase !== "success" && phase !== "different P") {
+        assert.equal(calls.length, 2, phase);
+        assert.match(panel.footer(), /AI 超时/);
+        await panel.retry();
+        await flush();
+      }
+      assert.equal(calls.length, phase === "different P" ? 4 : 3, phase);
+      assert.deepEqual(Array.from(calls.at(-1).playlistMatch.parts), parts);
+      assert.equal(panel.longVideoKind(202), "commentary");
+    }
+  });
+
   test(label + ": a manual mode retires only the interrupted classification retry, not a chapter retry", async () => {
     for (const step of ["classification", "chapter"]) {
       for (const mode of step === "chapter" ? [false] : [true, false]) {
@@ -887,6 +924,21 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a preloaded P1 episode takes precedence over an archive promo title before the sidebar loads", async () => {
+    const { api, panel, state, model, flush } = automaticFixture(source);
+    Object.assign(api.getCurrentVideoPartContext(), { partNo: 1, title: "", partCount: 3 });
+    state.routeSelectionKey = "/video/BVTEST:p1";
+    const fields = { videoTitle: "测试动画 PV", partNumber: 1, currentPartCount: 3, partTitle: "第1话" };
+    api.collectAiTitleFields = () => fields;
+    api.getAiPagePartTitle = () => fields.partTitle;
+    model.duration = 1200;
+    await flush();
+    assert.equal(panel.isNonMain(), false);
+    assert.equal(panel.canUsePartTitle(fields.videoTitle), true);
+    fields.partTitle = "正式 PV";
+    assert.equal(panel.isNonMain(), true);
+  });
+
   test(label + ": locally recognized extras skip all chapter work even on a bound long video", async () => {
     for (const title of ["正式 PV1", "第2集CM", "Official Trailer", "预告片", "OP", "ED", "花絮"]) {
       const { api, panel, state, calls, flush, select } = fixture(source, true, title);
@@ -980,6 +1032,86 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     await flush();
     assert.equal(panel.longVideoKind(202), "commentary");
     assert.equal(panel.longVideoSpan(202), null);
+  });
+
+  test(label + ": a P number is not the archive size while the sidebar is loading", async () => {
+    for (const bound of [true, false]) {
+      for (const scope of ["collection", "standalone", "unknown", "other archive"]) {
+        const { api, calls, flush } = automaticFixture(source, bound);
+        const part = api.getCurrentVideoPartContext();
+        Object.assign(part, { partCount: 2, title: "" });
+        const videoData = {
+          bvid: scope === "other archive" ? "BVOLD" : part.bvid, videos: 12,
+          partTitles: { 1: "第1话", 2: "第2话", 3: "第3话", 4: "第4话" },
+        };
+        Object.assign(api, {
+          getVideoPartListNodes: () => [], getBvIdFromUrl: () => part.bvid,
+          getPageInitialState: () => scope === "unknown" ? {} : { videoData },
+          getAiCollectionUploads: () => scope === "collection" ? { currentTitle: "第一话", otherTitles: [] } : null,
+          getAiSelectedVideo: () => "", getStaleVideoCaption: () => "",
+          getSeriesTitle: () => "", getBilibiliCollectionTitle: () => "",
+        });
+        runInSandbox(["getArchivePartCount", "getAiPagePartTitle", "collectAiTitleFields"]
+          .map(name => extractFunction(source, name)).join("\n"), api);
+        await flush();
+        const fields = calls.find(row => row.playlistMatch);
+        const known = scope === "collection" || scope === "standalone";
+        assert.equal(fields.playlistMatch.partCount, known ? 12 : 2, scope);
+        assert.equal(fields.playlistMatch.parts.length, 0);
+        assert.equal(fields.collectionUploads?.currentPartCount, scope === "collection" ? 12 : undefined);
+        assert.equal(fields.nearbyParts?.at(-1).partNumber, known ? 4 : undefined);
+        assert.equal(calls.length, bound ? 1 : 2);
+      }
+    }
+  });
+
+  test(label + ": mounting a preloaded P menu preserves a bound verdict or retry without saving the default", async () => {
+    for (const phase of ["completed", "pending", "timeout", "late error", "neighbor", "changed"]) {
+      const { api, panel, state, model, calls, saves, flush } = automaticFixture(source);
+      const parts = api.getVideoPartListNodes();
+      const part = api.getCurrentVideoPartContext();
+      Object.assign(part, { partNo: 3, partCount: 3, title: "" });
+      state.routeSelectionKey = "/video/BVTEST:p3";
+      const videoData = { bvid: part.bvid, videos: parts.length, pages: parts.map((part, i) => ({ page: i + 1, part })) };
+      Object.assign(api, {
+        getVideoPartListNodes: () => [], getBvIdFromUrl: () => part.bvid,
+        getPageInitialState: () => ({ videoData }), getAiCollectionUploads: () => null,
+        getAiSelectedVideo: () => "", getStaleVideoCaption: () => "",
+        getSeriesTitle: () => "", getBilibiliCollectionTitle: () => "",
+      });
+      runInSandbox(["getArchivePartCount", "getAiPagePartTitle", "collectAiTitleFields"]
+        .map(name => extractFunction(source, name)).join("\n"), api);
+      const held = Promise.withResolvers();
+      const reply = { choice: 1, videoKind: "commentary", ranges: [], episodeSpan: null };
+      const timeout = new Error("AI 请求超时");
+      model.reply = phase === "timeout" ? timeout : ["pending", "late error"].includes(phase) ? held.promise : reply;
+      await flush();
+      assert.equal(calls[0].partTitle, parts[2]);
+      if (phase === "changed") parts[2] += " 新标题";
+      if (phase === "neighbor") parts[1] += " 新标题";
+      api.getVideoPartListNodes = () => parts;
+      Object.assign(part, { title: parts[2], partCount: parts.length });
+      model.reply = reply;
+      panel.sync();
+      await flush();
+      if (phase === "late error") held.reject(timeout);
+      else held.resolve(reply);
+      await flush();
+      panel.sync();
+      await flush();
+      assert.equal(calls.length, phase === "changed" ? 2 : 1, phase);
+      const retry = phase === "timeout" || phase === "late error";
+      assert.equal(panel.longVideoKind(202), retry ? "unavailable" : "commentary", phase);
+      api.maybeOfferLongVideoAutoIdentify();
+      assert.equal(saves.length, 0);
+      if (retry) {
+        assert.match(panel.footer(), /AI 超时/);
+        await panel.retry();
+        await flush();
+        assert.equal(calls.length, 2);
+        assert.equal(panel.longVideoKind(202), "commentary");
+      }
+    }
   });
 
   test(label + ": ordinary playlists do not request a long-video span at the two-hour threshold", async () => {

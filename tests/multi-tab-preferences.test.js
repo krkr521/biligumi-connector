@@ -246,6 +246,59 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.deepEqual(signals, ["101|tab|2|22|1002|2"]);
   });
 
+  test(label + ": a focus or route read overtaken by a progress event rechecks once and preserves a newer event", async () => {
+    for (const route of [false, true]) {
+      for (const mode of ["unrelated", "owner", "empty", "newer", "older", "unclear", "twice", "failed", "abandoned"]) {
+        const batch = label === "extension";
+        const { api, state, STORAGE, values, events, signals, notify } = resumeTab(batch);
+        const first = Promise.withResolvers(), second = Promise.withResolvers();
+        const part = "/VIDEO/BVTEST:p2";
+        Object.assign(state, { subjectId: 101, accountId: 77, routeRefreshPending: route });
+        api.getCurrentRouteSelectionKey = () => part;
+        const fresh = "101|peer|3|77|1001|0";
+        const live = mode === "owner" ? "101|other|5|88|1001|2"
+          : mode === "newer" ? "101|peer|2|77|1001|2"
+          : mode === "older" ? "101|peer|4|77|1001|2"
+          : mode === "unclear" ? "101|other|5|77|1001|2" : "202|other|4|77|2001|2";
+        const key = STORAGE.episodeChange;
+        values[key] = mode === "empty" ? "" : live;
+        let reads = 0;
+        api.beforeRead = () => { reads++; return first.promise; };
+        const read = api.readValueFresh;
+        api.readValueFresh = async (name, fallback) => {
+          if (name !== key) return read(name, fallback);
+          if (++reads === 1) await first.promise;
+          else if (reads === 2) return second.promise;
+          return values[key];
+        };
+        const pending = route ? state.prepareVideoSelection(part) : events.focus();
+        await new Promise(setImmediate);
+        notify(live);
+        first.resolve();
+        await new Promise(setImmediate);
+        const later = "101|peer|4|77|1001|2";
+        if (mode === "twice") notify(later);
+        if (mode === "abandoned") {
+          state.routeRefreshPending = false;
+          api.document.hidden = true;
+          events.visibilitychange();
+        }
+        if (mode === "failed") second.reject(new Error("temporarily unavailable"));
+        else second.resolve(fresh);
+        await pending;
+        await new Promise(setImmediate);
+        assert.equal(reads, 2, mode);
+        const accept = ["unrelated", "owner", "empty", "newer"].includes(mode);
+        assert.deepEqual(signals, [live, ...(accept ? [fresh] : mode === "twice" ? [later] : [])], mode);
+        if (mode === "failed" || mode === "older") {
+          values[key] = fresh;
+          await state.catchUpEpisodeChange();
+          assert.deepEqual(signals, mode === "failed" ? [live, fresh] : [live], mode);
+        }
+      }
+    }
+  });
+
   test(label + ": an old part read cannot erase a live pause or restart an abandoned route", async () => {
     const { api, state, values, STORAGE } = resumeTab(label === "extension");
     const reads = [];

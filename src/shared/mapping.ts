@@ -1,5 +1,5 @@
 import type { Platform } from "../types/platform";
-import type { BgmPage, CollectionState } from "../types/collection";
+import type { BgmPage, BgmRequestOptions, CollectionState } from "../types/collection";
 import type { AutoWatchObservation, Episode, EpisodeListState, LongVideoGuess } from "../types/episodes";
 import type { InferenceSubject } from "../types/inference";
 import type { BindingStart } from "./inference";
@@ -18,7 +18,7 @@ export type AutoWatchMapping = {
   segmentProgressKey?: string;
   segmentProgressSnapshot?: string;
   isSegmentCurrent?: (live: CollectionPart | null) => boolean;
-  revalidateBinding?: () => Promise<boolean>;
+  revalidateBinding?: BgmRequestOptions["revalidateBinding"];
 };
 type EpisodeInfo = { episodeCount: number; hasEpisodeZero: boolean };
 type RangeProposal = MappingProposal & EpisodeInfo & {
@@ -460,6 +460,12 @@ declare const withBindingsLock: Platform["withBindingsLock"];
     const context = getCurrentCollectionPartContext();
     // Incomplete fragments can become ready when another tab records a
     // different part. A changed binding or a cleared completion is final.
+    const recheck = (check: () => Promise<boolean>) => (authorize?: () => Promise<void>) =>
+      withBindingsLock(async () => {
+        if (!await check()) return false;
+        if (authorize) await authorize();
+        return true;
+      });
     const guard = (read: () => Promise<boolean>) => {
       const check = async () => {
         if (await read() && await isAutoWatchPageAllowed()) return true;
@@ -467,7 +473,7 @@ declare const withBindingsLock: Platform["withBindingsLock"];
         return false;
       };
       // Retries must never recreate a fragment that has already been cleared.
-      if (operation) operation.revalidateBinding = () => withBindingsLock(check);
+      if (operation) operation.revalidateBinding = recheck(check);
       return check;
     };
     // Wait behind any initial title migration. Only read the current direct
@@ -581,8 +587,8 @@ declare const withBindingsLock: Platform["withBindingsLock"];
           options.onBindingChange?.();
           return false;
         };
-        operation.revalidateBinding = async () => await withBindingsLock(snapshot ? stillComplete : stillMapped)
-          && confirmed(getCurrentCollectionPartContext());
+        operation.revalidateBinding = recheck(async () => await (snapshot ? stillComplete : stillMapped)()
+          && confirmed(getCurrentCollectionPartContext()));
       }
       return true;
     };

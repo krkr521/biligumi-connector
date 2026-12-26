@@ -2917,6 +2917,53 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a delayed event arriving during a progress read cannot hide a newer cancellation or deletion", async () => {
+    for (const mode of ["other account", "other subject", "other episode", "known", "delivered", "deletion", "stale mirror", "undo",
+      "auto offline", "manual offline", "manual conflict", "manual deletion", "batch offline", "batch conflict"]) {
+      const started = deferred(), reply = deferred(), calls = [], locks = progressLocks();
+      const earlier = "202|old|1|88|2001|2";
+      const target = mode === "other subject" ? 202 : 101;
+      const account = mode === "other account" ? 88 : 77;
+      const id = mode === "other episode" ? 1002 : 1001;
+      const deleted = target + "|peer|2|" + account + "||deleted||||" + JSON.stringify([["peer:2", account, target, Date.now()]]);
+      const undo = "101|peer|2|77|" + id + "|0|||" + JSON.stringify([["peer:2", 77, 101, id, Date.now()]]);
+      let stored = mode.endsWith("offline") ? "" : mode === "undo" || mode === "other episode" ? undo : deleted;
+      let reads = 0;
+      const scope = progressSandbox(source, extension, {
+        navigator: { locks }, document: { addEventListener: noop, querySelector: () => ({ value: "1" }) },
+        window: { setTimeout: noop, addEventListener: noop },
+        createBgmApiRelayScope: () => ({}), finishBgmApiRelayScope: noop, bgmRequestPagedData: async () => ({ data: [] }),
+        readValue: () => mode === "known" ? stored : "",
+        readValueFresh: async key => {
+          if (key === scope.STORAGE.token) return scope.state.token;
+          if (key !== scope.STORAGE.episodeChange) return "";
+          if (++reads === 2 && mode.endsWith("offline")) throw new Error("temporary storage error");
+          if (reads > 1) return stored;
+          started.resolve();
+          return reply.promise;
+        },
+        writeValueAsync: async (_key, value) => { stored = value; },
+        getCurrentNormalEpisode: () => scope.state.episodes[0],
+        bgmRequest: async (_path, { body }) => calls.push([...body.episode_id]),
+      }, ["bindEpisodeProgressChanges", "bindPlaybackReturn"]);
+      const receive = scope.api.bindPlaybackReturn(noop);
+      const sending = mode.startsWith("manual") ? scope.api.toggleEpisode(1001, false)
+        : mode.startsWith("batch") ? scope.api.saveProgressFromInput() : scope.api.checkAutoWatchProgress();
+      await started.promise;
+      receive(mode === "delivered" ? stored : mode.endsWith("conflict") ? "101|other|1|77|1002|2" : earlier);
+      reply.resolve(mode === "delivered" || mode === "stale mirror" ? earlier : stored);
+      if (mode === "manual conflict") await assert.rejects(sending, /核对后重试/);
+      else await sending;
+      const allowed = ["other account", "other subject", "other episode", "known", "manual offline", "batch offline"].includes(mode);
+      assert.deepEqual(calls, allowed ? [[1001]] : [], mode);
+      if (mode === "auto offline") {
+        await scope.api.checkAutoWatchProgress();
+        assert.deepEqual(calls, [[1001]], "a later sample can recover");
+      }
+      assert.equal(locks.held.size, 0, mode);
+    }
+  });
+
   test(label + ": a visible player coalesces remote progress checks without overwriting unrelated or newer state", async () => {
     for (const mode of ["complete", "offline", "missing", "newer", "focus lost", "account", "route", "writing", "reading"]) {
       let focused = false, focus, reads = 0, renders = 0;

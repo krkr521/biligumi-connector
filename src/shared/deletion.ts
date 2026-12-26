@@ -724,7 +724,8 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     };
   }
 
-  function isManualProgressBindingCurrent(context: CollectionOperationContext): Promise<boolean> {
+  function isManualProgressBindingCurrent(context: CollectionOperationContext,
+    validate?: (bound: boolean) => boolean, authorize?: () => Promise<void>): Promise<boolean> {
     // A click may queue behind another tab. A batch may need two
     // independent PATCHes. Check the binding for every dispatch, never
     // migrating aliases or retaining the storage lock during a request.
@@ -736,7 +737,10 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         // then let getCurrentBinding handle invalid evidence for title aliases.
         readValueFresh(STORAGE.bindingSubjects, "{}"),
       ]);
-      return isCollectionOperationContextCurrent(context) && state.checkProgressBinding?.(context.subjectId) === true;
+      const bound = isCollectionOperationContextCurrent(context) && state.checkProgressBinding?.(context.subjectId) === true;
+      if (!(validate ? validate(bound) : bound)) return false;
+      if (authorize) await authorize();
+      return true;
     });
   }
 
@@ -821,14 +825,15 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
           retry.stopped = new Error("等待重试期间账号、绑定或章节进度已变化，请刷新后重新确认。");
           throw retry.stopped;
         };
-        const revalidateBinding = async () => {
+        const revalidateBinding = async (authorize?: () => Promise<void>) => {
           if (!currentTarget()) return false;
-          const bound = await isManualProgressBindingCurrent(context);
-          if (!currentTarget()) return false;
-          const live = getNormalEpisodes();
-          if (!bound || !hasCollection() || deletion !== writes.deletionVersion || live.length !== episodeIds.length
-            || live.some((ep, i) => ep.id !== episodeIds[i])) conflict();
-          return true;
+          return isManualProgressBindingCurrent(context, bound => {
+            if (!currentTarget()) return false;
+            const live = getNormalEpisodes();
+            if (!bound || !hasCollection() || deletion !== writes.deletionVersion || live.length !== episodeIds.length
+              || live.some((ep, i) => ep.id !== episodeIds[i])) conflict();
+            return true;
+          }, authorize);
         };
         retry.revalidateBinding = revalidateBinding;
         retry.withoutProgressLock = async ask => {
@@ -1118,7 +1123,11 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       queue.verifying = true;
       try {
         const rows = await readEpisodeWriteResult(context, manual);
-        if (manual && active() && state.catchUpEpisodeChange) await state.catchUpEpisodeChange();
+        if (manual && active() && state.catchUpEpisodeChange) {
+          // A full GET covers missing local storage but cannot settle a
+          // competing event that overtook the verification itself.
+          if (await state.catchUpEpisodeChange() === false) return false;
+        }
         if (!active() || queue.latest !== context) return false;
         if (writes.count || version !== writes.version || publishedRead !== writes.publishedRead
           || (stale !== writes.progressStale && (!context.progressRetry?.resumed || remote !== writes.remoteProgressVersion))
@@ -1451,6 +1460,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
           if (!current()) return false;
           const checked = await state.catchUpEpisodeChange();
           if (!current() || (automatic && !checked)) return false;
+          if (checked === false) throw new Error("其他标签页的收藏或进度已变化，请核对后重试。");
         }
         if (acquire) {
           if (!current()) return false;
@@ -1521,9 +1531,9 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         withoutProgressLock,
         validateEpisodeProgress: rows => context.progressRetry?.validateEpisodeProgress?.(rows),
         revalidateBinding: automatic ? automatic.revalidateBinding : context.progressRetry?.revalidateBinding
-          ?? (async () => !reply.superseded && await isManualProgressBindingCurrent(context) && !reply.superseded
+          ?? (async authorize => !reply.superseded && isManualProgressBindingCurrent(context, bound => bound && !reply.superseded
             && deletionVersion === writes.deletionVersion && !state.collectionEditContext?.deleting
-            && hasCollection() && getNormalEpisodes().some(ep => ep.id === id)),
+            && hasCollection() && getNormalEpisodes().some(ep => ep.id === id), authorize)),
         expectNoContent: true,
       });
       // A tracking rewrite can finish on either side of the network reply.

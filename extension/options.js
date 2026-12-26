@@ -213,9 +213,15 @@
     };
     const schema = object(properties);
     const name = subjectOnly ? "anime_subject" : data.playlistMatch ? "anime_playlist" : match ? "anime_chapter" : "anime_episode";
+    const partCount = fields.currentPartCount ?? 0;
+    const multiPart = data.partNumber && (data.partNumber > 1 || data.nearbyParts?.length
+      || (data.playlistMatch?.partCount || 0) > 1
+      || (Number.isSafeInteger(partCount) && partCount > 1 && partCount <= 10000));
     const hierarchy = data.collectionUploads ? [
       "区分两层。外层 collectionUploads 是合集目录，currentTitle 是整个当前投稿的目录名，otherTitles 是同合集其他独立投稿的标题，仅帮助核对作品与季。其他投稿不占当前投稿的分 P 或集号，即使集号重复也不跳过当前投稿中的同一集。",
       "内层是 videoTitle 这份投稿自己的分 P，currentPartCount 是它的分 P 总数。当前看的是 partNumber 位置的 partTitle。多 P 投稿的外层目录名可能沿用最早一话或旧范围，不能用它的数字决定、限制或否定内层集号。优先看实际分 P 标题和本投稿的连续编号。",
+    ] : multiPart ? [
+      "当前投稿有多个分 P。videoTitle 和 pageTitle 是整份投稿的标题，可能概括多集或提到预告。partTitle 是当前分 P 的标题，判断本集内容和集号时优先参考它。",
     ] : data.partNumber == null && (data.selectedVideo || data.episodeLabel || data.officialEpisodePosition) ? [
       "官方播放页的 selectedVideo 是当前播放行，episodeLabel 是该集的标题线索。续播时 videoTitle 和 pageTitle 可能仍是封面或上一集，优先用当前播放行核对集号和内容类型。",
       ...(data.officialEpisodePosition ? [

@@ -40,6 +40,17 @@ for (const [platform, source] of [["userscript", user], ["worker", worker]]) {
     }
   });
 
+  test(platform + ": distinguish an archive heading from P1 before any neighboring titles arrive", () => {
+    const base = { videoTitle: "测试动画 第3集", partTitle: "序章", partNumber: 1 };
+    for (const format of ["json_schema", "json_object", "prompt"]) {
+      const request = currentPartCount => JSON.parse(api.aiChatBody({ ...config, format }, { ...base, currentPartCount }));
+      const { messages } = request(3);
+      assert.match(messages[0].content, /videoTitle.*整份投稿.*partTitle.*当前分 P/);
+      assert.deepEqual(JSON.parse(messages[1].content), JSON.parse(request(1).messages[1].content));
+      for (const value of [1, null, "3", 10001]) assert.doesNotMatch(request(value).messages[0].content, /当前投稿有多个分 P/);
+    }
+  });
+
   test(platform + ": send only adjacent P numbers and sanitized labels in the current request", () => {
     const row = partNumber => ({ partNumber, partTitle: "(" + partNumber + ")" });
     const fields = { videoTitle: "测试番剧", ...row(3), nearbyParts: [5, 1, 4, 2].map(n => ({

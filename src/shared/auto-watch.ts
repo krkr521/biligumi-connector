@@ -483,14 +483,14 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
         && (typeof navigator === "undefined" || !navigator.locks?.request);
       const binding = context.revalidateBinding;
       const current = () => state.autoEpisodeSyncing === context && canAutoMark();
-      context.revalidateBinding = async () => {
+      context.revalidateBinding = async authorize => {
         if (!current()) return false;
         if (immediate) immediate = false;
         else {
           const snapshot = await getPageInitialState({ fresh: true });
           if (!current() || !isMainEpisode(snapshot)) return false;
         }
-        return !binding || binding();
+        return !binding || binding(authorize);
       };
     }
 
@@ -531,7 +531,7 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
         }
       } catch (error) {
         if (!ownsSync()) return;
-        const active = state.autoEpisodeSyncLastKey === syncKey && !context.failureCancelled;
+        const active = state.autoEpisodeSyncLastKey === syncKey;
         state.autoEpisodeSyncLastKey = "";
         // A rejected automatic mark changes the refresh owner too. Preserve
         // unrelated acknowledgements without extending their expiry.
@@ -540,10 +540,11 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
           const { version, readSeq, publishedRead } = writes;
           if (confirmed.size) context.progressRefresh = Object.assign(progress, { version: version + writes.count, readSeq, publishedRead });
         }
-        if (!active || isCurrentVideoAutoProgressDisabled() || !hasCollection() || state.collectionEditContext?.deleting) return;
-        // A new threshold or player invalidates this episode's retry, but
-        // the account still has to respect a rejection or Retry-After.
-        handleAutoWatchSyncFailure(error, canAutoMark() ? syncKey : null);
+        if (context.failureCancelled || !hasCollection() || state.collectionEditContext?.deleting) return;
+        // A pause can be saved and reversed while the PATCH is in flight.
+        // Keep the account limit without reviving a stale retry or notice.
+        const paused = !active || isCurrentVideoAutoProgressDisabled();
+        handleAutoWatchSyncFailure(error, !paused && canAutoMark() ? syncKey : null, paused);
         return;
       }
       if (!ownsSync()) return;
@@ -638,11 +639,12 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     state.autoWatchAuthBlocked = false;
   }
 
-  function handleAutoWatchSyncFailure(error: unknown, syncKey: string | null): void {
+  function handleAutoWatchSyncFailure(error: unknown, syncKey: string | null, silent = false): void {
     const status = Number(error && typeof error === "object" && "status" in error ? error.status : undefined);
     if (status === 401 || status === 403) {
       state.autoWatchAuthBlocked = true;
-      showAutoWatchSyncNotice(`自动标记已暂停：Bangumi 拒绝了访问凭证（${status}）；更新 Access Token 后自动恢复。`);
+      if (!silent) showAutoWatchSyncNotice(`自动标记已暂停：Bangumi 拒绝了访问凭证（${status}）；更新 Access Token 后自动恢复。`);
+      else if (!state.error && !isCurrentVideoAutoProgressDisabled()) render(true);
       return;
     }
     if (status === 429) {
@@ -651,7 +653,7 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
         ? Math.max(1, Math.min(Math.ceil(retryAfterSeconds), AUTO_WATCH_RATE_LIMIT_MAX_SECONDS))
         : AUTO_WATCH_RATE_LIMIT_DEFAULT_SECONDS;
       state.autoWatchRateLimitRetryAt = Date.now() + cooldownSeconds * 1000;
-      showAutoWatchSyncNotice(`自动标记已暂停：Bangumi 请求过于频繁（429），约 ${cooldownSeconds} 秒后自动恢复。`);
+      if (!silent) showAutoWatchSyncNotice(`自动标记已暂停：Bangumi 请求过于频繁（429），约 ${cooldownSeconds} 秒后自动恢复。`);
       return;
     }
     if (!syncKey) return;

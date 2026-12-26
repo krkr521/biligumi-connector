@@ -468,22 +468,51 @@
   function bindPlaybackReturn(onBindingChange, refreshStorage, refreshHotkey) {
     const receive = bindEpisodeProgressChanges();
     let seen = readValue(STORAGE.episodeChange, "");
+    let changeRevision = 0;
     let revision = 0;
     let timelineDeferred = false;
     const notify = (value, missed = false) => {
       if (typeof value !== "string" || value === seen) return;
       const previous = seen;
+      if (missed && typeof previous === "string" && previous) {
+        // The same sender orders its messages. A late storage snapshot
+        // cannot supersede a newer event from that page.
+        const [, sender, sequence] = value.split("|", 3);
+        const [, last, number] = previous.split("|", 3);
+        if (sender && sender === last && Number(sequence) < Number(number)) return;
+      }
+      changeRevision++;
       seen = value;
       receive(value, missed, previous);
+    };
+    const readChange = () => readValueFresh(STORAGE.episodeChange, "").catch(() => null);
+    const consumeChange = async (value, prior, current) => {
+      if (!current()) return false;
+      // An unrelated listener can be older than a just-committed reset.
+      // Re-read once after the event. Never apply another overtaken read.
+      if (prior !== changeRevision) {
+        const latest = changeRevision;
+        value = await readChange();
+        if (latest !== changeRevision || !current()) return false;
+        if (value && value !== seen) {
+          const [target, sender, sequence, account] = String(seen).split("|", 4);
+          const [, next, number] = value.split("|", 3);
+          const other = sender && ((state.subjectId && Number(target) > 0 && Number(target) !== state.subjectId)
+            || (state.accountId && Number(account) > 0 && Number(account) !== state.accountId));
+          // A second snapshot can still lag behind a live event for this
+          // series. Only that sender can establish a newer sequence.
+          if (!other && !(sender && next === sender && Number(number) > Number(sequence))) return false;
+        }
+      }
+      if (value === null) return null;
+      if (value) notify(value, true);
+      return true;
     };
     // An earlier writer can release its lock before this tab's listener
     // fires, with no queueing delay to flag that its local count is stale.
     state.catchUpEpisodeChange = async stored => {
-      const prior = seen, version = state.accountVersion, subject = state.subjectId;
-      const value = stored ?? await readValueFresh(STORAGE.episodeChange, "").catch(() => null);
-      if (value === null) return false;
-      if (value && prior === seen && version === state.accountVersion && subject === state.subjectId) notify(value, true);
-      return true;
+      const prior = changeRevision, version = state.accountVersion, subject = state.subjectId;
+      return consumeChange(stored ?? await readChange(), prior, () => version === state.accountVersion && subject === state.subjectId);
     };
     const reconcile = async () => {
       const request = ++revision;
@@ -494,7 +523,7 @@
       syncAccessTokenFromStorage(token);
       if (!isSupportedWatchPage()) return;
       state.aiTitles?.reconcileAccess?.();
-      const prior = seen;
+      const prior = changeRevision;
       const account = state.accountVersion;
       refreshHotkey?.();
       const fields = ["bindings", "collectionMappings", "autoWatchThresholds", "disabledAutoProgressVideos",
@@ -528,11 +557,17 @@
       if (request !== revision || account !== state.accountVersion) return;
       for (const [index, name] of fields.entries()) {
         const stored = values[index];
-        if (!stored) continue;
         if (name === "episodeChange") {
-          if (prior === seen) notify(stored, true);
+          if (prior === changeRevision) {
+            if (stored) notify(stored, true);
+          } else {
+            const current = () => request === revision && account === state.accountVersion;
+            await consumeChange(stored, prior, current);
+            if (!current()) return;
+          }
           continue;
         }
+        if (!stored) continue;
         const live = current(name);
         if (name === "opedSkipSeconds") {
           if (live === previous[index] && initialNumber(stored) !== live) syncOpedSkipFromStorage(STORAGE[name], stored);
@@ -573,7 +608,7 @@
       const request = ++selectionRevision;
       timelineDeferred = true;
       const previous = state.disabledAutoProgressVideos;
-      const version = state.accountVersion, prior = seen;
+      const version = state.accountVersion, prior = changeRevision;
       const keys = [STORAGE.disabledAutoProgressVideos, STORAGE.token];
       if (state.token) keys.push(STORAGE.episodeChange);
       // The userscript reads these maps directly in getCurrentBinding.
@@ -583,10 +618,18 @@
         const fallback = key === STORAGE.disabledAutoProgressVideos ? "{}" : "";
         return refreshStorage ? readValue(key, fallback, "") : readValueFresh(key, fallback).catch(() => null);
       }));
-      if (request !== selectionRevision || !state.routeRefreshPending || selection !== getCurrentRouteSelectionKey()) return;
+      const active = () => request === selectionRevision && state.routeRefreshPending && selection === getCurrentRouteSelectionKey();
+      if (!active()) return;
       if (version === state.accountVersion && token !== null) {
         syncAccessTokenFromStorage(token);
-        if (episode && version === state.accountVersion && prior === seen) notify(episode, true);
+        if (episode !== undefined && version === state.accountVersion) {
+          if (prior === changeRevision) {
+            if (episode) notify(episode, true);
+          } else {
+            await consumeChange(episode, prior, () => active() && version === state.accountVersion);
+            if (!active() || version !== state.accountVersion) return;
+          }
+        }
       }
       // The pending route will apply the new scope itself. Do not restart
       // recognition on the old episode or undo a newer live pause event.
@@ -1225,13 +1268,18 @@
       return;
     }
 
+    // A credential rejection may arrive while tracking is paused. Show
+    // the active account gate on resume without owning the page's error.
+    const panelError = state.error || (state.autoWatchAuthBlocked && state.token && state.subjectId
+      && !state.busy && !state.routeRefreshPending && hasCollection() && !isCurrentVideoAutoProgressDisabled()
+      ? "自动标记已暂停。Bangumi 拒绝了访问凭证，请在设置中更新 Access Token。" : "");
     updatePanelHtml(panel, `
       ${headerHtml}
       ${renderPanelProgressSlot()}
       ${renderSearchOrSubject()}
       ${renderCollectionMappingHint()}
       ${state.message ? `<div class="biligumi-notice">${escapeHtml(state.message)}</div>` : ""}
-      ${state.error ? `<div class="biligumi-notice error">${escapeHtml(state.error)}</div>` : ""}
+      ${panelError ? `<div class="biligumi-notice error">${escapeHtml(panelError)}</div>` : ""}
       <div class="biligumi-foot">
         <span>${state.busy ? "处理中..." : progressSummary} · v${SCRIPT_VERSION}</span>
         ${state.aiTitles?.footer() || ""}

@@ -40,7 +40,8 @@ type ChapterDecision = { issue?: string; chapter?: IndexedChapter; candidates?: 
     if (!rows.length) return { issue: "暂无正片章节" };
     // A multi-P upload's heading can be a range or the first episode.
     // Use only the current row for its episode number and subtitle.
-    const multi = (fields.partNumber || 0) > 1 || (fields.collectionUploads?.currentPartCount || 0) > 1 || !!fields.nearbyParts?.length;
+    const multi = (fields.partNumber || 0) > 1 || (fields.currentPartCount || 0) > 1
+      || (fields.collectionUploads?.currentPartCount || 0) > 1 || !!fields.nearbyParts?.length;
     if (multi && !fields.partTitle) return { issue: "缺少分 P 标题" };
     const texts = [...new Set((multi ? [fields.partTitle]
       : [fields.partTitle, fields.selectedVideo || "", fields.episodeLabel, fields.videoTitle]).filter(Boolean))];

@@ -4057,22 +4057,51 @@
   function bindPlaybackReturn(onBindingChange, refreshStorage, refreshHotkey) {
     const receive = bindEpisodeProgressChanges();
     let seen = readValue(STORAGE.episodeChange, "");
+    let changeRevision = 0;
     let revision = 0;
     let timelineDeferred = false;
     const notify = (value, missed = false) => {
       if (typeof value !== "string" || value === seen) return;
       const previous = seen;
+      if (missed && typeof previous === "string" && previous) {
+        // The same sender orders its messages. A late storage snapshot
+        // cannot supersede a newer event from that page.
+        const [, sender, sequence] = value.split("|", 3);
+        const [, last, number] = previous.split("|", 3);
+        if (sender && sender === last && Number(sequence) < Number(number)) return;
+      }
+      changeRevision++;
       seen = value;
       receive(value, missed, previous);
+    };
+    const readChange = () => readValueFresh(STORAGE.episodeChange, "").catch(() => null);
+    const consumeChange = async (value, prior, current) => {
+      if (!current()) return false;
+      // An unrelated listener can be older than a just-committed reset.
+      // Re-read once after the event. Never apply another overtaken read.
+      if (prior !== changeRevision) {
+        const latest = changeRevision;
+        value = await readChange();
+        if (latest !== changeRevision || !current()) return false;
+        if (value && value !== seen) {
+          const [target, sender, sequence, account] = String(seen).split("|", 4);
+          const [, next, number] = value.split("|", 3);
+          const other = sender && ((state.subjectId && Number(target) > 0 && Number(target) !== state.subjectId)
+            || (state.accountId && Number(account) > 0 && Number(account) !== state.accountId));
+          // A second snapshot can still lag behind a live event for this
+          // series. Only that sender can establish a newer sequence.
+          if (!other && !(sender && next === sender && Number(number) > Number(sequence))) return false;
+        }
+      }
+      if (value === null) return null;
+      if (value) notify(value, true);
+      return true;
     };
     // An earlier writer can release its lock before this tab's listener
     // fires, with no queueing delay to flag that its local count is stale.
     state.catchUpEpisodeChange = async stored => {
-      const prior = seen, version = state.accountVersion, subject = state.subjectId;
-      const value = stored ?? await readValueFresh(STORAGE.episodeChange, "").catch(() => null);
-      if (value === null) return false;
-      if (value && prior === seen && version === state.accountVersion && subject === state.subjectId) notify(value, true);
-      return true;
+      const prior = changeRevision, version = state.accountVersion, subject = state.subjectId;
+      return consumeChange(stored ?? await readChange(), prior, () => version === state.accountVersion && subject === state.subjectId);
     };
     const reconcile = async () => {
       const request = ++revision;
@@ -4083,7 +4112,7 @@
       syncAccessTokenFromStorage(token);
       if (!isSupportedWatchPage()) return;
       state.aiTitles?.reconcileAccess?.();
-      const prior = seen;
+      const prior = changeRevision;
       const account = state.accountVersion;
       refreshHotkey?.();
       const fields = ["bindings", "collectionMappings", "autoWatchThresholds", "disabledAutoProgressVideos",
@@ -4117,11 +4146,17 @@
       if (request !== revision || account !== state.accountVersion) return;
       for (const [index, name] of fields.entries()) {
         const stored = values[index];
-        if (!stored) continue;
         if (name === "episodeChange") {
-          if (prior === seen) notify(stored, true);
+          if (prior === changeRevision) {
+            if (stored) notify(stored, true);
+          } else {
+            const current = () => request === revision && account === state.accountVersion;
+            await consumeChange(stored, prior, current);
+            if (!current()) return;
+          }
           continue;
         }
+        if (!stored) continue;
         const live = current(name);
         if (name === "opedSkipSeconds") {
           if (live === previous[index] && initialNumber(stored) !== live) syncOpedSkipFromStorage(STORAGE[name], stored);
@@ -4162,7 +4197,7 @@
       const request = ++selectionRevision;
       timelineDeferred = true;
       const previous = state.disabledAutoProgressVideos;
-      const version = state.accountVersion, prior = seen;
+      const version = state.accountVersion, prior = changeRevision;
       const keys = [STORAGE.disabledAutoProgressVideos, STORAGE.token];
       if (state.token) keys.push(STORAGE.episodeChange);
       // The userscript reads these maps directly in getCurrentBinding.
@@ -4172,10 +4207,18 @@
         const fallback = key === STORAGE.disabledAutoProgressVideos ? "{}" : "";
         return refreshStorage ? readValue(key, fallback, "") : readValueFresh(key, fallback).catch(() => null);
       }));
-      if (request !== selectionRevision || !state.routeRefreshPending || selection !== getCurrentRouteSelectionKey()) return;
+      const active = () => request === selectionRevision && state.routeRefreshPending && selection === getCurrentRouteSelectionKey();
+      if (!active()) return;
       if (version === state.accountVersion && token !== null) {
         syncAccessTokenFromStorage(token);
-        if (episode && version === state.accountVersion && prior === seen) notify(episode, true);
+        if (episode !== undefined && version === state.accountVersion) {
+          if (prior === changeRevision) {
+            if (episode) notify(episode, true);
+          } else {
+            await consumeChange(episode, prior, () => active() && version === state.accountVersion);
+            if (!active() || version !== state.accountVersion) return;
+          }
+        }
       }
       // The pending route will apply the new scope itself. Do not restart
       // recognition on the old episode or undo a newer live pause event.
@@ -4825,13 +4868,18 @@
       return;
     }
 
+    // A credential rejection may arrive while tracking is paused. Show
+    // the active account gate on resume without owning the page's error.
+    const panelError = state.error || (state.autoWatchAuthBlocked && state.token && state.subjectId
+      && !state.busy && !state.routeRefreshPending && hasCollection() && !isCurrentVideoAutoProgressDisabled()
+      ? "自动标记已暂停。Bangumi 拒绝了访问凭证，请在设置中更新 Access Token。" : "");
     updatePanelHtml(panel, `
       ${headerHtml}
       ${renderPanelProgressSlot()}
       ${renderSearchOrSubject()}
       ${renderCollectionMappingHint()}
       ${state.message ? `<div class="biligumi-notice">${escapeHtml(state.message)}</div>` : ""}
-      ${state.error ? `<div class="biligumi-notice error">${escapeHtml(state.error)}</div>` : ""}
+      ${panelError ? `<div class="biligumi-notice error">${escapeHtml(panelError)}</div>` : ""}
       <div class="biligumi-foot">
         <span>${state.busy ? "处理中..." : progressSummary} · v${SCRIPT_VERSION}</span>
         ${state.aiTitles?.footer() || ""}
@@ -6973,7 +7021,8 @@
     if (!rows.length) return { issue: "暂无正片章节" };
     // A multi-P upload's heading can be a range or the first episode.
     // Use only the current row for its episode number and subtitle.
-    const multi = (fields.partNumber || 0) > 1 || (fields.collectionUploads?.currentPartCount || 0) > 1 || !!fields.nearbyParts?.length;
+    const multi = (fields.partNumber || 0) > 1 || (fields.currentPartCount || 0) > 1
+      || (fields.collectionUploads?.currentPartCount || 0) > 1 || !!fields.nearbyParts?.length;
     if (multi && !fields.partTitle) return { issue: "缺少分 P 标题" };
     const texts = [...new Set((multi ? [fields.partTitle]
       : [fields.partTitle, fields.selectedVideo || "", fields.episodeLabel, fields.videoTitle]).filter(Boolean))];
@@ -7684,13 +7733,7 @@
     const initial = getPageInitialState();
     const video = initial.videoData || initial.videoInfo || {};
     const current = part?.bvid && String(video.bvid || initial.bvid || "").toUpperCase() === part.bvid;
-    const text = value => typeof value === "string" ? value.trim() : "";
-    const pageTitleAt = n => {
-      if (!current) return "";
-      const page = Array.isArray(video.pages) && video.pages[n - 1];
-      if (page?.page != null && Number(page.page) !== n) return "";
-      return text(page?.part) || text(video.partTitles?.[n]);
-    };
+    const pageTitleAt = n => getAiPagePartTitle(part?.bvid, n, initial);
     const partTitle = part?.title || (part && pageTitleAt(part.partNo))
       || (part?.partCount === 1 ? videoTitle : "");
     const nearbyParts = [];
@@ -7708,16 +7751,29 @@
     // If a menu only exposes its active heading, don't pass a multi-P
     // archive label to the model as though it were the playing episode.
     // Before the menu loads, the P in the URL is only a lower bound.
-    const currentPartCount = Math.max(part?.partCount || 0, sameArchive ? getArchivePartCount(part.bvid) : 0);
+    const currentPartCount = Math.max(part?.partCount || 0, sameArchive ? getArchivePartCount(part.bvid) : 0,
+      ...nearbyParts.map(row => row.partNumber));
     const outer = uploads || (currentPartCount > 1 && selectedVideo && selectedVideo !== partTitle
       ? { currentTitle: selectedVideo, otherTitles: [] } : null);
     return {
       pageTitle, videoTitle, seriesTitle: getSeriesTitle(),
       collectionTitle: getBilibiliCollectionTitle(true),
       selectedVideo, partTitle, partNumber: part?.partNo || null, episodeLabel: "",
+      // Retain the same count for playlistMatch before the sidebar loads,
+      // even on a standalone upload with no collection heading.
+      ...(Number.isSafeInteger(currentPartCount) && currentPartCount > 1 && currentPartCount <= 10000 ? { currentPartCount } : {}),
       ...(outer ? { collectionUploads: { currentTitle: outer.currentTitle, otherTitles: outer.otherTitles, currentPartCount } } : {}),
       ...(nearbyParts.length ? { nearbyParts } : {}),
     };
+  }
+
+  function getAiPagePartTitle(bvid, n, initial = getPageInitialState()) {
+    const video = initial.videoData || initial.videoInfo || {};
+    if (!bvid || String(video.bvid || initial.bvid || "").toUpperCase() !== bvid) return "";
+    const page = Array.isArray(video.pages) && video.pages[n - 1];
+    if (page?.page != null && Number(page.page) !== n) return "";
+    const text = value => typeof value === "string" ? value.trim() : "";
+    return text(page?.part) || text(video.partTitles?.[n]);
   }
 
   function getAiCollectionUploads(bvid, video) {
@@ -8115,7 +8171,8 @@
         if (part?.partCount > 1 && part.title) return isPromotionOrClipTitle(part.title);
       }
       const row = fields || collectAiTitleFields();
-      if (row.partTitle && (row.partNumber > 1 || row.collectionUploads?.currentPartCount > 1 || row.nearbyParts?.length)) {
+      if (row.partTitle && (row.partNumber > 1 || row.currentPartCount > 1
+        || row.collectionUploads?.currentPartCount > 1 || row.nearbyParts?.length)) {
         return isPromotionOrClipTitle(row.partTitle);
       }
       const official = isOfficialBangumiPage();
@@ -8296,7 +8353,8 @@
           const duration = Math.round(getLongVideoDurationSeconds(getActiveVideoElement()));
           const playlistMatch = {
             candidates: aiPlaylistCandidates([state.subject]), parts: [], firstPart: 1, includeEpisodeSpan: true,
-            partCount: getCurrentVideoPartContext()?.partCount || fields.partNumber || 1, videoDurationSeconds: duration,
+            partCount: fields.currentPartCount || getCurrentVideoPartContext()?.partCount || fields.partNumber || 1,
+            videoDurationSeconds: duration,
           };
           request.checkingVideo = true;
           try {
@@ -8393,7 +8451,10 @@
     function videoStamp() {
       if (isOfficialBangumiPage()) return JSON.stringify([state.accountVersion, state.routeSelectionKey, getCurrentVideoProgressKey()]);
       const part = getCurrentVideoPartContext();
-      return JSON.stringify([state.accountVersion, state.routeSelectionKey, getPageTitle(true), part?.partNo, part?.title]);
+      // Mounting a sidebar that repeats the preloaded title must not
+      // discard the existing verdict or release the automatic default.
+      const title = part?.title || (part?.partCount > 1 ? getAiPagePartTitle(part.bvid, part.partNo) : "");
+      return JSON.stringify([state.accountVersion, state.routeSelectionKey, getPageTitle(true), part?.partNo, title]);
     }
 
     function rememberVideoDecision(stamp, id, reply, position = null) {
@@ -8533,10 +8594,11 @@
       let results = input.results;
       const snapshot = JSON.stringify(source);
       const before = request.preview;
-      // Fallback and recovery can repeat the same search in a new order.
-      // Carry only the retry, and let that retry rank the latest rows.
-      if (!manual && (before?.error || before?.stale || before?.issue)
-        && before.keyword === state.nonMainKeyword && before.snapshot === snapshot) return;
+      // A failed call stays manual even if the complete sidebar appears.
+      // Keep a retry across reorders, but let new rows improve an otherwise
+      // valid, incomplete answer.
+      if (!manual && before && before.keyword === state.nonMainKeyword
+        && (before.error || ((before.stale || before.issue) && before.snapshot === snapshot))) return;
       if (recovery && before && !manual && !before.ranges) return;
       if (before?.results === results && (before.pending || (!manual && before.snapshot === snapshot))) return;
       // Sidebar edits can fire repeatedly without a selection change.
@@ -8593,7 +8655,7 @@
             request.preview = null;
             return;
           }
-          const partCount = parts.length || (video && getCurrentVideoPartContext()?.partCount) || playing;
+          const partCount = parts.length || fields.currentPartCount || (video && getCurrentVideoPartContext()?.partCount) || playing;
           if (!previous && (recovery || (source && results.length === 8))) {
             const canExpand = () => !document.hidden && live() && (!video || stamp === videoStamp());
             const pool = recovery ? await expandAiTitleCandidates(results, recovery, partCount, canExpand)
@@ -12591,7 +12653,8 @@
     };
   }
 
-  function isManualProgressBindingCurrent(context) {
+  function isManualProgressBindingCurrent(context,
+    validate, authorize) {
     // A click may queue behind another tab. A batch may need two
     // independent PATCHes. Check the binding for every dispatch, never
     // migrating aliases or retaining the storage lock during a request.
@@ -12603,7 +12666,10 @@
         // then let getCurrentBinding handle invalid evidence for title aliases.
         readValueFresh(STORAGE.bindingSubjects, "{}"),
       ]);
-      return isCollectionOperationContextCurrent(context) && state.checkProgressBinding?.(context.subjectId) === true;
+      const bound = isCollectionOperationContextCurrent(context) && state.checkProgressBinding?.(context.subjectId) === true;
+      if (!(validate ? validate(bound) : bound)) return false;
+      if (authorize) await authorize();
+      return true;
     });
   }
 
@@ -12688,14 +12754,15 @@
           retry.stopped = new Error("等待重试期间账号、绑定或章节进度已变化，请刷新后重新确认。");
           throw retry.stopped;
         };
-        const revalidateBinding = async () => {
+        const revalidateBinding = async (authorize) => {
           if (!currentTarget()) return false;
-          const bound = await isManualProgressBindingCurrent(context);
-          if (!currentTarget()) return false;
-          const live = getNormalEpisodes();
-          if (!bound || !hasCollection() || deletion !== writes.deletionVersion || live.length !== episodeIds.length
-            || live.some((ep, i) => ep.id !== episodeIds[i])) conflict();
-          return true;
+          return isManualProgressBindingCurrent(context, bound => {
+            if (!currentTarget()) return false;
+            const live = getNormalEpisodes();
+            if (!bound || !hasCollection() || deletion !== writes.deletionVersion || live.length !== episodeIds.length
+              || live.some((ep, i) => ep.id !== episodeIds[i])) conflict();
+            return true;
+          }, authorize);
         };
         retry.revalidateBinding = revalidateBinding;
         retry.withoutProgressLock = async ask => {
@@ -12985,7 +13052,11 @@
       queue.verifying = true;
       try {
         const rows = await readEpisodeWriteResult(context, manual);
-        if (manual && active() && state.catchUpEpisodeChange) await state.catchUpEpisodeChange();
+        if (manual && active() && state.catchUpEpisodeChange) {
+          // A full GET covers missing local storage but cannot settle a
+          // competing event that overtook the verification itself.
+          if (await state.catchUpEpisodeChange() === false) return false;
+        }
         if (!active() || queue.latest !== context) return false;
         if (writes.count || version !== writes.version || publishedRead !== writes.publishedRead
           || (stale !== writes.progressStale && (!context.progressRetry?.resumed || remote !== writes.remoteProgressVersion))
@@ -13318,6 +13389,7 @@
           if (!current()) return false;
           const checked = await state.catchUpEpisodeChange();
           if (!current() || (automatic && !checked)) return false;
+          if (checked === false) throw new Error("其他标签页的收藏或进度已变化，请核对后重试。");
         }
         if (acquire) {
           if (!current()) return false;
@@ -13388,9 +13460,9 @@
         withoutProgressLock,
         validateEpisodeProgress: rows => context.progressRetry?.validateEpisodeProgress?.(rows),
         revalidateBinding: automatic ? automatic.revalidateBinding : context.progressRetry?.revalidateBinding
-          ?? (async () => !reply.superseded && await isManualProgressBindingCurrent(context) && !reply.superseded
+          ?? (async authorize => !reply.superseded && isManualProgressBindingCurrent(context, bound => bound && !reply.superseded
             && deletionVersion === writes.deletionVersion && !state.collectionEditContext?.deleting
-            && hasCollection() && getNormalEpisodes().some(ep => ep.id === id)),
+            && hasCollection() && getNormalEpisodes().some(ep => ep.id === id), authorize)),
         expectNoContent: true,
       });
       // A tracking rewrite can finish on either side of the network reply.
@@ -13967,14 +14039,14 @@
         && (typeof navigator === "undefined" || !navigator.locks?.request);
       const binding = context.revalidateBinding;
       const current = () => state.autoEpisodeSyncing === context && canAutoMark();
-      context.revalidateBinding = async () => {
+      context.revalidateBinding = async authorize => {
         if (!current()) return false;
         if (immediate) immediate = false;
         else {
           const snapshot = await getPageInitialState({ fresh: true });
           if (!current() || !isMainEpisode(snapshot)) return false;
         }
-        return !binding || binding();
+        return !binding || binding(authorize);
       };
     }
 
@@ -14015,7 +14087,7 @@
         }
       } catch (error) {
         if (!ownsSync()) return;
-        const active = state.autoEpisodeSyncLastKey === syncKey && !context.failureCancelled;
+        const active = state.autoEpisodeSyncLastKey === syncKey;
         state.autoEpisodeSyncLastKey = "";
         // A rejected automatic mark changes the refresh owner too. Preserve
         // unrelated acknowledgements without extending their expiry.
@@ -14024,10 +14096,11 @@
           const { version, readSeq, publishedRead } = writes;
           if (confirmed.size) context.progressRefresh = Object.assign(progress, { version: version + writes.count, readSeq, publishedRead });
         }
-        if (!active || isCurrentVideoAutoProgressDisabled() || !hasCollection() || state.collectionEditContext?.deleting) return;
-        // A new threshold or player invalidates this episode's retry, but
-        // the account still has to respect a rejection or Retry-After.
-        handleAutoWatchSyncFailure(error, canAutoMark() ? syncKey : null);
+        if (context.failureCancelled || !hasCollection() || state.collectionEditContext?.deleting) return;
+        // A pause can be saved and reversed while the PATCH is in flight.
+        // Keep the account limit without reviving a stale retry or notice.
+        const paused = !active || isCurrentVideoAutoProgressDisabled();
+        handleAutoWatchSyncFailure(error, !paused && canAutoMark() ? syncKey : null, paused);
         return;
       }
       if (!ownsSync()) return;
@@ -14122,11 +14195,12 @@
     state.autoWatchAuthBlocked = false;
   }
 
-  function handleAutoWatchSyncFailure(error, syncKey) {
+  function handleAutoWatchSyncFailure(error, syncKey, silent = false) {
     const status = Number(error && typeof error === "object" && "status" in error ? error.status : undefined);
     if (status === 401 || status === 403) {
       state.autoWatchAuthBlocked = true;
-      showAutoWatchSyncNotice(`自动标记已暂停：Bangumi 拒绝了访问凭证（${status}）；更新 Access Token 后自动恢复。`);
+      if (!silent) showAutoWatchSyncNotice(`自动标记已暂停：Bangumi 拒绝了访问凭证（${status}）；更新 Access Token 后自动恢复。`);
+      else if (!state.error && !isCurrentVideoAutoProgressDisabled()) render(true);
       return;
     }
     if (status === 429) {
@@ -14135,7 +14209,7 @@
         ? Math.max(1, Math.min(Math.ceil(retryAfterSeconds), AUTO_WATCH_RATE_LIMIT_MAX_SECONDS))
         : AUTO_WATCH_RATE_LIMIT_DEFAULT_SECONDS;
       state.autoWatchRateLimitRetryAt = Date.now() + cooldownSeconds * 1000;
-      showAutoWatchSyncNotice(`自动标记已暂停：Bangumi 请求过于频繁（429），约 ${cooldownSeconds} 秒后自动恢复。`);
+      if (!silent) showAutoWatchSyncNotice(`自动标记已暂停：Bangumi 请求过于频繁（429），约 ${cooldownSeconds} 秒后自动恢复。`);
       return;
     }
     if (!syncKey) return;
@@ -17751,30 +17825,43 @@
       && state.catchUpEpisodeChange && !await state.catchUpEpisodeChange()) {
       throw new Error("无法核对最新收藏状态，请刷新后重试。");
     }
-    // A different tab can rebind during backoff, the verification GET or a
-    // relay prompt. Release the binding lock before reading credentials.
-    if (options.revalidateBinding && !await options.revalidateBinding()) {
+    // A tab can change a binding, pause or threshold while credentials
+    // are being read. Start the request before releasing that lock, but
+    // never wait for the network, verification or a relay choice under it.
+    let transport;
+    let checked = false;
+    const authorize = async () => {
+      // A separate consent read can outlive the token checked just before it.
+      // Check both settings together for authenticated automatic fallbacks.
+      const access = automaticRelay && auth && authToken ? await readAutomaticRelayAccess() : null;
+      if (auth && authToken) {
+        const stored = access ? access.token : await readValueFresh(STORAGE.token, "");
+        if (stored !== authToken) throw new Error("Access Token 已更改，请求已取消。");
+      }
+      if (automaticRelay) {
+        const enabled = access ? access.enabled && state.apiRelayAutoFallbackEnabled : await hasAutomaticRelayConsent();
+        if (!enabled) throw new Error("自动回退已关闭，重试已取消。");
+      }
+      // On the first attempt, let notifications queued with the credential
+      // read run before the final live checks, still under the binding lock.
+      if (options.writeScope?.authorizing) await Promise.resolve();
+      if ((options.retryContext && options.retryContext.accountVersion !== state.accountVersion)
+        || (auth && authToken !== String(state.token || ""))
+        || (relayConsumers && !relayConsumers.some((item) => isBgmApiRelayScopeActive(item.relayScope)))) {
+        throw new Error("这批 Bangumi API 请求已结束。");
+      }
+      checked = true;
+      if (send) {
+        transport = send();
+        // An immediate rejection can precede the lock's release.
+        transport.catch(() => {});
+      }
+    };
+    if (options.revalidateBinding && !await options.revalidateBinding(authorize)) {
       throw new Error("当前视频的绑定或合集映射已更改");
     }
-    // A separate consent read can outlive the token checked just before it.
-    // Check both settings together for authenticated automatic fallbacks.
-    const access = automaticRelay && auth && authToken ? await readAutomaticRelayAccess() : null;
-    if (auth && authToken) {
-      const stored = access ? access.token : await readValueFresh(STORAGE.token, "");
-      if (stored !== authToken) throw new Error("Access Token 已更改，请求已取消。");
-    }
-    if (automaticRelay) {
-      const enabled = access ? access.enabled && state.apiRelayAutoFallbackEnabled : await hasAutomaticRelayConsent();
-      if (!enabled) throw new Error("自动回退已关闭，重试已取消。");
-    }
-    if ((options.retryContext && options.retryContext.accountVersion !== state.accountVersion)
-      || (auth && authToken !== String(state.token || ""))
-      || (relayConsumers && !relayConsumers.some((item) => isBgmApiRelayScopeActive(item.relayScope)))) {
-      throw new Error("这批 Bangumi API 请求已结束。");
-    }
-    // Dispatch retries in the same turn as the last live account, route
-    // and consent checks. Another await would let a revocation intervene.
-    if (send) return send();
+    if (!checked) await authorize();
+    return transport;
   }
 
   function parseCollectionResponse(value, subjectId) {
@@ -17872,11 +17959,13 @@
             // Storage change notifications can lag behind a token replacement
             // or clear in another tab. Reserve the transport before yielding
             // so an overlapping edit cannot overtake the account check.
-            write.authorizing = assertBgmReplayAllowed(options);
-            write.transport = write.authorizing.then(() => {
+            let started;
+            write.authorizing = assertBgmReplayAllowed(options, async () => {
               delete write.authorizing;
-              return send();
+              started = send();
+              started.catch(() => {});
             });
+            write.transport = write.authorizing.then(() => started);
             return await write.transport;
           }
           if (waiting || attempt || options.replay) return await assertBgmReplayAllowed(options, send);
@@ -21983,6 +22072,12 @@
     const context = getCurrentCollectionPartContext();
     // Incomplete fragments can become ready when another tab records a
     // different part. A changed binding or a cleared completion is final.
+    const recheck = (check) => (authorize) =>
+      withBindingsLock(async () => {
+        if (!await check()) return false;
+        if (authorize) await authorize();
+        return true;
+      });
     const guard = (read) => {
       const check = async () => {
         if (await read() && await isAutoWatchPageAllowed()) return true;
@@ -21990,7 +22085,7 @@
         return false;
       };
       // Retries must never recreate a fragment that has already been cleared.
-      if (operation) operation.revalidateBinding = () => withBindingsLock(check);
+      if (operation) operation.revalidateBinding = recheck(check);
       return check;
     };
     // Wait behind any initial title migration. Only read the current direct
@@ -22104,8 +22199,8 @@
           options.onBindingChange?.();
           return false;
         };
-        operation.revalidateBinding = async () => await withBindingsLock(snapshot ? stillComplete : stillMapped)
-          && confirmed(getCurrentCollectionPartContext());
+        operation.revalidateBinding = recheck(async () => await (snapshot ? stillComplete : stillMapped)()
+          && confirmed(getCurrentCollectionPartContext()));
       }
       return true;
     };

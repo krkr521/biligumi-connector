@@ -237,30 +237,43 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
       && state.catchUpEpisodeChange && !await state.catchUpEpisodeChange()) {
       throw new Error("无法核对最新收藏状态，请刷新后重试。");
     }
-    // A different tab can rebind during backoff, the verification GET or a
-    // relay prompt. Release the binding lock before reading credentials.
-    if (options.revalidateBinding && !await options.revalidateBinding()) {
+    // A tab can change a binding, pause or threshold while credentials
+    // are being read. Start the request before releasing that lock, but
+    // never wait for the network, verification or a relay choice under it.
+    let transport: Promise<T> | undefined;
+    let checked = false;
+    const authorize = async () => {
+      // A separate consent read can outlive the token checked just before it.
+      // Check both settings together for authenticated automatic fallbacks.
+      const access = automaticRelay && auth && authToken ? await readAutomaticRelayAccess() : null;
+      if (auth && authToken) {
+        const stored = access ? access.token : await readValueFresh(STORAGE.token, "");
+        if (stored !== authToken) throw new Error("Access Token 已更改，请求已取消。");
+      }
+      if (automaticRelay) {
+        const enabled = access ? access.enabled && state.apiRelayAutoFallbackEnabled : await hasAutomaticRelayConsent();
+        if (!enabled) throw new Error("自动回退已关闭，重试已取消。");
+      }
+      // On the first attempt, let notifications queued with the credential
+      // read run before the final live checks, still under the binding lock.
+      if (options.writeScope?.authorizing) await Promise.resolve();
+      if ((options.retryContext && options.retryContext.accountVersion !== state.accountVersion)
+        || (auth && authToken !== String(state.token || ""))
+        || (relayConsumers && !relayConsumers.some((item) => isBgmApiRelayScopeActive(item.relayScope)))) {
+        throw new Error("这批 Bangumi API 请求已结束。");
+      }
+      checked = true;
+      if (send) {
+        transport = send();
+        // An immediate rejection can precede the lock's release.
+        transport.catch(() => {});
+      }
+    };
+    if (options.revalidateBinding && !await options.revalidateBinding(authorize)) {
       throw new Error("当前视频的绑定或合集映射已更改");
     }
-    // A separate consent read can outlive the token checked just before it.
-    // Check both settings together for authenticated automatic fallbacks.
-    const access = automaticRelay && auth && authToken ? await readAutomaticRelayAccess() : null;
-    if (auth && authToken) {
-      const stored = access ? access.token : await readValueFresh(STORAGE.token, "");
-      if (stored !== authToken) throw new Error("Access Token 已更改，请求已取消。");
-    }
-    if (automaticRelay) {
-      const enabled = access ? access.enabled && state.apiRelayAutoFallbackEnabled : await hasAutomaticRelayConsent();
-      if (!enabled) throw new Error("自动回退已关闭，重试已取消。");
-    }
-    if ((options.retryContext && options.retryContext.accountVersion !== state.accountVersion)
-      || (auth && authToken !== String(state.token || ""))
-      || (relayConsumers && !relayConsumers.some((item) => isBgmApiRelayScopeActive(item.relayScope)))) {
-      throw new Error("这批 Bangumi API 请求已结束。");
-    }
-    // Dispatch retries in the same turn as the last live account, route
-    // and consent checks. Another await would let a revocation intervene.
-    if (send) return send();
+    if (!checked) await authorize();
+    return transport;
   }
 
   function parseCollectionResponse(value: unknown, subjectId: number): CollectionPatch | null {
@@ -358,11 +371,13 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
             // Storage change notifications can lag behind a token replacement
             // or clear in another tab. Reserve the transport before yielding
             // so an overlapping edit cannot overtake the account check.
-            write.authorizing = assertBgmReplayAllowed(options);
-            write.transport = write.authorizing.then(() => {
+            let started: Promise<unknown>;
+            write.authorizing = assertBgmReplayAllowed(options, async () => {
               delete write.authorizing;
-              return send();
+              started = send();
+              started.catch(() => {});
             });
+            write.transport = write.authorizing.then(() => started);
             return await write.transport;
           }
           if (waiting || attempt || options.replay) return await assertBgmReplayAllowed(options, send);

@@ -71,13 +71,7 @@
     const initial = getPageInitialState();
     const video = initial.videoData || initial.videoInfo || {};
     const current = part?.bvid && String(video.bvid || initial.bvid || "").toUpperCase() === part.bvid;
-    const text = value => typeof value === "string" ? value.trim() : "";
-    const pageTitleAt = n => {
-      if (!current) return "";
-      const page = Array.isArray(video.pages) && video.pages[n - 1];
-      if (page?.page != null && Number(page.page) !== n) return "";
-      return text(page?.part) || text(video.partTitles?.[n]);
-    };
+    const pageTitleAt = n => getAiPagePartTitle(part?.bvid, n, initial);
     const partTitle = part?.title || (part && pageTitleAt(part.partNo))
       || (part?.partCount === 1 ? videoTitle : "");
     const nearbyParts = [];
@@ -95,16 +89,29 @@
     // If a menu only exposes its active heading, don't pass a multi-P
     // archive label to the model as though it were the playing episode.
     // Before the menu loads, the P in the URL is only a lower bound.
-    const currentPartCount = Math.max(part?.partCount || 0, sameArchive ? getArchivePartCount(part.bvid) : 0);
+    const currentPartCount = Math.max(part?.partCount || 0, sameArchive ? getArchivePartCount(part.bvid) : 0,
+      ...nearbyParts.map(row => row.partNumber));
     const outer = uploads || (currentPartCount > 1 && selectedVideo && selectedVideo !== partTitle
       ? { currentTitle: selectedVideo, otherTitles: [] } : null);
     return {
       pageTitle, videoTitle, seriesTitle: getSeriesTitle(),
       collectionTitle: getBilibiliCollectionTitle(true),
       selectedVideo, partTitle, partNumber: part?.partNo || null, episodeLabel: "",
+      // Retain the same count for playlistMatch before the sidebar loads,
+      // even on a standalone upload with no collection heading.
+      ...(Number.isSafeInteger(currentPartCount) && currentPartCount > 1 && currentPartCount <= 10000 ? { currentPartCount } : {}),
       ...(outer ? { collectionUploads: { currentTitle: outer.currentTitle, otherTitles: outer.otherTitles, currentPartCount } } : {}),
       ...(nearbyParts.length ? { nearbyParts } : {}),
     };
+  }
+
+  function getAiPagePartTitle(bvid, n, initial = getPageInitialState()) {
+    const video = initial.videoData || initial.videoInfo || {};
+    if (!bvid || String(video.bvid || initial.bvid || "").toUpperCase() !== bvid) return "";
+    const page = Array.isArray(video.pages) && video.pages[n - 1];
+    if (page?.page != null && Number(page.page) !== n) return "";
+    const text = value => typeof value === "string" ? value.trim() : "";
+    return text(page?.part) || text(video.partTitles?.[n]);
   }
 
   function getAiCollectionUploads(bvid, video) {
@@ -502,7 +509,8 @@
         if (part?.partCount > 1 && part.title) return isPromotionOrClipTitle(part.title);
       }
       const row = fields || collectAiTitleFields();
-      if (row.partTitle && (row.partNumber > 1 || row.collectionUploads?.currentPartCount > 1 || row.nearbyParts?.length)) {
+      if (row.partTitle && (row.partNumber > 1 || row.currentPartCount > 1
+        || row.collectionUploads?.currentPartCount > 1 || row.nearbyParts?.length)) {
         return isPromotionOrClipTitle(row.partTitle);
       }
       const official = isOfficialBangumiPage();
@@ -683,7 +691,8 @@
           const duration = Math.round(getLongVideoDurationSeconds(getActiveVideoElement()));
           const playlistMatch = {
             candidates: aiPlaylistCandidates([state.subject]), parts: [], firstPart: 1, includeEpisodeSpan: true,
-            partCount: getCurrentVideoPartContext()?.partCount || fields.partNumber || 1, videoDurationSeconds: duration,
+            partCount: fields.currentPartCount || getCurrentVideoPartContext()?.partCount || fields.partNumber || 1,
+            videoDurationSeconds: duration,
           };
           request.checkingVideo = true;
           try {
@@ -780,7 +789,10 @@
     function videoStamp() {
       if (isOfficialBangumiPage()) return JSON.stringify([state.accountVersion, state.routeSelectionKey, getCurrentVideoProgressKey()]);
       const part = getCurrentVideoPartContext();
-      return JSON.stringify([state.accountVersion, state.routeSelectionKey, getPageTitle(true), part?.partNo, part?.title]);
+      // Mounting a sidebar that repeats the preloaded title must not
+      // discard the existing verdict or release the automatic default.
+      const title = part?.title || (part?.partCount > 1 ? getAiPagePartTitle(part.bvid, part.partNo) : "");
+      return JSON.stringify([state.accountVersion, state.routeSelectionKey, getPageTitle(true), part?.partNo, title]);
     }
 
     function rememberVideoDecision(stamp, id, reply, position = null) {
@@ -920,10 +932,11 @@
       let results = input.results;
       const snapshot = JSON.stringify(source);
       const before = request.preview;
-      // Fallback and recovery can repeat the same search in a new order.
-      // Carry only the retry, and let that retry rank the latest rows.
-      if (!manual && (before?.error || before?.stale || before?.issue)
-        && before.keyword === state.nonMainKeyword && before.snapshot === snapshot) return;
+      // A failed call stays manual even if the complete sidebar appears.
+      // Keep a retry across reorders, but let new rows improve an otherwise
+      // valid, incomplete answer.
+      if (!manual && before && before.keyword === state.nonMainKeyword
+        && (before.error || ((before.stale || before.issue) && before.snapshot === snapshot))) return;
       if (recovery && before && !manual && !before.ranges) return;
       if (before?.results === results && (before.pending || (!manual && before.snapshot === snapshot))) return;
       // Sidebar edits can fire repeatedly without a selection change.
@@ -980,7 +993,7 @@
             request.preview = null;
             return;
           }
-          const partCount = parts.length || (video && getCurrentVideoPartContext()?.partCount) || playing;
+          const partCount = parts.length || fields.currentPartCount || (video && getCurrentVideoPartContext()?.partCount) || playing;
           if (!previous && (recovery || (source && results.length === 8))) {
             const canExpand = () => !document.hidden && live() && (!video || stamp === videoStamp());
             const pool = recovery ? await expandAiTitleCandidates(results, recovery, partCount, canExpand)

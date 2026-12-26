@@ -103,6 +103,35 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.match(footer(""), /未读取章节/);
   });
 
+  test(label + ": a paused credential rejection is visible after resume without replacing other errors", () => {
+    for (const alreadyResumed of [false, true]) {
+      const api = setup(source);
+      api.whitelisted = true;
+      Object.assign(api.state, { token: "current", collection: { type: 3 } });
+      let paused = !alreadyResumed;
+      api.isCurrentVideoAutoProgressDisabled = () => paused;
+      runInSandbox(["handleAutoWatchSyncFailure", "hasCollection"].map(name => extractFunction(source, name)).join("\n"), api);
+      api.handleAutoWatchSyncFailure({ status: 403 }, null, true);
+      assert.equal(api.state.error, "");
+      if (paused) {
+        api.render();
+        assert.doesNotMatch(api.panel.innerHTML, /拒绝了访问凭证/);
+        paused = false;
+        api.render();
+      }
+      assert.match(api.panel.innerHTML, /拒绝了访问凭证.*Access Token/);
+      api.state.error = "手动更新失败";
+      api.render();
+      assert.match(api.panel.innerHTML, /手动更新失败/);
+      assert.doesNotMatch(api.panel.innerHTML, /拒绝了访问凭证/);
+      api.state.error = "";
+      api.state.autoWatchAuthBlocked = false;
+      api.state.token = "replacement";
+      api.render();
+      assert.doesNotMatch(api.panel.innerHTML, /拒绝了访问凭证/);
+    }
+  });
+
   test(label + ": a failed collapse preference is visible in either panel state", () => {
     const api = setup(source);
     api.whitelisted = true;

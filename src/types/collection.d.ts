@@ -75,7 +75,9 @@ export interface CollectionWriteState {
 export interface CollectionState {
   confirmCurrentSession?: () => Promise<boolean>;
   checkProgressBinding?: (subjectId: number) => boolean;
-  catchUpEpisodeChange?: (stored?: string) => Promise<boolean>;
+  // true = checked, false = overtaken by conflicting events, null = local
+  // storage unavailable. Only a manual edit may proceed on a read failure.
+  catchUpEpisodeChange?: (stored?: string) => Promise<boolean | null>;
   resumeEpisodeCheck?: () => void;
   resumeRouteEpisodeCheck?: () => void;
   notifyEpisodeChange?: (context: CollectionOperationContext, ids?: readonly number[], type?: 0 | 2 | "deleted", batchIds?: readonly number[], waitingForRelay?: boolean) => Promise<string | undefined>;
@@ -188,7 +190,8 @@ export interface BgmRequestOptions {
     conflict?: CollectionPatch | null;
   };
   canContinue?: () => boolean;
-  revalidateBinding?: () => Promise<boolean>;
+  /** Authorize and start the request under the same lock as the final binding read. */
+  revalidateBinding?: (authorize?: () => Promise<void>) => Promise<boolean>;
   method?: BgmMethod;
   body?: BgmRequestBody;
   auth?: boolean;

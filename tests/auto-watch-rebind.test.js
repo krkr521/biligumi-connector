@@ -527,6 +527,59 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": progress checks and dispatch share the settings lock, network replies never do", async () => {
+    const source = readSource(file);
+    for (const mode of ["normal", "pause", "threshold", "manual pause", "manual binding"]) {
+      const { scope, storage, crossThreshold } = directWatch(file);
+      const order = [], reply = Promise.withResolvers();
+      Object.assign(scope.state, { collectionWriteScopes: new Map(), checkProgressBinding: id => storage.bindings.BVtest === id });
+      Object.assign(scope.STORAGE, { token: "token", bindingSubjects: "subjects" });
+      Object.assign(scope, {
+        API_BASE: "https://api.bgm.tv", BGM_API_RELAYS: {}, Error, bgmApiRetryRequests: new Map(),
+        REQUEST_MAX_RETRIES: 1, REQUEST_RETRY_BASE_MS: 1, sleep: async () => {}, applyLocalEpisodeProgress: noop,
+        getCurrentRouteSelectionKey: () => scope.state.routeSelectionKey,
+        readValueFresh: async key => {
+          if (key !== "token") return storage[key] ?? "{}";
+          // Queue a competing save during the final asynchronous credential
+          // read. No storage event reaches this panel before the reply.
+          scope.withBindingsLock(async () => {
+            order.push("save");
+            if (order.length !== 4) return;
+            if (mode.includes("pause")) storage.paused = { [scope.getCurrentVideoProgressKey()]: true };
+            if (mode === "threshold") storage.thresholds = { scope: 100 };
+            if (mode === "manual binding") storage.bindings = { BVtest: 202 };
+          });
+          await flush();
+          return scope.state.token;
+        },
+        bgmRequestOnce: async method => {
+          order.push(method);
+          if (method === "GET") return { data: [], total: 0, offset: 0, limit: 200 };
+          if (order.length === 1) return reply.promise;
+          return null;
+        },
+      });
+      const names = ["bgmRequest", "bgmRequestWithRetry", "beginCollectionWrite", "assertBgmReplayAllowed", "buildBgmApiUrl",
+        "trackCollectionWrite", "isRelayEligibleTransportError", "isBgmApiRelayScopeActive", "captureBgmApiRetryContext",
+        "isBgmApiRetryContextCurrent", "applyBgmApiRequestScope", "isRetryableApiError", "verifyTimedOutCollectionWrite",
+        "readEpisodePages", "isEpisodePage", "isManualProgressBindingCurrent", "isBgmApiRelayConsumerCurrent",
+        "handleAutoWatchSyncFailure", "showAutoWatchSyncNotice"];
+      runInSandbox(names.map(name => extractFunction(source, name, {
+        async: source.includes("  async function " + name + "("),
+      })).join("\n"), scope);
+      const pending = mode.startsWith("manual") ? scope.patchEpisodes([1011], 2, "", true) : crossThreshold();
+      await flush();
+      await flush();
+      assert.deepEqual(order, ["PATCH", "save"], "a save may finish before a slow response");
+      reply.reject(Object.assign(new Error("lost response"), { status: 503 }));
+      if (mode === "manual binding") await assert.rejects(pending, /绑定/);
+      else await pending;
+      await flush();
+      const retry = mode === "normal" || mode === "manual pause";
+      assert.deepEqual(order, ["PATCH", "save", "GET", "save", ...(retry ? ["PATCH", "save"] : [])], mode);
+    }
+  });
+
   test(label + ": a delayed threshold notification cannot authorize a stale write or block the new setting", async () => {
     for (const [thresholds, expected] of [[{ scope: "100" }, 100], [{ scope: 60 }, 60], [{}, 50]]) {
       const { scope, storage, crossThreshold, patches } = directWatch(file);

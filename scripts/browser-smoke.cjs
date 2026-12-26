@@ -950,6 +950,32 @@ async function tabs({ ctx, io, page, isExt, log }) {
   await second.locator(auto).click();
   await page.locator(auto + ".active").waitFor();
   log("同一视频跨标签页暂停后恢复", 1, await page.locator(auto + ".active").count());
+
+  // Another series can replace the notification header before a suspended
+  // editor sees that its original collection was deleted and recreated.
+  await page.bringToFront();
+  const editor = page.locator("[data-role=edit-comment]");
+  const edits = () => io.evaluate(() => fixture.requests
+    .filter(row => row.method === "PATCH" && row.p.endsWith("/collections/101")).length);
+  const baseline = await edits();
+  await resetting.locator('[data-action="edit-collection"]').click();
+  await editor.fill("旧收藏的草稿");
+  await (isExt ? io : second).evaluate(ext => {
+    const value = ["202", "peer", 2, 11, "2001", 2, "", "", "", JSON.stringify([["peer:1", 11, 101, Date.now()]])].join("|");
+    if (ext) return chrome.storage.local.set({ "biligumi.episodeChange": value });
+    GM_setValue("biligumi.episodeChange", value);
+  }, isExt);
+  await page.locator("[data-role=collection-recovery]").filter({ hasText: "收藏记录已变化" }).waitFor();
+  await page.locator('[data-action="collection-save"]').click();
+  log("上一条删除回执保留旧评论草稿，不能覆盖重建的收藏", ["旧收藏的草稿", 0],
+    [await editor.inputValue(), (await edits()) - baseline]);
+  await page.locator('button[data-action="collection-cancel"]').click();
+  await resetting.locator('[data-action="refresh"]').click();
+  await resetting.locator('[data-action="edit-collection"]').click();
+  await editor.fill("新收藏的评论");
+  await page.locator('[data-action="collection-save"]').click();
+  await editor.waitFor({ state: "detached" });
+  log("重新读取收藏并打开编辑器后可正常提交", 1, (await edits()) - baseline);
   await second.goto(url.replace(video, other) + "?case=tabs");
   const favorite = '[data-action="danmaku-favorite"]';
   for (const tab of [page, second]) await tab.locator(pause).waitFor();
