@@ -78,10 +78,10 @@
                 <span>遇到长视频时自动识别</span>
               </label>
               <div class="biligumi-threshold-line biligumi-long-video-offset-line">
-                <input id="biligumi-long-video-offset" type="text" inputmode="numeric" data-role="settings-long-video-offset" value="${escapeHtml(formatTimecode(longVideoContext.offsetSeconds))}" placeholder="02:00:00" ${longVideoContext.ownerKey ? "" : "disabled"}>
+                <input id="biligumi-long-video-offset" type="text" inputmode="numeric" data-role="settings-long-video-offset" value="${escapeHtml(formatTimecode(longVideoContext.offsetSeconds))}" placeholder="02:00:00" ${longVideoContext.ownerKey && !state.waitingForOwnerCard ? "" : "disabled"}>
                 <span class="biligumi-threshold-value">首集开始</span>
               </div>
-              <div class="biligumi-settings-help">${longVideoContext.ownerKey ? `当前 UP：${escapeHtml(longVideoContext.ownerLabel)}。首集开始时间按 UP 单独保存，可填 02:00:00、120:00 或 120 分钟。` : "暂未识别当前 UP，无法保存专属首集开始时间。"}</div>
+              <div class="biligumi-settings-help" data-role="settings-offset-owner">${escapeHtml(formatLongVideoOwnerHelp(longVideoContext))}</div>
               <div class="biligumi-settings-help" data-role="settings-video-offset-help">${escapeHtml(formatVideoOffsetHelp(longVideoContext.videoOffsetSeconds))}</div>
               <div class="biligumi-settings-help">普通 B站视频超过 2 小时，默认询问是否包含多集正片。勾选后，默认按多集处理。已开启 AI 识别的白名单视频会先核对标题和章节，能确定类型时跳过询问。此开关关闭时，AI 识别的多集视频只显示分集推测。<span data-role="settings-long-video-status">${escapeHtml(longVideoContext.statusText)}</span></div>
               <div class="biligumi-settings-help warning">这是基于 Bangumi 分集时长和人工偏移的估算；视频中插入额外片段时可能发生偏移。</div>
@@ -89,10 +89,10 @@
             <div class="biligumi-settings-field">
               <label for="biligumi-auto-watch-threshold">自动标记本集已看</label>
               <div class="biligumi-threshold-line">
-                <input id="biligumi-auto-watch-threshold" type="range" min="10" max="100" step="10" data-role="settings-auto-watch-threshold" value="${autoWatchThreshold}">
+                <input id="biligumi-auto-watch-threshold" type="range" min="10" max="100" step="10" data-role="settings-auto-watch-threshold" value="${autoWatchThreshold}" ${state.waitingForOwnerCard ? "disabled" : ""}>
                 <span class="biligumi-threshold-value" data-role="settings-auto-watch-threshold-value">${autoWatchThreshold}%</span>
               </div>
-              <div class="biligumi-settings-help">当前来源：${escapeHtml(autoWatchScopeLabel)}。普通视频按本视频进度，自动分集按推测到的当前集局部进度；达到此比例后自动标记。单次向前跳转达到 5 分钟或打开页面时已在标准线之后，不会触发。</div>
+              <div class="biligumi-settings-help"><span data-role="settings-threshold-owner">${state.waitingForOwnerCard ? "正在等待当前视频的 UP 主信息，确认前暂停自动标记和阈值设置。" : `当前来源：${escapeHtml(autoWatchScopeLabel)}。`}</span>普通视频按本视频进度，自动分集按推测到的当前集局部进度；达到此比例后自动标记。单次向前跳转达到 5 分钟或打开页面时已在标准线之后，不会触发。</div>
             </div>
             <div class="biligumi-settings-field">
               <label class="biligumi-settings-check">
@@ -115,6 +115,36 @@
   }
 
   // @platform render-settings-dialog.js
+
+  function formatLongVideoOwnerHelp(context) {
+    return context.ownerKey && !state.waitingForOwnerCard
+      ? `当前 UP：${context.ownerLabel}。首集开始时间按 UP 单独保存，可填 02:00:00、120:00 或 120 分钟。`
+      : "暂未识别当前 UP，无法保存专属首集开始时间。";
+  }
+
+  function syncPendingOwnerSettings(settings) {
+    const snapshot = settingsDialogSnapshots.get(settings);
+    // Only fields that were disabled from the start can acquire a scope.
+    // An existing draft or queued save belongs to the owner it displayed.
+    if (!snapshot?.ownerPending || state.routeRefreshPending || state.routeSelectionKey !== getCurrentRouteSelectionKey()) return;
+    const context = getLongVideoSettingsContext();
+    const scopeKey = getAutoWatchScopeKey();
+    const owner = getPageOwnerInfo();
+    if (state.waitingForOwnerCard || (!owner.mid && !owner.name)) return;
+    const threshold = settings.querySelector("[data-role='settings-auto-watch-threshold']");
+    const offset = settings.querySelector("[data-role='settings-long-video-offset']");
+    if (!threshold?.disabled || !offset?.disabled) return;
+    Object.assign(snapshot, { ownerPending: false, scopeKey, ownerKey: context.ownerKey,
+      longVideoEpisodeOffsets: context.offsetSeconds, autoWatchThresholds: getAutoWatchThreshold() });
+    threshold.value = String(snapshot.autoWatchThresholds);
+    threshold.disabled = false;
+    offset.value = formatTimecode(context.offsetSeconds);
+    offset.disabled = !context.ownerKey;
+    settings.querySelector("[data-role='settings-threshold-owner']").textContent = `当前来源：${getAutoWatchScopeLabel()}。`;
+    settings.querySelector("[data-role='settings-offset-owner']").textContent = formatLongVideoOwnerHelp(context);
+    updateAutoWatchThresholdPreview(settings);
+    refreshLongVideoSettingsHelp(settings);
+  }
 
   function formatVideoOffsetHelp(seconds) {
     return seconds != null
@@ -177,6 +207,8 @@
   function renderCollectionEditorDialog() {
     const type = getCollectionType();
     const rate = getRate();
+    const subjectId = state.collectionEditorContext?.subjectId || state.subjectId;
+    const title = state.subject?.name_cn || state.subject?.name;
     const currentTags = state.collection && Array.isArray(state.collection.tags) ? state.collection.tags : [];
     const tags = currentTags.join(" ");
     const commonTags = getCommonTags();
@@ -187,7 +219,10 @@
     const isPrivate = Boolean(state.collection && state.collection.private);
     return `
       <div class="biligumi-settings-dialog biligumi-collection-dialog" data-action="noop">
-        <div class="biligumi-settings-title">修改收藏</div>
+        <div class="biligumi-settings-title">
+          修改收藏
+          <div class="biligumi-settings-help" data-role="collection-target">将保存到${title ? `《${escapeHtml(title)}》` : "Bangumi 条目"}（#${Number(subjectId)}）</div>
+        </div>
         <div class="biligumi-edit-row">
           <div class="biligumi-edit-types">
             ${Object.entries(SUBJECT_TYPES).map(([value, label]) => `

@@ -109,6 +109,38 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.deepEqual(structuredClone(a.state.syncHistory), stored);
   });
 
+  test(label + ": the same chapter watched by two accounts keeps independent receipts and leaves unowned history alone", async () => {
+    const db = fixture(file);
+    const key = db.STORAGE.syncHistory;
+    const legacy = { subjectId: 101, episodeId: 1010, syncedAt: 1, note: "older installation" };
+    const malformed = { ...legacy, accountId: "invalid" };
+    db.store.set(key, JSON.stringify({ "101_1": legacy, bad: malformed }));
+    const a = episodeTab(db, 101, [1, 2]);
+    const b = episodeTab(db, 101, [1, 2]);
+    Object.assign(a.state, { accountId: 11, token: "fixture-a" });
+    Object.assign(b.state, { accountId: 22, token: "fixture-b" });
+    await Promise.all([a.recordEpisodeSync([1010]), b.recordEpisodeSync([1010])]);
+    await a.recordEpisodeSync([1010, 1011]);
+    const stored = db.read(key);
+    assert.deepEqual(stored["101_1"], legacy);
+    assert.deepEqual(stored.bad, malformed);
+    assert.deepEqual(Object.values(stored).filter(row => row.episodeId === 1010 && Number.isInteger(row.accountId))
+      .map(row => row.accountId).sort(), [11, 22]);
+    assert.equal(Object.keys(stored).length, 5);
+    assert.deepEqual(Object.values(a.state.syncHistory).map(row => row.accountId), [11, 11]);
+    assert.deepEqual(Object.values(b.state.syncHistory).map(row => row.accountId), [22]);
+    assert.doesNotMatch(JSON.stringify(stored), /fixture-/);
+    const pending = a.recordEpisodeSync([1010]);
+    a.state.accountId = 22;
+    a.state.syncHistory = {};
+    await pending;
+    assert.deepEqual(a.state.syncHistory, {}, "a late storage callback cannot restore the previous account");
+    a.state.accountId = null;
+    const before = db.store.get(key);
+    await a.recordEpisodeSync([1011]);
+    assert.equal(db.store.get(key), before, "a missing profile does not authorize overwriting a legacy entry");
+  });
+
   test(label + ": stale tabs merge only newly confirmed episodes under the shared lock before pruning", async () => {
     const db = fixture(file);
     const old = Object.fromEntries(Array.from({ length: 300 }, (_, i) => ["old_" + i,

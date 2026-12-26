@@ -383,7 +383,7 @@ declare const withBindingsLock: Platform["withBindingsLock"];
       || (state.currentEpisodeNumberSource === "ordinal" && state.currentEpisodeNo === target));
   }
 
-  async function clearCollectionSegmentProgressForRule(bvid: string, ruleId: string, subjectId: number): Promise<void> {
+  async function clearCollectionSegmentProgressForRule(bvid: string, ruleId: string, subjectId: number, run?: Platform["withBindingsLock"]): Promise<void> {
     const safeBvid = String(bvid || "").toUpperCase();
     const safeRuleId = String(ruleId || "");
     if (!safeBvid || !safeRuleId || !Number.isSafeInteger(subjectId) || subjectId <= 0) return;
@@ -397,7 +397,7 @@ declare const withBindingsLock: Platform["withBindingsLock"];
         }
       }
       return changed;
-    });
+    }, undefined, run);
   }
 
   async function clearCollectionSegmentProgressForSubject(subjectId: number, accountId: number, isCurrent: () => boolean): Promise<void> {

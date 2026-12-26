@@ -69,8 +69,9 @@ declare function getBindingKeysForCurrentPage(): string[];
   async function updateBindings(
     update: (draft: Bindings, mappings?: MappingTable) => boolean | void,
     options: { hasCollectionContext?: boolean } = {},
+    run = withBindingsLock,
   ): Promise<Bindings> {
-    return withBindingsLock(async () => {
+    return run(async () => {
       const stored = await readJsonValueFresh(STORAGE.bindings, {}) as Record<string, unknown>;
       const latest = normalizeBindings(stored);
       const next = { ...latest };
@@ -127,8 +128,8 @@ declare function getBindingKeysForCurrentPage(): string[];
     });
   }
 
-  async function updateStoredCollectionMappings(update: UpdateMappings): Promise<MappingTable> {
-    return withBindingsLock(async () => {
+  async function updateStoredCollectionMappings(update: UpdateMappings, run = withBindingsLock): Promise<MappingTable> {
+    return run(async () => {
       const stored = await readJsonValueFresh(STORAGE.collectionMappings, {}) as Record<string, unknown>;
       const latest = normalizeCollectionMappings(stored);
       const next = JSON.parse(JSON.stringify(latest)) as MappingTable;
@@ -168,8 +169,9 @@ declare function getBindingKeysForCurrentPage(): string[];
   async function updateStoredCollectionSegmentProgress(
     update: Update<SegmentRecords>,
     isCurrent?: () => Promise<boolean>,
+    run = withBindingsLock,
   ): Promise<SegmentRecords> {
-    return withBindingsLock(async () => {
+    return run(async () => {
       const stored = await readJsonValueFresh(STORAGE.collectionSegmentProgress, {});
       if (isCurrent && !(await isCurrent())) return state.collectionSegmentProgress;
       const next = normalizeCollectionSegmentProgress(stored);

@@ -13,6 +13,10 @@
       const owner = getPageOwnerInfo();
       if (!owner.mid && !owner.name) return;
       state.waitingForOwnerCard = null;
+      if (state.deferBindingRefresh?.(() => refreshEpisodeContextIfChanged(episodeContextRefreshSeq))) {
+        render(true);
+        return;
+      }
       if (refreshCurrentBindingIfChanged()) return;
       if (state.subjectId && !state.subject && !state.busy && shouldRenderFullPanel()) loadSubjectBundle().catch(showError);
       else {
@@ -399,10 +403,25 @@
       return JSON.stringify([layout?.currentKind, layout?.singleEpisodeSeason, ambiguous,
         selected && { ...selected, createdAt: undefined }, direct, aliases, state.aiTitles?.isNonMain?.(bindings)]);
     };
-    const blocked = () => state.routeRefreshPending || state.routeSelectionKey !== getCurrentRouteSelectionKey()
-      || isVideoCollectionSelectionAheadOfRoute() || state.inlineConfirm || state.apiRelayPrompt
+    const editing = () => state.inlineConfirm || state.apiRelayPrompt
       || state.collectionEditorOpen || state.longVideoBindingPrompt || state.collectionDeleteConfirmContext
-      || state.collectionEditContext?.deleting || state.busy;
+      || state.collectionEditContext?.deleting;
+    const blocked = () => state.routeRefreshPending || state.routeSelectionKey !== getCurrentRouteSelectionKey()
+      || isVideoCollectionSelectionAheadOfRoute() || editing() || state.busy;
+    // Late title or uploader data can reveal a rebind before its storage event.
+    // Keep one retry until the open editor or confirmation releases the page.
+    // A pending storage refresh already owns that retry under the binding lock.
+    state.deferBindingRefresh = retry => {
+      if (pending) return Boolean(blocked());
+      if (!editing()) return false;
+      const route = captureRouteContext();
+      state.resumeBindingRefresh = () => {
+        if (blocked()) return;
+        delete state.resumeBindingRefresh;
+        window.setTimeout(() => { if (isRouteContextCurrent(route)) retry(); }, 0);
+      };
+      return true;
+    };
     const schedule = () => {
       if (scheduled) return;
       delete state.resumeBindingRefresh;

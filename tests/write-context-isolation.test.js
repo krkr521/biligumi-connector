@@ -16,7 +16,7 @@ function deferred() {
 function sandbox(source, extension, names, extra = {}) {
   const timers = [];
   const state = {
-    subjectId: 101, pageKey: "page-A", token: "TOKEN_A", username: "account_A",
+    subjectId: 101, pageKey: "page-A", token: "TOKEN_A", username: "account_A", accountId: 77,
     subject: { id: 101, name: "A" }, collection: { type: 3, rate: 4, comment: "A" },
     collectionStatusKnown: true,
     collectionWrites: new Map(), collectionWriteScopes: new Map(), pendingCollection: null, episodes: [{ id: 1001, type: 0, sort: 1 }, { id: 1002, type: 0, sort: 2 }],
@@ -30,6 +30,7 @@ function sandbox(source, extension, names, extra = {}) {
     pendingRequests: new Map(), subjectBundleRequests: new Map(), render: noop, showError: noop,
     isVideoCollectionSelectionAheadOfRoute: () => false,
     withBindingsLock: callback => callback(), readJsonValueFresh: async () => ({}), writeJsonValueAsync: async () => {},
+    readValueFresh: async (_key, fallback) => fallback,
     displaySubjectName: (subject) => subject.name,
     loadSubjectBundle: async () => {}, loadSubjectBundlePreservingLocal: async () => {}, refreshCollectionAfterSave: async () => {},
     refreshSettingsTokenHelp: noop, shouldRenderFullPanel: () => false,
@@ -38,7 +39,7 @@ function sandbox(source, extension, names, extra = {}) {
   const functions = [...new Set([
     "captureCollectionOperationContext", "isCollectionOperationContextCurrent", "setAccessTokenState", "resetAutoWatchObservationState", "getCollectionWriteState", "trackCollectionWrite",
     "finishManualProgressQueue", "reconcileEpisodeProgress", "markEpisodeProgressConflict", "inheritPendingEpisodeProgress", "needsEpisodeProgressRecheck",
-    "expireEpisodeAcknowledgements", "confirmEpisodeProgress",
+    "expireEpisodeAcknowledgements", "confirmEpisodeProgress", "readEpisodeRetryReceipts", "isEpisodeRetrySuperseded",
     "writeCollectionEdit", "handleCollectionOperationFailure", "cancelPendingAutoWatch", "getPendingEpisodeProgress", "applyProgressTarget", "ensureToken", "hasCollection", "getCollectionType", "ensureCollectionForEpisodeSync",
     "initialSyncEntry", "normalizeStoredMap", "initialNumber", "isInitialRecord",
     "getEpisodeSortValue", "getNormalEpisodes", "getEpisodeCollectionType", "collectionMatchesPatch", "setBusy", "applySingleEpisodeProgress", "isEpisodeWriteUncertain", "acknowledgeEpisodeWrites", "readEpisodeWriteResult",
@@ -107,7 +108,8 @@ function progressSandbox(source, extension, extra, names = [], withBundle = fals
     getLongVideoPartCacheKey: () => "single",
     updateAutoWatchJumpState: noop, getAutoWatchThreshold: () => 80,
     recordCurrentCollectionSegmentProgressIfNeeded: async () => true, getAutoWatchFailureRecord: () => null,
-    clearCurrentCollectionSegmentProgress: async () => {}, clearAutoWatchFailureRecord: noop,
+    clearCurrentCollectionSegmentProgress: async () => {}, clearCollectionSegmentProgressForSubject: async () => {},
+    clearAutoWatchFailureRecord: noop,
     formatEpisodeSort: String, getEpisodeDisplayNo: (episode) => episode.sort,
     handleAutoWatchSyncFailure: (error) => { throw error; },
     ...extra,
@@ -1855,7 +1857,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         window: { addEventListener: noop, setTimeout: noop },
         writeValueAsync: async (_key, value) => {
           await new Promise(setImmediate);
-          pendingSignals.push({ signal: value.split("|").slice(3), held: locks.held.size > 0 });
+          pendingSignals.push({ signal: value.split("|").slice(3, 5), held: locks.held.size > 0 });
           if (failed) throw new Error("storage unavailable");
           stored = value;
         },
@@ -1892,7 +1894,8 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
   });
 
   test(label + ": a relay retry sees a later reset before a delayed storage listener can deliver it", async () => {
-    for (const mode of ["click", "playback", "zero without PATCH", "batch"]) {
+    for (const mode of ["click", "playback", "zero without PATCH", "batch", "overwritten", "batch overwritten"]) {
+      const batch = mode.startsWith("batch");
       const locks = progressLocks(), asked = deferred(), choice = deferred(), storing = deferred(), publish = deferred();
       let stored = "", attempts = 0;
       const video = { duration: 100, currentTime: 79 };
@@ -1914,7 +1917,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         "bgmRequest", "beginCollectionWrite", "buildBgmApiUrl", "isRelayEligibleTransportError",
         "isBgmApiRelayScopeActive", "captureBgmApiRetryContext", "isBgmApiRetryContextCurrent", "applyBgmApiRequestScope"]);
       const other = progressSandbox(source, extension, {
-        ...shared, document: { querySelector: () => ({ value: "0" }) },
+        ...shared, readValueFresh: async () => stored, document: { querySelector: () => ({ value: "0" }) },
         writeValueAsync: async (_key, signal) => { storing.resolve(); await publish.promise; stored = signal; },
         bgmRequest: async () => {},
       }, ["bindEpisodeProgressChanges"]);
@@ -1927,20 +1930,28 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         video.currentTime = 81;
       }
       const pending = mode === "playback" ? first.api.checkAutoWatchProgress()
-        : mode === "batch" ? first.api.saveProgressFromInput() : first.api.toggleEpisode(1001, false);
+        : batch ? first.api.saveProgressFromInput() : first.api.toggleEpisode(1001, false);
+      const completed = batch ? assert.rejects(pending, /已变化/) : pending;
       await asked.promise;
       await new Promise(setImmediate);
       assert.equal(locks.held.size, 0);
       if (mode !== "zero without PATCH") other.api.applySingleEpisodeProgress(1001, 2);
       const reset = mode === "click" ? other.api.toggleEpisode(1001, true) : other.api.saveProgressFromInput();
       await storing.promise;
+      if (mode.endsWith("overwritten")) {
+        // Neither event has reached the first tab. Only the unrelated
+        // episode (or a new account) is visible in the latest notification.
+        publish.resolve();
+        await reset;
+        if (batch) other.state.accountId = 88;
+        await other.state.notifyEpisodeChange(other.api.captureCollectionOperationContext(), [1002], 2);
+      }
       choice.resolve("official");
       await new Promise(setImmediate);
       const early = attempts;
       publish.resolve();
       await reset;
-      if (mode === "batch") await assert.rejects(pending, /已变化/);
-      else await pending;
+      await completed;
       assert.equal(early, 1, mode);
       assert.equal(attempts, 1, mode);
       assert.equal(first.api.getEpisodeCollectionType(1001), 0);
@@ -1958,6 +1969,52 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       assert.equal(attempts, 2);
       assert.equal(first.api.getEpisodeCollectionType(1001), 2);
       assert.equal(locks.held.size, 0);
+    }
+  });
+
+  test(label + ": relay receipts retain independent tabs and expire without accumulating a watch history", async () => {
+    const locks = progressLocks();
+    let stored = "", now = Date.now(), active = 0, peak = 0;
+    const tab = (account = 77, subject = 101) => {
+      const scope = progressSandbox(source, extension, {
+        navigator: { locks }, BINDINGS_LOCK_NAME: "storage", Date: { now: () => now },
+        window: { addEventListener: noop, setTimeout: noop },
+        readValueFresh: async () => { peak = Math.max(peak, ++active); return stored; },
+        writeValueAsync: async (_, value) => { await new Promise(setImmediate); stored = value; active--; },
+      }, ["bindEpisodeProgressChanges", "withBindingsLock"]);
+      Object.assign(scope.state, { accountId: account, subjectId: subject });
+      scope.api.bindEpisodeProgressChanges();
+      return { ...scope.api, send: (id, waiting, covered) => scope.state.notifyEpisodeChange(
+        scope.api.captureCollectionOperationContext(), [id], waiting ? undefined : 2, covered, waiting) };
+    };
+    const a = tab(), b = tab(), other = tab(88), unrelated = tab(77, 202);
+    const invalid = signal => a.isEpisodeRetrySuperseded(signal, stored);
+    const first = await a.send(1001, false);
+    assert.equal(first.split("|").length, 6, "ordinary notifications use the original format");
+    const [one, two, three] = await Promise.all([a.send(1001, true), b.send(1002, true), a.send(1003, true)]);
+    await Promise.all([other.send(1001), unrelated.send(1002), b.send(1004)]);
+    assert.deepEqual([one, two, three].map(invalid), [false, false, false]);
+    const replacement = await b.send(1001, true);
+    assert.equal(invalid(one), true);
+    assert.equal(invalid(replacement), false);
+    const reset = await b.send(1002, false, [1002, 1003]);
+    assert.deepEqual(reset.split("|").slice(3, 7), ["77", "1002", "2", "1003"]);
+    await other.send(1002);
+    assert.deepEqual([replacement, two, three].map(invalid), [false, true, true]);
+    await Promise.all(Array.from({ length: 40 }, (_, index) => a.send(2000 + index, true)));
+    assert.equal(peak, 1);
+    assert.equal(active, 0);
+    assert.equal(locks.held.size, 0);
+    assert.equal(a.readEpisodeRetryReceipts(stored).length, 32);
+    assert.ok(stored.length < 4096);
+    assert.doesNotMatch(stored, /TOKEN_A|account_A/);
+    now += 24 * 60 * 60 * 1000 + 1;
+    await a.send(1005);
+    assert.equal(stored.split("|").length, 6);
+    for (const tail of ["[", "null", "x".repeat(4097), '[["x:1",77,101,"1",0]]']) {
+      stored = "101|tab|1|77|1002|2||" + tail;
+      await b.send(1001);
+      assert.equal(stored.split("|").length, 6);
     }
   });
 
@@ -2022,7 +2079,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       await new Promise(setImmediate);
       assert.equal(locks.held.size, 0, mode);
       if (verify) assert.equal(signal, "");
-      else assert.match(signal, /^101\|[^|]+\|\d+\|77\|1002$/, mode);
+      else assert.match(signal, /^101\|[^|]+\|\d+\|77\|1002\|\|\|\[/, mode);
       const first = calls.length;
       await locks.request("biligumi-connector-progress-v1:101", async () => {
         if (mode === "newer" || mode === "read changed") receive("101|tab|1|77|1002|0");

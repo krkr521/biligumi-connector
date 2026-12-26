@@ -374,11 +374,24 @@ module.exports = async function ai({ ctx, page, io, isExt, log, panel, action, r
   await action("add-whitelist").waitFor();
   await page.waitForTimeout(1050);
   log("切换 BV 后旧 UP 卡片和上一页资料不授权发送新标题", [5, 0], [(await calls()).length, await aiUi()]);
+  await action("settings").first().click();
+  const ownerSlider = page.locator("[data-role=settings-auto-watch-threshold]");
+  const ownerOffset = page.locator("[data-role=settings-long-video-offset]");
+  await ownerSlider.waitFor();
+  log("等待新 UP 时仅暂停来源相关输入", [true, true, true],
+    [await ownerSlider.isDisabled(), await ownerOffset.isDisabled(), await page.locator("[data-role=settings-oped-skip-seconds]").isEditable()]);
+  const previousThresholds = await readStorage("biligumi.autoWatchThresholds");
+  await setStorage("biligumi.autoWatchThresholds", '{"123456":90}');
   await page.evaluate(() => {
     const anchor = document.querySelector(".up-info-container a");
     anchor.replaceWith(anchor.cloneNode(true));
   });
   await panel.locator('[data-episode-id="2002"].current').waitFor();
+  await page.waitForFunction(() => document.querySelector("[data-role=settings-auto-watch-threshold]")?.value === "90");
+  log("卡片确认后原地恢复阈值与 UP 起点", [true, true], [await ownerSlider.isEnabled(), await ownerOffset.isEnabled()]);
+  await ownerSlider.press("Escape");
+  await ownerSlider.waitFor({ state: "detached" });
+  await setStorage("biligumi.autoWatchThresholds", previousThresholds);
   log("新卡片确认同一 UP 后继续识别，未提交进度", [6, "待确认的新作品", []],
     [(await calls()).length, (await calls()).at(-1).fields.videoTitle, (await requests()).filter(row => row.method === "PATCH")]);
   await setStorage(key, stored);

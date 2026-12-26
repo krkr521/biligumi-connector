@@ -157,6 +157,20 @@ function replaceContext(harness, kind) {
 }
 
 for (const [label, sourcePath] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
+  test(label + ": a draft shows its escaped subject name and writes to the displayed ID", async () => {
+    const harness = createHarness(sourcePath);
+    const { scope, state, controls, calls } = harness;
+    state.subject = { name_cn: "甲 <乙> & 丙" };
+    openRenderedEditor(sourcePath, harness);
+    assert.match(scope.renderCollectionEditorDialog(), /将保存到《甲 &lt;乙&gt; &amp; 丙》（#101）/);
+    controls.comment.value = "原条目的吐槽";
+    await scope.api.saveCollectionEditor();
+    const writes = calls.filter(({ options }) => options.method === "PATCH");
+    assert.equal(writes.length, 1);
+    assert.equal(writes[0].path, "/v0/users/-/collections/101");
+    assert.equal(writes[0].options.body.comment, "原条目的吐槽");
+  });
+
   test(label + ": rendering a leading blank line never turns an untouched comment into a PATCH", async () => {
     for (const prefix of ["\n", "\r\n", "\r", "\n\n"]) {
       const fresh = { ...oldFields, comment: "后台已更新", rate: 9 };

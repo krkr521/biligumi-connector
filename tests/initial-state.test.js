@@ -94,7 +94,9 @@ for (const [platform, path] of [["userscript", USERSCRIPT_PATH], ["extension", E
       longVideoEpisodeVideoOffsets: { video: "-8", bad: true },
       longVideoEpisodeModes: { video: false, bad: "false" },
       disabledAutoProgressVideos: { video: true, bad: [] },
-      syncHistory: { valid: { subjectId: 42, episodeId: "32", episodeSort: 0, syncedAt: 100 }, bad: {} },
+      syncHistory: { valid: { subjectId: 42, episodeId: "32", episodeSort: 0, syncedAt: 100 }, bad: {},
+        known: { accountId: 7, subjectId: 99, episodeId: 100, syncedAt: 102 },
+        invalid: { accountId: 0, subjectId: 99, episodeId: 100, syncedAt: 102 } },
     });
     assert.deepEqual(state.bindings, { valid: 42 });
     assert.deepEqual(state.bindingSubjects, { valid: { names: ["标题"], totalEpisodes: 12, updatedAt: 30 } });

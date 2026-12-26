@@ -3,8 +3,10 @@
     // storage or a listener updates local state while the dialog stays open.
     if (!settingsDialogSnapshots.has(settings)) {
       const { ownerKey, offsetSeconds } = getLongVideoSettingsContext();
+      const scopeKey = getAutoWatchScopeKey();
+      const ownerPending = Boolean(state.waitingForOwnerCard);
       settingsDialogSnapshots.set(settings, {
-        ownerKey, scopeKey: getAutoWatchScopeKey(), subjectId: state.subjectId,
+        ownerPending, ownerKey: ownerPending ? "" : ownerKey, scopeKey: ownerPending ? "" : scopeKey, subjectId: state.subjectId,
         whitelist: formatWhitelistForSettings(),
         characterStripEnabled: state.characterStripEnabled,
         subjectInfoPanelEnabled: state.subjectInfoPanelEnabled,
@@ -81,7 +83,7 @@
       opedSkipHotkey: readSettingsHotkey(settings),
       longVideoEpisodeOffsets: snapshot.ownerKey && !offsetIsInvalid
         ? normalizeLongVideoOffsetSeconds(parsedOffsetSeconds) : snapshot.longVideoEpisodeOffsets,
-      autoWatchThresholds: autoWatchThresholdInput ? normalizeAutoWatchThreshold(thresholdDraft) : snapshot.autoWatchThresholds,
+      autoWatchThresholds: autoWatchThresholdInput && !snapshot.ownerPending ? normalizeAutoWatchThreshold(thresholdDraft) : snapshot.autoWatchThresholds,
       opedSkips: opedSkipEnabledInput?.checked ?? snapshot.opedSkips,
     };
     const changes = Object.fromEntries(Object.entries(draft).filter(([field, value]) => value !== snapshot[field]));

@@ -100,9 +100,11 @@ declare const normalizeAnimeMovieClassifications: typeof import("./long-video").
     const subjectId = value.subjectId === null ? null : initialNumber(value.subjectId);
     const episodeId = initialNumber(value.episodeId);
     const syncedAt = initialNumber(value.syncedAt);
+    const accountId = initialNumber(value.accountId);
+    if (value.accountId !== undefined && (!accountId || !Number.isSafeInteger(accountId) || accountId < 1)) return;
     if (subjectId === undefined || episodeId === undefined || syncedAt === undefined) return;
     return {
-      subjectId, episodeId, syncedAt,
+      ...(accountId ? { accountId } : {}), subjectId, episodeId, syncedAt,
       episodeSort: initialNumber(value.episodeSort) ?? null,
       subjectName: typeof value.subjectName === "string" ? value.subjectName : "",
     };
@@ -209,7 +211,12 @@ declare const normalizeAnimeMovieClassifications: typeof import("./long-video").
     nonMainSearched: false,
     nonMainSearchSeq: 0,
     standaloneSearchExpanded: false,
-    syncHistory: readInitialMap(STORAGE.syncHistory, initialSyncEntry),
+    // The signed-in account is not known yet. Its history is merged from
+    // storage under the binding lock on the first confirmed episode write.
+    syncHistory: readInitialMap(STORAGE.syncHistory, value => {
+      const entry = initialSyncEntry(value);
+      return entry?.accountId ? undefined : entry;
+    }),
     autoEpisodeSyncing: false,
     autoEpisodeSyncLastKey: "",
     autoWatchGeneration: 0,

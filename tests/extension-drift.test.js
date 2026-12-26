@@ -216,8 +216,36 @@ assert.throws(
 );
 
 const updateBindings = extractFunction(extensionSource, "updateBindings", { async: true });
-assert.ok(updateBindings.includes("withBindingsLock("), "updates must take the bindings lock");
-assert.ok(updateBindings.includes("readJsonValueFresh("), "updates must fresh-read inside the lock");
+require("node:test")("ordinary binding edits keep the fresh read, mutation and write inside a single lock", async () => {
+  const trace = [];
+  let held = false;
+  const step = name => {
+    assert.equal(held, true, name + " escaped the bindings lock");
+    trace.push(name);
+  };
+  const sandbox = {
+    state: { routeSelectionKey: "/bangumi/play/ss1" },
+    STORAGE: { bindings: "bindings" },
+    async withBindingsLock(task) {
+      assert.equal(held, false, "recursive lock");
+      held = true;
+      trace.push("lock");
+      try { return await task(); }
+      finally { held = false; trace.push("release"); }
+    },
+    async readJsonValueFresh(key) { step("read " + key); return { saved: 1 }; },
+    normalizeBindings: value => value,
+    async writeJsonValueAsync(key, value) { step("write " + key); assert.equal(value.current, 2); },
+  };
+  runInSandbox(updateBindings, sandbox);
+  const result = await sandbox.updateBindings(bindings => {
+    step("edit");
+    assert.equal(bindings.saved, 1);
+    bindings.current = 2;
+  });
+  assert.equal(result.current, 2);
+  assert.deepEqual(trace, ["lock", "read bindings", "edit", "write bindings", "release"]);
+});
 assert.ok(extractFunction(extensionSource, "bindSubject", { async: true }).includes("updateBindings("));
 
 console.log("extension drift guard tests passed");

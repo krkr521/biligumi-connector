@@ -479,6 +479,7 @@ for (const [platform, file] of [["userscript", USERSCRIPT_PATH], ["extension", E
       const api = fixture(file, [
         "getCurrentBinding", "getCurrentDirectBindingSubjectId", "bindSubject", "unbindSubject", "ensureRouteContext",
         "getCrossOwnerTitleBinding", "getNonMainTitleBinding", "getUniqueTitleBindingByToken", "getTitleBindingSubjectIdsByToken",
+        "clearLongVideoEpisodeModeDecision", "updateLongVideoMap", "initialBoolean",
       ]);
       const source = "title:222|series", key = api.STORAGE.bindings;
       let slash = true;
@@ -494,7 +495,9 @@ for (const [platform, file] of [["userscript", USERSCRIPT_PATH], ["extension", E
         getCurrentCollectionPartContext: () => null, getCurrentCollectionLayoutContext: () => null, getCollectionPartBindingKey: () => "",
         buildCollectionRangeBindingProposal: async () => null, buildLongVideoRangeGroupBindingProposal: async () => null,
         getStoredSubjectDeclaredTotalEpisodeCount: () => null, resolveLongVideoBindingSubject: (id) => ({ id }),
-        requestInlineConfirm: async () => true, clearLongVideoEpisodeModeDecision: noop, resetSubjectSessionState(id) { api.state.subjectId = id; },
+        requestInlineConfirm: async () => true, resetSubjectSessionState(id) { api.state.subjectId = id; },
+        getLongVideoDecisionKey: () => "bvid:BVTEST", getLongVideoLegacyDecisionKey: () => "bvid:BVTEST",
+        resetAutoWatchObservationState: noop,
         removeSubjectInfoPanel: noop, removeCharacterStrip: noop, render: noop, refreshCurrentEpisodeRecognitionState: noop,
         subjectSearchSeq: 0, subjectBindRequestSeq: 0, loadSubjectBundle: async () => {},
       });
@@ -507,7 +510,24 @@ for (const [platform, file] of [["userscript", USERSCRIPT_PATH], ["extension", E
       assert.equal(JSON.parse(api.store[key])["/video/BVtest/"], 101);
       slash = false;
       api.state.subjectId = api.getCurrentBinding();
+      await api.bindingsUpdateQueue;
+      const modes = api.STORAGE.longVideoEpisodeModes;
+      api.store[modes] = JSON.stringify({ "bvid:BVTEST": false, "bvid:BVTEST:p2": true, "bvid:OTHER": true });
+      let releases = 0;
+      api.navigator.locks = { async request(name, options, run) {
+        const value = await run();
+        if (++releases === 1) {
+          // The next tab gets its turn immediately on release.
+          const current = JSON.parse(api.store[modes]);
+          assert.deepEqual(current, { "bvid:OTHER": true });
+          api.store[modes] = JSON.stringify({ ...current, "bvid:BVTEST": true });
+        }
+        return value;
+      } };
       await api.unbindSubject();
+      delete api.navigator.locks;
+      assert.equal(releases, 1, "the original unbind cannot queue another cleanup behind a later choice");
+      assert.equal(JSON.parse(api.store[modes])["bvid:BVTEST"], true);
       assert.equal(api.state.subjectId, null);
       slash = true;
       assert.equal(JSON.parse(api.store[key])["/video/BVtest/"], undefined);

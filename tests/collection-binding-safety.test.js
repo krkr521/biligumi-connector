@@ -599,7 +599,18 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       api.STORAGE.collectionSegmentProgress = "progress";
       api.state.subjectId = 101;
       api.getCollectionMappingRule = () => rule;
-      api.clearLongVideoEpisodeModeDecision = async () => {};
+      let acquisitions = 0, locked = false, modeCleared = false;
+      const enter = api.withBindingsLock;
+      api.withBindingsLock = task => enter(async () => {
+        acquisitions++;
+        assert.equal(locked, false, "the binding lock is not reentrant");
+        locked = true;
+        try { return await task(); } finally { locked = false; }
+      });
+      api.clearLongVideoEpisodeModeDecision = run => run(async () => {
+        assert.equal(locked, true);
+        modeCleared = true;
+      });
       Object.assign(api, extractConstants(source, ["COLLECTION_SEGMENT_PROGRESS_MAX_AGE_MS", "COLLECTION_SEGMENT_PROGRESS_MAX_ENTRIES"]));
       install(source, ["unbindSubject", "removeCollectionMappingRule", "formatCollectionSourceRange",
         "clearCollectionSegmentProgressForRule", "updateStoredCollectionSegmentProgress", "normalizeCollectionSegmentProgress"], api);
@@ -616,11 +627,14 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       if (change === "unchanged") {
         await pending;
         assert.deepEqual(writes, ["mappings", "progress"]);
+        assert.equal(acquisitions, 1, "no other tab may rebind before both cleanups finish");
+        assert.equal(modeCleared, true);
         assert.deepEqual(storage.mappings, {});
         assert.deepEqual(storage.progress, { [newKey]: saved });
         assert.equal(api.state.subjectId, null);
       } else {
         await assert.rejects(pending, /重新确认解绑/);
+        assert.equal(modeCleared, false);
         assert.deepEqual(writes, []);
         assert.deepEqual(storage, before);
         assert.equal(api.state.subjectId, 101);

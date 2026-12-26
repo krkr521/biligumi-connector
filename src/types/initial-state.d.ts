@@ -55,6 +55,7 @@ export type ConnectorState = CollectionState & EpisodeListState & BindingStore &
     ownerCards?: WeakMap<Element, { archive: string; identity: string }>;
     waitingForOwnerCard?: Element | null;
     resumeBindingRefresh?: () => void;
+    deferBindingRefresh?: (retry: () => void) => boolean;
     routeSubjectReuse: CollectionState["subjectBundleContext"];
     routeProgressOwner: CollectionState["collectionRefreshContext"];
     pageTitle: string;

@@ -30,7 +30,7 @@ export interface EpisodeAcknowledgements {
 }
 
 export interface CollectionOperationContext {
-  progressRetry?: Pick<BgmRequestOptions, "withoutProgressLock" | "validateEpisodeProgress"> & { resumed?: boolean; stopped?: Error };
+  progressRetry?: Pick<BgmRequestOptions, "withoutProgressLock" | "validateEpisodeProgress"> & { resumed?: boolean; stopped?: Error; signal?: string };
   progressRefresh?: Pick<CollectionWriteState, "version" | "readSeq" | "publishedRead"> & EpisodeAcknowledgements;
   progressRechecked?: boolean;
   readonly deleting?: boolean;
@@ -71,7 +71,7 @@ export interface CollectionWriteState {
 }
 
 export interface CollectionState {
-  notifyEpisodeChange?: (context: CollectionOperationContext, ids?: readonly number[], type?: 0 | 2, batchIds?: readonly number[]) => Promise<string | undefined>;
+  notifyEpisodeChange?: (context: CollectionOperationContext, ids?: readonly number[], type?: 0 | 2, batchIds?: readonly number[], waitingForRelay?: boolean) => Promise<string | undefined>;
   subjectId: number | null;
   username: string;
   accountId: number | null;

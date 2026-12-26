@@ -19,6 +19,7 @@ export type {
 
 type SubjectName = { id: number; name?: string; name_cn?: string };
 type SyncHistory = Record<string, {
+  accountId?: number;
   subjectId: number | null;
   episodeId: number;
   episodeSort: number | null;
@@ -26,6 +27,7 @@ type SyncHistory = Record<string, {
   syncedAt: number;
 }>;
 type WatchedStatus = 0 | 2;
+type EpisodeRetryReceipt = [key: string, account: number, subject: number, episode: number | null, created: number];
 
 declare const state: Pick<CollectionState,
   "token" | "subjectId" | "accountId" | "accountVersion" | "busy" | "busyOwner" | "message" | "error" | "episodeCollections" | "collectionEditContext" | "collectionRefreshContext" | "manualProgressWrites" | "notifyEpisodeChange"
@@ -353,6 +355,30 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     window.close();
   }
 
+  // The first seven fields remain readable by earlier tabs. Preserve only
+  // outstanding relay decisions, not an event history. Episode 0 covers
+  // a batch, null means a newer action displaced this particular retry.
+  function readEpisodeRetryReceipts(value: string): EpisodeRetryReceipt[] {
+    const tail = value.split("|", 8)[7];
+    if (!tail || tail.length > 4096) return [];
+    let records: unknown;
+    try { records = JSON.parse(tail); } catch (_) { return []; }
+    if (!Array.isArray(records)) return [];
+    const now = Date.now();
+    return records.slice(-32).filter(row => Array.isArray(row) && row.length === 5
+      && typeof row[0] === "string" && /^[a-z0-9]{1,16}:\d{1,12}$/.test(row[0])
+      && Number.isSafeInteger(row[1]) && row[1] > 0 && Number.isSafeInteger(row[2]) && row[2] > 0
+      && (row[3] === null || (Number.isSafeInteger(row[3]) && row[3] >= 0))
+      && Number.isSafeInteger(row[4]) && row[4] <= now && row[4] > now - 24 * 60 * 60 * 1000);
+  }
+
+  function isEpisodeRetrySuperseded(signal: string, latest: string): boolean {
+    if (signal === latest) return false;
+    const [subject, sender, sequence, account] = signal.split("|", 4);
+    return readEpisodeRetryReceipts(latest).some(([key, owner, target, episode]) =>
+      key === sender + ":" + sequence && owner === Number(account) && target === Number(subject) && episode === null);
+  }
+
   // Acknowledgements are scoped by public account and episode IDs, never by
   // credentials. Only a read with this page's account can update its display.
   function bindEpisodeProgressChanges(): (value: unknown) => void {
@@ -429,7 +455,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     };
     // Covers a suspended tab or an adapter without change listeners.
     window.addEventListener("focus", () => invalidate());
-    state.notifyEpisodeChange = (context, ids, type, batchIds) => {
+    state.notifyEpisodeChange = (context, ids, type, batchIds, waitingForRelay) => {
       const signal = [context.subjectId, source, ++sequence];
       if (state.accountId && context.accountVersion === state.accountVersion && context.token === state.token) {
         signal.push(state.accountId, ids?.join(",") || "");
@@ -448,8 +474,30 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         }
       }
       // A storage failure cannot turn a successful PATCH into a retry.
-      const value = signal.join("|");
-      return writeValueAsync(STORAGE.episodeChange, value).then(() => value, () => undefined);
+      // Different episodes can finish in parallel. Merge their receipts under
+      // a short storage lock, never across a network request or a prompt.
+      return withBindingsLock(async () => {
+        const previous = await readValueFresh(STORAGE.episodeChange, "").catch(() => "");
+        const receipts = readEpisodeRetryReceipts(previous);
+        const accountId = Number(signal[3]);
+        if (accountId && ids?.length) {
+          for (const receipt of receipts) {
+            const [, account, subject, id] = receipt;
+            if (id !== null && account === accountId && subject === context.subjectId
+              && (!id || ids.includes(id) || batchIds?.includes(id))) receipt[3] = null;
+          }
+          if (waitingForRelay) {
+            receipts.push([source + ":" + signal[2], accountId, context.subjectId, context.progressRetry ? 0 : ids[0], Date.now()]);
+          }
+        }
+        if (receipts.length) {
+          while (signal.length < 7) signal.push("");
+          signal.push(JSON.stringify(receipts.slice(-32)));
+        }
+        const value = signal.join("|");
+        await writeValueAsync(STORAGE.episodeChange, value);
+        return value;
+      }).catch(() => undefined);
     };
     return value => {
       if (typeof value !== "string") return;
@@ -553,7 +601,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         };
         retry.withoutProgressLock = async ask => {
           const remote = writes.remoteProgressVersion;
-          const signal = await readValueFresh(STORAGE.episodeChange, "");
+          const signal = retry.signal ?? await readValueFresh(STORAGE.episodeChange, "");
           const previous = new Map(state.episodeCollections.map(row => [row.episode.id, row.type]));
           release?.();
           release = undefined;
@@ -577,8 +625,9 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
           });
           const [latest, token] = await Promise.all([readValueFresh(STORAGE.episodeChange, ""), readValueFresh(STORAGE.token, "")]);
           const [subject, , , account] = latest.split("|");
-          const changed = latest !== signal && subject === String(context.subjectId)
-            && (!account || !state.accountId || account === String(state.accountId));
+          const changed = (latest !== signal && subject === String(context.subjectId)
+            && (!account || !state.accountId || account === String(state.accountId)))
+            || (retry.signal && isEpisodeRetrySuperseded(retry.signal, latest));
           if (!currentTarget()) return "cancel";
           const live = getNormalEpisodes();
           if (token !== context.token || !bound || !hasCollection() || deletion !== writes.deletionVersion
@@ -1098,7 +1147,8 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     let withoutProgressLock: BgmRequestOptions["withoutProgressLock"] = wait && (async ask => {
       // A missing PATCH reply can already be committed. Tell the next
       // lock holder to read the server before diffing its own target.
-      await state.notifyEpisodeChange?.(context, episodeIds);
+      const signal = await state.notifyEpisodeChange?.(context, episodeIds, undefined, undefined, true);
+      if (context.progressRetry) context.progressRetry.signal = signal;
       try {
         return await wait(ask);
       } catch (error) {
@@ -1155,7 +1205,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
           // Just like a batch, a lost single-episode reply may already
           // have changed the server. Announce uncertainty before unlocking.
           const accountId = state.accountId;
-          const sent = await state.notifyEpisodeChange?.(context, episodeIds);
+          const sent = await state.notifyEpisodeChange?.(context, episodeIds, undefined, undefined, true);
           // A failed notification may leave an older reset in storage.
           // Snapshot it before unlocking so it cannot retire a newer click.
           const before = sent ?? (accountId && state.notifyEpisodeChange
@@ -1176,8 +1226,8 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
             const latest = await readValueFresh(STORAGE.episodeChange, "").catch(() => null);
             if (latest == null || !current()) return "cancel";
             const [subject, sender, , account, affected, , unchanged] = latest.split("|");
-            if (latest !== before && sender && subject === String(context.subjectId)
-              && account === String(accountId) && [affected, unchanged].some(list => list?.split(",").includes(String(id)))) {
+            if ((sent && isEpisodeRetrySuperseded(sent, latest)) || (latest !== before && sender && subject === String(context.subjectId)
+              && account === String(accountId) && [affected, unchanged].some(list => list?.split(",").includes(String(id))))) {
               writes.progressStale = { ...writes.progressStale };
               reply.superseded = true;
               cancelPendingAutoWatch(episodeIds);
@@ -1291,6 +1341,10 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
   // confirmed and its progress must not wait for another storage operation.
   async function recordEpisodeSync(episodeIds: number[]): Promise<void> {
     try {
+      // Capture the confirmed writer before the storage lock can suspend us.
+      // Never assign a signed-in watch to an unowned legacy record.
+      const accountId = state.accountId;
+      if (state.token && !accountId) return;
       const byId = new Map(getNormalEpisodes().map((ep) => [Number(ep.id), ep]));
       const syncedAt = Date.now();
       const subjectId = state.subjectId;
@@ -1301,7 +1355,8 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         const ep = byId.get(episodeId);
         if (!ep) continue;
         const sort = getEpisodeSortValue(ep);
-        additions.push({ subjectId, episodeId, episodeSort: Number.isFinite(sort) ? sort : null, subjectName, syncedAt });
+        additions.push({ ...(accountId ? { accountId } : {}), subjectId, episodeId,
+          episodeSort: Number.isFinite(sort) ? sort : null, subjectName, syncedAt });
       }
       if (!additions.length) return;
 
@@ -1313,7 +1368,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         const stored = await readJsonValueFresh(STORAGE.syncHistory, {}) as Record<string, unknown>;
         const merged = pruneSyncHistory(stored, additions);
         await writeJsonValueAsync(STORAGE.syncHistory, stored);
-        if (state.syncHistory === local) state.syncHistory = merged;
+        if (state.syncHistory === local && state.accountId === accountId) state.syncHistory = merged;
       });
     } catch (_) {
       // Never replay a successful progress update because local history failed.
@@ -1324,7 +1379,8 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     // Keep unrecognized records and untouched legacy fields on disk. Only
     // validated entries participate in the in-memory view and the size cap.
     const history = normalizeStoredMap(stored, initialSyncEntry);
-    const identity = (entry: SyncHistory[string]) => `${entry.subjectId}_id:${entry.episodeId}`;
+    const prefix = (entry: SyncHistory[string]) => entry.accountId ? `account:${entry.accountId}:` : "";
+    const identity = (entry: SyncHistory[string]) => `${prefix(entry)}${entry.subjectId}_id:${entry.episodeId}`;
     const existing = new Map(Object.entries(history).map(([key, entry]) => [identity(entry), key]));
     for (const entry of additions) {
       const id = identity(entry);
@@ -1345,6 +1401,11 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     for (const key of newest.slice(300)) {
       delete history[key];
       delete stored[key];
+    }
+    // The size limit covers the whole local store. Only publish this
+    // account's entries to the active panel, including after a tab switch.
+    for (const key of Object.keys(history)) {
+      if (history[key].accountId !== additions[0]?.accountId) delete history[key];
     }
     return history;
   }

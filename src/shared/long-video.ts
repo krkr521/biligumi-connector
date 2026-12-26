@@ -205,8 +205,9 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
     name: K,
     update: (draft: (typeof state)[K]) => (typeof state)[K] | null,
     checkAutoIdentify = false,
+    run = withBindingsLock,
   ): Promise<boolean> {
-    return withBindingsLock(async () => {
+    return run(async () => {
       const latest = await readJsonValueFresh(STORAGE[name], {}) as (typeof state)[K];
       // The preference listener can be queued behind this automatic save.
       // A disabled default must also cause a pending bind to ask again.
@@ -794,7 +795,7 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
     return changed;
   }
 
-  async function clearLongVideoEpisodeModeDecision(): Promise<void> {
+  async function clearLongVideoEpisodeModeDecision(run?: Platform["withBindingsLock"]): Promise<void> {
     const key = getLongVideoDecisionKey();
     const legacyKey = getLongVideoLegacyDecisionKey();
     if (!key) return;
@@ -807,7 +808,7 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
         if (k.startsWith(partPrefix)) delete next[k];
       }
       return next;
-    });
+    }, false, run);
     if (key === getLongVideoDecisionKey()) resetAutoWatchObservationState();
   }
 

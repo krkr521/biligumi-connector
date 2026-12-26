@@ -1,5 +1,6 @@
   async function resetSettingsToDefaults() {
     const settings = document.getElementById(SETTINGS_ID);
+    const ownerPending = Boolean(state.waitingForOwnerCard);
     if (!(await requestInlineConfirm({ context: "settings", danger: true, confirmLabel: "恢复默认", message: "将界面与自动回退设置恢复为默认值？\n自动回退会关闭；Access Token 与白名单不会被清除。" }))) return;
     if (!settings || settings !== document.getElementById(SETTINGS_ID)) return;
     const snapshot = getSettingsDialogSnapshot(settings);
@@ -8,7 +9,7 @@
       subjectInfoPanelEnabled: DEFAULT_SUBJECT_INFO_PANEL_ENABLED,
       longVideoEpisodeGuessEnabled: false,
       opedSkipSeconds: DEFAULT_OPED_SKIP_SECONDS,
-      autoWatchThresholds: DEFAULT_AUTO_WATCH_THRESHOLD,
+      ...(!ownerPending && !snapshot.ownerPending ? { autoWatchThresholds: DEFAULT_AUTO_WATCH_THRESHOLD } : {}),
       opedSkips: true,
     };
     // Display the confirmed reset immediately, keeping unrelated drafts and
@@ -22,7 +23,7 @@
       "auto-watch-threshold": defaults.autoWatchThresholds,
     })) {
       const input = settings.querySelector(`[data-role='settings-${role}']`);
-      if (!input) continue;
+      if (!input || value === undefined) continue;
       if (typeof value === "boolean") input.checked = value;
       else input.value = String(value);
     }

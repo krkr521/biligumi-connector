@@ -70,6 +70,7 @@
     state.subjectBundleContext = null;
     state.username = "";
     state.accountId = null;
+    state.syncHistory = {};
     state.accountVersion = (state.accountVersion || 0) + 1;
     for (const scope of state.collectionWriteScopes.values()) scope.closed = true;
     state.collectionWriteScopes.clear();
@@ -139,7 +140,7 @@
     const input = settings?.querySelector("[data-role='settings-auto-watch-threshold']");
     // Update the baseline with the displayed value so closing the dialog
     // cannot write it back over a later change made in a different tab.
-    if (!snapshot || snapshot.pendingReset || snapshot.savingFields?.has("autoWatchThresholds")
+    if (!snapshot || snapshot.ownerPending || snapshot.pendingReset || snapshot.savingFields?.has("autoWatchThresholds")
       || !input || input.value !== String(snapshot.autoWatchThresholds)) return;
     snapshot.autoWatchThresholds = normalizeAutoWatchThreshold(state.autoWatchThresholds[snapshot.scopeKey]);
     input.value = String(snapshot.autoWatchThresholds);

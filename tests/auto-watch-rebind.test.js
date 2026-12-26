@@ -39,7 +39,7 @@ function harness(file) {
     getCurrentCollectionPartContext: () => null, getCollectionPartBindingKey: () => "",
     getCurrentVideoPartContext: () => null, getCurrentAvEpisodePart: () => null,
     getCurrentLongVideoBindingSource: () => null, getBindingKeysForCurrentPage: () => ["BVtest"],
-    requestInlineConfirm: async () => true, updateBindings: update,
+    requestInlineConfirm: async () => true, updateBindings: update, withBindingsLock: task => task(),
     buildCollectionRangeBindingProposal: async () => null, buildLongVideoRangeGroupBindingProposal: async () => null,
     getStoredSubjectDeclaredTotalEpisodeCount: () => null, resolveLongVideoBindingSubject: (id) => ({ id }),
     getPageTitle: () => "第1集", getSeriesTitle: () => "", detectCurrentEpisodeNo: () => 1, refreshStandaloneEpisodeInference: async () => null,
@@ -161,6 +161,7 @@ function bindingEvents(file) {
   const source = readSource(file);
   const timers = [], loads = [], renders = [];
   scope.STORAGE.bindingSubjects = "subjects";
+  scope.episodeContextRefreshSeq = 1;
   storage.subjects = {};
   Object.assign(scope, {
     getTitleBindingTitleToken: () => "series", getNonMainPreviewTitleToken: () => "",
@@ -175,7 +176,7 @@ function bindingEvents(file) {
   runInSandbox(["getCollectionMappingRules", "getCollectionMappingResolution", "getCollectionMappingRule",
     "getCollectionMappedEpisodeNo", "getCollectionPartDirectBindingSubjectId", "getCollectionPartBindingKey",
     "normalizeBindingSubjects", "isUsableBindingEvidence", "refreshCurrentBindingIfChanged", "getCurrentBinding",
-    "bindCurrentBindingChanges"].map(name => extractFunction(source, name)).join("\n"), scope);
+    "bindCurrentBindingChanges", "refreshEpisodeContextIfChanged"].map(name => extractFunction(source, name)).join("\n"), scope);
   const notify = scope.bindCurrentBindingChanges();
   const change = (key, value) => {
     const previous = storage[key];
@@ -739,6 +740,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       state[key] = true;
       state.autoWatchLastVideoTime = 78;
       change("mappings", { BVTEST: [rule] });
+      scope.refreshEpisodeContextIfChanged(1);
       await settle();
       assert.equal(state.autoWatchLastVideoTime, 0, key);
       assert.equal(timers.length, 0);
@@ -750,6 +752,41 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       await settle();
       assert.deepEqual(renders, [[202, 1]], key);
     }
+  });
+
+  test(label + ": a delayed title poll keeps the editor draft when storage changes before its notification", async () => {
+    for (const scenario of ["poll only", "before event", "queued event", "new title", "new route"]) {
+      const { scope, state, storage, change, notify, settle, loads } = bindingEvents(file);
+      if (scenario === "queued event") change("bindings", { BVtest: 202 });
+      else storage.bindings = { BVtest: 202 };
+      state.collectionEditorOpen = true;
+      const editor = state.collectionEditorContext = { subjectId: 101 };
+      scope.refreshEpisodeContextIfChanged(1);
+      if (scenario === "before event") notify("bindings", '{"BVtest":101}', '{"BVtest":202}');
+      state.resumeBindingRefresh?.();
+      await settle();
+      assert.equal(state.subjectId, 101, scenario);
+      assert.equal(state.collectionEditorContext, editor, scenario);
+      assert.deepEqual(loads, [], scenario);
+      if (scenario === "new title") scope.episodeContextRefreshSeq++;
+      if (scenario === "new route") scope.routeRefreshSeq++;
+      state.collectionEditorOpen = false;
+      state.collectionEditorContext = null;
+      state.resumeBindingRefresh?.();
+      await settle();
+      assert.deepEqual(loads, scenario.startsWith("new ") ? [] : [202], scenario);
+      assert.equal(state.resumeBindingRefresh, undefined, scenario);
+    }
+  });
+
+  test(label + ": a normal busy load without a storage event still resolves late page data", async () => {
+    const { scope, state, storage, settle, loads } = bindingEvents(file);
+    state.busy = true;
+    storage.bindings = { BVtest: 202 };
+    scope.refreshEpisodeContextIfChanged(1);
+    await settle();
+    assert.deepEqual(loads, [202]);
+    assert.equal(state.resumeBindingRefresh, undefined);
   });
 
   test(label + ": an unbind and immediate restoration retire the old playback without a duplicate load", async () => {

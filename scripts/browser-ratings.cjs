@@ -2,7 +2,7 @@
 
 const assert = require("node:assert/strict");
 
-module.exports = async function ratings({ page, io, isExt, panel, url, video, html, action, requests, wait, log }) {
+module.exports = async function ratings({ page, io, isExt, panel, url, video, html, action, requests, setStorage, wait, log }) {
   const progress = panel.locator("[data-role=progress]");
   const displayed = () => panel.locator("[data-action=rate-star].active").count();
   const rate = value => panel.locator('[data-action="rate-star"][data-rate="' + value + '"]').click();
@@ -120,4 +120,19 @@ module.exports = async function ratings({ page, io, isExt, panel, url, video, ht
   await setCount(2);
   log("改写跟踪参数后评分不覆盖已确认的单集撤销", ["0", [[1001, 0], [1001, 2]]],
     [afterRating, (await episodeRequests("PATCH")).map(({ body }) => [...body.episode_id, body.type])]);
+
+  await page.goto(url + "?case=editor-rebind");
+  await progress.waitFor();
+  await action("edit-collection").click();
+  const comment = page.locator("[data-role=edit-comment]");
+  await comment.fill("原条目的吐槽");
+  await io.evaluate(() => { fixture.requests.length = 0; });
+  await setStorage("biligumi.bindings", JSON.stringify({ [video]: 202 }));
+  await wait(900); // Let the 250/800 ms title checks observe the remote change.
+  assert.ok(await comment.isVisible(), "跨页改绑不应关闭编辑窗口");
+  const target = await page.locator("[data-role=collection-target]").innerText();
+  await page.locator("[data-action=collection-save]").click();
+  await panel.getByText("另一部动画", { exact: true }).first().waitFor();
+  const edits = (await requests()).filter(req => req.method === "PATCH").map(req => [req.p, req.body.comment]);
+  log("改绑后保留草稿，保存到原条目后再切换", ["将保存到《测试动画》（#101）", [["/v0/users/-/collections/101", "原条目的吐槽"]]], [target, edits]);
 };

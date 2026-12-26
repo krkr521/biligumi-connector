@@ -38,6 +38,7 @@ declare const showError: typeof import("./relay").showError;
     // second before Bilibili changes the URL. The old page must not adopt that
     // half-updated selection and invalidate its loaded subject bundle.
     if (isVideoCollectionSelectionAheadOfRoute()) return;
+    if (state.deferBindingRefresh?.(() => refreshEpisodeContextIfChanged(seq, previousPartKey))) return;
     const rawTitle = getPageTitle();
     refreshCurrentBindingIfChanged();
     // The official series title can settle without a new episode or binding.

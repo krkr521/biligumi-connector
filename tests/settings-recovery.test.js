@@ -95,6 +95,38 @@ function settingsFixture(source, store = new Map()) {
   return { api, inputs, errors, store, toggleRelay, reads: () => reads.length, writes, reopen };
 }
 
+function waitingOwnerFixture(source) {
+  const fixture = settingsFixture(source);
+  const { api, inputs, store } = fixture;
+  const settings = api.document.getElementById("settings");
+  const threshold = inputs["auto-watch-threshold"];
+  const offset = inputs["long-video-offset"] = { value: "00:00:00", disabled: true, setCustomValidity: noop };
+  threshold.disabled = true;
+  inputs["threshold-owner"] = {};
+  inputs["offset-owner"] = {};
+  runInSandbox(functions(source, ["syncPendingOwnerSettings", "formatLongVideoOwnerHelp", "formatTimecode",
+    "parseTimecode", "normalizeLongVideoOffsetSeconds", "pad2"]), api);
+  let owner = "";
+  Object.assign(api, {
+    getCurrentRouteSelectionKey: () => api.state.routeSelectionKey,
+    getPageOwnerInfo: () => ({ mid: owner }), getAutoWatchScopeKey: () => owner || "scope",
+    getAutoWatchScopeLabel: () => owner, refreshLongVideoSettingsHelp: noop,
+    getLongVideoSettingsContext: () => ({ ownerKey: owner ? "mid:" + owner : "", ownerLabel: owner, offsetSeconds: owner ? 120 : 0 }),
+  });
+  Object.assign(api.state, { waitingForOwnerCard: {}, autoWatchThresholds: { scope: 80, 42: 100, 99: 70 } });
+  store.set(api.STORAGE.autoWatchThresholds, JSON.stringify(api.state.autoWatchThresholds));
+  store.set(api.STORAGE.longVideoEpisodeOffsets, '{"mid:42":120,"mid:99":300}');
+  store.set(api.STORAGE.opedSkips, "{}");
+  api.settingsDialogSnapshots.delete(settings);
+  const snapshot = api.getSettingsDialogSnapshot(settings);
+  const arrive = mid => {
+    api.state.waitingForOwnerCard = null;
+    owner = mid;
+    api.syncPendingOwnerSettings(settings);
+  };
+  return { ...fixture, threshold, offset, snapshot, arrive };
+}
+
 function loginFixture(source, status = "awaiting-login") {
   const fixture = settingsFixture(source);
   const { api, store } = fixture;
@@ -510,6 +542,50 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     api.state.subjectId = 202;
     assert.equal(api.getAutoWatchThreshold(), api.DEFAULT_AUTO_WATCH_THRESHOLD);
     assert.deepEqual(structuredClone(api.getOpedSkipConfig()), { enabled: false, seconds: 85 });
+  });
+
+  test(label + ": pending owner controls never save a fallback and become editable in the same dialog", async () => {
+    const { api, store, threshold, offset, inputs, snapshot, arrive } = waitingOwnerFixture(source);
+    threshold.value = "50";
+    inputs["oped-skip-seconds"].value = "73";
+    await api.queueApplySettingsFromDialog();
+    assert.equal(store.get(api.STORAGE.opedSkipSeconds), "73");
+    assert.deepEqual(JSON.parse(store.get(api.STORAGE.autoWatchThresholds)), { scope: 80, 42: 100, 99: 70 });
+    inputs["oped-skip-seconds"].value = "57";
+    arrive("42");
+    assert.deepEqual([threshold.value, threshold.disabled, offset.value, offset.disabled], ["100", false, "00:02:00", false]);
+    assert.equal(inputs["oped-skip-seconds"].value, "57");
+    assert.equal(snapshot.scopeKey, "42");
+    assert.match(inputs["threshold-owner"].textContent, /42/);
+    assert.match(inputs["offset-owner"].textContent, /42/);
+  });
+
+  test(label + ": pending reset confirmation does not acquire an uploader that arrived meanwhile", async () => {
+    const { api, store, threshold, arrive } = waitingOwnerFixture(source);
+    const gate = Promise.withResolvers();
+    api.requestInlineConfirm = () => gate.promise;
+    const reset = api.resetSettingsToDefaults();
+    arrive("42");
+    gate.resolve(true);
+    await reset;
+    assert.equal(threshold.value, "100");
+    assert.deepEqual(JSON.parse(store.get(api.STORAGE.autoWatchThresholds)), { scope: 80, 42: 100, 99: 70 });
+  });
+
+  test(label + ": an owner change during a queued edit cannot redirect its threshold or offset", async () => {
+    const { api, store, threshold, offset, arrive } = waitingOwnerFixture(source);
+    const gate = Promise.withResolvers();
+    api.withBindingsLock = task => gate.promise.then(task);
+    arrive("42");
+    threshold.value = "90";
+    offset.value = "00:07:00";
+    const saving = api.queueApplySettingsFromDialog();
+    await new Promise(setImmediate);
+    arrive("99");
+    gate.resolve();
+    assert.equal(await saving, true);
+    assert.deepEqual(JSON.parse(store.get(api.STORAGE.autoWatchThresholds)), { scope: 80, 42: 90, 99: 70 });
+    assert.deepEqual(JSON.parse(store.get(api.STORAGE.longVideoEpisodeOffsets)), { "mid:42": 420, "mid:99": 300 });
   });
 
   test(label + ": reset uses the subject and UP displayed when the settings dialog opened", async () => {

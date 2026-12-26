@@ -193,7 +193,7 @@
     const input = wrapper.querySelector("[data-role='settings-auto-watch-threshold']");
     const value = wrapper.querySelector("[data-role='settings-auto-watch-threshold-value']");
     if (!input || !value) return;
-    value.textContent = `${normalizeAutoWatchThreshold(input.value)}%`;
+    value.textContent = input.disabled ? "待确认" : `${normalizeAutoWatchThreshold(input.value)}%`;
   }
 
   function removeModal() {
@@ -204,6 +204,7 @@
   function syncSettingsDialog() {
     const existing = document.getElementById(SETTINGS_ID);
     if (state.settingsOpen && !existing) mountModal("settings-cancel", renderSettingsDialog());
+    if (state.settingsOpen && existing && !state.waitingForOwnerCard) syncPendingOwnerSettings(existing);
     if (state.collectionEditorOpen) {
       if (!existing) mountModal("collection-cancel", renderCollectionEditorDialog());
       // Keep the form and draft intact. Only the recovery actions change during a retry.
