@@ -35,7 +35,7 @@ type MovieSubject = InferenceSubject;
 type MovieClassification = { isMovie: boolean; checkedAt: number | string };
 type MovieCache = Record<string, MovieClassification>;
 type VideoFlags = Record<string, boolean>;
-type AiVideoKind = "single" | "multi" | "movie" | "commentary" | "unverified";
+type AiVideoKind = "single" | "multi" | "movie" | "commentary" | "unverified" | "unavailable";
 type AiVideoAdvice = { kind: AiVideoKind; segment?: EpisodeSegment; inferredSpan?: boolean };
 type LongVideoMaps = {
   longVideoEpisodeVideoOffsets: Record<string, number>;
@@ -406,7 +406,7 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
   // user's BV-wide mode map, or use the upload duration to choose episodes.
   function getAiLongVideoAdvice(kind: AiVideoKind, subjectId: number, duration: number): AiVideoAdvice | null {
     if (!(duration > LONG_VIDEO_MIN_DURATION_SECONDS) || !/^\/video\/BV/i.test(location.pathname)) return null;
-    if (kind === "unverified") return null;
+    if (kind === "unverified" || kind === "unavailable") return null;
     if (kind === "commentary") return { kind };
     const part = getCurrentVideoPartContext();
     if (!part) return null;

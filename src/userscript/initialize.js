@@ -4,6 +4,12 @@
     bindAccessTokenChanges();
     const onEpisodeChange = bindEpisodeProgressChanges();
     if (typeof GM_addValueChangeListener === "function") {
+      const onBindingChange = bindCurrentBindingChanges();
+      for (const key of [STORAGE.bindings, STORAGE.collectionMappings]) {
+        GM_addValueChangeListener(key, (_key, before, after, remote) => {
+          if (remote) onBindingChange(key, before, after);
+        });
+      }
       GM_addValueChangeListener(STORAGE.episodeChange, (_key, _previous, value, remote) => {
         if (remote) onEpisodeChange(value);
       });

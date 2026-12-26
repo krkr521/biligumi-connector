@@ -7,9 +7,14 @@
         // A replacement player or newly loaded movie metadata can invalidate
         // the question. Keep pending manual bindings and explicit saves intact.
         const { reason } = getLongVideoBindReadiness(video);
-        if (reason === "short_duration" || reason === "anime_movie" || reason === "recognized_video") {
+        if (reason === "short_duration" || reason === "anime_movie" || reason === "recognized_video" || reason === "decision_known") {
           clearLongVideoBindingPrompt({ render: true });
           return false;
+        }
+        // If AI was switched off, restore the normal local default. Do
+        // not retry a failed storage write or interrupt a manual binding.
+        if (reason === "auto_identify" && prompt.aiUnavailable) {
+          clearLongVideoBindingPrompt({ render: true });
         }
       }
       return true;

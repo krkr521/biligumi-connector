@@ -206,8 +206,23 @@
     let boundList = null;
     let videoDecision = null;
     let nonMainStamp = null;
+    const recent = new Map();
+
+    // A short visit to another P can retire the panel before the next
+    // recognition starts. Reattach only the identical public request, never
+    // an old candidate object, selection, or write. Keep one entry per step.
+    function askUnbound(key, fields, raw, manual, identity = "") {
+      const step = fields.playlistMatch ? "preview" : "title";
+      const signature = JSON.stringify([key, fields, identity]);
+      const previous = recent.get(step);
+      if (!manual && previous?.signature === signature) return previous.reply;
+      const reply = requestAiTitle(fields, raw);
+      recent.set(step, { signature, reply });
+      return reply;
+    }
 
     function forgetAnalysis() {
+      recent.clear();
       playlist = null;
       boundList = null;
       videoDecision = null;
@@ -315,7 +330,10 @@
     }
 
     function current(key = selection()) {
-      return active && active.key === key && active.index === chapterIndex();
+      // A late H1 or selected P can replace the initial metadata without
+      // changing the URL. Never rank the new rows using the old title.
+      return active && active.key === key && active.index === chapterIndex()
+        && (!active.titleStamp || active.titleStamp === videoStamp());
     }
 
     function matchInput() {
@@ -399,6 +417,7 @@
       const subject = state.subjectId || null;
       if (lastSubject !== subject) {
         lastSubject = subject;
+        recent.clear();
         reset();
         cached = null;
       }
@@ -412,8 +431,7 @@
         if (document.hidden) return;
         const key = selection();
         if (key && !state.subjectId && current(key) && active.result && state.nonMainResults?.length) preparePreview();
-        if (!key || (key === lastAttempt && !state.subjectId)
-          || (current(key) && (active.pending || (active.error && !active.signature)))) return;
+        if (!key || (current(key) && (!state.subjectId || active.pending || (active.error && !active.signature)))) return;
         const signature = JSON.stringify(matchInput());
         if (current(key) && active.signature === signature) return;
         // Let the sidebar and P title settle before sending a single request.
@@ -468,6 +486,7 @@
         if (request.index) {
           await recognizeChapter(request, input, raw, manual);
         } else {
+          request.titleStamp = videoStamp();
           const source = playlist && !manual && getAiPlaylistSource();
           const reusable = source && playlist.scope === source.scope && playlist.parts.length <= source.parts.length
             && playlist.parts.every((title, i) => source.parts[i] === title)
@@ -487,10 +506,9 @@
             }
           } else {
             if (manual) forgetAnalysis();
-            const stamp = videoStamp();
-            const result = await requestAiTitle(fields, raw);
-            if (active === request && current() && stamp === videoStamp()) {
-              nonMainStamp = result.kind === "preview" || result.kind === "clip" ? stamp : null;
+            const result = await askUnbound(key, fields, raw, manual);
+            if (active === request && current()) {
+              nonMainStamp = result.kind === "preview" || result.kind === "clip" ? request.titleStamp : null;
             }
             request.result = preserveAiTitleLanguage(result, fields);
             const recovery = getAiEchoRecovery(request.result);
@@ -539,6 +557,9 @@
         const id = state.subjectId;
         if (!hasVideoDecision(id) || manual) {
           const stamp = videoStamp();
+          // A manual choice made while the model was answering wins.
+          const live = () => active === request && current() && stamp === videoStamp()
+            && getLongVideoEpisodeModeDecision() == null;
           const duration = Math.round(getLongVideoDurationSeconds(getActiveVideoElement()));
           const playlistMatch = {
             candidates: aiPlaylistCandidates([state.subject]), parts: [], firstPart: 1, includeEpisodeSpan: true,
@@ -546,14 +567,23 @@
           };
           try {
             const reply = await requestAiTitle({ ...fields, playlistMatch }, raw);
-            if (active !== request || !current() || stamp !== videoStamp()) return;
-            rememberVideoDecision(stamp, id, reply);
+            if (!live()) return;
+            const prompt = state.longVideoBindingPrompt;
+            if (prompt?.saving && prompt.mode === "identify" && prompt.subjectId === id) {
+              // Keep the previous retry available if the queued save fails.
+              if (!videoDecision?.error) return;
+            } else rememberVideoDecision(stamp, id, reply);
           } catch (error) {
-            if (active === request && current() && stamp === videoStamp()) {
-              videoDecision = { stamp, id, kind: error?.errorKind === "invalid-video" ? "unverified" : null };
-            }
-            throw error;
+            if (!live()) return;
+            rememberVideoFailure(stamp, id, error);
           }
+        }
+        // Late sidebar metadata may change the request signature. Keep
+        // the retry button without resubmitting a paid classification.
+        if (videoDecision.error) {
+          request.videoError = true;
+          request.error = videoDecision.error;
+          return;
         }
         if (["multi", "commentary", "movie", "unverified"].includes(longVideoKind(id))) {
           request.fixed = true;
@@ -626,6 +656,11 @@
         position: kind === "single" ? position : null };
     }
 
+    function rememberVideoFailure(stamp, id, error) {
+      videoDecision = { stamp, id, kind: error?.errorKind === "invalid-video" ? "unverified" : "unavailable",
+        error: error?.message || "AI 识别失败，请重试。" };
+    }
+
     function hasVideoDecision(id) {
       return videoDecision != null && (videoDecision.id === id || videoDecision.kind === "commentary")
         && videoDecision.stamp === videoStamp();
@@ -645,10 +680,14 @@
 
     function longVideoKind(id) {
       if (!enabled || !allowed() || !settled()) return null;
+      // Even if the first pass failed, the user can still bind a local
+      // search result. Do not silently make that a compilation decision.
+      if (!state.subjectId && active?.error && !active.result && current()) return "unavailable";
       // A failed preview has no selected candidate. Require confirmation
       // for this part, but allow a new match once the subject is bound.
       if (videoDecision?.kind && videoDecision.stamp === videoStamp()) {
-        if (videoDecision.kind === "commentary" || videoDecision.id === id) return videoDecision.kind;
+        if (videoDecision.kind === "commentary" || videoDecision.id === id
+          || (videoDecision.kind === "unavailable" && videoDecision.id == null)) return videoDecision.kind;
         return "unverified";
       }
       return confirmedSingle(id) != null ? "single" : null;
@@ -793,7 +832,7 @@
             candidates, parts: mapParts ? parts.slice(firstPart - 1) : [],
             firstPart, partCount, videoDurationSeconds: duration,
           };
-          const reply = await requestAiTitle({ ...fields, playlistMatch }, raw);
+          const reply = await askUnbound(request.key, { ...fields, playlistMatch }, raw, manual, identity);
           if (!live() || (video && stamp !== videoStamp())) {
             item.stale = true;
             return;
@@ -851,8 +890,8 @@
           item.issue = "未识别集数";
         } else if (!source && !["multi", "commentary", "movie"].includes(videoKind)) item.issue = request.issue;
       } catch (error) {
-        if (error?.errorKind === "invalid-video" && stamp && live() && stamp === videoStamp()) {
-          videoDecision = { stamp, id: null, kind: "unverified" };
+        if (stamp && !subjectOnly && (long || !duration) && live() && stamp === videoStamp()) {
+          rememberVideoFailure(stamp, null, error);
         }
         item.error = error?.message || "AI 识别失败，请重试。";
       } finally {
@@ -867,7 +906,7 @@
       if (state.subjectId) return undefined;
       if (key === null) return undefined;
       if (!key) return "";
-      if (!current(key)) return lastAttempt === key ? undefined : "";
+      if (!current(key)) return "";
       if (active.result) return aiSearchTerms(active.result)[0];
       return active.error ? undefined : "";
     }
@@ -896,7 +935,8 @@
         active = null;
         return "";
       }
-      if (active.pending || active.chapter || active.fixed) return "";
+      if (active.pending || active.chapter || active.fixed
+        || (active.videoError && (state.longVideoBindingPrompt?.saving || getLongVideoEpisodeModeDecision() != null))) return "";
       const analysis = preview();
       const { error, issue } = analysis || active;
       if (!error && !issue) return "";
@@ -905,7 +945,7 @@
         : error.includes("授权") ? "AI 未授权" : "AI 识别失败";
       const retryable = error || issue === "未识别集数" || issue === "未识别分篇";
       const detail = analysis ? `${error || "无法确定分 P 和章节的对应关系。"}可自行选择候选并核对绑定。`
-        : error ? `${error} 已使用本地识别规则。`
+        : active.videoError ? error : error ? `${error} 已使用本地识别规则。`
         : state.subjectId ? "未能确定对应的 Bangumi 章节。" : "已识别番名，未能确定当前集数。";
       const text = retryable
         ? `<button type="button" data-action="ai-recognize" title="${escapeHtml(detail)}点击重试，可能产生费用。" aria-label="${escapeHtml(label)}，点击重试">${escapeHtml(label)} <span aria-hidden="true">↻</span></button>`

@@ -46,6 +46,8 @@ declare const state: {
 declare const stripTrailingDurationText: typeof import("./episodes").stripTrailingDurationText;
 declare const getEpisodeSortValue: typeof import("./episodes").getEpisodeSortValue;
 declare const isNonMainEpisodeTitle: typeof import("./titles").isNonMainEpisodeTitle;
+declare const detectEpisodeNo: typeof import("./titles").detectEpisodeNo;
+declare const isPromotionOrClipTitle: typeof import("./titles").isPromotionOrClipTitle;
 declare const hasMultipleEpisodeLabels: typeof import("./titles").hasMultipleEpisodeLabels;
 declare const normalizeEpisodeSeparators: typeof import("./titles").normalizeEpisodeSeparators;
 declare const getVideoPartNodeTitle: typeof import("./parts").getVideoPartNodeTitle;
@@ -81,7 +83,7 @@ declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").nor
     );
   }
 
-  function parseCollectionPartTitle(value: unknown, allowEnglishSplit = false): PartLabel | null {
+  function parseCollectionPartTitle(value: unknown, allowEnglishSplit = false, direct = false): PartLabel | null {
     const text = stripTrailingDurationText(normalizeEpisodeSeparators(value).replace(/\s+/g, " ").trim())
       .replace(/[【】\[\]()「」『』《》〈〉]/g, " ")
       .replace(/\s+/g, " ")
@@ -133,8 +135,9 @@ declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").nor
       }
       // Explicit but invalid/ambiguous fragment labels must not become free-text
       // descriptions, which would incorrectly turn a partial upload into a full episode.
-      if (/^\s*(?:[._]\s*\d|[-_.]?\s*(?:(?:PART|PT\.?)(?:\s|[\d.]|$)|(?:第\s*)?[\d零〇一二两兩三四五六七八九十百]+\s*(?:段|部分)|[上中下前后後](?:半|篇|段|部分|部|中|下|$|\s)))/i.test(rest)) return null;
-      return hasDescriptionBoundary(rest) ? { episodeNo, fragmentIndex: null } : null;
+      if (/^\s*(?:[._]\s*\d|[-_.]?\s*(?:(?:PART|PT\.?)(?:\s|[\d.]|$)|(?:第\s*)?[\d零〇一二两兩三四五六七八九十百]+\s*(?:段|部分)|[上中下前后後](?:半|篇|段|部分|部|集|中|下|$|\s)))/i.test(rest)) return null;
+      return hasDescriptionBoundary(rest) || (direct && /^\p{Script=Han}/u.test(rest))
+        ? { episodeNo, fragmentIndex: null } : null;
     };
     const romanNumber = (value: string) => {
       const token = String(value || "").toUpperCase();
@@ -223,7 +226,14 @@ declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").nor
       seasonMatches.sort((left, right) => left.start - right.start);
       const marker = seasonMatches[seasonMatches.length - 1];
       if (seasonMatches.some((item) => item.seasonNo !== marker.seasonNo)) return null;
-      const tail = text.slice(marker.end).replace(/^[\s:._-]+/, "");
+      let tail = text.slice(marker.end).replace(/^[\s:._-]+/, "");
+      if (direct) {
+        // A directly bound P can put the episode before its season or
+        // join a subtitle to it. Still check the original tail for splits.
+        const [label, extra] = text.matchAll(/(?<![a-z])(?:episode|ep?\.?)\s*\d+|第\s*[\d零〇一二两兩三四五六七八九十百]+\s*[话話集]/gi);
+        if (!label || extra || detectEpisodeNo(text, { allowZero: true }) == null) return null;
+        tail = text.slice(label.index).replace(/^ep\./i, "EP");
+      }
       const episode = parseEpisodeTail(tail);
       return episode ? makeResult(marker.seasonNo, episode.episodeNo, episode.fragmentIndex) : null;
     }
@@ -516,27 +526,29 @@ declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").nor
     // A playlist can skip an explicitly bound P in a short season. Preserve
     // its original direct route only if no saved range owns the physical P,
     // even when a stale title or overlapping ranges hide that ownership.
-    const directKey = playlist && !playlistRule && currentRow?.parsed && currentRow.title === part.title
+    const directKey = playlist && !playlistRule && currentRow?.title && currentRow.title === part.title
       && (part.episodeStart == null || part.episodeStart === part.episodeEnd)
       && !nodes.pendingCount && nodes.length === part.partCount ? getCurrentLongVideoPartBindingKey(part) : "";
     const directPart = directKey && state.bindings?.[directKey] && !state.bindings["unbound:" + directKey]
+      && !isPromotionOrClipTitle(part.title)
       && rules?.every(rule => rule.seasonKey === "playlist" && rule.partTitles
         && (part.partNo < rule.sourceStart || part.partNo >= rule.sourceStart + rule.partTitles.length));
+    const currentLabel = currentRow?.parsed || (directPart ? parseCollectionPartTitle(part.title, false, true) : null);
     const shortList = !rejectedStructuredList && (playlist
-      ? directPart && getQualifiedCollectionPartRows(rows).length < MIN_COLLECTION_PARSED_PARTS
+      ? directPart && currentLabel && getQualifiedCollectionPartRows(rows).length < MIN_COLLECTION_PARSED_PARTS
       : parsedRows.length < MIN_COLLECTION_PARSED_PARTS);
     if (shortList) {
       // An explicit half or Part label rules out a whole-episode mark
       // immediately. Decimal suffixes need a matching pair of fragments.
       const firstFragment = new Map<string, number>();
-      const split = currentRow?.parsed?.explicitFragment || rows.some(({ parsed }) => {
+      const split = currentLabel?.explicitFragment || rows.some(({ parsed }) => {
         if (!parsed || parsed.fragmentCount <= 1) return false;
         const key = parsed.seasonKey + ":" + parsed.episodeNo;
         if (firstFragment.has(key)) return firstFragment.get(key) !== parsed.fragmentIndex;
         firstFragment.set(key, parsed.fragmentIndex);
         return false;
       });
-      const seasonNo = currentRow?.parsed?.seasonNo;
+      const seasonNo = currentLabel?.seasonNo;
       const multiSeason = seasonNo && rows.some(row => row.parsed?.seasonNo && row.parsed.seasonNo !== seasonNo);
       const startsAtZero = rows.some(({ parsed }, index) => parsed?.episodeNo === 0
         && rows[index + 1]?.parsed?.episodeNo === 1 && rows[index + 1].parsed?.seasonKey === parsed.seasonKey);

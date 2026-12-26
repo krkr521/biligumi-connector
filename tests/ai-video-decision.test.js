@@ -23,7 +23,8 @@ function fixture(source, bound = false, partTitle = "第二季 " + span.evidence
     "getAiPlaylistSource", "aiPlaylistCandidates", "mergeAiPlaylistTail", "validateAiPlaylistLabels", "aiPlaylistRangeAt", "aiPlaylistMedia"], {
     state, document: { hidden: false, addEventListener() {} },
     window: { setTimeout(fn) { queueMicrotask(fn); return 1; }, clearTimeout() {} },
-    render() {}, watchAiSettings() {}, readAiEnabled: () => true,
+    render() {}, escapeHtml: String, watchAiSettings(_, refreshWhitelist) { model.refreshWhitelist = refreshWhitelist; },
+    readAiEnabled: () => true,
     isSupportedWatchPage: () => true, isWhitelistedPage: list => list.includes(part.bvid),
     STORAGE: { whitelist: "list" }, readValueFresh: () => JSON.stringify(state.whitelist),
     storedWhitelistText: raw => raw, parseList: JSON.parse, getCurrentRouteSelectionKey: () => state.routeSelectionKey,
@@ -76,6 +77,7 @@ function automaticFixture(source) {
     getLongVideoEpisodeModeDecision: () => state.longVideoEpisodeModes.video ?? null,
     getAiLongVideoAdvice: kind => kind === "commentary",
     captureRouteContext: () => ({}), isRouteContextCurrent: () => true, captureVideoPartBindingGuard: () => () => true,
+    displaySubjectName: subject => subject.name_cn, formatTimecode: String, stopLongVideoBindingWaitLoop() {},
     normalizeStoredMap: map => map, initialBoolean: Boolean, resetAutoWatchObservationState() {},
     refreshLongVideoEpisodeGuess() {}, checkAutoWatchProgress: async () => {}, showError: assert.fail,
     matchAiChapter: () => ({}), getAiPartEpisodeHint: () => null,
@@ -89,6 +91,9 @@ function automaticFixture(source) {
     },
   });
   runInSandbox([
+    ...["buildLongVideoBindingPromptState", "showLongVideoBindingPrompt", "clearLongVideoBindingPrompt",
+      "renderLongVideoBindingPrompt"].map(name => extractFunction(source, name)),
+    extractFunction(source, "resolveLongVideoBindingPrompt", { async: true }),
     extractFunction(source, "maybeOfferLongVideoAutoIdentify"),
     extractFunction(source, "applyLongVideoAutoAccept", { async: true }),
     extractFunction(source, "setLongVideoEpisodeModeDecision", { async: true }),
@@ -198,6 +203,146 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       saves[0].resolve();
       await flush();
       assert.deepEqual(state.longVideoEpisodeModes, change === "none" ? { video: true } : {}, change);
+    }
+  });
+
+  test(label + ": failed long-video classification waits for a choice or a single manual retry", async () => {
+    for (const auto of [true, false]) {
+      for (const message of ["AI 服务限流或额度不足，请稍后重试。", "AI 请求超时，请稍后重试。"]) {
+        const { api, panel, state, calls, model, flush, saves } = automaticFixture(source);
+        state.longVideoEpisodeGuessEnabled = auto;
+        model.reply = new Error(message);
+        await flush();
+        assert.equal(panel.longVideoKind(202), "unavailable");
+        assert.equal(panel.longVideoPending(202), false);
+        assert.equal(api.maybeOfferLongVideoAutoIdentify(), true);
+        assert.equal(saves.length, 0);
+        const prompt = api.renderLongVideoBindingPrompt();
+        assert.match(prompt, /decline-long-video-bind/);
+        assert.match(prompt, /confirm-long-video-bind/);
+        assert.doesNotMatch(prompt, /未能通过本地校验/);
+        // A late sidebar update changes the match input, not the current P.
+        const collect = api.collectAiTitleFields;
+        api.collectAiTitleFields = () => ({ ...collect(), seriesTitle: "测试动画" });
+        panel.sync();
+        await flush();
+        assert.equal(calls.length, 1);
+        assert.match(panel.footer(), /ai-recognize/);
+        assert.ok(panel.footer().includes(message));
+        model.reply = { choice: 1, videoKind: "commentary", episodeSpan: null, ranges: [] };
+        await Promise.all([panel.retry(), panel.retry()]);
+        await flush();
+        assert.equal(calls.length, 2);
+        assert.ok(calls.every(call => call.playlistMatch?.includeEpisodeSpan));
+        assert.equal(panel.longVideoKind(202), "commentary");
+        assert.equal(panel.footer(), "");
+        assert.equal(api.maybeOfferLongVideoAutoIdentify(), false);
+        assert.equal(state.longVideoBindingPrompt, null);
+        assert.equal(saves.length, 0);
+      }
+    }
+  });
+
+  test(label + ": a late retry cannot replace an explicit ordinary or multi-episode decision", async () => {
+    for (const choice of ["ordinary", "multi", "disable", "retry-ordinary", "retry-multi", "saving-ordinary", "saving-multi"]) {
+      const { api, panel, state, model, flush, calls, saves } = automaticFixture(source);
+      model.reply = new Error("AI 请求超时。");
+      await flush();
+      assert.equal(api.maybeOfferLongVideoAutoIdentify(), true);
+      assert.equal(state.longVideoBindingPrompt?.mode, "identify");
+      assert.equal(calls.length, 1);
+      const mode = !choice.endsWith("ordinary");
+      const pending = Promise.withResolvers();
+      const retry = choice.includes("-");
+      if (retry) {
+        model.reply = pending.promise;
+        panel.retry();
+        await flush();
+      }
+      if (choice === "disable") {
+        api.readAiEnabled = () => false;
+        await panel.refreshSettings();
+        api.maybeOfferLongVideoAutoIdentify();
+        api.maybeOfferLongVideoAutoIdentify();
+      } else {
+        api.resolveLongVideoBindingPrompt(mode);
+      }
+      assert.equal(saves.length, 1, choice);
+      const reply = { choice: 1, videoKind: "commentary", episodeSpan: null, ranges: [] };
+      if (choice.startsWith("saving-")) {
+        pending.resolve(reply);
+        await flush();
+      }
+      saves[0].resolve();
+      await flush();
+      pending.resolve(reply);
+      await flush();
+      panel.sync();
+      await flush();
+      assert.equal(panel.footer(), "", choice);
+      assert.notEqual(panel.longVideoKind(202), "commentary");
+      assert.equal(state.longVideoBindingPrompt, null);
+      assert.equal(api.getLongVideoBindReadiness(null).reason, "decision_known");
+      assert.equal(api.maybeOfferLongVideoAutoIdentify(), false);
+      assert.equal(api.getLongVideoEpisodeModeDecision(), mode);
+      assert.equal(saves.length, 1);
+      assert.equal(calls.length, retry ? 2 : 1);
+    }
+  });
+
+  test(label + ": invalid settings and whitelist changes keep explicit choices after a failed request", async () => {
+    for (const mode of [true, false]) {
+      for (const change of ["invalid", "revoked", "unrelated"]) {
+        const { api, panel, state, model, flush, calls, saves } = automaticFixture(source);
+        model.reply = new Error("AI 请求未获授权。");
+        await flush();
+        api.maybeOfferLongVideoAutoIdentify();
+        assert.equal(state.longVideoBindingPrompt?.mode, "identify");
+        const save = api.resolveLongVideoBindingPrompt(mode);
+        assert.equal(saves.length, 1);
+        saves[0].resolve();
+        await save;
+        if (change === "invalid") {
+          api.readAiEnabled = () => { throw new Error("无法读取 AI 配置。"); };
+          await panel.refreshSettings();
+        } else {
+          api.readValueFresh = () => JSON.stringify(change === "revoked" ? [] : [...state.whitelist, "BVOTHER"]);
+          await model.refreshWhitelist();
+        }
+        panel.sync();
+        await flush();
+        assert.equal(api.maybeOfferLongVideoAutoIdentify(), false);
+        assert.deepEqual(state.longVideoEpisodeModes, { video: mode }, change);
+        assert.equal(panel.footer(), "");
+        assert.equal(calls.length, 1);
+        assert.equal(saves.length, 1);
+      }
+    }
+  });
+
+  test(label + ": failed title or long-video preview cannot preselect a compilation before binding", async () => {
+    for (const step of ["title", "preview"]) {
+      const { api, panel, state, model, flush, calls } = fixture(source);
+      api.getAiTitleRecovery = () => null;
+      const send = api.requestAiTitle;
+      const failure = new Error("AI 请求超时。");
+      if (step === "preview") model.reply = failure;
+      else api.requestAiTitle = () => { throw failure; };
+      await flush();
+      assert.equal(panel.longVideoKind(202), "unavailable");
+      assert.equal(panel.longVideoKind(101), "unavailable");
+      assert.equal(panel.bindingPending(), false);
+      assert.match(panel.footer(), /ai-recognize/);
+      api.requestAiTitle = send;
+      model.reply = multi(2);
+      const initialCalls = calls.length;
+      await panel.retry();
+      await flush();
+      assert.equal(calls.length - initialCalls, step === "preview" ? 1 : 2);
+      assert.equal(panel.longVideoKind(202), "multi");
+      assert.equal(panel.longVideoKind(101), "unverified");
+      state.accountVersion++;
+      assert.equal(panel.longVideoKind(202), null);
     }
   });
 

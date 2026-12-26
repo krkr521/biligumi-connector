@@ -3870,7 +3870,7 @@
       </style>
       <fieldset disabled>
         <label class="enable"><input id="enabled" type="checkbox">启用 AI 识别</label>
-        <p>默认关闭。开启并保存后，仅对白名单内的播放页生效。未绑定时可推荐候选和分 P 范围，由你确认后绑定。番名不明时，可将本地清洗词、季号和搜索候选交给模型再核对一次。已绑定时跳过番名识别。长视频会结合标题与章节判断，识别失败时沿用本地规则。</p>
+        <p>默认关闭。开启并保存后，仅对白名单内的播放页生效。未绑定时可推荐候选和分 P 范围，由你确认后绑定。番名不明时，可将本地清洗词、季号和搜索候选交给模型再核对一次。已绑定时跳过番名识别。长视频会结合标题与章节判断，识别失败时会请你选择处理方式。</p>
         <p>请求包含公开标题、合集名、当前投稿在合集中的标题、同合集最多 12 个其他投稿标题，以及当前和相邻分 P 的标题与序号。分析列表或长视频时可能额外发送同一视频最多 200 个分 P 标题、视频时长，以及最多 8 个候选的名称、话数、首播日期和平台。章节匹配最多发送 24 条正片的编号、标题与时长。测试只发送内置示例。模型调用可能计费。</p>
         <label>API 地址<input id="endpoint" type="url" maxlength="1024" spellcheck="false" autocomplete="off" placeholder="填写 API 基址或完整的对话接口地址"></label>
         <p>支持兼容 Chat Completions 的服务。地址须以 HTTPS 开头，本机可用 HTTP。</p>
@@ -4188,6 +4188,12 @@
     bindAccessTokenChanges();
     const onEpisodeChange = bindEpisodeProgressChanges();
     if (typeof GM_addValueChangeListener === "function") {
+      const onBindingChange = bindCurrentBindingChanges();
+      for (const key of [STORAGE.bindings, STORAGE.collectionMappings]) {
+        GM_addValueChangeListener(key, (_key, before, after, remote) => {
+          if (remote) onBindingChange(key, before, after);
+        });
+      }
       GM_addValueChangeListener(STORAGE.episodeChange, (_key, _previous, value, remote) => {
         if (remote) onEpisodeChange(value);
       });
@@ -4753,6 +4759,86 @@
     return null;
   }
 
+  function bindCurrentBindingChanges() {
+    let pending, scheduled = false;
+    const signature = (bindings, mappings) => {
+      const layout = getCurrentCollectionLayoutContext(mappings);
+      const part = getCurrentCollectionPartContext();
+      const { rule, ambiguous } = getCollectionMappingResolution(part, mappings);
+      const selected = rule || layout?.playlistRule;
+      const direct = !rule && ((part && getCollectionPartDirectBindingSubjectId(part, bindings))
+        || getCurrentDirectBindingSubjectId(bindings));
+      const aliases = [];
+      if (!direct && !layout && !isOfficialBangumiPage() && !getCurrentLongVideoPartBindingKey()
+        && !getDirectBindingKeysForCurrentPage().some(key => bindings["unbound:" + key])) {
+        const tokens = [getTitleBindingTitleToken(), getNonMainPreviewTitleToken()].filter(Boolean);
+        for (const key of Object.keys(bindings).sort()) {
+          if (key.startsWith("title:") && tokens.some(token => key.endsWith("|" + token))) aliases.push([key, bindings[key]]);
+        }
+      }
+      return JSON.stringify([layout?.currentKind, layout?.singleEpisodeSeason, ambiguous,
+        selected && { ...selected, createdAt: undefined }, direct, aliases, state.aiTitles?.isNonMain?.(bindings)]);
+    };
+    const blocked = () => state.routeRefreshPending || state.routeSelectionKey !== getCurrentRouteSelectionKey()
+      || isVideoCollectionSelectionAheadOfRoute() || state.inlineConfirm || state.apiRelayPrompt
+      || state.collectionEditorOpen || state.longVideoBindingPrompt || state.collectionDeleteConfirmContext
+      || state.collectionEditContext?.deleting || state.busy;
+    const schedule = () => {
+      if (scheduled) return;
+      delete state.resumeBindingRefresh;
+      if (!isRouteContextCurrent(pending?.route)) {
+        pending = null;
+        return;
+      }
+      if (blocked()) {
+        pending.deferred = true;
+        state.resumeBindingRefresh = schedule;
+        return;
+      }
+      scheduled = true;
+      window.setTimeout(() => {
+        const request = pending;
+        withBindingsLock(async () => {
+          const [bindings, mappings] = await Promise.all([STORAGE.bindings, STORAGE.collectionMappings, STORAGE.bindingSubjects]
+            .map(key => readJsonValueFresh(key, {})));
+          if (request !== pending || !isRouteContextCurrent(request.route)) return;
+          if (blocked()) {
+            request.deferred = true;
+            state.resumeBindingRefresh = schedule;
+            return;
+          }
+          // A relay retry can refresh the storage snapshots while the old
+          // panel is still visible. A local rebind already reset playback.
+          const current = request.deferred && request.generation === state.autoWatchGeneration
+            ? request.current : signature(state.bindings, state.collectionMappings);
+          const next = signature(normalizeBindings(bindings), normalizeCollectionMappings(mappings));
+          if (current === next || refreshCurrentBindingIfChanged() || !state.subjectId) return;
+          // The same subject can move to a different chapter or fragment.
+          refreshCurrentEpisodeRecognitionState();
+          render(true);
+        }).catch(() => {}).finally(() => {
+          scheduled = false;
+          if (request !== pending) schedule();
+          else if (!state.resumeBindingRefresh) pending = null;
+        });
+      }, 0);
+    };
+    return (key, before, after) => {
+      if (!isSupportedWatchPage() || state.routeRefreshPending
+        || state.routeSelectionKey !== getCurrentRouteSelectionKey() || isVideoCollectionSelectionAheadOfRoute()) return;
+      const event = value => key === STORAGE.bindings
+        ? signature(normalizeBindings(tryParseJson(value)), state.collectionMappings)
+        : signature(state.bindings, normalizeCollectionMappings(tryParseJson(value)));
+      const previous = event(before), next = event(after);
+      if (previous === next) return;
+      // Even a fast unbind/rebind to the original ID retires old playback.
+      const current = signature(state.bindings, state.collectionMappings);
+      if (state.subjectId && previous === current) resetAutoWatchObservationState();
+      pending = { route: captureRouteContext(), current, generation: state.autoWatchGeneration };
+      schedule();
+    };
+  }
+
   function canReuseOfficialDirectBinding(subjectId, bindingKey = "", reportConflict = true) {
     if (!isOfficialBangumiPage()) return true;
     // A distinct section is an independently bound work. Its parent media's
@@ -5160,6 +5246,7 @@
   }
 
   function render(preserveContent = false) {
+    state.resumeBindingRefresh?.();
     hideEpisodeTooltip();
     const panel = document.getElementById(PANEL_ID);
     if (!panel) return;
@@ -7009,8 +7096,9 @@
     const subjectText = pending.subjectName ? `${isIdentify ? "已绑定" : "准备绑定"}「${pending.subjectName}」。` : "";
     const partText = pending.partTitle ? `当前分P为「${pending.partTitle}」。` : "";
     const phase = pending.phase || "prompt";
-    const settingsHint = phase === "prompt" && state.aiTitles?.longVideoKind?.(pending.subjectId)
-      ? "AI 判断未能通过本地校验，请核对当前分 P 和绑定的季度。"
+    const kind = phase === "prompt" && state.aiTitles?.longVideoKind?.(pending.subjectId);
+    const settingsHint = kind === "unavailable" ? "AI 识别失败，可点击底栏的 ↻ 重试，或手动选择处理方式。"
+      : kind ? "AI 判断未能通过本地校验，请核对当前分 P 和绑定的季度。"
       : "勾选设置中的「遇到长视频时自动识别」后，将默认按多集处理。";
     if (phase === "waiting") {
       return `
@@ -8176,8 +8264,23 @@
     let boundList = null;
     let videoDecision = null;
     let nonMainStamp = null;
+    const recent = new Map();
+
+    // A short visit to another P can retire the panel before the next
+    // recognition starts. Reattach only the identical public request, never
+    // an old candidate object, selection, or write. Keep one entry per step.
+    function askUnbound(key, fields, raw, manual, identity = "") {
+      const step = fields.playlistMatch ? "preview" : "title";
+      const signature = JSON.stringify([key, fields, identity]);
+      const previous = recent.get(step);
+      if (!manual && previous?.signature === signature) return previous.reply;
+      const reply = requestAiTitle(fields, raw);
+      recent.set(step, { signature, reply });
+      return reply;
+    }
 
     function forgetAnalysis() {
+      recent.clear();
       playlist = null;
       boundList = null;
       videoDecision = null;
@@ -8285,7 +8388,10 @@
     }
 
     function current(key = selection()) {
-      return active && active.key === key && active.index === chapterIndex();
+      // A late H1 or selected P can replace the initial metadata without
+      // changing the URL. Never rank the new rows using the old title.
+      return active && active.key === key && active.index === chapterIndex()
+        && (!active.titleStamp || active.titleStamp === videoStamp());
     }
 
     function matchInput() {
@@ -8369,6 +8475,7 @@
       const subject = state.subjectId || null;
       if (lastSubject !== subject) {
         lastSubject = subject;
+        recent.clear();
         reset();
         cached = null;
       }
@@ -8382,8 +8489,7 @@
         if (document.hidden) return;
         const key = selection();
         if (key && !state.subjectId && current(key) && active.result && state.nonMainResults?.length) preparePreview();
-        if (!key || (key === lastAttempt && !state.subjectId)
-          || (current(key) && (active.pending || (active.error && !active.signature)))) return;
+        if (!key || (current(key) && (!state.subjectId || active.pending || (active.error && !active.signature)))) return;
         const signature = JSON.stringify(matchInput());
         if (current(key) && active.signature === signature) return;
         // Let the sidebar and P title settle before sending a single request.
@@ -8438,6 +8544,7 @@
         if (request.index) {
           await recognizeChapter(request, input, raw, manual);
         } else {
+          request.titleStamp = videoStamp();
           const source = playlist && !manual && getAiPlaylistSource();
           const reusable = source && playlist.scope === source.scope && playlist.parts.length <= source.parts.length
             && playlist.parts.every((title, i) => source.parts[i] === title)
@@ -8457,10 +8564,9 @@
             }
           } else {
             if (manual) forgetAnalysis();
-            const stamp = videoStamp();
-            const result = await requestAiTitle(fields, raw);
-            if (active === request && current() && stamp === videoStamp()) {
-              nonMainStamp = result.kind === "preview" || result.kind === "clip" ? stamp : null;
+            const result = await askUnbound(key, fields, raw, manual);
+            if (active === request && current()) {
+              nonMainStamp = result.kind === "preview" || result.kind === "clip" ? request.titleStamp : null;
             }
             request.result = preserveAiTitleLanguage(result, fields);
             const recovery = getAiEchoRecovery(request.result);
@@ -8509,6 +8615,9 @@
         const id = state.subjectId;
         if (!hasVideoDecision(id) || manual) {
           const stamp = videoStamp();
+          // A manual choice made while the model was answering wins.
+          const live = () => active === request && current() && stamp === videoStamp()
+            && getLongVideoEpisodeModeDecision() == null;
           const duration = Math.round(getLongVideoDurationSeconds(getActiveVideoElement()));
           const playlistMatch = {
             candidates: aiPlaylistCandidates([state.subject]), parts: [], firstPart: 1, includeEpisodeSpan: true,
@@ -8516,14 +8625,23 @@
           };
           try {
             const reply = await requestAiTitle({ ...fields, playlistMatch }, raw);
-            if (active !== request || !current() || stamp !== videoStamp()) return;
-            rememberVideoDecision(stamp, id, reply);
+            if (!live()) return;
+            const prompt = state.longVideoBindingPrompt;
+            if (prompt?.saving && prompt.mode === "identify" && prompt.subjectId === id) {
+              // Keep the previous retry available if the queued save fails.
+              if (!videoDecision?.error) return;
+            } else rememberVideoDecision(stamp, id, reply);
           } catch (error) {
-            if (active === request && current() && stamp === videoStamp()) {
-              videoDecision = { stamp, id, kind: error?.errorKind === "invalid-video" ? "unverified" : null };
-            }
-            throw error;
+            if (!live()) return;
+            rememberVideoFailure(stamp, id, error);
           }
+        }
+        // Late sidebar metadata may change the request signature. Keep
+        // the retry button without resubmitting a paid classification.
+        if (videoDecision.error) {
+          request.videoError = true;
+          request.error = videoDecision.error;
+          return;
         }
         if (["multi", "commentary", "movie", "unverified"].includes(longVideoKind(id))) {
           request.fixed = true;
@@ -8596,6 +8714,11 @@
         position: kind === "single" ? position : null };
     }
 
+    function rememberVideoFailure(stamp, id, error) {
+      videoDecision = { stamp, id, kind: error?.errorKind === "invalid-video" ? "unverified" : "unavailable",
+        error: error?.message || "AI 识别失败，请重试。" };
+    }
+
     function hasVideoDecision(id) {
       return videoDecision != null && (videoDecision.id === id || videoDecision.kind === "commentary")
         && videoDecision.stamp === videoStamp();
@@ -8615,10 +8738,14 @@
 
     function longVideoKind(id) {
       if (!enabled || !allowed() || !settled()) return null;
+      // Even if the first pass failed, the user can still bind a local
+      // search result. Do not silently make that a compilation decision.
+      if (!state.subjectId && active?.error && !active.result && current()) return "unavailable";
       // A failed preview has no selected candidate. Require confirmation
       // for this part, but allow a new match once the subject is bound.
       if (videoDecision?.kind && videoDecision.stamp === videoStamp()) {
-        if (videoDecision.kind === "commentary" || videoDecision.id === id) return videoDecision.kind;
+        if (videoDecision.kind === "commentary" || videoDecision.id === id
+          || (videoDecision.kind === "unavailable" && videoDecision.id == null)) return videoDecision.kind;
         return "unverified";
       }
       return confirmedSingle(id) != null ? "single" : null;
@@ -8763,7 +8890,7 @@
             candidates, parts: mapParts ? parts.slice(firstPart - 1) : [],
             firstPart, partCount, videoDurationSeconds: duration,
           };
-          const reply = await requestAiTitle({ ...fields, playlistMatch }, raw);
+          const reply = await askUnbound(request.key, { ...fields, playlistMatch }, raw, manual, identity);
           if (!live() || (video && stamp !== videoStamp())) {
             item.stale = true;
             return;
@@ -8821,8 +8948,8 @@
           item.issue = "未识别集数";
         } else if (!source && !["multi", "commentary", "movie"].includes(videoKind)) item.issue = request.issue;
       } catch (error) {
-        if (error?.errorKind === "invalid-video" && stamp && live() && stamp === videoStamp()) {
-          videoDecision = { stamp, id: null, kind: "unverified" };
+        if (stamp && !subjectOnly && (long || !duration) && live() && stamp === videoStamp()) {
+          rememberVideoFailure(stamp, null, error);
         }
         item.error = error?.message || "AI 识别失败，请重试。";
       } finally {
@@ -8837,7 +8964,7 @@
       if (state.subjectId) return undefined;
       if (key === null) return undefined;
       if (!key) return "";
-      if (!current(key)) return lastAttempt === key ? undefined : "";
+      if (!current(key)) return "";
       if (active.result) return aiSearchTerms(active.result)[0];
       return active.error ? undefined : "";
     }
@@ -8866,7 +8993,8 @@
         active = null;
         return "";
       }
-      if (active.pending || active.chapter || active.fixed) return "";
+      if (active.pending || active.chapter || active.fixed
+        || (active.videoError && (state.longVideoBindingPrompt?.saving || getLongVideoEpisodeModeDecision() != null))) return "";
       const analysis = preview();
       const { error, issue } = analysis || active;
       if (!error && !issue) return "";
@@ -8875,7 +9003,7 @@
         : error.includes("授权") ? "AI 未授权" : "AI 识别失败";
       const retryable = error || issue === "未识别集数" || issue === "未识别分篇";
       const detail = analysis ? `${error || "无法确定分 P 和章节的对应关系。"}可自行选择候选并核对绑定。`
-        : error ? `${error} 已使用本地识别规则。`
+        : active.videoError ? error : error ? `${error} 已使用本地识别规则。`
         : state.subjectId ? "未能确定对应的 Bangumi 章节。" : "已识别番名，未能确定当前集数。";
       const text = retryable
         ? `<button type="button" data-action="ai-recognize" title="${escapeHtml(detail)}点击重试，可能产生费用。" aria-label="${escapeHtml(label)}，点击重试">${escapeHtml(label)} <span aria-hidden="true">↻</span></button>`
@@ -9901,6 +10029,8 @@
       isCurrentRequest: typeof extras.isCurrentRequest === "function" ? extras.isCurrentRequest
         : captureVideoPartBindingGuard(extras.mode === "identify" ? Number(subjectId) : undefined),
       mode: extras.mode === "identify" ? "identify" : "bind",
+      aiUnavailable: extras.mode === "identify" && extras.phase === "prompt"
+        && state.aiTitles?.longVideoKind?.(Number(subjectId)) === "unavailable",
       phase: extras.phase || "prompt",
       waitingFor: extras.waitingFor || "",
       statusText: extras.statusText || "",
@@ -9920,9 +10050,14 @@
         // A replacement player or newly loaded movie metadata can invalidate
         // the question. Keep pending manual bindings and explicit saves intact.
         const { reason } = getLongVideoBindReadiness(video);
-        if (reason === "short_duration" || reason === "anime_movie" || reason === "recognized_video") {
+        if (reason === "short_duration" || reason === "anime_movie" || reason === "recognized_video" || reason === "decision_known") {
           clearLongVideoBindingPrompt({ render: true });
           return false;
+        }
+        // If AI was switched off, restore the normal local default. Do
+        // not retry a failed storage write or interrupt a manual binding.
+        if (reason === "auto_identify" && prompt.aiUnavailable) {
+          clearLongVideoBindingPrompt({ render: true });
         }
       }
       return true;
@@ -20001,7 +20136,7 @@
     );
   }
 
-  function parseCollectionPartTitle(value, allowEnglishSplit = false) {
+  function parseCollectionPartTitle(value, allowEnglishSplit = false, direct = false) {
     const text = stripTrailingDurationText(normalizeEpisodeSeparators(value).replace(/\s+/g, " ").trim())
       .replace(/[【】\[\]()「」『』《》〈〉]/g, " ")
       .replace(/\s+/g, " ")
@@ -20053,8 +20188,9 @@
       }
       // Explicit but invalid/ambiguous fragment labels must not become free-text
       // descriptions, which would incorrectly turn a partial upload into a full episode.
-      if (/^\s*(?:[._]\s*\d|[-_.]?\s*(?:(?:PART|PT\.?)(?:\s|[\d.]|$)|(?:第\s*)?[\d零〇一二两兩三四五六七八九十百]+\s*(?:段|部分)|[上中下前后後](?:半|篇|段|部分|部|中|下|$|\s)))/i.test(rest)) return null;
-      return hasDescriptionBoundary(rest) ? { episodeNo, fragmentIndex: null } : null;
+      if (/^\s*(?:[._]\s*\d|[-_.]?\s*(?:(?:PART|PT\.?)(?:\s|[\d.]|$)|(?:第\s*)?[\d零〇一二两兩三四五六七八九十百]+\s*(?:段|部分)|[上中下前后後](?:半|篇|段|部分|部|集|中|下|$|\s)))/i.test(rest)) return null;
+      return hasDescriptionBoundary(rest) || (direct && /^\p{Script=Han}/u.test(rest))
+        ? { episodeNo, fragmentIndex: null } : null;
     };
     const romanNumber = (value) => {
       const token = String(value || "").toUpperCase();
@@ -20143,7 +20279,14 @@
       seasonMatches.sort((left, right) => left.start - right.start);
       const marker = seasonMatches[seasonMatches.length - 1];
       if (seasonMatches.some((item) => item.seasonNo !== marker.seasonNo)) return null;
-      const tail = text.slice(marker.end).replace(/^[\s:._-]+/, "");
+      let tail = text.slice(marker.end).replace(/^[\s:._-]+/, "");
+      if (direct) {
+        // A directly bound P can put the episode before its season or
+        // join a subtitle to it. Still check the original tail for splits.
+        const [label, extra] = text.matchAll(/(?<![a-z])(?:episode|ep?\.?)\s*\d+|第\s*[\d零〇一二两兩三四五六七八九十百]+\s*[话話集]/gi);
+        if (!label || extra || detectEpisodeNo(text, { allowZero: true }) == null) return null;
+        tail = text.slice(label.index).replace(/^ep\./i, "EP");
+      }
       const episode = parseEpisodeTail(tail);
       return episode ? makeResult(marker.seasonNo, episode.episodeNo, episode.fragmentIndex) : null;
     }
@@ -20436,27 +20579,29 @@
     // A playlist can skip an explicitly bound P in a short season. Preserve
     // its original direct route only if no saved range owns the physical P,
     // even when a stale title or overlapping ranges hide that ownership.
-    const directKey = playlist && !playlistRule && currentRow?.parsed && currentRow.title === part.title
+    const directKey = playlist && !playlistRule && currentRow?.title && currentRow.title === part.title
       && (part.episodeStart == null || part.episodeStart === part.episodeEnd)
       && !nodes.pendingCount && nodes.length === part.partCount ? getCurrentLongVideoPartBindingKey(part) : "";
     const directPart = directKey && state.bindings?.[directKey] && !state.bindings["unbound:" + directKey]
+      && !isPromotionOrClipTitle(part.title)
       && rules?.every(rule => rule.seasonKey === "playlist" && rule.partTitles
         && (part.partNo < rule.sourceStart || part.partNo >= rule.sourceStart + rule.partTitles.length));
+    const currentLabel = currentRow?.parsed || (directPart ? parseCollectionPartTitle(part.title, false, true) : null);
     const shortList = !rejectedStructuredList && (playlist
-      ? directPart && getQualifiedCollectionPartRows(rows).length < MIN_COLLECTION_PARSED_PARTS
+      ? directPart && currentLabel && getQualifiedCollectionPartRows(rows).length < MIN_COLLECTION_PARSED_PARTS
       : parsedRows.length < MIN_COLLECTION_PARSED_PARTS);
     if (shortList) {
       // An explicit half or Part label rules out a whole-episode mark
       // immediately. Decimal suffixes need a matching pair of fragments.
       const firstFragment = new Map();
-      const split = currentRow?.parsed?.explicitFragment || rows.some(({ parsed }) => {
+      const split = currentLabel?.explicitFragment || rows.some(({ parsed }) => {
         if (!parsed || parsed.fragmentCount <= 1) return false;
         const key = parsed.seasonKey + ":" + parsed.episodeNo;
         if (firstFragment.has(key)) return firstFragment.get(key) !== parsed.fragmentIndex;
         firstFragment.set(key, parsed.fragmentIndex);
         return false;
       });
-      const seasonNo = currentRow?.parsed?.seasonNo;
+      const seasonNo = currentLabel?.seasonNo;
       const multiSeason = seasonNo && rows.some(row => row.parsed?.seasonNo && row.parsed.seasonNo !== seasonNo);
       const startsAtZero = rows.some(({ parsed }, index) => parsed?.episodeNo === 0
         && rows[index + 1]?.parsed?.episodeNo === 1 && rows[index + 1].parsed?.seasonKey === parsed.seasonKey);
@@ -22626,7 +22771,7 @@
   // user's BV-wide mode map, or use the upload duration to choose episodes.
   function getAiLongVideoAdvice(kind, subjectId, duration) {
     if (!(duration > LONG_VIDEO_MIN_DURATION_SECONDS) || !/^\/video\/BV/i.test(location.pathname)) return null;
-    if (kind === "unverified") return null;
+    if (kind === "unverified" || kind === "unavailable") return null;
     if (kind === "commentary") return { kind };
     const part = getCurrentVideoPartContext();
     if (!part) return null;

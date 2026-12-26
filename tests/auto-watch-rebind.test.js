@@ -154,6 +154,44 @@ function ordinaryPlaylist(file) {
   return { ...watch, rule, titles };
 }
 
+function bindingEvents(file) {
+  const watch = ordinaryPlaylist(file);
+  const { scope, storage } = watch;
+  const { state } = scope;
+  const source = readSource(file);
+  const timers = [], loads = [], renders = [];
+  scope.STORAGE.bindingSubjects = "subjects";
+  storage.subjects = {};
+  Object.assign(scope, {
+    getTitleBindingTitleToken: () => "series", getNonMainPreviewTitleToken: () => "",
+    getTitleBindingKey: () => "title:42|series", getTitleBindingInfo: () => ({}),
+    getCrossOwnerTitleBinding: () => null, getNonMainTitleBinding: () => null, canReuseTitleBinding: () => true,
+    migrateCurrentBindingKeys: noop, readJsonValue: key => structuredClone(storage[key]),
+    shouldRenderFullPanel: () => true, loadSubjectBundle: async () => { loads.push(state.subjectId); },
+    showError: assert.fail, render: () => renders.push([state.subjectId, state.currentEpisodeNo]),
+    detectCurrentEpisodeNo: () => scope.getCollectionMappedEpisodeNo(scope.getCurrentCollectionPartContext()) ?? 1,
+    window: { setTimeout: callback => timers.push(callback) },
+  });
+  runInSandbox(["getCollectionMappingRules", "getCollectionMappingResolution", "getCollectionMappingRule",
+    "getCollectionMappedEpisodeNo", "getCollectionPartDirectBindingSubjectId", "getCollectionPartBindingKey",
+    "normalizeBindingSubjects", "isUsableBindingEvidence", "refreshCurrentBindingIfChanged", "getCurrentBinding",
+    "bindCurrentBindingChanges"].map(name => extractFunction(source, name)).join("\n"), scope);
+  const notify = scope.bindCurrentBindingChanges();
+  const change = (key, value) => {
+    const previous = storage[key];
+    storage[key] = value;
+    notify(key, JSON.stringify(previous), JSON.stringify(value));
+  };
+  const settle = async () => {
+    await flush();
+    while (timers.length) {
+      timers.shift()();
+      await flush();
+    }
+  };
+  return { ...watch, state, timers, loads, renders, change, notify, settle };
+}
+
 function splitPlaylist(file) {
   const watch = ordinaryPlaylist(file);
   const { scope, storage, rule, titles } = watch;
@@ -504,6 +542,96 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       await crossThreshold();
       assert.deepEqual(patches, [["/v0/users/-/collections/101/episodes", 1011]]);
     }
+  });
+
+  test(label + ": remote playlist claims and same-subject offsets update a settled partial menu only once", async () => {
+    const { state, rule, loads, renders, change, settle } = bindingEvents(file);
+    change("mappings", { BVTEST: [rule] });
+    await settle();
+    assert.deepEqual(renders, [[202, 1]]);
+    change("mappings", { BVTEST: [{ ...rule, targetStart: 2 }] });
+    await settle();
+    assert.deepEqual(renders, [[202, 1], [202, 2]]);
+    const generation = state.autoWatchGeneration;
+    change("mappings", { BVTEST: [{ ...rule, targetStart: 2, createdAt: 1 }, { ...rule, sourceStart: 1, sourceEnd: 2 }] });
+    change("bindings", { BVtest: 303 });
+    await settle();
+    assert.equal(state.autoWatchGeneration, generation);
+    assert.equal(renders.length, 2);
+    change("mappings", {});
+    await settle();
+    assert.deepEqual(loads, [202, 303]);
+    assert.equal(state.subjectId, 303);
+  });
+
+  test(label + ": unrelated writes, local echoes and delayed notifications do not replace the current panel", async () => {
+    const { state, storage, rule, change, notify, settle, renders } = bindingEvents(file);
+    state.autoWatchLastVideoTime = 78;
+    change("bindings", { ...storage.bindings, BVother: 303, "title:42|series": 303 });
+    change("mappings", { BVOTHER: [rule] });
+    notify("bindings", '{"BVtest":202}', '{"BVtest":101}');
+    await settle();
+    assert.equal(state.autoWatchLastVideoTime, 78);
+    assert.deepEqual(renders, []);
+    change("bindings", { "unbound:BVtest": 1 });
+    await settle();
+    assert.equal(state.subjectId, null);
+    change("bindings", { "title:42|series": 404 });
+    await settle();
+    assert.equal(state.subjectId, 404);
+  });
+
+  test(label + ": a superseded binding read cannot render the old subject or change another route", async () => {
+    for (const testCase of ["newer", "route", "pending", "selection"]) {
+      const { scope, state, change, settle, timers, renders } = bindingEvents(file);
+      const gate = Promise.withResolvers();
+      const read = scope.readJsonValueFresh;
+      scope.readJsonValueFresh = async key => {
+        const value = await read(key);
+        await gate.promise;
+        return value;
+      };
+      change("bindings", { BVtest: 202 });
+      timers.shift()();
+      await flush();
+      if (testCase === "newer") change("bindings", { BVtest: 303 });
+      if (testCase === "route") scope.routeRefreshSeq++;
+      if (testCase === "pending") state.routeRefreshPending = true;
+      if (testCase === "selection") scope.isVideoCollectionSelectionAheadOfRoute = () => true;
+      gate.resolve();
+      await settle();
+      assert.deepEqual(renders, testCase === "newer" ? [[303, 1]] : [], testCase);
+    }
+  });
+
+  test(label + ": defer remote binding refresh while a prompt owns the page, even if a retry reads the fresh mapping", async () => {
+    for (const key of ["inlineConfirm", "collectionDeleteConfirmContext", "apiRelayPrompt", "collectionEditorOpen", "longVideoBindingPrompt", "busy"]) {
+      const { scope, state, change, settle, timers, renders, rule } = bindingEvents(file);
+      state[key] = true;
+      state.autoWatchLastVideoTime = 78;
+      change("mappings", { BVTEST: [rule] });
+      await settle();
+      assert.equal(state.autoWatchLastVideoTime, 0, key);
+      assert.equal(timers.length, 0);
+      assert.equal(state[key], true, key);
+      assert.deepEqual(renders, [], key);
+      if (key === "apiRelayPrompt") assert.equal(scope.getCurrentBinding(noop), 202);
+      state[key] = false;
+      state.resumeBindingRefresh?.();
+      await settle();
+      assert.deepEqual(renders, [[202, 1]], key);
+    }
+  });
+
+  test(label + ": an unbind and immediate restoration retire the old playback without a duplicate load", async () => {
+    const { state, change, settle, renders, loads } = bindingEvents(file);
+    state.autoWatchLastVideoTime = 78;
+    change("bindings", {});
+    change("bindings", { BVtest: 101 });
+    await settle();
+    assert.equal(state.autoWatchLastVideoTime, 0);
+    assert.deepEqual(renders, []);
+    assert.deepEqual(loads, []);
   });
 
   test(label + ": a queued direct binding, removal or title migration cannot overwrite a newly confirmed playlist", async () => {

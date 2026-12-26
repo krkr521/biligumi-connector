@@ -22,6 +22,8 @@
       isCurrentRequest: typeof extras.isCurrentRequest === "function" ? extras.isCurrentRequest
         : captureVideoPartBindingGuard(extras.mode === "identify" ? Number(subjectId) : undefined),
       mode: extras.mode === "identify" ? "identify" : "bind",
+      aiUnavailable: extras.mode === "identify" && extras.phase === "prompt"
+        && state.aiTitles?.longVideoKind?.(Number(subjectId)) === "unavailable",
       phase: extras.phase || "prompt",
       waitingFor: extras.waitingFor || "",
       statusText: extras.statusText || "",

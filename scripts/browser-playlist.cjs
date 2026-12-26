@@ -160,6 +160,31 @@ module.exports = async function playlist({ page, io, isExt, log, panel, action, 
   log("禁用 AI 后保留已确认映射，花絮没有继承前一集", [0, 0],
     [await count(), await panel.locator(".biligumi-episode.current").count()]);
 
+  // Another tab confirms a playlist after the short menu's last bootstrap
+  // refresh. Keep this tab's dialog until the user cancels it.
+  const partial = ["EP1", "EP2", "EP1", "EP2"];
+  const seasons = { ...initial, splitSeason: { subjects: [subject(301, 1, 2, 1), subject(302, 2, 2, 1)] } };
+  await open("测试动画 两季合集", partial, seasons, { ...saved, "biligumi.bindings": JSON.stringify({ [video]: 301 }) }, 120, 3);
+  await selected(30101);
+  await page.waitForTimeout(5300);
+  const beforeRebind = await count();
+  await action("unbind").click();
+  await action("inline-confirm-cancel").waitFor();
+  await setStorage(key, JSON.stringify({ [video.toUpperCase()]: [{
+    seasonKey: "playlist", sourceStart: 3, sourceEnd: 4, targetStart: 1, segmentCount: 1,
+    subjectId: 302, partTitles: partial.slice(2), targetEpisodeIds: [30201, 30202], autoProgress: true,
+  }] }));
+  await crossThreshold();
+  await action("inline-confirm-cancel").click();
+  await selected(30201);
+  await page.waitForTimeout(1100);
+  log("远端确认播放列表后，取消旧页解绑自动定位新条目，不沿用旧阈值或重复请求", [0, []],
+    [(await count()) - beforeRebind, (await requests()).filter(row => row.method === "PATCH")]);
+  await crossThreshold();
+  await panel.locator('[data-episode-id="30201"][data-done="1"]').waitFor();
+  log("重新越过阈值仅标记新条目首集", [30201],
+    (await requests()).filter(row => row.method === "PATCH").flatMap(row => row.body.episode_id));
+
   const mixedParts = ["第一季 第1话", "第一季 第2话", "【OVA】", "剧场版", "【OVA：测试动画S】01", "【OVA：测试动画S】02",
     "第二季 第1话", "第二季 第2话"];
   const edition = (id, label, platform, count) => ({
@@ -235,6 +260,46 @@ module.exports = async function playlist({ page, io, isExt, log, panel, action, 
     await readStorage("biligumi.longVideoEpisodeModes"), await count(),
   ]);
   const existing = subject(304, 1, 3, 1);
+  const switching = { ...initial, splitSeason: { subjects: [existing] },
+    titleReply: { ...initial.titleReply, title: "第一部作品", kind: "main", season: 1, episode: 1 },
+    playlistReply: { choice: 1, videoKind: "single", ranges: [] } };
+  await open("第一部 动画", ["序幕", "回归", "终章"], switching, saved, 120);
+  await enabled.waitFor();
+  await change(2);
+  await page.waitForFunction(() => {
+    const box = document.querySelector("#biligumi-connector-panel");
+    return box && !box.inert && box.querySelector('[data-role="search-keyword"]')?.value === "";
+  });
+  await change(1);
+  await enabled.waitFor();
+  log("快速返回相同分 P 恢复原候选，不重复请求番名和章节", ["第一部作品", [1, 1]], [
+    await input.inputValue(), await io.evaluate(() => fixture.ai.map(row => row.fields.partNumber)),
+  ]);
+  await open("第一部 动画", ["序幕", "回归", "终章"], { ...switching, aiWait: true }, saved, 120);
+  await io.evaluate(async () => {
+    for (let i = 0; !fixture.aiRelease && i < 250; i++) await new Promise(resolve => setTimeout(resolve, 20));
+    if (!fixture.aiRelease) throw new Error("missing initial title request");
+    fixture.titleReply = { ...fixture.titleReply, title: "第二部新片名" };
+  });
+  await page.evaluate(() => {
+    document.querySelector("h1").textContent = "第二部 动画";
+    document.title = "第二部 动画_哔哩哔哩_bilibili";
+    window.__INITIAL_STATE__.videoData.title = "第二部 动画";
+    document.querySelector(".video-pod").textContent = "第二部 动画";
+    document.querySelector(".multi-p .page-item").textContent = "第一话 重生";
+  });
+  await release();
+  await enabled.waitFor();
+  await input.fill("手动搜索草稿");
+  await page.evaluate(() => { document.title = "(1) " + document.title; });
+  await page.waitForTimeout(1100);
+  log("同一网址晚到的标题只使用新番名核对列表，未读提示不重发请求或覆盖草稿", [
+    [["第一部 动画", "序幕", false], ["第二部 动画", "第一话 重生", false], ["第二部 动画", "第一话 重生", true]],
+    ["第二部新片名"], "手动搜索草稿",
+  ], [
+    await io.evaluate(() => fixture.ai.map(({ fields: f }) => [f.videoTitle, f.partTitle, !!f.playlistMatch])),
+    await io.evaluate(() => fixture.searches.map(([term]) => term)), await input.inputValue(),
+  ]);
   const extras = { ...initial, splitSeason: { subjects: [existing, subjects[0]] },
     titleReply: { ...initial.titleReply, kind: "preview" }, playlistReply: { choice: 2 } };
   await open("测试动画 新作公开", ["新作公开", "第1集", "第2集 CM"], extras, saved, 60);
@@ -392,7 +457,7 @@ module.exports = async function playlist({ page, io, isExt, log, panel, action, 
   }
 
   const shortTitle = "测试动画 第三季 合集";
-  const shortParts = ["第三季 第1集", "第三季 第2集", "第3集预告片"];
+  const shortParts = ["第三季 第1集", "第三季第2集初遇", "第3集预告片"];
   const shortList = { ...initial, splitSeason: { subjects: [subject(313, 3, 3, 1)] },
     titleReply: { ...initial.titleReply, title: "测试动画 第3季", kind: "main", season: 3, episode: 2 },
     playlistReply: { choice: 1, videoKind: "single", ranges: [

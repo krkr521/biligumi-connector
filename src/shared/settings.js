@@ -286,8 +286,9 @@
     const subjectText = pending.subjectName ? `${isIdentify ? "已绑定" : "准备绑定"}「${pending.subjectName}」。` : "";
     const partText = pending.partTitle ? `当前分P为「${pending.partTitle}」。` : "";
     const phase = pending.phase || "prompt";
-    const settingsHint = phase === "prompt" && state.aiTitles?.longVideoKind?.(pending.subjectId)
-      ? "AI 判断未能通过本地校验，请核对当前分 P 和绑定的季度。"
+    const kind = phase === "prompt" && state.aiTitles?.longVideoKind?.(pending.subjectId);
+    const settingsHint = kind === "unavailable" ? "AI 识别失败，可点击底栏的 ↻ 重试，或手动选择处理方式。"
+      : kind ? "AI 判断未能通过本地校验，请核对当前分 P 和绑定的季度。"
       : "勾选设置中的「遇到长视频时自动识别」后，将默认按多集处理。";
     if (phase === "waiting") {
       return `

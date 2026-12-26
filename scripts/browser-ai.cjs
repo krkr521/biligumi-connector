@@ -99,6 +99,7 @@ function mockAi(results) {
     fixture.ai.push({ fields, authorized, effort: body.reasoning_effort, model: body.model,
       ...(fields.chapterMatch || fields.playlistMatch ? { schema: body.response_format?.json_schema?.name } : {}) });
     const held = fixture.aiWait;
+    const titleReply = fixture.titleReply;
     if (held) await new Promise(resolve => { fixture.aiRelease = resolve; });
     if (fixture.aiFail) return Response.json({ error: "fixture" }, { status: fixture.aiFail });
     const match = results.find(row => row.fields.videoTitle === fields.videoTitle);
@@ -110,7 +111,7 @@ function mockAi(results) {
       : fields.videoTitle === "【新番】葬送的芙莉莲 第03话" ? {
         title: fixture.emptySampleTitle ? "" : "葬送的芙莉莲", seriesTitle: null, kind: "main", season: 1, episode: 3, episodeTitle: null,
       }
-      : fixture.splitSeason ? fixture.titleReply || { title: "从零开始的异世界生活 第四季", seriesTitle: null, kind: "compilation",
+      : fixture.splitSeason ? titleReply || { title: "从零开始的异世界生活 第四季", seriesTitle: null, kind: "compilation",
         episode: null, season: 4, episodeTitle: null }
       : (match?.modelTitle ? { ...match.expected, title: match.modelTitle } : match?.expected)
       || { title: held ? "过期识别" : "86", seriesTitle: null, season: 1, episode: 2, episodeTitle: "重逢", kind: "main" };

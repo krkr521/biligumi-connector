@@ -360,6 +360,86 @@
     return null;
   }
 
+  function bindCurrentBindingChanges() {
+    let pending, scheduled = false;
+    const signature = (bindings, mappings) => {
+      const layout = getCurrentCollectionLayoutContext(mappings);
+      const part = getCurrentCollectionPartContext();
+      const { rule, ambiguous } = getCollectionMappingResolution(part, mappings);
+      const selected = rule || layout?.playlistRule;
+      const direct = !rule && ((part && getCollectionPartDirectBindingSubjectId(part, bindings))
+        || getCurrentDirectBindingSubjectId(bindings));
+      const aliases = [];
+      if (!direct && !layout && !isOfficialBangumiPage() && !getCurrentLongVideoPartBindingKey()
+        && !getDirectBindingKeysForCurrentPage().some(key => bindings["unbound:" + key])) {
+        const tokens = [getTitleBindingTitleToken(), getNonMainPreviewTitleToken()].filter(Boolean);
+        for (const key of Object.keys(bindings).sort()) {
+          if (key.startsWith("title:") && tokens.some(token => key.endsWith("|" + token))) aliases.push([key, bindings[key]]);
+        }
+      }
+      return JSON.stringify([layout?.currentKind, layout?.singleEpisodeSeason, ambiguous,
+        selected && { ...selected, createdAt: undefined }, direct, aliases, state.aiTitles?.isNonMain?.(bindings)]);
+    };
+    const blocked = () => state.routeRefreshPending || state.routeSelectionKey !== getCurrentRouteSelectionKey()
+      || isVideoCollectionSelectionAheadOfRoute() || state.inlineConfirm || state.apiRelayPrompt
+      || state.collectionEditorOpen || state.longVideoBindingPrompt || state.collectionDeleteConfirmContext
+      || state.collectionEditContext?.deleting || state.busy;
+    const schedule = () => {
+      if (scheduled) return;
+      delete state.resumeBindingRefresh;
+      if (!isRouteContextCurrent(pending?.route)) {
+        pending = null;
+        return;
+      }
+      if (blocked()) {
+        pending.deferred = true;
+        state.resumeBindingRefresh = schedule;
+        return;
+      }
+      scheduled = true;
+      window.setTimeout(() => {
+        const request = pending;
+        withBindingsLock(async () => {
+          const [bindings, mappings] = await Promise.all([STORAGE.bindings, STORAGE.collectionMappings, STORAGE.bindingSubjects]
+            .map(key => readJsonValueFresh(key, {})));
+          if (request !== pending || !isRouteContextCurrent(request.route)) return;
+          if (blocked()) {
+            request.deferred = true;
+            state.resumeBindingRefresh = schedule;
+            return;
+          }
+          // A relay retry can refresh the storage snapshots while the old
+          // panel is still visible. A local rebind already reset playback.
+          const current = request.deferred && request.generation === state.autoWatchGeneration
+            ? request.current : signature(state.bindings, state.collectionMappings);
+          const next = signature(normalizeBindings(bindings), normalizeCollectionMappings(mappings));
+          if (current === next || refreshCurrentBindingIfChanged() || !state.subjectId) return;
+          // The same subject can move to a different chapter or fragment.
+          refreshCurrentEpisodeRecognitionState();
+          render(true);
+        }).catch(() => {}).finally(() => {
+          scheduled = false;
+          if (request !== pending) schedule();
+          else if (!state.resumeBindingRefresh) pending = null;
+        });
+      }, 0);
+    };
+    return (key, before, after) => {
+      if (!isSupportedWatchPage() || state.routeRefreshPending
+        || state.routeSelectionKey !== getCurrentRouteSelectionKey() || isVideoCollectionSelectionAheadOfRoute()) return;
+      const event = value => key === STORAGE.bindings
+        ? signature(normalizeBindings(tryParseJson(value)), state.collectionMappings)
+        : signature(state.bindings, normalizeCollectionMappings(tryParseJson(value)));
+      const previous = event(before), next = event(after);
+      if (previous === next) return;
+      // Even a fast unbind/rebind to the original ID retires old playback.
+      const current = signature(state.bindings, state.collectionMappings);
+      if (state.subjectId && previous === current) resetAutoWatchObservationState();
+      pending = { route: captureRouteContext(), current, generation: state.autoWatchGeneration };
+      schedule();
+    };
+  }
+
   function canReuseOfficialDirectBinding(subjectId, bindingKey = "", reportConflict = true) {
     if (!isOfficialBangumiPage()) return true;
     // A distinct section is an independently bound work. Its parent media's
@@ -756,6 +836,7 @@
   }
 
   function render(preserveContent = false) {
+    state.resumeBindingRefresh?.();
     hideEpisodeTooltip();
     const panel = document.getElementById(PANEL_ID);
     if (!panel) return;

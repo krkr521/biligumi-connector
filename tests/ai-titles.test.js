@@ -814,6 +814,25 @@ for (const [platform, source] of [["userscript", user], ["extension", content]])
     await flush();
     assert.equal(panel.keyword(), undefined);
     assert.deepEqual(calls, ["ep31", "ep32"]);
+
+    readFailed = false;
+    await changed();
+    await flush();
+    assert.equal(calls.length, 3, "re-enabling cannot reuse a response from before revocation");
+    episode = "ep33";
+    assert.equal(panel.footer(), "");
+    episode = "ep32";
+    panel.sync();
+    await flush();
+    assert.equal(panel.keyword(), "猫猫的自言自语");
+    assert.equal(calls.length, 3, "an immediate return can reattach to the same request");
+    await panel.retry();
+    await flush();
+    assert.equal(calls.length, 4, "a deliberate retry always gets a new response");
+    state.accountVersion++;
+    panel.sync();
+    await flush();
+    assert.equal(calls.length, 5, "even an identical title request belongs to its original account");
   });
 
   test(platform + ": AI can highlight an episode but cannot switch the progress write to it", () => {

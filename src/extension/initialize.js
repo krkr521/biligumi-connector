@@ -3,6 +3,7 @@
     refreshBangumiStatus();
     bindAccessTokenChanges();
     episodeStorageChangeHandler = bindEpisodeProgressChanges();
+    bindingStorageChangeHandler = bindCurrentBindingChanges();
     normalizeStoredWhitelist();
     refreshPageContext();
     state.subjectId = getCurrentBinding();

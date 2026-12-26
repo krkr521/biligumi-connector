@@ -173,8 +173,11 @@ for (const [platform, path] of [["userscript", USERSCRIPT_PATH], ["extension", E
     select(2);
     titles.splice(0, titles.length, "第三季 第1集", "第三季 第2集", "第3集预告片");
     Object.assign(api, { getCurrentLongVideoRangeGroupKey: () => "", canReuseOfficialDirectBinding: () => true });
+    Object.assign(api, extractConstants(source, ["EPISODE_PATTERNS", "EPISODE_NUMBER_SOURCE", "EPISODE_MARKER_SOURCE",
+      "EPISODE_RANGE_MARKER_SOURCE", "LABELED_EPISODE_RANGE_SOURCE", "COMMON_RESOLUTIONS"]));
     runInSandbox(["getCurrentLongVideoPartBindingKey", "getQualifiedCollectionPartRows", "getCurrentDirectBindingSubjectId",
-      "isAutoWatchDirectBindingCurrent"]
+      "isAutoWatchDirectBindingCurrent", "detectEpisodeNo", "hasEpisodeRangeMarker", "isPromotionOrClipTitle",
+      "isTotalEpisodeCountMatch", "isEpisodeRangeMatch", "isCommonResolutionNumber"]
       .map(name => extractFunction(source, name)).join("\n"), api);
     const key = "bili:" + bvid + ":p2";
     const other = { ...range(1, 1, 202), partTitles: [titles[0]] };
@@ -200,7 +203,14 @@ for (const [platform, path] of [["userscript", USERSCRIPT_PATH], ["extension", E
       assert.equal(api.isCurrentCollectionPartAutoMarkEligible(), false);
     }
     api.state.bindings = { [key]: 101 };
-    for (const label of ["第三季 第2集上", "第四季 第2集", "加载中…"]) {
+    for (const label of ["第三季第2集初遇", "第三季第2集上海往事", "S3E2重逢", "第三季 EP.2", "第三季 章节 第2集", "第2集 第三季"]) {
+      titles[1] = label;
+      assert.equal(layout(), null, label);
+      assert.equal(api.isCurrentCollectionPartAutoMarkEligible(), true);
+    }
+    for (const label of ["第三季 第2集上", "第三季 第2集上篇重逢", "第三季第2集上集", "第三季 EP.2【上】", "第2集上 第三季",
+      "第三季 共第2集", "第三季第2集初遇 第1集", "第四季 第2集", "第四季第2集初遇", "加载中…", "第三季 待更新",
+      "第三季第2集片段", "第三季第2集预告片", "第三季 第2集 Trailer"]) {
       titles[1] = label;
       assert.equal(layout().currentKind, "unmapped", label);
     }

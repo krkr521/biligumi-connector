@@ -74,6 +74,7 @@ type StorageRevision = {
 };
 declare const storageCacheRevisions: Map<string, StorageRevision>;
 declare let episodeStorageChangeHandler: ((value: unknown) => void) | null;
+declare let bindingStorageChangeHandler: ((key: string, before: unknown, after: unknown) => void) | null;
 declare let tokenStorageChangeHandler: ((value: unknown, interrupted?: boolean) => void) | null;
 declare let relayStorageChangeHandler: ((value: unknown) => void) | null;
 declare let videoProgressStorageChangeHandler: {
@@ -367,6 +368,9 @@ declare let cancelBridgedInitialState: (() => void) | null;
         if (key === STORAGE.episodeChange) {
           episodeStorageChangeHandler?.(change.newValue);
           return;
+        }
+        if (key === STORAGE.bindings || key === STORAGE.collectionMappings) {
+          bindingStorageChangeHandler?.(key, change.oldValue, change.newValue);
         }
         const notify = (value: unknown) => {
           if (key === STORAGE.apiRelayAutoFallback) relayStorageChangeHandler?.(value);
