@@ -33,7 +33,7 @@
     return settingsDialogSnapshots.get(settings);
   }
 
-  async function applySettingsFromDialog({ saveRelay = false, closing = false } = {}) {
+  async function applySettingsFromDialog({ saveRelay = false, closing = false, duration, edited, editedValue } = {}) {
     const settings = document.getElementById(SETTINGS_ID);
     if (!isSettingsDialogOpen(settings)) return false;
 
@@ -71,17 +71,27 @@
     const sameDraft = () => snapshot.tokenDraftRevision === tokenRevision
       && normalizeAccessTokenInput(tokenInput?.value) === replacementToken;
     const sameAccount = () => state.token === originalToken && state.accountVersion === accountVersion;
-    const parsedOffsetSeconds = parseTimecode(longVideoOffsetInput && longVideoOffsetInput.value);
-    const offsetIsInvalid = Boolean(snapshot.ownerKey) && parsedOffsetSeconds === null;
+    // A save queued before typing started must not treat a prefix as a
+    // complete duration. A change event owns its committed value, even if
+    // the user has already started typing a new one in the same control.
+    const durationDraft = (field, input) => {
+      if (!input || snapshot.queuedEdits.has(field)) return;
+      if (edited === field) return editedValue ?? input.value;
+      const resumed = duration && duration.revision !== snapshot.durationRevision;
+      if (resumed && Object.hasOwn(duration, field)) return duration[field];
+      if (input !== document.activeElement || (closing && !resumed)) return input.value;
+    };
+    const parsedOffsetSeconds = parseTimecode(durationDraft("longVideoEpisodeOffsets", longVideoOffsetInput));
     // Keep custom validity in sync with parse result — do not clear it first.
     // The offset blur handler reports validity; clearing here would flash/wipe
     // the message immediately after reportValidity().
     if (longVideoOffsetInput) {
+      const offsetIsInvalid = Boolean(snapshot.ownerKey) && parseTimecode(longVideoOffsetInput.value) === null;
       longVideoOffsetInput.setCustomValidity(
         offsetIsInvalid ? "首集开始时间格式无效，请填写 02:00:00、120:00 或 120 分钟。" : "",
       );
     }
-    const secondsDraft = opedSkipSecondsInput?.value;
+    const secondsDraft = durationDraft("opedSkipSeconds", opedSkipSecondsInput);
     const thresholdDraft = autoWatchThresholdInput?.value;
     const draft = {
       whitelist: whitelistInput?.value ?? snapshot.whitelist,
@@ -92,7 +102,7 @@
       // zero would overwrite the saved duration with the one-second minimum.
       opedSkipSeconds: secondsDraft ? normalizeOpedSkipSeconds(secondsDraft) : snapshot.opedSkipSeconds,
       opedSkipHotkey: readSettingsHotkey(settings),
-      longVideoEpisodeOffsets: snapshot.ownerKey && !offsetIsInvalid
+      longVideoEpisodeOffsets: snapshot.ownerKey && parsedOffsetSeconds !== null
         ? normalizeLongVideoOffsetSeconds(parsedOffsetSeconds) : snapshot.longVideoEpisodeOffsets,
       autoWatchThresholds: autoWatchThresholdInput && !snapshot.ownerPending ? normalizeAutoWatchThreshold(thresholdDraft) : snapshot.autoWatchThresholds,
       opedSkips: opedSkipEnabledInput?.checked ?? snapshot.opedSkips,
@@ -207,7 +217,10 @@
     }
     if (opedSkipSecondsInput && !snapshot.queuedReset && opedSkipSecondsInput.value === secondsDraft
       && (secondsDraft || document.activeElement !== opedSkipSecondsInput)) {
-      opedSkipSecondsInput.value = String(draft.opedSkipSeconds);
+      // Clearing or undoing the edit may have left the field unchanged
+      // while another tab committed a new value.
+      if (!snapshot.resetting("opedSkipSeconds")) snapshot.opedSkipSeconds = state.opedSkipSeconds;
+      opedSkipSecondsInput.value = String(snapshot.opedSkipSeconds);
     }
 
     if ("characterStripEnabled" in changes || "subjectInfoPanelEnabled" in changes) {

@@ -8746,26 +8746,40 @@
     const sameArchive = current && (!initial.bvid || String(initial.bvid).toUpperCase() === part.bvid);
     // A pod can itself be the P menu. Treating it as a directory would
     // make its first P the title of every row that shares this BV.
-    const isPartLabel = node => {
-      if (node.closest?.(".multi-p .page-item, .simple-base-item.sub")) return true;
-      const row = node.closest?.(".video-pod__item");
-      if (!row) return false;
-      if (nodes.includes(row)) return true;
-      // A partial menu can still have its old P selected. An explicit P
-      // link can also be an upload in a real, mixed-BV directory.
-      if (part?.partCount <= 1 || !/^[^#]*[?&]p=\d+(?:[&#]|$)/.test(getVideoPartNodeHref(row) || "")
-        || row.matches?.(".single-p, .multi-p") || row.querySelector(".single-p, .multi-p, .simple-base-item.head")) return false;
-      const list = row.closest(".video-pod__list");
-      for (const peer of list?.querySelectorAll(".video-pod__item") || []) {
-        const owner = getVideoPartNodeBvid(peer);
-        if (owner && owner !== part.bvid && peer.closest(".video-pod__list") === list) return false;
-      }
-      return true;
+    const partLink = row => {
+      if (row.matches?.(".single-p, .multi-p") || row.querySelector(".single-p, .multi-p, .simple-base-item.head")) return;
+      const href = getVideoPartNodeHref(row) || "";
+      const p = /^[^#]*?[?&]p=(\d+)(?:[&#]|$)/.exec(href);
+      if (p) return { position: Number(p[1]), explicit: true };
+      if (/\/video\/BV\w+\/?(?:[?#]|$)/i.test(href)) return { position: 1, explicit: false };
     };
-    const uploads = part && getAiCollectionUploads(part.bvid, sameArchive ? video : null, isPartLabel);
+    const partLabel = node => {
+      if (node.closest?.(".multi-p .page-item, .simple-base-item.sub")) return "part";
+      const row = node.closest?.(".video-pod__item");
+      if (!row) return "";
+      if (nodes.includes(row)) return "part";
+      // While the sidebar is changing, linked Ps can coexist with a
+      // different upload. A lone BV link is still a directory heading.
+      const link = part?.partCount > 1 && partLink(row);
+      if (!link?.position) return "";
+      const list = row.closest(".video-pod__list");
+      let directory = false, sibling = false;
+      for (const peer of list?.querySelectorAll(".video-pod__item") || []) {
+        if (peer === row || peer.closest(".video-pod__list") !== list) continue;
+        const owner = getVideoPartNodeBvid(peer);
+        if (owner === part.bvid) {
+          const other = partLink(peer);
+          if (other?.position && other.position !== link.position) sibling = true;
+        }
+        if (owner && (owner !== part.bvid || peer.querySelector(".simple-base-item.head"))) directory = true;
+      }
+      if (directory) return sibling ? "mixed" : "";
+      return sibling || link.explicit ? "part" : "";
+    };
+    const uploads = part && getAiCollectionUploads(part.bvid, sameArchive ? video : null, partLabel, videoTitle);
     // On AV links an anonymous card can still belong to the old video.
     // Keep the URL position even before the new archive is identifiable.
-    const selectedVideo = uploads?.currentTitle || (part?.bvid ? getAiSelectedVideo(part.bvid, !bvid, isPartLabel) : "");
+    const selectedVideo = uploads?.currentTitle || (part?.bvid ? getAiSelectedVideo(part.bvid, !bvid, partLabel) : "");
     // If a menu only exposes its active heading, don't pass a multi-P
     // archive label to the model as though it were the playing episode.
     // Before the menu loads, the P in the URL is only a lower bound.
@@ -8797,24 +8811,34 @@
     const text = value => typeof value === "string" ? value.trim() : "";
     const title = text(page?.part) || text(video.partTitles?.[n]);
     if (title || !current || initial.archiveConflict || video.ugc_season || video.collectionUploads) return title;
-    // A single active P can mount before the rest of the menu. Use only
-    // its exact link for AI, never to establish a binding or a progress row.
+    // An active P can mount before the rest of the menu. Keep its title
+    // as siblings arrive, without using a partial list for progress.
     const rows = document.querySelectorAll?.(".video-pod__list .video-pod__item");
-    if (rows?.length !== 1) return "";
-    const row = rows[0], href = getVideoPartNodeHref(row);
-    if (!href || !isActiveVideoPartNode(row) || getVideoPartNodeBvid(row, href) !== bvid
-      || row.matches(".single-p, .multi-p, [data-key]") || row.querySelector(".single-p, .multi-p, .simple-base-item.head")) return "";
+    if (!rows?.length || rows.length > 500) return "";
     try {
-      const url = new URL(location.href), link = new URL(href, url);
-      const samePart = value => value.searchParams.getAll("p").length === 1 && /^0*[1-9]\d*$/.test(value.searchParams.get("p"))
-        && Number(value.searchParams.get("p")) === n;
-      if (link.origin === url.origin && /^\/video\/(BV\w+)\/?$/i.exec(link.pathname)?.[1].toUpperCase() === bvid
-        && samePart(url) && samePart(link)) return getVideoPartNodeTitle(row);
-    } catch { /* An incomplete link cannot identify the current P. */ }
-    return "";
+      const url = new URL(location.href);
+      const position = value => value.searchParams.getAll("p").length === 1 && /^0*[1-9]\d*$/.test(value.searchParams.get("p"))
+        ? Number(value.searchParams.get("p")) : 0;
+      if (position(url) !== n) return "";
+      const seen = new Set();
+      let currentRow;
+      for (const row of rows) {
+        const href = getVideoPartNodeHref(row);
+        if (!href || getVideoPartNodeBvid(row, href) !== bvid || row.matches(".single-p, .multi-p, [data-key]")
+          || row.querySelector(".single-p, .multi-p, .simple-base-item.head")) return "";
+        const link = new URL(href, url);
+        if (link.origin !== url.origin || /^\/video\/(BV\w+)\/?$/i.exec(link.pathname)?.[1].toUpperCase() !== bvid) return "";
+        const active = isActiveVideoPartNode(row);
+        const p = !active && !link.searchParams.has("p") ? 1 : position(link);
+        if (!p || seen.has(p) || (active && p !== n)) return "";
+        seen.add(p);
+        if (active) currentRow = row;
+      }
+      return getVideoPartNodeTitle(currentRow);
+    } catch { return ""; }
   }
 
-  function getAiCollectionUploads(bvid, video, isPartLabel) {
+  function getAiCollectionUploads(bvid, video, partLabel, videoTitle) {
     if (!bvid) return;
     // The worker already extracted the public titles. The userscript can
     // run the same filter directly on this archive's page data.
@@ -8828,16 +8852,23 @@
     for (const active of document.querySelectorAll(".video-pod__item .simple-base-item.active:is(.head,.normal), .video-pod__item:is(.active,.on)")) {
       const selected = active.closest(".video-pod__item");
       const list = selected?.closest(".video-pod__list");
-      if (!list || getVideoPartNodeBvid(selected) !== bvid || isPartLabel(selected)) continue;
+      if (!list || getVideoPartNodeBvid(selected) !== bvid) continue;
+      const label = partLabel(selected);
+      if (label === "part") continue;
       const episodes = [];
       for (const row of list.querySelectorAll(".video-pod__item")) {
         if (row.closest(".video-pod__list") !== list) continue;
         const id = getVideoPartNodeBvid(row);
         const heading = row.querySelector(".simple-base-item:is(.head,.normal) .title");
         if (!id || !heading || heading.closest(".video-pod__item") !== row) continue;
-        episodes.push({ bvid: id, title: getVideoPartNodeTitle(heading) });
+        const entry = { bvid: id, title: getVideoPartNodeTitle(heading) };
+        // An upload heading can be on either side of the active P.
+        if (id === bvid && heading.closest(".simple-base-item.head")) episodes.unshift(entry);
+        else if (id !== bvid || (label !== "mixed" && row === selected)) episodes.push(entry);
         if (episodes.length >= 500) break;
       }
+      // Keep the other uploads and prefer a real heading over the page title.
+      if (label === "mixed" && episodes.length) episodes.push({ bvid, title: videoTitle });
       return collectPublicCollectionUploads({ sections: [{ episodes }] }, bvid);
     }
   }
@@ -8861,7 +8892,7 @@
       ? number : null;
   }
 
-  function getAiSelectedVideo(bvid, requireOwner, isPartLabel) {
+  function getAiSelectedVideo(bvid, requireOwner, partLabel) {
     const selectors = [
       ".video-pod__item .simple-base-item.active:is(.head,.normal)",
       ".video-pod__item:is(.active,.on), .video-pod__item [class*='base-item']:is(.active,.on)",
@@ -8872,7 +8903,7 @@
         const owner = getVideoPartNodeBvid(node.closest(".video-pod__item, [data-bvid]") || node);
         if (owner === null || (requireOwner && !owner) || (owner && owner !== bvid) || !isCurrentVideoLabel(node, bvid)) continue;
         const heading = node.querySelector(".title") || node;
-        if (isPartLabel(heading)) continue;
+        if (partLabel(heading)) continue;
         const title = getVideoPartNodeTitle(heading);
         if (title) return title;
       }
@@ -12809,11 +12840,20 @@
     const deleting = { ...context, deleting: true };
     const subjectId = context.subjectId;
     const writes = getCollectionWriteState(subjectId, context.accountVersion);
-    const previous = state.collectionRefreshContext?.progressRefresh;
-    const progress = previous && !writes.count && getPendingEpisodeProgress(writes) ? previous : undefined;
-    const version = writes.version;
+    const owner = state.collectionRefreshContext;
+    const automatic = state.autoEpisodeSyncing;
+    // An automatic PATCH can be in flight without a busy indicator. Its
+    // live acknowledgements can settle on either side of a cancelled login.
+    const live = automatic && automatic === owner && automatic.writing && automatic.applied
+      && isCollectionOperationContextCurrent(automatic) ? automatic.progress : undefined;
+    const version = writes.version + writes.count;
+    const progress = live ? Object.assign(live, { version, readSeq: writes.readSeq, publishedRead: writes.publishedRead })
+      : owner?.progressRefresh && !writes.count && getPendingEpisodeProgress(writes) ? owner.progressRefresh : undefined;
     let bridgeStarted = false;
     let cleanupError = "";
+    // A newer watch or undo can arrive during the login wait. Let the
+    // cross-tab listener mark those IDs before a cancellation restores them.
+    deleting.progressRefresh = progress;
     state.collectionEditContext = deleting;
     state.collectionRefreshContext = deleting;
     setBusy("正在删除 Bangumi 收藏记录...", deleting);
@@ -12838,6 +12878,15 @@
         && state.token === context.token;
       const warning = "收藏已删除，但本地分段记录未能清除。重新收藏后请核对进度。";
       const publish = async () => {
+        // The verified 404 retires old requests immediately. Waiting for
+        // bridge cleanup would let a late PATCH outlive our removal notice.
+        writes.deletionVersion = (writes.deletionVersion || 0) + 1;
+        writes.unverifiedEpisodes?.clear();
+        writes.acknowledgedConflicts?.clear();
+        delete writes.progressStale;
+        delete writes.recoveredProgress;
+        writes.progressMissing = false;
+        state.manualProgressWrites?.delete(`${context.accountVersion}:${subjectId}`);
         if (!accountId || !Number.isSafeInteger(accountId) || accountId < 1 || !sameOwner()) return;
         try {
           await withBindingsLock(async () => {
@@ -12864,15 +12913,6 @@
       }
       bridgeStarted = true;
       await trackCollectionWrite(requestBangumiFirstPartyDelete(subjectId, tokenUsername, context.token, deleting), subjectId, context.accountVersion);
-      // Invalidate outstanding chapter writes even if this subject has already
-      // been reopened or a replacement collection is created before they finish.
-      writes.deletionVersion = (writes.deletionVersion || 0) + 1;
-      writes.unverifiedEpisodes?.clear();
-      writes.acknowledgedConflicts?.clear();
-      delete writes.progressStale;
-      delete writes.recoveredProgress;
-      writes.progressMissing = false;
-      state.manualProgressWrites?.delete(`${context.accountVersion}:${subjectId}`);
       // The bridge requires an authenticated 404 after the explicit deletion.
       // A transient 404 during an ordinary collection read never gets here.
       await deleting.onVerifiedDeletion();
@@ -12882,14 +12922,19 @@
       // version twice, on start and settlement. Recheck reads and expiry
       // under a fresh owner so no old delayed callback can run again.
       const notSent = !bridgeStarted || (error instanceof Error && "deleteNotSent" in error && error.deleteNotSent === true);
-      if (progress && notSent && !writes.count && writes.version === version + (bridgeStarted ? 2 : 0)
+      if (progress && notSent && writes.version + writes.count === version + (bridgeStarted ? 2 : 0)
         && state.collectionEditContext === deleting && state.collectionRefreshContext === deleting
         && hasCollection()) {
-        const resumed = { ...context, progressRefresh: { ...progress, version: writes.version } };
+        const resumed = { ...context, progressRefresh: live ? progress : { ...progress } };
+        resumed.progressRefresh.version = writes.version + writes.count;
         if (getPendingEpisodeProgress(writes, resumed)) state.collectionRefreshContext = resumed;
       }
+      // Returning from the login tab can trigger a focus check while
+      // deletion still blocks reads. Resume only that interrupted check.
+      state.resumeRouteEpisodeCheck?.();
       throw error;
     } finally {
+      delete deleting.progressRefresh;
       // If navigation has started, its reset must see the deletion marker so
       // a previously saved rating cannot resurrect the collection on a 404.
       if (state.collectionEditContext === deleting && isCollectionOperationContextCurrent(context)) state.collectionEditContext = null;
@@ -15593,6 +15638,7 @@
     // only the confirmed IDs from an uninterrupted series on this page.
     const previousRefresh = state.collectionRefreshContext?.progressRefresh;
     const previousRead = writes.readSeq;
+    const deletionVersion = writes.deletionVersion;
     const manual = state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`);
     // The automatic PATCH may overlap a click on a different episode.
     // Either request can finish last and own the next refresh.
@@ -15647,7 +15693,9 @@
       }
       if (!ownsSync()) return;
       boundary?.pending.delete(syncKey);
-      if (!hasCollection() || state.collectionEditContext?.deleting) {
+      // The bridge can still be waiting for login or be cancelled. Keep
+      // an accepted PATCH visible until a verified removal retires it.
+      if (!hasCollection() || writes.deletionVersion !== deletionVersion) {
         state.autoEpisodeSyncLastKey = "";
         return;
       }
@@ -17440,9 +17488,26 @@
     if (!isSettingsDialogOpen(root)) return;
     if (state.inlineConfirm?.context === "settings") settleInlineConfirm(false);
     if (!discard) {
-      const saving = queueApplySettingsFromDialog({ closing: true });
-      // A new edit during the write belongs to the still-open form.
-      if (!await saving || saving !== settingsPersistQueue || settingsDialogSnapshots.get(root)?.tokenComposing) return;
+      // Escape may queue behind another save. Capture only the focused
+      // duration and leave the dialog open if the user resumes typing.
+      const draft = settingsDialogSnapshots.get(root);
+      const duration = { revision: draft?.durationRevision };
+      const active = document.activeElement;
+      const capture = (field, value) => {
+        // Unchanged text belongs to the last read, unless this edit
+        // deliberately restores the value preceding a queued write.
+        if (value != null && (value !== draft?.[field] || draft.queuedEdits.has(field) || draft.savingFields?.has(field))) {
+          duration[field] = active.value;
+        }
+      };
+      if (active?.value && active === root.querySelector("[data-role='settings-long-video-offset']")) {
+        capture("longVideoEpisodeOffsets", parseTimecode(active.value));
+      }
+      if (active?.value && active === root.querySelector("[data-role='settings-oped-skip-seconds']")) {
+        capture("opedSkipSeconds", normalizeOpedSkipSeconds(active.value));
+      }
+      const saving = queueApplySettingsFromDialog({ closing: true, duration });
+      if (!await saving || saving !== settingsPersistQueue || draft?.tokenComposing || duration.revision !== draft?.durationRevision) return;
     }
     if (state.apiRelayRevocationPending || root !== document.getElementById(SETTINGS_ID)) return;
     state.settingsOpen = false;
@@ -17664,10 +17729,15 @@
     const offset = settings.querySelector("[data-role='settings-long-video-offset']");
     if (offset && snapshot.ownerKey) {
       const seconds = getLongVideoOffsetSeconds(snapshot.ownerKey);
-      if (seconds !== snapshot.longVideoEpisodeOffsets && !snapshot.deferSettingUpdate?.("longVideoEpisodeOffsets", seconds)
-        && offset.value === formatTimecode(snapshot.longVideoEpisodeOffsets)) {
-        snapshot.longVideoEpisodeOffsets = seconds;
-        offset.value = formatTimecode(seconds);
+      if (seconds !== snapshot.longVideoEpisodeOffsets && !snapshot.deferSettingUpdate?.("longVideoEpisodeOffsets", seconds)) {
+        // A shorthand may still be in progress. Recheck on blur even
+        // if undo restores the original text without a change event.
+        if (offset === document.activeElement && offset.value !== formatTimecode(snapshot.longVideoEpisodeOffsets)) {
+          offset.addEventListener("blur", syncLongVideoSettingsDraft, { once: true });
+        } else if (parseTimecode(offset.value) === snapshot.longVideoEpisodeOffsets) {
+          snapshot.longVideoEpisodeOffsets = seconds;
+          offset.value = formatTimecode(seconds);
+        }
       }
     }
     const guess = settings.querySelector("[data-role='settings-long-video-episode-guess']");
@@ -17810,7 +17880,7 @@
     return settingsDialogSnapshots.get(settings);
   }
 
-  async function applySettingsFromDialog({ saveRelay = false, closing = false } = {}) {
+  async function applySettingsFromDialog({ saveRelay = false, closing = false, duration, edited, editedValue } = {}) {
     const settings = document.getElementById(SETTINGS_ID);
     if (!isSettingsDialogOpen(settings)) return false;
 
@@ -17848,17 +17918,27 @@
     const sameDraft = () => snapshot.tokenDraftRevision === tokenRevision
       && normalizeAccessTokenInput(tokenInput?.value) === replacementToken;
     const sameAccount = () => state.token === originalToken && state.accountVersion === accountVersion;
-    const parsedOffsetSeconds = parseTimecode(longVideoOffsetInput && longVideoOffsetInput.value);
-    const offsetIsInvalid = Boolean(snapshot.ownerKey) && parsedOffsetSeconds === null;
+    // A save queued before typing started must not treat a prefix as a
+    // complete duration. A change event owns its committed value, even if
+    // the user has already started typing a new one in the same control.
+    const durationDraft = (field, input) => {
+      if (!input || snapshot.queuedEdits.has(field)) return;
+      if (edited === field) return editedValue ?? input.value;
+      const resumed = duration && duration.revision !== snapshot.durationRevision;
+      if (resumed && Object.hasOwn(duration, field)) return duration[field];
+      if (input !== document.activeElement || (closing && !resumed)) return input.value;
+    };
+    const parsedOffsetSeconds = parseTimecode(durationDraft("longVideoEpisodeOffsets", longVideoOffsetInput));
     // Keep custom validity in sync with parse result — do not clear it first.
     // The offset blur handler reports validity; clearing here would flash/wipe
     // the message immediately after reportValidity().
     if (longVideoOffsetInput) {
+      const offsetIsInvalid = Boolean(snapshot.ownerKey) && parseTimecode(longVideoOffsetInput.value) === null;
       longVideoOffsetInput.setCustomValidity(
         offsetIsInvalid ? "首集开始时间格式无效，请填写 02:00:00、120:00 或 120 分钟。" : "",
       );
     }
-    const secondsDraft = opedSkipSecondsInput?.value;
+    const secondsDraft = durationDraft("opedSkipSeconds", opedSkipSecondsInput);
     const thresholdDraft = autoWatchThresholdInput?.value;
     const draft = {
       whitelist: whitelistInput?.value ?? snapshot.whitelist,
@@ -17869,7 +17949,7 @@
       // zero would overwrite the saved duration with the one-second minimum.
       opedSkipSeconds: secondsDraft ? normalizeOpedSkipSeconds(secondsDraft) : snapshot.opedSkipSeconds,
       opedSkipHotkey: readSettingsHotkey(settings),
-      longVideoEpisodeOffsets: snapshot.ownerKey && !offsetIsInvalid
+      longVideoEpisodeOffsets: snapshot.ownerKey && parsedOffsetSeconds !== null
         ? normalizeLongVideoOffsetSeconds(parsedOffsetSeconds) : snapshot.longVideoEpisodeOffsets,
       autoWatchThresholds: autoWatchThresholdInput && !snapshot.ownerPending ? normalizeAutoWatchThreshold(thresholdDraft) : snapshot.autoWatchThresholds,
       opedSkips: opedSkipEnabledInput?.checked ?? snapshot.opedSkips,
@@ -17984,7 +18064,10 @@
     }
     if (opedSkipSecondsInput && !snapshot.queuedReset && opedSkipSecondsInput.value === secondsDraft
       && (secondsDraft || document.activeElement !== opedSkipSecondsInput)) {
-      opedSkipSecondsInput.value = String(draft.opedSkipSeconds);
+      // Clearing or undoing the edit may have left the field unchanged
+      // while another tab committed a new value.
+      if (!snapshot.resetting("opedSkipSeconds")) snapshot.opedSkipSeconds = state.opedSkipSeconds;
+      opedSkipSecondsInput.value = String(snapshot.opedSkipSeconds);
     }
 
     if ("characterStripEnabled" in changes || "subjectInfoPanelEnabled" in changes) {
@@ -18874,15 +18957,19 @@
       tokenInput.addEventListener("blur", handleTokenDraft);
     }
 
+    const noteDurationInput = () => { snapshot.durationRevision = (snapshot.durationRevision || 0) + 1; };
     const opedSkipSecondsInput = wrapper.querySelector("[data-role='settings-oped-skip-seconds']");
     if (opedSkipSecondsInput) {
+      opedSkipSecondsInput.addEventListener("input", noteDurationInput);
       opedSkipSecondsInput.addEventListener("change", () =>
-        queueApplySettingsFromDialog(opedSkipSecondsInput.value ? { edited: "opedSkipSeconds" } : undefined));
+        queueApplySettingsFromDialog(opedSkipSecondsInput.value
+          ? { edited: "opedSkipSeconds", editedValue: opedSkipSecondsInput.value } : undefined));
       opedSkipSecondsInput.addEventListener("blur", autoSave);
     }
 
     const longVideoOffsetInput = wrapper.querySelector("[data-role='settings-long-video-offset']");
     if (longVideoOffsetInput) {
+      longVideoOffsetInput.addEventListener("input", noteDurationInput);
       const handleLongVideoOffset = (changed) => {
         const ctx = getLongVideoSettingsContext();
         const parsed = parseTimecode(longVideoOffsetInput.value);
@@ -18892,7 +18979,8 @@
         } else {
           longVideoOffsetInput.setCustomValidity("");
         }
-        queueApplySettingsFromDialog(changed && snapshot.ownerKey && parsed !== null ? { edited: "longVideoEpisodeOffsets" } : undefined);
+        queueApplySettingsFromDialog(changed && snapshot.ownerKey && parsed !== null
+          ? { edited: "longVideoEpisodeOffsets", editedValue: longVideoOffsetInput.value } : undefined);
       };
       longVideoOffsetInput.addEventListener("change", () => handleLongVideoOffset(true));
       longVideoOffsetInput.addEventListener("blur", () => handleLongVideoOffset(false));

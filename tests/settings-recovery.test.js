@@ -654,6 +654,50 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.deepEqual(JSON.parse(store.get(api.STORAGE.autoWatchThresholds)), { scope: 80, 42: 100, 99: 70 });
   });
 
+  test(label + ": a saved shorthand offset follows peers without replacing a live or incomplete draft", async () => {
+    for (const value of ["12:00", "12", "12 分钟", "12.5", "0", "2", "00:12:00"]) {
+      const { api, store, writes, offset, arrive } = waitingOwnerFixture(source);
+      arrive("42");
+      runInSandbox(functions(source, ["syncLongVideoSettingsDraft"]), api);
+      const key = api.STORAGE.longVideoEpisodeOffsets;
+      api.getLongVideoOffsetSeconds = owner => JSON.parse(store.get(key))[owner];
+      offset.value = value;
+      assert.equal(await api.queueApplySettingsFromDialog(), true);
+      assert.equal(api.getLongVideoOffsetSeconds("mid:42"), api.parseTimecode(value));
+      const count = writes.length;
+      store.set(key, '{"mid:42":840,"mid:99":300}');
+      api.syncLongVideoSettingsDraft();
+      assert.equal(offset.value, "00:14:00", value);
+      await api.closeSettings();
+      assert.equal(writes.length, count, "closing cannot restore the old offset");
+    }
+    for (const [value, next] of [["2", "2"], ["2", "2:30"], ["2", "2:"], ["31", "2"], ["31:", "2"], ["12:"], ["47"]]) {
+      const { api, offset, arrive } = waitingOwnerFixture(source);
+      arrive("42");
+      runInSandbox(functions(source, ["syncLongVideoSettingsDraft"]), api);
+      let seconds = 840;
+      api.getLongVideoOffsetSeconds = () => seconds;
+      let blur;
+      if (next) {
+        api.document.activeElement = offset;
+        offset.addEventListener = (name, listener, options) => {
+          assert.equal(name, "blur");
+          assert.equal(options.once, true);
+          blur = listener;
+        };
+      }
+      offset.value = value;
+      api.syncLongVideoSettingsDraft();
+      assert.equal(offset.value, value);
+      if (!next) continue;
+      offset.value = next;
+      seconds = 900;
+      api.document.activeElement = null;
+      blur();
+      assert.equal(offset.value, next === "2" ? "00:15:00" : next);
+    }
+  });
+
   test(label + ": an owner change during a queued edit cannot redirect its threshold or offset", async () => {
     const { api, store, threshold, offset, arrive } = waitingOwnerFixture(source);
     const gate = Promise.withResolvers();
@@ -2020,3 +2064,192 @@ test("userscript: typing inside a shadow editor or composing text does not trigg
   api.handleOpedSkipHotkey(shortcutEvent("k", { target: host, composedPath: () => [host] }));
   assert.equal(skips(), 1);
 });
+
+for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
+  const source = readSource(path);
+
+  test(label + ": resuming a duration edit during a slow close keeps the new draft open", async () => {
+    for (const time of [true, false]) for (const queued of [false, true]) {
+      const { api, store, offset, inputs, arrive } = waitingOwnerFixture(source);
+      offset.addEventListener = (type, listener) => { offset[type] = listener; };
+      api.bindSettingsAutoSave(api.document.getElementById("settings"));
+      arrive("42");
+      const input = time ? offset : inputs["oped-skip-seconds"];
+      const current = () => time ? JSON.parse(store.get(api.STORAGE.longVideoEpisodeOffsets))["mid:42"]
+        : Number(store.get(api.STORAGE.opedSkipSeconds));
+      const { waiting, release } = holdSettingsLock(api);
+      if (queued) {
+        inputs["character-strip"].checked = false;
+        inputs["character-strip"].change();
+        await waiting;
+      }
+      api.document.activeElement = input;
+      input.value = time ? "13" : "82";
+      input.input();
+      const closing = api.closeSettings();
+      if (!queued) await waiting;
+      input.value = time ? "4" : "7";
+      input.input();
+      release();
+      await closing;
+      assert.equal(current(), time ? 780 : 82);
+      assert.equal(api.state.settingsOpen, true);
+      assert.equal(input.value, time ? "4" : "7");
+      input.value = time ? "4:30" : "71";
+      input.input();
+      await api.closeSettings();
+      assert.equal(current(), time ? 270 : 71);
+      assert.equal(api.state.settingsOpen, false);
+    }
+  });
+
+  test(label + ": a queued close keeps explicit durations but cannot replay unchanged text over a peer", async () => {
+    for (const time of [true, false]) for (const mode of ["unchanged", "queued", "saving", "invalid", "changed"]) {
+      const { api, inputs, store, offset, writes, arrive } = waitingOwnerFixture(source);
+      offset.addEventListener = (type, listener) => { offset[type] = listener; };
+      offset.reportValidity = noop;
+      api.bindSettingsAutoSave(api.document.getElementById("settings"));
+      arrive("42");
+      runInSandbox(functions(source, ["syncLongVideoSettingsDraft", "syncOpedSkipFromStorage"]), api);
+      const key = api.STORAGE[time ? "longVideoEpisodeOffsets" : "opedSkipSeconds"];
+      const current = () => time ? JSON.parse(store.get(key))["mid:42"] : Number(store.get(key));
+      api.getLongVideoOffsetSeconds = current;
+      const input = time ? offset : inputs["oped-skip-seconds"];
+      const { waiting, release } = holdSettingsLock(api);
+      if (mode !== "saving") {
+        inputs["character-strip"].checked = false;
+        inputs["character-strip"].change();
+        await waiting;
+      }
+      api.document.activeElement = input;
+      const enter = value => { input.value = value; input.input(); };
+      if (mode !== "unchanged") enter(time ? "13" : "82");
+      const restore = mode === "queued" || mode === "saving";
+      if (restore) {
+        input.change();
+        if (mode === "saving") await waiting;
+        enter(time ? "2" : "85");
+      }
+      const closing = api.closeSettings();
+      if (mode === "unchanged") {
+        if (time) {
+          store.set(key, '{"mid:42":840}');
+          api.syncLongVideoSettingsDraft();
+        } else {
+          store.set(key, "54");
+          api.syncOpedSkipFromStorage(key, "54");
+        }
+      }
+      if (mode === "invalid" || mode === "changed") {
+        enter(mode === "invalid" ? (time ? "4:" : "") : (time ? "4:30" : "67"));
+        api.document.activeElement = null;
+        input.change();
+        input.blur();
+      } else enter("4");
+      release();
+      await closing;
+      await api.settingsPersistQueue;
+      assert.equal(api.state.settingsOpen, true);
+      if (mode === "unchanged") {
+        assert.equal(current(), time ? 840 : 54);
+        assert.equal(writes.includes(key), false);
+      } else if (restore) assert.equal(current(), time ? 120 : 85, mode);
+      else if (mode === "invalid") assert.equal(current(), time ? 780 : 82);
+      else assert.equal(current(), time ? 270 : 67);
+    }
+  });
+
+  test(label + ": clearing or undoing the skip duration follows the latest peer value on blur", async () => {
+    for (const clear of [true, false]) {
+      const { api, inputs, store, writes } = settingsFixture(source);
+      runInSandbox(functions(source, ["syncOpedSkipFromStorage"]), api);
+      const input = inputs["oped-skip-seconds"];
+      const key = api.STORAGE.opedSkipSeconds;
+      api.document.activeElement = input;
+      input.value = clear ? "" : "6";
+      store.set(key, "54");
+      api.syncOpedSkipFromStorage(key, "54");
+      assert.equal(input.value, clear ? "" : "6");
+      if (clear) input.change();
+      else input.value = "85"; // undo without a change event
+      api.document.activeElement = null;
+      input.blur();
+      assert.equal(await api.settingsPersistQueue, true);
+      assert.equal(input.value, "54");
+      await api.closeSettings();
+      assert.equal(writes.includes(key), false);
+      assert.equal(store.get(key), "54");
+    }
+  });
+
+  test(label + ": older saves leave partially typed durations alone until a change or close", async () => {
+    for (const field of ["longVideoEpisodeOffsets", "opedSkipSeconds"]) {
+      for (const action of ["blur", "change", "close", "queued", "superseded"]) {
+        const { api, inputs, store, writes, offset, arrive } = waitingOwnerFixture(source);
+        offset.addEventListener = (type, listener) => { offset[type] = listener; };
+        offset.reportValidity = noop;
+        const dialog = api.document.getElementById("settings");
+        api.bindSettingsAutoSave(dialog);
+        arrive("42");
+        runInSandbox(functions(source, ["syncLongVideoSettingsDraft", "syncOpedSkipFromStorage"]), api);
+        const key = api.STORAGE[field];
+        const time = field === "longVideoEpisodeOffsets";
+        const input = time ? offset : inputs["oped-skip-seconds"];
+        const current = () => time ? JSON.parse(store.get(key))["mid:42"] : Number(store.get(key));
+        api.getLongVideoOffsetSeconds = current;
+        const { waiting, release } = holdSettingsLock(api);
+        inputs["character-strip"].checked = false;
+        inputs["character-strip"].change();
+        await waiting;
+        inputs["oped-skip-enabled"].checked = false;
+        inputs["oped-skip-enabled"].change();
+
+        const queued = action === "queued" || action === "superseded";
+        if (queued) {
+          if (action === "superseded") {
+            input.value = time ? "8" : "75";
+            input.change();
+          }
+          input.value = time ? "9:00" : "76";
+          input.change();
+          input.blur();
+        }
+        // A different tab commits during the wait. The user is still typing
+        // in the focused control, possibly after a previous committed edit.
+        api.document.activeElement = input;
+        input.value = time ? "1" : "6";
+        if (time) {
+          store.set(key, '{"mid:42":840,"mid:99":300}');
+          api.syncLongVideoSettingsDraft();
+        } else {
+          store.set(key, "54");
+          api.syncOpedSkipFromStorage(key, "54");
+        }
+        release();
+        assert.equal(await api.settingsPersistQueue, true);
+        const saved = queued ? (time ? 540 : 76) : (time ? 840 : 54);
+        assert.equal(current(), saved, field + " " + action);
+        assert.equal(input.value, time ? "1" : "6");
+        assert.equal(writes.filter(item => item === key).length, Number(queued));
+
+        if (action === "blur") {
+          input.value = time ? "12:" : "";
+          api.document.activeElement = null;
+          input.change();
+          input.blur();
+        } else {
+          input.value = time ? "12:00" : "68";
+          if (action !== "close") {
+            input.change(); // Enter can commit while the control still has focus.
+            assert.equal(await api.settingsPersistQueue, true);
+            assert.equal(current(), time ? 720 : 68);
+          }
+        }
+        await api.closeSettings();
+        assert.equal(current(), action === "blur" ? saved : (time ? 720 : 68));
+        assert.equal(api.state.settingsOpen, false);
+        if (time) assert.equal(JSON.parse(store.get(key))["mid:99"], 300);
+      }
+    }
+  });
+}

@@ -216,7 +216,7 @@ function longVideoEvents(file) {
     refreshLongVideoSettingsHelp: noop, pad2: number => String(number).padStart(2, "0"),
     readValueFresh: async name => JSON.stringify(storage[name]),
   });
-  runInSandbox(["bindLongVideoChanges", "syncLongVideoSettingsDraft", "refreshVideoAutoProgressMode", "formatTimecode"]
+  runInSandbox(["bindLongVideoChanges", "syncLongVideoSettingsDraft", "refreshVideoAutoProgressMode", "formatTimecode", "parseTimecode"]
     .map(name => extractFunction(source, name)).join("\n"), scope);
   return { ...watch, key, offset, guess, snapshot };
 }

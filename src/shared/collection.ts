@@ -287,11 +287,20 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
     const deleting: CollectionOperationContext = { ...context, deleting: true };
     const subjectId = context.subjectId;
     const writes = getCollectionWriteState(subjectId, context.accountVersion);
-    const previous = state.collectionRefreshContext?.progressRefresh;
-    const progress = previous && !writes.count && getPendingEpisodeProgress(writes) ? previous : undefined;
-    const version = writes.version;
+    const owner = state.collectionRefreshContext;
+    const automatic = state.autoEpisodeSyncing;
+    // An automatic PATCH can be in flight without a busy indicator. Its
+    // live acknowledgements can settle on either side of a cancelled login.
+    const live = automatic && automatic === owner && automatic.writing && automatic.applied
+      && isCollectionOperationContextCurrent(automatic) ? automatic.progress : undefined;
+    const version = writes.version + writes.count;
+    const progress = live ? Object.assign(live, { version, readSeq: writes.readSeq, publishedRead: writes.publishedRead })
+      : owner?.progressRefresh && !writes.count && getPendingEpisodeProgress(writes) ? owner.progressRefresh : undefined;
     let bridgeStarted = false;
     let cleanupError = "";
+    // A newer watch or undo can arrive during the login wait. Let the
+    // cross-tab listener mark those IDs before a cancellation restores them.
+    deleting.progressRefresh = progress;
     state.collectionEditContext = deleting;
     state.collectionRefreshContext = deleting;
     setBusy("正在删除 Bangumi 收藏记录...", deleting);
@@ -316,6 +325,15 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
         && state.token === context.token;
       const warning = "收藏已删除，但本地分段记录未能清除。重新收藏后请核对进度。";
       const publish = async () => {
+        // The verified 404 retires old requests immediately. Waiting for
+        // bridge cleanup would let a late PATCH outlive our removal notice.
+        writes.deletionVersion = (writes.deletionVersion || 0) + 1;
+        writes.unverifiedEpisodes?.clear();
+        writes.acknowledgedConflicts?.clear();
+        delete writes.progressStale;
+        delete writes.recoveredProgress;
+        writes.progressMissing = false;
+        state.manualProgressWrites?.delete(`${context.accountVersion}:${subjectId}`);
         if (!accountId || !Number.isSafeInteger(accountId) || accountId < 1 || !sameOwner()) return;
         try {
           await withBindingsLock(async () => {
@@ -342,15 +360,6 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
       }
       bridgeStarted = true;
       await trackCollectionWrite(requestBangumiFirstPartyDelete(subjectId, tokenUsername, context.token, deleting), subjectId, context.accountVersion);
-      // Invalidate outstanding chapter writes even if this subject has already
-      // been reopened or a replacement collection is created before they finish.
-      writes.deletionVersion = (writes.deletionVersion || 0) + 1;
-      writes.unverifiedEpisodes?.clear();
-      writes.acknowledgedConflicts?.clear();
-      delete writes.progressStale;
-      delete writes.recoveredProgress;
-      writes.progressMissing = false;
-      state.manualProgressWrites?.delete(`${context.accountVersion}:${subjectId}`);
       // The bridge requires an authenticated 404 after the explicit deletion.
       // A transient 404 during an ordinary collection read never gets here.
       await deleting.onVerifiedDeletion();
@@ -360,14 +369,19 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
       // version twice, on start and settlement. Recheck reads and expiry
       // under a fresh owner so no old delayed callback can run again.
       const notSent = !bridgeStarted || (error instanceof Error && "deleteNotSent" in error && error.deleteNotSent === true);
-      if (progress && notSent && !writes.count && writes.version === version + (bridgeStarted ? 2 : 0)
+      if (progress && notSent && writes.version + writes.count === version + (bridgeStarted ? 2 : 0)
         && state.collectionEditContext === deleting && state.collectionRefreshContext === deleting
         && hasCollection()) {
-        const resumed = { ...context, progressRefresh: { ...progress, version: writes.version } };
+        const resumed = { ...context, progressRefresh: live ? progress : { ...progress } };
+        resumed.progressRefresh.version = writes.version + writes.count;
         if (getPendingEpisodeProgress(writes, resumed)) state.collectionRefreshContext = resumed;
       }
+      // Returning from the login tab can trigger a focus check while
+      // deletion still blocks reads. Resume only that interrupted check.
+      state.resumeRouteEpisodeCheck?.();
       throw error;
     } finally {
+      delete deleting.progressRefresh;
       // If navigation has started, its reset must see the deletion marker so
       // a previously saved rating cannot resurrect the collection on a 404.
       if (state.collectionEditContext === deleting && isCollectionOperationContextCurrent(context)) state.collectionEditContext = null;

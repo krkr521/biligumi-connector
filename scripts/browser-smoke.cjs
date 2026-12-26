@@ -1051,6 +1051,40 @@ async function tabs({ ctx, io, page, isExt, log, switchBV }) {
   await page.bringToFront();
   await page.waitForFunction(() => document.querySelector("[data-role=settings-oped-skip-seconds]")?.value === "73");
   log("另一视频同步已打开的全局跳过秒数", "73", await page.locator("[data-role=settings-oped-skip-seconds]").inputValue());
+  const offsetSelector = "[data-role=settings-long-video-offset]";
+  const localOffset = page.locator(offsetSelector);
+  const waitOffset = (tab, value) => tab.waitForFunction(([selector, expected]) =>
+    document.querySelector(selector)?.value === expected, [offsetSelector, value]);
+  await localOffset.fill("12");
+  await localOffset.press("Tab");
+  await waitOffset(second, "00:12:00");
+  await localOffset.focus();
+  const peerOffset = second.locator(offsetSelector);
+  await peerOffset.fill("14:00");
+  await peerOffset.press("Tab");
+  await localOffset.press("Tab");
+  await waitOffset(page, "00:14:00");
+  log("已保存的分钟简写跟随同一 UP 的跨页修改", 840, (await stored("biligumi.longVideoEpisodeOffsets"))["mid:123456"]);
+
+  // Keep the form editable while an Escape save waits behind a peer.
+  const settingsLock = "biligumi-connector-bindings-v1";
+  await second.evaluate(name => new Promise(ready => navigator.locks.request(name, () =>
+    new Promise(release => { window.releaseSettingsLock = release; ready(); }))), settingsLock);
+  try {
+    await localOffset.fill("15");
+    await localOffset.press("Escape");
+    await page.waitForFunction(async name => (await navigator.locks.query()).pending.some(lock => lock.name === name), settingsLock);
+    await localOffset.fill("1");
+  } finally {
+    await second.evaluate(() => window.releaseSettingsLock());
+  }
+  await waitOffset(second, "00:15:00");
+  log("关闭排队时继续输入保留草稿，另一页只收到已确认的时长", ["1", 900],
+    [await localOffset.inputValue(), (await stored("biligumi.longVideoEpisodeOffsets"))["mid:123456"]]);
+  await localOffset.fill("16:00");
+  await localOffset.press("Tab");
+  await waitOffset(second, "00:16:00");
+
   const threshold = page.locator("[data-role=settings-auto-watch-threshold]");
   await threshold.press("End");
   await threshold.press("Escape");

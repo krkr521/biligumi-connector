@@ -5,9 +5,26 @@
     if (!isSettingsDialogOpen(root)) return;
     if (state.inlineConfirm?.context === "settings") settleInlineConfirm(false);
     if (!discard) {
-      const saving = queueApplySettingsFromDialog({ closing: true });
-      // A new edit during the write belongs to the still-open form.
-      if (!await saving || saving !== settingsPersistQueue || settingsDialogSnapshots.get(root)?.tokenComposing) return;
+      // Escape may queue behind another save. Capture only the focused
+      // duration and leave the dialog open if the user resumes typing.
+      const draft = settingsDialogSnapshots.get(root);
+      const duration = { revision: draft?.durationRevision };
+      const active = document.activeElement;
+      const capture = (field, value) => {
+        // Unchanged text belongs to the last read, unless this edit
+        // deliberately restores the value preceding a queued write.
+        if (value != null && (value !== draft?.[field] || draft.queuedEdits.has(field) || draft.savingFields?.has(field))) {
+          duration[field] = active.value;
+        }
+      };
+      if (active?.value && active === root.querySelector("[data-role='settings-long-video-offset']")) {
+        capture("longVideoEpisodeOffsets", parseTimecode(active.value));
+      }
+      if (active?.value && active === root.querySelector("[data-role='settings-oped-skip-seconds']")) {
+        capture("opedSkipSeconds", normalizeOpedSkipSeconds(active.value));
+      }
+      const saving = queueApplySettingsFromDialog({ closing: true, duration });
+      if (!await saving || saving !== settingsPersistQueue || draft?.tokenComposing || duration.revision !== draft?.durationRevision) return;
     }
     if (state.apiRelayRevocationPending || root !== document.getElementById(SETTINGS_ID)) return;
     state.settingsOpen = false;
@@ -229,10 +246,15 @@
     const offset = settings.querySelector("[data-role='settings-long-video-offset']");
     if (offset && snapshot.ownerKey) {
       const seconds = getLongVideoOffsetSeconds(snapshot.ownerKey);
-      if (seconds !== snapshot.longVideoEpisodeOffsets && !snapshot.deferSettingUpdate?.("longVideoEpisodeOffsets", seconds)
-        && offset.value === formatTimecode(snapshot.longVideoEpisodeOffsets)) {
-        snapshot.longVideoEpisodeOffsets = seconds;
-        offset.value = formatTimecode(seconds);
+      if (seconds !== snapshot.longVideoEpisodeOffsets && !snapshot.deferSettingUpdate?.("longVideoEpisodeOffsets", seconds)) {
+        // A shorthand may still be in progress. Recheck on blur even
+        // if undo restores the original text without a change event.
+        if (offset === document.activeElement && offset.value !== formatTimecode(snapshot.longVideoEpisodeOffsets)) {
+          offset.addEventListener("blur", syncLongVideoSettingsDraft, { once: true });
+        } else if (parseTimecode(offset.value) === snapshot.longVideoEpisodeOffsets) {
+          snapshot.longVideoEpisodeOffsets = seconds;
+          offset.value = formatTimecode(seconds);
+        }
       }
     }
     const guess = settings.querySelector("[data-role='settings-long-video-episode-guess']");

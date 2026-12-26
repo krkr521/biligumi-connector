@@ -225,15 +225,19 @@
       tokenInput.addEventListener("blur", handleTokenDraft);
     }
 
+    const noteDurationInput = () => { snapshot.durationRevision = (snapshot.durationRevision || 0) + 1; };
     const opedSkipSecondsInput = wrapper.querySelector("[data-role='settings-oped-skip-seconds']");
     if (opedSkipSecondsInput) {
+      opedSkipSecondsInput.addEventListener("input", noteDurationInput);
       opedSkipSecondsInput.addEventListener("change", () =>
-        queueApplySettingsFromDialog(opedSkipSecondsInput.value ? { edited: "opedSkipSeconds" } : undefined));
+        queueApplySettingsFromDialog(opedSkipSecondsInput.value
+          ? { edited: "opedSkipSeconds", editedValue: opedSkipSecondsInput.value } : undefined));
       opedSkipSecondsInput.addEventListener("blur", autoSave);
     }
 
     const longVideoOffsetInput = wrapper.querySelector("[data-role='settings-long-video-offset']");
     if (longVideoOffsetInput) {
+      longVideoOffsetInput.addEventListener("input", noteDurationInput);
       const handleLongVideoOffset = (changed) => {
         const ctx = getLongVideoSettingsContext();
         const parsed = parseTimecode(longVideoOffsetInput.value);
@@ -243,7 +247,8 @@
         } else {
           longVideoOffsetInput.setCustomValidity("");
         }
-        queueApplySettingsFromDialog(changed && snapshot.ownerKey && parsed !== null ? { edited: "longVideoEpisodeOffsets" } : undefined);
+        queueApplySettingsFromDialog(changed && snapshot.ownerKey && parsed !== null
+          ? { edited: "longVideoEpisodeOffsets", editedValue: longVideoOffsetInput.value } : undefined);
       };
       longVideoOffsetInput.addEventListener("change", () => handleLongVideoOffset(true));
       longVideoOffsetInput.addEventListener("blur", () => handleLongVideoOffset(false));

@@ -459,6 +459,57 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": linked parts beside another upload keep the directory separate from the first P", () => {
+    const base = "/video/" + CURRENT_BVID + "/";
+    const titles = ["先行预告 PV", "第2集"];
+    for (const legacy of [false, true]) for (const head of ["", "真实目录名"]) {
+      const pod = linkedVideoPod([...titles, "续作", ...(head ? [head] : [])],
+        [base + "?p=1", base + "?p=2", "/video/" + FIRST_BVID + "/", ...(head ? [base] : [])], 1);
+      for (const row of pod.rows) row.children[0].className += " normal";
+      if (head) pod.rows.at(-1).children[0].className = "simple-base-item head";
+      const api = aiFixture(titles, 2, pod.document);
+      api.getPageTitle = () => "本篇合集";
+      if (legacy) {
+        api.location = new URL("https://www.bilibili.com/video/av123/?p=2");
+        api.getPageInitialState().videoData.aid = 123;
+        loadParsingFixture(source, ["getCurrentAvEpisodePart"], api, []);
+      }
+      const fields = api.collectAiTitleFields();
+      assert.equal(fields.partTitle, titles[1]);
+      assert.equal(fields.nearbyParts[0].partTitle, titles[0]);
+      assert.deepEqual(JSON.parse(JSON.stringify(fields.collectionUploads)), {
+        currentTitle: head || "本篇合集", otherTitles: ["续作"], currentPartCount: 2,
+      });
+    }
+  });
+
+  test(label + ": a real upload heading takes precedence over a single linked P in either order", () => {
+    const base = "/video/" + CURRENT_BVID + "/";
+    const titles = ["预告", "第2集", "完结"];
+    for (const first of [true, false]) {
+      const pod = linkedVideoPod(first ? ["本篇", "预告", "续作"] : ["预告", "本篇", "续作"],
+        [base, base, "/video/" + FIRST_BVID + "/"], first ? 1 : 0);
+      for (const row of pod.rows) row.children[0].className += " normal";
+      pod.rows[first ? 0 : 1].children[0].className = "simple-base-item head";
+      const fields = aiFixture(titles, 2, pod.document).collectAiTitleFields();
+      assert.equal(fields.partTitle, titles[1]);
+      assert.equal(fields.collectionUploads.currentTitle, "本篇");
+      assert.deepEqual([...fields.collectionUploads.otherTitles], ["续作"]);
+    }
+  });
+
+  test(label + ": an incomplete P menu with a bare P1 link does not label P2 as its trailer", () => {
+    const base = "/video/" + CURRENT_BVID + "/";
+    const titles = ["先行预告 PV", "第2集", "第3集"];
+    const pod = linkedVideoPod([titles[0], titles[2]], [base, base + "?p=3"], 0);
+    pod.rows[0].children[0].className += " normal";
+    const api = aiFixture(titles, 2, pod.document);
+    const fields = api.collectAiTitleFields();
+    assert.equal(fields.partTitle, titles[1]);
+    assert.equal(fields.collectionUploads, undefined);
+    assert.equal(fields.selectedVideo, "");
+  });
+
   test(label + ": a lone linked P title is AI evidence only for the explicit active selection", () => {
     const titles = ["先行预告 PV", "第2集"];
     const link = "/video/" + CURRENT_BVID + "/?p=2";
@@ -496,6 +547,31 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       api.document = linkedVideoPod(titles, [link.replace("p=2", "p=1"), link], 1).document;
       assert.equal(current(), titles[1]);
     }
+  });
+
+  test(label + ": AV keeps one active linked P title throughout a progressive menu load", () => {
+    const base = "/video/" + CURRENT_BVID + "/";
+    const titles = ["先行预告 PV", "第2集", "第3集"];
+    const menu = (parts) => linkedVideoPod(parts.map(i => titles[i - 1]),
+      parts.map(i => i === 1 ? base : base + "?p=" + i), parts.indexOf(2));
+    const api = aiFixture(titles, 2, menu([2]).document);
+    api.location = new URL("https://www.bilibili.com/video/av123/?p=2");
+    const video = api.getPageInitialState().videoData;
+    video.aid = 123;
+    delete video.pages;
+    loadParsingFixture(source, ["getCurrentAvEpisodePart"], api, []);
+    const title = () => api.collectAiTitleFields().partTitle;
+    for (const parts of [[2], [1, 2], [3, 2], [2, 1], [1, 2, 3]]) {
+      api.document = menu(parts).document;
+      assert.equal(title(), titles[1]);
+      assert.equal(!!api.getCurrentAvEpisodePart(), parts.length === 3, "partial menus cannot establish progress");
+    }
+    const two = menu([1, 2]);
+    api.document = two.document;
+    two.rows[0].children[0].className += " active";
+    assert.equal(title(), "", "two active rows cannot establish the current P");
+    video.partTitles = { 2: "预载第2集" };
+    assert.equal(title(), "预载第2集");
   });
 
   test(label + ": a nested AV row cannot pose as its inactive outer heading", () => {

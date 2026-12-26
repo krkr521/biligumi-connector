@@ -6890,6 +6890,160 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.match(scope.state.message, /已删除/);
   });
 
+  test(label + ": an automatic PATCH acknowledged during cancelled deletion stays visible without replay", async () => {
+    for (const mode of ["cancel", "lookup", "late", "refresh", "token", "relogin", "route", "deleted", "undo", "undo-focused"]) {
+      const sent = deferred(), reply = deferred(), waiting = deferred(), finish = deferred(), patches = [];
+      const scope = progressSandbox(source, extension, {
+        getRateLevel: () => "",
+        document: { querySelector: () => ({ value: "0", focus: noop }) },
+        getCurrentNormalEpisode: () => scope.state.episodes[0],
+        getCurrentUsername: async () => {
+          if (mode !== "lookup") return "account_A";
+          waiting.resolve();
+          await finish.promise;
+          throw new Error("lookup failed");
+        },
+        requestBangumiFirstPartyDelete: async () => {
+          waiting.resolve();
+          await finish.promise;
+          if (mode !== "deleted") throw vm.runInContext('Object.assign(new Error("login cancelled"), { deleteNotSent: true })', scope);
+        },
+        bgmRequest: async (path, { method, body }) => {
+          if (method !== "PATCH") return path.startsWith("/v0/subjects/") ? { id: 101 } : { type: 3, rate: 7 };
+          if (body.episode_id) {
+            patches.push([body.type, ...body.episode_id]);
+            sent.resolve();
+            return scope.api.trackCollectionWrite(reply.promise, 101, scope.state.accountVersion);
+          }
+          return scope.api.trackCollectionWrite(Promise.resolve(), 101, scope.state.accountVersion);
+        },
+        bgmRequestPagedData: async path => ({ data: path.startsWith("/v0/episodes?") ? scope.state.episodes : [] }),
+      }, ["rateSubject", "showCollectionDeleteConfirmation", "confirmDeleteCollection", "cancelCollectionDeleteConfirmation",
+        "deleteCollection", "bindEpisodeProgressChanges"], true);
+      const { api, state } = scope;
+      scope.window.addEventListener = noop;
+      const focused = mode === "undo-focused";
+      scope.document.hasFocus = () => focused;
+      const receive = (mode === "undo" || focused) && api.bindEpisodeProgressChanges();
+      const marking = api.checkAutoWatchProgress();
+      await sent.promise;
+      api.showCollectionDeleteConfirmation();
+      const removing = api.confirmDeleteCollection().catch(api.showError);
+      await waiting.promise;
+      if (mode === "token" || mode === "route") changeContext(scope, mode);
+      if (mode === "relogin") {
+        changeContext(scope, "token");
+        api.setAccessTokenState("TOKEN_A");
+        state.collection = { type: 3, rate: 3 };
+      }
+      if (mode !== "late") {
+        reply.resolve();
+        await marking;
+      }
+      if (receive) receive("101|other|1|77|1001|0");
+      if (focused) {
+        for (const timer of scope.timers.splice(0)) await timer();
+        assert.equal(api.getEpisodeCollectionType(1001), 2, "no passive check during deletion");
+      }
+      finish.resolve();
+      await removing;
+      reply.resolve();
+      await marking;
+      if (["token", "relogin", "route", "deleted"].includes(mode)) {
+        assert.equal(state.episodeCollections.length, 0, mode);
+        assert.equal(state.collectionRefreshContext?.progressRefresh, undefined, mode);
+        if (mode === "deleted") assert.equal(state.collection, null);
+        continue;
+      }
+      assert.match(state.error, /lookup failed|login cancelled/);
+      assert.equal(api.getEpisodeCollectionType(1001), 2, mode);
+      api.cancelCollectionDeleteConfirmation();
+      if (receive) {
+        if (focused) {
+          for (const timer of scope.timers.splice(0)) await timer();
+          assert.equal(api.getEpisodeCollectionType(1001), 0, "the foreground tab catches up without refocusing");
+        }
+        // A different page undid the watch before login was cancelled.
+        // A matching GET and explicit target must not repeat its PATCH.
+        await api.saveProgressFromInput();
+        assert.equal(api.getEpisodeCollectionType(1001), 0);
+        assert.deepEqual(patches, [[2, 1001]], mode);
+        continue;
+      }
+      await api.checkAutoWatchProgress();
+      assert.deepEqual(patches, [[2, 1001]], mode);
+      if (mode === "refresh") await api.loadSubjectBundle();
+      await api.rateSubject(7);
+      assert.equal(api.getEpisodeCollectionType(1001), mode === "refresh" ? 0 : 2, mode);
+    }
+  });
+
+  test(label + ": a verified deletion retires this page's automatic PATCH before bridge cleanup", async () => {
+    for (const mode of ["publishing", "cleanup", "cancelled"]) {
+      const locks = progressLocks(), started = deferred(), reply = deferred(), waiting = deferred(), release = deferred();
+      const calls = [];
+      let stored = "";
+      const tab = sender => {
+        const scope = progressSandbox(source, extension, {
+          navigator: { locks }, BINDINGS_LOCK_NAME: "storage",
+          window: { addEventListener: noop, setTimeout: noop },
+          document: { addEventListener: noop, querySelector: () => ({ value: "0", focus: noop }) },
+          getCurrentNormalEpisode: () => scope.state.episodes[0],
+          readValue: () => stored, readValueFresh: async key => key === scope.STORAGE.token ? scope.state.token : stored,
+          writeValueAsync: async (_key, value) => {
+            stored = value;
+            if (mode === "publishing" && value.split("|")[5] === "deleted") {
+              waiting.resolve();
+              await release.promise;
+            }
+          },
+          getCurrentUsername: async () => "account_A",
+          requestBangumiFirstPartyDelete: async (_id, _name, _token, context) => {
+            if (mode === "cancelled") throw Object.assign(new Error("cancelled"), { deleteNotSent: true });
+            await context.onVerifiedDeletion();
+            if (mode === "cleanup") {
+              waiting.resolve();
+              await release.promise;
+            }
+          },
+          createBgmApiRelayScope: () => ({}), finishBgmApiRelayScope: noop,
+          bgmRequestPagedData: async () => ({ data: [] }),
+          bgmRequest: async (_url, { body }) => {
+            calls.push([body.type, ...body.episode_id]);
+            if (sender) { started.resolve(); await reply.promise; }
+          },
+        }, ["bindEpisodeProgressChanges", "bindPlaybackReturn", "withBindingsLock", "deleteCollection",
+          "showCollectionDeleteConfirmation", "confirmDeleteCollection"]);
+        scope.state.accountVersion = 1;
+        scope.api.bindPlaybackReturn(noop);
+        return scope;
+      };
+      const page = tab(true);
+      const mark = page.api.checkAutoWatchProgress();
+      await started.promise;
+      page.api.showCollectionDeleteConfirmation();
+      const removal = page.api.confirmDeleteCollection();
+      if (mode === "cancelled") await assert.rejects(removal, /cancelled/);
+      else await waiting.promise;
+      reply.resolve();
+      await new Promise(setImmediate);
+      release.resolve();
+      await mark;
+      if (mode === "cancelled") {
+        assert.equal(page.api.getEpisodeCollectionType(1001), 2);
+        assert.equal(stored.split("|")[5], "2");
+      } else {
+        await removal;
+        assert.equal(page.state.collection, null);
+        // A new page with an empty replacement must not repeat the undo.
+        await tab(false).api.saveProgressFromInput();
+        assert.deepEqual(calls, [[2, 1001]], mode);
+        assert.deepEqual(Object.keys(page.state.syncHistory), [], mode);
+      }
+      assert.equal(locks.held.size, 0);
+    }
+  });
+
   test(label + ": deleted collections reject late progress and queued saves even after recreation", async () => {
     for (const mode of ["manual", "recreated", "toggle", "automatic", "lost"]) {
       const patch = deferred();

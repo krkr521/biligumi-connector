@@ -559,6 +559,7 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     // only the confirmed IDs from an uninterrupted series on this page.
     const previousRefresh = state.collectionRefreshContext?.progressRefresh;
     const previousRead = writes.readSeq;
+    const deletionVersion = writes.deletionVersion;
     const manual = state.manualProgressWrites?.get(`${context.accountVersion}:${context.subjectId}`);
     // The automatic PATCH may overlap a click on a different episode.
     // Either request can finish last and own the next refresh.
@@ -613,7 +614,9 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
       }
       if (!ownsSync()) return;
       boundary?.pending.delete(syncKey);
-      if (!hasCollection() || state.collectionEditContext?.deleting) {
+      // The bridge can still be waiting for login or be cancelled. Keep
+      // an accepted PATCH visible until a verified removal retires it.
+      if (!hasCollection() || writes.deletionVersion !== deletionVersion) {
         state.autoEpisodeSyncLastKey = "";
         return;
       }
