@@ -851,6 +851,34 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(reads(), 2);
   });
 
+  test(label + ": retire a stale token-clear confirmation while keeping other drafts and choices", async () => {
+    for (const change of ["switch", "logout", "interrupted", "duplicate", "unrelated"]) {
+      const { api, inputs, store, writes } = settingsFixture(source);
+      const original = api.state.token;
+      const next = change === "logout" ? "" : ["duplicate", "interrupted"].includes(change) ? original : "B".repeat(40);
+      inputs.whitelist.value = "我的未提交白名单";
+      let removed = 0;
+      Object.assign(api, { mountSettingsInlineConfirm: noop, removeSettingsInlineConfirm: () => { removed++; } });
+      runInSandbox(functions(source, ["requestInlineConfirm", "settleInlineConfirm"]), api);
+      const pending = change === "unrelated" ? api.requestInlineConfirm({ context: "settings", message: "保留这个设置选择" })
+        : api.queueClearSavedAccessToken();
+      await Promise.resolve();
+      const prompt = api.state.inlineConfirm;
+      assert.ok(prompt, change);
+      store.set(api.STORAGE.token, next);
+      api.syncAccessTokenFromStorage(next, change === "interrupted");
+      const keep = change === "duplicate" || change === "unrelated";
+      assert.equal(api.state.inlineConfirm, keep ? prompt : null, change);
+      assert.equal(removed, keep ? 0 : 1, change);
+      if (keep) api.settleInlineConfirm(false);
+      else prompt.resolve(true);
+      await pending;
+      assert.equal(inputs.whitelist.value, "我的未提交白名单");
+      assert.equal(store.get(api.STORAGE.token), next, change);
+      assert.deepEqual(writes, [], change);
+    }
+  });
+
   test(label + ": a confirmed clear discards the original incomplete token, even on retry", async () => {
     for (const retry of [false, true]) {
       const { api, inputs, store } = settingsFixture(source);

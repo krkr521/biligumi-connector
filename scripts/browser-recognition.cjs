@@ -393,6 +393,10 @@ module.exports = async function recognition({ page, io, isExt, log, panel, actio
   await progress.waitFor();
   log("直接绑定可读取进度且不会覆盖损坏的条目缓存", ["{", []],
     [await readStorage("biligumi.bindingSubjects"), await writes()]);
+  await panel.locator('[data-action="toggle-episode"][data-episode-id="1001"]').click();
+  await panel.locator('[data-episode-id="1001"][data-done="1"]').waitFor();
+  log("直接绑定的手动标记保留损坏的可选缓存", ["{", [[1001]]],
+    [await readStorage("biligumi.bindingSubjects"), await writes()]);
 
   await open({ title: "测试动画 第一季合集", bindings: {},
     parts: ["S1E1 A 相遇", "S1E1 B 相遇", "S1E2 A 归来", "S1E2 B 归来", "S1E3 A 重生"] });

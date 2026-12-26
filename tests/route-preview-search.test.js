@@ -229,6 +229,38 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.ok(!scope.state.waitingForOwnerCard);
   });
 
+  test(label + ": removing an old uploader in stages and rewriting tracking parameters cannot enable a fallback threshold", () => {
+    const { scope, anchor, snapshot } = ownerHarness(source, label);
+    scope.document.addEventListener = scope.hookHistoryNavigation = noop;
+    scope.MutationObserver = class { observe() {} };
+    runInSandbox(functions(source, ["observeRouteChanges"]), scope);
+    scope.observeRouteChanges();
+    snapshot("BV1TEST", { mid: 420 });
+    assert.equal(scope.getPageOwnerInfo().mid, "420");
+    scope.location.href = "https://www.bilibili.com/video/BVNEW/";
+    scope.refreshPageContext();
+    assert.equal(scope.getPageOwnerInfo().mid, "");
+    assert.equal(scope.state.waitingForOwnerCard, anchor);
+    const slot = { isConnected: true };
+    anchor.isConnected = false;
+    scope.document.querySelector = selector => selector === ".up-info-container, .up-panel-container" ? slot : null;
+    scope.state.resumeOwnerCard();
+    assert.equal(scope.state.waitingForOwnerCard, slot);
+    slot.isConnected = false;
+    scope.document.querySelector = () => null;
+    scope.state.resumeOwnerCard();
+    assert.equal(scope.state.waitingForOwnerCard, slot);
+    for (const search of ["?spm_id_from=changed", "?p=2"]) {
+      scope.location.search = search;
+      scope.refreshPageContext();
+      assert.equal(scope.state.waitingForOwnerCard, slot);
+    }
+    scope.location.pathname = "/video/BVTHIRD/";
+    scope.refreshPageContext();
+    assert.equal(scope.state.waitingForOwnerCard, null);
+    assert.equal(scope.state.replacingOwnerCard, false);
+  });
+
   test(label + ": a mounted uploader card only covers the confirmed archive until the new owner arrives", () => {
     const { scope, anchor, snapshot } = ownerHarness(source, label);
     snapshot("BV1TEST", { mid: 420, name: "旧频道" });

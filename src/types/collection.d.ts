@@ -72,6 +72,7 @@ export interface CollectionWriteState {
 }
 
 export interface CollectionState {
+  checkProgressBinding?: (subjectId: number) => boolean;
   notifyEpisodeChange?: (context: CollectionOperationContext, ids?: readonly number[], type?: 0 | 2, batchIds?: readonly number[], waitingForRelay?: boolean) => Promise<string | undefined>;
   subjectId: number | null;
   username: string;
@@ -177,7 +178,6 @@ export interface BgmRequestOptions {
   validateEpisodeProgress?: (rows: EpisodeCollection[]) => void;
   canContinue?: () => boolean;
   revalidateBinding?: () => Promise<boolean>;
-  revalidateBindingOnRetryOnly?: boolean;
   method?: BgmMethod;
   body?: BgmRequestBody;
   auth?: boolean;

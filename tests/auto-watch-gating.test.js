@@ -258,13 +258,16 @@ function addManualControls(source, { sandbox, detection }) {
   Object.assign(sandbox.state, {
     episodes: detection ? detection.timeline.items.map(item => item.episode) : [sandbox.currentEpisode, { id: 12, sort: 2 }],
     manualProgressWrites: new Map(), collectionWrites: new Map(),
+    checkProgressBinding: id => id === sandbox.state.subjectId,
   });
   sandbox.document.querySelector = () => ({ value: "0" });
   Object.assign(sandbox, {
     PANEL_ID: "panel", ensureToken() {}, ensureCollectionForEpisodeSync() {}, setBusy() {},
+    STORAGE: { bindings: "bindings", collectionMappings: "mappings", bindingSubjects: "subjects" },
+    withBindingsLock: action => action(), readJsonValueFresh: async () => ({}), readValueFresh: async () => "{}",
     getNormalEpisodes: () => sandbox.state.episodes,
   });
-  runInSandbox(["saveProgressFromInput", "applyProgressTarget", "toggleEpisode", "finishManualProgressQueue", "inheritPendingEpisodeProgress",
+  runInSandbox(["saveProgressFromInput", "applyProgressTarget", "isManualProgressBindingCurrent", "toggleEpisode", "finishManualProgressQueue", "inheritPendingEpisodeProgress",
     "isEpisodeWriteUncertain", "handleCollectionOperationFailure"]
     .map(name => extractFunction(source, name, { async: source.includes("  async function " + name + "(") })).join("\n"), sandbox);
 }

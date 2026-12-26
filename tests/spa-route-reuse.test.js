@@ -761,6 +761,34 @@ for (const [label, file, extension] of [["userscript", USERSCRIPT_PATH, false], 
     assert.deepEqual(scope.renders, [true]);
   });
 
+  test(label + ": only the waiting video can pick up a silent owner update on playback", async () => {
+    const { scope, events } = videoHistoryHarness(source, extension, { BVOLD: 101 });
+    const target = {};
+    let reads = 0, owner = {};
+    scope.getActiveVideoElement = () => target;
+    scope.getPageOwnerInfo = () => owner;
+    scope.refreshCurrentBindingIfChanged = () => false;
+    scope.refreshPageInitialState = async () => { reads++; };
+    events.playing({ target });
+    const slot = scope.state.waitingForOwnerCard = { isConnected: true };
+    events.playing({ target: {} });
+    scope.state.routeRefreshPending = true;
+    events.playing({ target });
+    scope.state.routeRefreshPending = false;
+    assert.equal(reads, 0);
+    events.loadedmetadata({ target });
+    await new Promise(setImmediate);
+    assert.equal(reads, 1);
+    assert.equal(scope.state.waitingForOwnerCard, slot);
+    owner = { mid: "42" };
+    events.playing({ target });
+    await new Promise(setImmediate);
+    assert.equal(scope.state.waitingForOwnerCard, null);
+    events.playing({ target });
+    assert.equal(reads, 2);
+    assert.deepEqual(scope.renders, [true]);
+  });
+
   test(label + ": late evidence for an identical title triggers one current-page check without polling", async () => {
     for (const signal of ["heading", "replacement", "metadata", "different title", "superseded"]) {
       const bindings = { BVOLD: 101, "title:123|Series episode 1": 101 };

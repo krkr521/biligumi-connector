@@ -14,8 +14,9 @@
       const owner = getPageOwnerInfo();
       // Only an empty placeholder may disappear into a genuine ownerless
       // page. Removing the previous video's card is not a positive signal.
-      if (!owner.mid && !owner.name && (slot.isConnected || slot !== state.waitingForOwnerCard || state.ownerCards?.has(slot))) return;
+      if (!owner.mid && !owner.name && (slot.isConnected || slot !== state.waitingForOwnerCard || state.replacingOwnerCard)) return;
       state.waitingForOwnerCard = null;
+      state.replacingOwnerCard = false;
       if (state.deferBindingRefresh?.(() => refreshEpisodeContextIfChanged(episodeContextRefreshSeq))) {
         render(true);
         return;
@@ -28,15 +29,21 @@
       }
     };
     state.resumeOwnerCard = resumeOwner;
+    // The extension's first snapshot can precede uploader metadata. Recheck
+    // on playback as well, only for the active video with an unresolved card.
+    const refreshOwner = event => {
+      if (!state.waitingForOwnerCard || state.routeRefreshPending || event.target !== getActiveVideoElement()
+        || state.routeSelectionKey !== getCurrentRouteSelectionKey()) return;
+      Promise.resolve(refreshPageInitialState()).then(resumeOwner, resumeOwner);
+    };
+    document.addEventListener("playing", refreshOwner, true);
     // An identical H1 can be rendered after the last scheduled page read.
     // Use the normal route pass so binding migration keeps its write context.
     document.addEventListener("loadedmetadata", event => {
       if (state.routeRefreshPending) return;
       // Advancing an SS/MD player need not change the URL. An offscreen
       // episode can require a fresh extension snapshot to resolve its ID.
-      if (state.waitingForOwnerCard && event.target === getActiveVideoElement()) {
-        Promise.resolve(refreshPageInitialState()).then(resumeOwner, resumeOwner);
-      }
+      refreshOwner(event);
       const seasonChanged = /^\/bangumi\/play\/(?:ss|md)\d+\/?$/i.test(location.pathname)
         && (state.officialBangumiPlayingSection?.offscreen || getPageTitle() !== state.rawTitle);
       if ((state.unconfirmedVideoTitle || seasonChanged) && event.target === getActiveVideoElement()) {
@@ -271,8 +278,13 @@
   function refreshPageContext() {
     const rawTitle = getPageTitle();
     state.pageKey = getPageKey();
-    state.waitingForOwnerCard = null;
-    state.routeSelectionKey = getCurrentRouteSelectionKey();
+    const selection = getCurrentRouteSelectionKey();
+    // Tracking parameters and part changes do not resolve a missing uploader.
+    if (state.waitingForOwnerCard && state.routeSelectionKey.replace(/:p\d+$/, "") !== selection.replace(/:p\d+$/, "")) {
+      state.waitingForOwnerCard = null;
+      state.replacingOwnerCard = false;
+    }
+    state.routeSelectionKey = selection;
     state.rawTitle = rawTitle;
     state.pageTitle = resolveCurrentPageTitle(rawTitle);
     state.currentEpisodeNo = isCurrentVideoAutoProgressDisabled({ observeSeasonEpisode: true })
@@ -490,8 +502,11 @@
       window.setTimeout(() => {
         const request = pending;
         withBindingsLock(async () => {
-          const [bindings, mappings] = await Promise.all([STORAGE.bindings, STORAGE.collectionMappings, STORAGE.bindingSubjects]
-            .map(key => readJsonValueFresh(key, {})));
+          const [bindings, mappings] = await Promise.all([
+            readJsonValueFresh(STORAGE.bindings, {}),
+            readJsonValueFresh(STORAGE.collectionMappings, {}),
+            readValueFresh(STORAGE.bindingSubjects, "{}"),
+          ]);
           if (request !== pending || !isRouteContextCurrent(request.route)) return;
           if (blocked()) {
             request.deferred = true;
@@ -503,7 +518,7 @@
           const current = request.deferred && request.generation === state.autoWatchGeneration
             ? request.current : signature(state.bindings, state.collectionMappings);
           const next = signature(normalizeBindings(bindings), normalizeCollectionMappings(mappings));
-          if (current === next || refreshCurrentBindingIfChanged() || !state.subjectId) return;
+          if ((!request.recheck && current === next) || refreshCurrentBindingIfChanged() || !state.subjectId) return;
           // The same subject can move to a different chapter or fragment.
           refreshCurrentEpisodeRecognitionState();
           render(true);
@@ -513,6 +528,21 @@
           else if (!state.resumeBindingRefresh) pending = null;
         });
       }, 0);
+    };
+    // Resolving a click updates the in-memory maps. If a listener missed
+    // a change, comparing those maps on focus would now hide the stale UI.
+    state.checkProgressBinding = subjectId => {
+      const current = signature(state.bindings, state.collectionMappings);
+      const matched = getCurrentBinding(() => {}) === subjectId;
+      if (!matched || current !== signature(state.bindings, state.collectionMappings)) {
+        if (!pending || !isRouteContextCurrent(pending.route)) {
+          resetAutoWatchObservationState();
+          pending = { route: captureRouteContext(), current, generation: state.autoWatchGeneration };
+        }
+        pending.recheck = true;
+        schedule();
+      }
+      return matched;
     };
     // Identification belongs to the existing binding. An unbind can finish
     // while the original prompt or the binding lock still delays the panel.
@@ -548,7 +578,8 @@
       // Even a fast unbind/rebind to the original ID retires old playback.
       const current = signature(state.bindings, state.collectionMappings);
       if (state.subjectId && previous === current) resetAutoWatchObservationState();
-      pending = { route: captureRouteContext(), current, generation: state.autoWatchGeneration };
+      const recheck = pending?.recheck && isRouteContextCurrent(pending.route);
+      pending = { route: captureRouteContext(), current, generation: state.autoWatchGeneration, recheck };
       schedule();
     };
   }
@@ -1217,14 +1248,20 @@
       if (!input) return;
       const context = panelInputDraftContexts.get(input);
       if (!isPanelInputDraftContextCurrent(context, allowHrefChange)) return;
-      const edited = input.value !== input.defaultValue
-        || Boolean(context.editedDuring && context.editedDuring === getPendingPanelProgressWrite());
       const focused = document.activeElement === input;
+      // A passive read can arrive while a user is re-entering the displayed
+      // count, including between pressing Update and releasing the button.
+      const pending = context.editing || context.editedDuring ? getPendingPanelProgressWrite() : null;
+      const submitting = pending && pending !== state.autoEpisodeSyncing;
+      const editing = context.editing && (focused || (document.activeElement && !submitting
+        && document.activeElement === panel.querySelector("[data-action='save-progress']")));
+      const edited = input.value !== input.defaultValue || Boolean(editing || (context.editedDuring && context.editedDuring === pending));
       if (!edited && !focused) return;
       drafts.push({
         role,
         value: input.value,
         edited,
+        editing,
         focused,
         context,
         selectionStart: typeof input.selectionStart === "number" ? input.selectionStart : null,
@@ -1260,6 +1297,7 @@
       if (!isPanelInputDraftContextCurrent(draft.context)) return;
       const input = panel.querySelector(`[data-role='${draft.role}']`);
       if (!input) return;
+      if (draft.editing) panelInputDraftContexts.get(input).editing = true;
       if (draft.edited && draft.context.editedDuring && input.defaultValue === draft.value) {
         panelInputDraftContexts.get(input).editedDuring = draft.context.editedDuring;
       }
@@ -1287,8 +1325,18 @@
         // Scope it to that write so untouched fields keep following readbacks.
         input.addEventListener?.("input", event => {
           if (!event.isTrusted) return;
-          panelInputDraftContexts.get(input).editedDuring = input.value === input.defaultValue
+          const context = panelInputDraftContexts.get(input);
+          context.editing = true;
+          context.editedDuring = input.value === input.defaultValue
             ? getPendingPanelProgressWrite() : null;
+        });
+        input.addEventListener?.("blur", event => {
+          if (!panelInputDraftContexts.get(input).editing) return;
+          const finish = () => { panelInputDraftContexts.get(input).editing = false; };
+          const next = event.relatedTarget;
+          if (next && next === panel.querySelector("[data-action='save-progress']")) {
+            next.addEventListener("blur", finish, { once: true });
+          } else finish();
         });
       }
       if (previousContext && !isPanelInputDraftContextCurrent(previousContext)) input.value = input.defaultValue;

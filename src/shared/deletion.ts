@@ -30,7 +30,7 @@ type WatchedStatus = 0 | 2;
 type EpisodeRetryReceipt = [key: string, account: number, subject: number, episode: number | null, created: number];
 
 declare const state: Pick<CollectionState,
-  "token" | "subjectId" | "accountId" | "accountVersion" | "busy" | "busyOwner" | "message" | "error" | "episodeCollections" | "collectionEditContext" | "collectionRefreshContext" | "manualProgressWrites" | "notifyEpisodeChange"
+  "token" | "subjectId" | "accountId" | "accountVersion" | "busy" | "busyOwner" | "message" | "error" | "episodeCollections" | "collectionEditContext" | "collectionRefreshContext" | "manualProgressWrites" | "notifyEpisodeChange" | "checkProgressBinding"
 > & Pick<import("./auto-watch").AutoWatchSync, "autoEpisodeSyncing"> & { subject: SubjectName | null; syncHistory: SyncHistory };
 declare const GM_closeTab: (() => void) | undefined;
 declare const DELETE_BRIDGE_GRACE_MS: number;
@@ -542,12 +542,18 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
   }
 
   function isManualProgressBindingCurrent(context: CollectionOperationContext): Promise<boolean> {
-    // Refresh the extension mirror before resolving a title-only or
-    // paused part binding. Never migrate aliases during a retry.
+    // A click may queue behind another tab. A batch may need two
+    // independent PATCHes. Check the binding for every dispatch, never
+    // migrating aliases or retaining the storage lock during a request.
     return withBindingsLock(async () => {
-      await Promise.all([STORAGE.bindings, STORAGE.bindingSubjects, STORAGE.collectionMappings]
-        .map(key => readJsonValueFresh(key, {})));
-      return isCollectionOperationContextCurrent(context) && getCurrentBinding(() => {}) === context.subjectId;
+      await Promise.all([
+        readJsonValueFresh(STORAGE.bindings, {}),
+        readJsonValueFresh(STORAGE.collectionMappings, {}),
+        // The name cache is optional for a direct key. Refresh the mirror,
+        // then let getCurrentBinding handle invalid evidence for title aliases.
+        readValueFresh(STORAGE.bindingSubjects, "{}"),
+      ]);
+      return isCollectionOperationContextCurrent(context) && state.checkProgressBinding?.(context.subjectId) === true;
     });
   }
 
@@ -1017,8 +1023,8 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     }
 
     // Even a no-op reset clears local fragments and retires older retries.
-    if (!toDone.length && !toUndone.length && context.progressRetry?.resumed
-      && !await context.progressRetry.revalidateBinding?.()) return;
+    if (!toDone.length && !toUndone.length && (count === 0 || state.notifyEpisodeChange)
+      && context.progressRetry?.revalidateBinding && !await context.progressRetry.revalidateBinding()) return;
 
     // Each PATCH commits independently. Keep the first batch even if the
     // second fails, and leave unrelated automatic marks intact.
@@ -1063,13 +1069,24 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     let cleanupError = "";
     const accountId = state.accountId;
     if (count === 0 && accountId != null && accountId > 0 && queue.latest === context) {
+      const current = () => active() && state.accountId === accountId && queue.latest === context;
+      let switched = false;
       try {
-        await clearCollectionSegmentProgressForSubject(context.subjectId, accountId,
-          () => active() && state.accountId === accountId && queue.latest === context);
+        await clearCollectionSegmentProgressForSubject(context.subjectId, accountId, current, async () => {
+          if (!current()) return false;
+          // A reset can take only a GET, with no PATCH authorization at
+          // all. Check the writer inside the lock that clears the fragments.
+          switched = await readValueFresh(STORAGE.token, "") !== context.token;
+          return !switched && current();
+        });
       } catch (_) {
         cleanupError = "未能清除本地分段记录，请重新输入 0 重试。";
       }
       if (!active()) return;
+      if (switched && current()) {
+        handleCollectionOperationFailure(context, message, new Error("账号已切换，已保留原账号的本地分段记录。请刷新后核对进度。"));
+        return;
+      }
     }
     if (!toDone.length && !toUndone.length) {
       if (queue.latest !== context) return;
@@ -1299,7 +1316,6 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
           ?? (async () => !reply.superseded && await isManualProgressBindingCurrent(context) && !reply.superseded
             && deletionVersion === writes.deletionVersion && !state.collectionEditContext?.deleting
             && hasCollection() && getNormalEpisodes().some(ep => ep.id === id)),
-        revalidateBindingOnRetryOnly: !automatic && !context.progressRetry?.resumed,
         expectNoContent: true,
       });
       // A tracking rewrite can finish on either side of the network reply.

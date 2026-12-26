@@ -54,6 +54,7 @@ export type ConnectorState = CollectionState & EpisodeListState & BindingStore &
     unconfirmedVideoTitle: string;
     previousVideoHeading?: string;
     ownerCards?: WeakMap<Element, { archive: string; identity: string }>;
+    replacingOwnerCard?: boolean;
     waitingForOwnerCard?: Element | null;
     resumeOwnerCard?: () => void;
     resumeBindingRefresh?: () => void;

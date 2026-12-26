@@ -400,7 +400,9 @@ declare const withBindingsLock: Platform["withBindingsLock"];
     }, undefined, run);
   }
 
-  async function clearCollectionSegmentProgressForSubject(subjectId: number, accountId: number, isCurrent: () => boolean): Promise<void> {
+  async function clearCollectionSegmentProgressForSubject(
+    subjectId: number, accountId: number, isCurrent: () => boolean, canCommit?: () => Promise<boolean>,
+  ): Promise<void> {
     await updateStoredCollectionSegmentProgress((progress) => {
       if (!isCurrent()) return false;
       let changed = false;
@@ -411,7 +413,7 @@ declare const withBindingsLock: Platform["withBindingsLock"];
         changed = true;
       }
       return changed;
-    });
+    }, canCommit);
   }
 
   function getCollectionSegmentProgressKey(context: CollectionPart | null, rule: MappingRule | null): string {

@@ -1390,7 +1390,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
   });
 
   test(label + ": an identify prompt and its queued choice expire on an account change without removing saved modes", async () => {
-    for (const phase of ["same", "before-click", "queued", "logout", "switch-back", "saved-yes", "saved-no"]) {
+    for (const phase of ["same", "before-click", "queued", "logout", "switch-back", "interrupted", "saved-yes", "saved-no"]) {
       const { api, saves, marked, sample, flush } = setupAiVideo(source, "测试动画 第3集 速看解说", "unverified");
       const { state } = api;
       Object.assign(state, { accountVersion: 1, accountId: 11, collectionWriteScopes: new Map(), longVideoEpisodeGuessEnabled: true });
@@ -1399,14 +1399,20 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       await sample(1140);
       assert.equal(state.longVideoBindingPrompt.mode, "identify");
       const key = api.getLongVideoDecisionKey();
-      if (phase === "before-click") api.setAccessTokenState("other");
+      const original = state.longVideoBindingPrompt;
+      if (phase === "before-click") {
+        api.setAccessTokenState("other");
+        assert.equal(state.longVideoBindingPrompt, null);
+      }
       const pending = api.resolveLongVideoBindingPrompt(phase !== "saved-yes");
       assert.equal(saves.length, phase === "before-click" ? 0 : 1, phase);
       const saved = { unrelated: true };
       if (phase.startsWith("saved-")) saved[key] = phase === "saved-yes";
       await api.writeJsonValueAsync("modes", saved);
-      if (phase !== "before-click") api.setAccessTokenState(phase === "same" ? "test" : phase === "logout" ? "" : "other");
+      if (phase === "interrupted") api.setAccessTokenState("test", true);
+      else if (phase !== "before-click") api.setAccessTokenState(phase === "same" ? "test" : phase === "logout" ? "" : "other");
       if (phase === "switch-back") api.setAccessTokenState("test");
+      assert.equal(state.longVideoBindingPrompt, phase === "same" ? original : null, phase);
       saves[0]?.resolve();
       await pending;
       await flush();
@@ -1415,7 +1421,12 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         phase === "same" ? { ...saved, [key]: true } : saved, phase);
       assert.deepEqual(marked, [], phase);
       if (phase === "same" || phase === "queued") {
-        if (phase === "queued") api.kind = "commentary";
+        if (phase === "queued") {
+          await sample(1144);
+          assert.notEqual(state.longVideoBindingPrompt, original);
+          assert.ok(state.longVideoBindingPrompt?.isCurrentRequest());
+          api.kind = "commentary";
+        }
         await sample(1145);
         await sample(1165);
         assert.deepEqual(marked, phase === "same" ? [1000] : [], phase);

@@ -225,6 +225,8 @@
       // no slot at all retain their ordinary per-archive fallback.
       if ((!mid && !identity && !cleanOwnerName(owner.name))
         || (!hasCurrentVideoOwner && previous && previous.archive !== archive && previous.identity === identity)) {
+        // The link and its wrapper can be removed in separate DOM updates.
+        if (previous) state.replacingOwnerCard = true;
         state.waitingForOwnerCard = domOwner.node;
         return { mid: "", uid: "", name: "", username: "" };
       }

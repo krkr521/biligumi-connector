@@ -36,7 +36,7 @@
       .then(async () => {
         if (!isCurrent() || isValidAccessToken(draft)) return;
         const confirmed = await requestInlineConfirm({
-          context: "settings", danger: true,
+          context: "settings", danger: true, isCurrent,
           message: "确定清除已保存的 Access Token 吗？\n清除后需要重新填写 Token 才能访问需要登录的 Bangumi 功能。",
         });
         if (!confirmed || !isCurrent()) return;

@@ -800,6 +800,29 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.deepEqual(loads, []);
   });
 
+  test(label + ": manual validation reconciles a missed storage event after the panel is free", async () => {
+    for (const kind of ["same", "other", "removed", "changed", "playlist", "changed again"]) {
+      const { state, storage, rule, settle, loads, renders, change } = bindingEvents(file);
+      state.busy = true;
+      if (kind === "other") storage.bindings.BVother = 202;
+      if (kind === "removed") storage.bindings = { "unbound:BVtest": 101 };
+      if (kind.startsWith("changed")) storage.bindings = { BVtest: 202 };
+      if (kind === "playlist") storage.mappings = { BVTEST: [{ ...rule, subjectId: 101, targetStart: 2 }] };
+      assert.equal(state.checkProgressBinding(101), ["same", "other", "playlist"].includes(kind), kind);
+      if (kind === "changed again") change("bindings", { BVtest: 303 });
+      await settle();
+      assert.deepEqual(renders, [], kind);
+      state.busy = false;
+      state.resumeBindingRefresh?.();
+      await settle();
+      const expected = kind === "removed" ? null : kind === "changed" ? 202 : kind === "changed again" ? 303 : 101;
+      assert.equal(state.subjectId, expected, kind);
+      assert.deepEqual(loads, expected && expected !== 101 ? [expected] : [], kind);
+      if (kind === "playlist") assert.equal(state.currentEpisodeNo, 2);
+      if (kind === "same" || kind === "other") assert.deepEqual(renders, [], kind);
+    }
+  });
+
   test(label + ": queued identification rechecks the binding and an earlier committed choice under the lock", async () => {
     for (const automatic of [true, false]) {
       for (const change of ["same", "other video", "unbind", "rebind", "playlist", "manual", "account", "logout"]) {

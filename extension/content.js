@@ -3401,8 +3401,9 @@
       const owner = getPageOwnerInfo();
       // Only an empty placeholder may disappear into a genuine ownerless
       // page. Removing the previous video's card is not a positive signal.
-      if (!owner.mid && !owner.name && (slot.isConnected || slot !== state.waitingForOwnerCard || state.ownerCards?.has(slot))) return;
+      if (!owner.mid && !owner.name && (slot.isConnected || slot !== state.waitingForOwnerCard || state.replacingOwnerCard)) return;
       state.waitingForOwnerCard = null;
+      state.replacingOwnerCard = false;
       if (state.deferBindingRefresh?.(() => refreshEpisodeContextIfChanged(episodeContextRefreshSeq))) {
         render(true);
         return;
@@ -3415,15 +3416,21 @@
       }
     };
     state.resumeOwnerCard = resumeOwner;
+    // The extension's first snapshot can precede uploader metadata. Recheck
+    // on playback as well, only for the active video with an unresolved card.
+    const refreshOwner = event => {
+      if (!state.waitingForOwnerCard || state.routeRefreshPending || event.target !== getActiveVideoElement()
+        || state.routeSelectionKey !== getCurrentRouteSelectionKey()) return;
+      Promise.resolve(refreshPageInitialState()).then(resumeOwner, resumeOwner);
+    };
+    document.addEventListener("playing", refreshOwner, true);
     // An identical H1 can be rendered after the last scheduled page read.
     // Use the normal route pass so binding migration keeps its write context.
     document.addEventListener("loadedmetadata", event => {
       if (state.routeRefreshPending) return;
       // Advancing an SS/MD player need not change the URL. An offscreen
       // episode can require a fresh extension snapshot to resolve its ID.
-      if (state.waitingForOwnerCard && event.target === getActiveVideoElement()) {
-        Promise.resolve(refreshPageInitialState()).then(resumeOwner, resumeOwner);
-      }
+      refreshOwner(event);
       const seasonChanged = /^\/bangumi\/play\/(?:ss|md)\d+\/?$/i.test(location.pathname)
         && (state.officialBangumiPlayingSection?.offscreen || getPageTitle() !== state.rawTitle);
       if ((state.unconfirmedVideoTitle || seasonChanged) && event.target === getActiveVideoElement()) {
@@ -3853,8 +3860,13 @@
   function refreshPageContext() {
     const rawTitle = getPageTitle();
     state.pageKey = getPageKey();
-    state.waitingForOwnerCard = null;
-    state.routeSelectionKey = getCurrentRouteSelectionKey();
+    const selection = getCurrentRouteSelectionKey();
+    // Tracking parameters and part changes do not resolve a missing uploader.
+    if (state.waitingForOwnerCard && state.routeSelectionKey.replace(/:p\d+$/, "") !== selection.replace(/:p\d+$/, "")) {
+      state.waitingForOwnerCard = null;
+      state.replacingOwnerCard = false;
+    }
+    state.routeSelectionKey = selection;
     state.rawTitle = rawTitle;
     state.pageTitle = resolveCurrentPageTitle(rawTitle);
     state.currentEpisodeNo = isCurrentVideoAutoProgressDisabled({ observeSeasonEpisode: true })
@@ -4072,8 +4084,11 @@
       window.setTimeout(() => {
         const request = pending;
         withBindingsLock(async () => {
-          const [bindings, mappings] = await Promise.all([STORAGE.bindings, STORAGE.collectionMappings, STORAGE.bindingSubjects]
-            .map(key => readJsonValueFresh(key, {})));
+          const [bindings, mappings] = await Promise.all([
+            readJsonValueFresh(STORAGE.bindings, {}),
+            readJsonValueFresh(STORAGE.collectionMappings, {}),
+            readValueFresh(STORAGE.bindingSubjects, "{}"),
+          ]);
           if (request !== pending || !isRouteContextCurrent(request.route)) return;
           if (blocked()) {
             request.deferred = true;
@@ -4085,7 +4100,7 @@
           const current = request.deferred && request.generation === state.autoWatchGeneration
             ? request.current : signature(state.bindings, state.collectionMappings);
           const next = signature(normalizeBindings(bindings), normalizeCollectionMappings(mappings));
-          if (current === next || refreshCurrentBindingIfChanged() || !state.subjectId) return;
+          if ((!request.recheck && current === next) || refreshCurrentBindingIfChanged() || !state.subjectId) return;
           // The same subject can move to a different chapter or fragment.
           refreshCurrentEpisodeRecognitionState();
           render(true);
@@ -4095,6 +4110,21 @@
           else if (!state.resumeBindingRefresh) pending = null;
         });
       }, 0);
+    };
+    // Resolving a click updates the in-memory maps. If a listener missed
+    // a change, comparing those maps on focus would now hide the stale UI.
+    state.checkProgressBinding = subjectId => {
+      const current = signature(state.bindings, state.collectionMappings);
+      const matched = getCurrentBinding(() => {}) === subjectId;
+      if (!matched || current !== signature(state.bindings, state.collectionMappings)) {
+        if (!pending || !isRouteContextCurrent(pending.route)) {
+          resetAutoWatchObservationState();
+          pending = { route: captureRouteContext(), current, generation: state.autoWatchGeneration };
+        }
+        pending.recheck = true;
+        schedule();
+      }
+      return matched;
     };
     // Identification belongs to the existing binding. An unbind can finish
     // while the original prompt or the binding lock still delays the panel.
@@ -4130,7 +4160,8 @@
       // Even a fast unbind/rebind to the original ID retires old playback.
       const current = signature(state.bindings, state.collectionMappings);
       if (state.subjectId && previous === current) resetAutoWatchObservationState();
-      pending = { route: captureRouteContext(), current, generation: state.autoWatchGeneration };
+      const recheck = pending?.recheck && isRouteContextCurrent(pending.route);
+      pending = { route: captureRouteContext(), current, generation: state.autoWatchGeneration, recheck };
       schedule();
     };
   }
@@ -4810,14 +4841,20 @@
       if (!input) return;
       const context = panelInputDraftContexts.get(input);
       if (!isPanelInputDraftContextCurrent(context, allowHrefChange)) return;
-      const edited = input.value !== input.defaultValue
-        || Boolean(context.editedDuring && context.editedDuring === getPendingPanelProgressWrite());
       const focused = document.activeElement === input;
+      // A passive read can arrive while a user is re-entering the displayed
+      // count, including between pressing Update and releasing the button.
+      const pending = context.editing || context.editedDuring ? getPendingPanelProgressWrite() : null;
+      const submitting = pending && pending !== state.autoEpisodeSyncing;
+      const editing = context.editing && (focused || (document.activeElement && !submitting
+        && document.activeElement === panel.querySelector("[data-action='save-progress']")));
+      const edited = input.value !== input.defaultValue || Boolean(editing || (context.editedDuring && context.editedDuring === pending));
       if (!edited && !focused) return;
       drafts.push({
         role,
         value: input.value,
         edited,
+        editing,
         focused,
         context,
         selectionStart: typeof input.selectionStart === "number" ? input.selectionStart : null,
@@ -4853,6 +4890,7 @@
       if (!isPanelInputDraftContextCurrent(draft.context)) return;
       const input = panel.querySelector(`[data-role='${draft.role}']`);
       if (!input) return;
+      if (draft.editing) panelInputDraftContexts.get(input).editing = true;
       if (draft.edited && draft.context.editedDuring && input.defaultValue === draft.value) {
         panelInputDraftContexts.get(input).editedDuring = draft.context.editedDuring;
       }
@@ -4880,8 +4918,18 @@
         // Scope it to that write so untouched fields keep following readbacks.
         input.addEventListener?.("input", event => {
           if (!event.isTrusted) return;
-          panelInputDraftContexts.get(input).editedDuring = input.value === input.defaultValue
+          const context = panelInputDraftContexts.get(input);
+          context.editing = true;
+          context.editedDuring = input.value === input.defaultValue
             ? getPendingPanelProgressWrite() : null;
+        });
+        input.addEventListener?.("blur", event => {
+          if (!panelInputDraftContexts.get(input).editing) return;
+          const finish = () => { panelInputDraftContexts.get(input).editing = false; };
+          const next = event.relatedTarget;
+          if (next && next === panel.querySelector("[data-action='save-progress']")) {
+            next.addEventListener("blur", finish, { once: true });
+          } else finish();
         });
       }
       if (previousContext && !isPanelInputDraftContextCurrent(previousContext)) input.value = input.defaultValue;
@@ -11901,12 +11949,18 @@
   }
 
   function isManualProgressBindingCurrent(context) {
-    // Refresh the extension mirror before resolving a title-only or
-    // paused part binding. Never migrate aliases during a retry.
+    // A click may queue behind another tab. A batch may need two
+    // independent PATCHes. Check the binding for every dispatch, never
+    // migrating aliases or retaining the storage lock during a request.
     return withBindingsLock(async () => {
-      await Promise.all([STORAGE.bindings, STORAGE.bindingSubjects, STORAGE.collectionMappings]
-        .map(key => readJsonValueFresh(key, {})));
-      return isCollectionOperationContextCurrent(context) && getCurrentBinding(() => {}) === context.subjectId;
+      await Promise.all([
+        readJsonValueFresh(STORAGE.bindings, {}),
+        readJsonValueFresh(STORAGE.collectionMappings, {}),
+        // The name cache is optional for a direct key. Refresh the mirror,
+        // then let getCurrentBinding handle invalid evidence for title aliases.
+        readValueFresh(STORAGE.bindingSubjects, "{}"),
+      ]);
+      return isCollectionOperationContextCurrent(context) && state.checkProgressBinding?.(context.subjectId) === true;
     });
   }
 
@@ -12376,8 +12430,8 @@
     }
 
     // Even a no-op reset clears local fragments and retires older retries.
-    if (!toDone.length && !toUndone.length && context.progressRetry?.resumed
-      && !await context.progressRetry.revalidateBinding?.()) return;
+    if (!toDone.length && !toUndone.length && (count === 0 || state.notifyEpisodeChange)
+      && context.progressRetry?.revalidateBinding && !await context.progressRetry.revalidateBinding()) return;
 
     // Each PATCH commits independently. Keep the first batch even if the
     // second fails, and leave unrelated automatic marks intact.
@@ -12422,13 +12476,24 @@
     let cleanupError = "";
     const accountId = state.accountId;
     if (count === 0 && accountId != null && accountId > 0 && queue.latest === context) {
+      const current = () => active() && state.accountId === accountId && queue.latest === context;
+      let switched = false;
       try {
-        await clearCollectionSegmentProgressForSubject(context.subjectId, accountId,
-          () => active() && state.accountId === accountId && queue.latest === context);
+        await clearCollectionSegmentProgressForSubject(context.subjectId, accountId, current, async () => {
+          if (!current()) return false;
+          // A reset can take only a GET, with no PATCH authorization at
+          // all. Check the writer inside the lock that clears the fragments.
+          switched = await readValueFresh(STORAGE.token, "") !== context.token;
+          return !switched && current();
+        });
       } catch (_) {
         cleanupError = "未能清除本地分段记录，请重新输入 0 重试。";
       }
       if (!active()) return;
+      if (switched && current()) {
+        handleCollectionOperationFailure(context, message, new Error("账号已切换，已保留原账号的本地分段记录。请刷新后核对进度。"));
+        return;
+      }
     }
     if (!toDone.length && !toUndone.length) {
       if (queue.latest !== context) return;
@@ -12658,7 +12723,6 @@
           ?? (async () => !reply.superseded && await isManualProgressBindingCurrent(context) && !reply.superseded
             && deletionVersion === writes.deletionVersion && !state.collectionEditContext?.deleting
             && hasCollection() && getNormalEpisodes().some(ep => ep.id === id)),
-        revalidateBindingOnRetryOnly: !automatic && !context.progressRetry?.resumed,
         expectNoContent: true,
       });
       // A tracking rewrite can finish on either side of the network reply.
@@ -14894,6 +14958,10 @@
     pendingRequests.clear();
     state.apiRelayRetryNotice = null;
     if (state.apiRelayPrompt) removeBgmApiRelayPrompt();
+    // Retire choices owned by the previous session without dismissing
+    // unrelated settings confirmations or replacing their form.
+    if (state.longVideoBindingPrompt?.isCurrentRequest && !state.longVideoBindingPrompt.isCurrentRequest()) clearLongVideoBindingPrompt();
+    if (state.inlineConfirm?.isCurrent && !state.inlineConfirm.isCurrent()) settleInlineConfirm(false);
     return true;
   }
 
@@ -15510,7 +15578,7 @@
       .then(async () => {
         if (!isCurrent() || isValidAccessToken(draft)) return;
         const confirmed = await requestInlineConfirm({
-          context: "settings", danger: true,
+          context: "settings", danger: true, isCurrent,
           message: "确定清除已保存的 Access Token 吗？\n清除后需要重新填写 Token 才能访问需要登录的 Bangumi 功能。",
         });
         if (!confirmed || !isCurrent()) return;
@@ -16936,10 +17004,6 @@
     const canRetry = () => !options.relayConsumers || options.relayConsumers.some((item) => isBgmApiRelayScopeActive(item.relayScope));
     const write = options.writeScope;
     const waiting = !options.replay && write?.transport;
-    // A click already identifies its episode. Refresh the saved binding
-    // before a verification GET and again before replaying the mutation.
-    const first = options.revalidateBindingOnRetryOnly && !options.replay
-      ? { ...options, revalidateBinding: undefined } : options;
     try {
       if (waiting) await waiting;
       for (let attempt = 0; ; attempt += 1) {
@@ -16964,14 +17028,14 @@
             // Storage change notifications can lag behind a token replacement
             // or clear in another tab. Reserve the transport before yielding
             // so an overlapping edit cannot overtake the account check.
-            write.authorizing = assertBgmReplayAllowed(first);
+            write.authorizing = assertBgmReplayAllowed(options);
             write.transport = write.authorizing.then(() => {
               delete write.authorizing;
               return send();
             });
             return await write.transport;
           }
-          if (waiting || attempt || options.replay) return await assertBgmReplayAllowed(attempt ? options : first, send);
+          if (waiting || attempt || options.replay) return await assertBgmReplayAllowed(options, send);
           return await send();
         } catch (error) {
           const failure = error;
@@ -17982,6 +18046,8 @@
       // no slot at all retain their ordinary per-archive fallback.
       if ((!mid && !identity && !cleanOwnerName(owner.name))
         || (!hasCurrentVideoOwner && previous && previous.archive !== archive && previous.identity === identity)) {
+        // The link and its wrapper can be removed in separate DOM updates.
+        if (previous) state.replacingOwnerCard = true;
         state.waitingForOwnerCard = domOwner.node;
         return { mid: "", uid: "", name: "", username: "" };
       }
@@ -20924,7 +20990,9 @@
     }, undefined, run);
   }
 
-  async function clearCollectionSegmentProgressForSubject(subjectId, accountId, isCurrent) {
+  async function clearCollectionSegmentProgressForSubject(
+    subjectId, accountId, isCurrent, canCommit,
+  ) {
     await updateStoredCollectionSegmentProgress((progress) => {
       if (!isCurrent()) return false;
       let changed = false;
@@ -20935,7 +21003,7 @@
         changed = true;
       }
       return changed;
-    });
+    }, canCommit);
   }
 
   function getCollectionSegmentProgressKey(context, rule) {

@@ -96,6 +96,10 @@
     pendingRequests.clear();
     state.apiRelayRetryNotice = null;
     if (state.apiRelayPrompt) removeBgmApiRelayPrompt();
+    // Retire choices owned by the previous session without dismissing
+    // unrelated settings confirmations or replacing their form.
+    if (state.longVideoBindingPrompt?.isCurrentRequest && !state.longVideoBindingPrompt.isCurrentRequest()) clearLongVideoBindingPrompt();
+    if (state.inlineConfirm?.isCurrent && !state.inlineConfirm.isCurrent()) settleInlineConfirm(false);
     return true;
   }
 

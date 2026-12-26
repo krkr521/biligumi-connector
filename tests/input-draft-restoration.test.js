@@ -192,6 +192,40 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
 }
 
 for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
+  test(label + ": an explicit count survives a passive refresh only during the edit or its handoff to Update", () => {
+    for (const mode of ["typing", "button", "automatic", "untouched", "untrusted", "blur", "refocus", "left button", "sent", "account", "rebind"]) {
+      const api = load(file);
+      api.state.accountVersion = 1;
+      const listeners = {};
+      const field = input("0", "0", { addEventListener(type, callback) { listeners[type] = callback; } });
+      const update = { addEventListener(type, callback) { listeners["button-" + type] = callback; } };
+      const panel = api.panel({ progress: field });
+      const query = panel.querySelector;
+      panel.querySelector = selector => selector.includes("save-progress") ? update : query(selector);
+      api.document.activeElement = field;
+      if (mode !== "untouched") listeners.input({ isTrusted: mode !== "untrusted" });
+      if (["button", "automatic", "left button", "sent", "blur", "refocus"].includes(mode)) {
+        const target = mode === "blur" || mode === "refocus" ? null : update;
+        listeners.blur({ relatedTarget: target });
+        api.document.activeElement = mode === "refocus" ? field : target;
+        if (mode === "left button") {
+          listeners["button-blur"]();
+          api.document.activeElement = field;
+        }
+      }
+      if (mode === "sent") api.state.manualProgressWrites = new Map([["1:101", { latest: {} }]]);
+      if (mode === "automatic") api.state.autoEpisodeSyncing = {};
+      if (mode === "account") api.state.accountVersion = 2;
+      if (mode === "rebind") api.state.subjectId = 202;
+      const interim = api.capturePanelInputDrafts(panel);
+      api.bindPanelInputDrafts(panel);
+      api.restorePanelInputDrafts(panel, interim);
+      const current = input("1", "1");
+      api.restorePanelInputDrafts(api.panel({ progress: current }), api.capturePanelInputDrafts(panel));
+      assert.equal(current.value, ["typing", "button", "automatic"].includes(mode) ? "0" : "1", mode);
+    }
+  });
+
   test(label + ": an edit back to the old count survives an outstanding progress save", () => {
     for (const mode of ["manual", "automatic", "untrusted"]) {
       const api = load(file);

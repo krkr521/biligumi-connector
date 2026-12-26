@@ -913,6 +913,37 @@ async function tabs({ ctx, io, page, isExt, log }) {
   await resetting.getByText("已同步 Bangumi 数据。").waitFor();
   log("按下更新时上次保存取得锁，松开后仍提交新进度", [1001], await readProgress());
   await page.bringToFront();
+  // Re-entering the displayed count is an explicit target. Deliver a
+  // different tab's confirmed mark while typing or holding Update down.
+  const progressInput = resetting.locator("[data-role=progress]");
+  const updateProgress = resetting.locator("[data-action=save-progress]");
+  for (const pressed of [false, true]) {
+    await io.evaluate(() => { fixture.holdProgressRead = true; });
+    await (isExt ? io : second).evaluate(({ isExt, pressed }) => {
+      const value = "101|draft|" + (pressed ? 2 : 1) + "|11|1002|2";
+      fixture.progress = [1001, 1002];
+      if (isExt) return chrome.storage.local.set({ "biligumi.episodeChange": value });
+      localStorage.setItem("mockProgress", JSON.stringify(fixture.progress));
+      GM_setValue("biligumi.episodeChange", value);
+    }, { isExt, pressed });
+    await waitForGate(io, "releaseProgressRead");
+    await progressInput.fill("0");
+    await progressInput.press("Control+a");
+    await progressInput.press("1");
+    if (pressed) {
+      await updateProgress.hover();
+      await page.mouse.down();
+    }
+    await io.evaluate(() => fixture.releaseProgressRead());
+    await page.waitForFunction(() => document.querySelector("#biligumi-connector-panel [data-role=progress]")?.defaultValue === "2");
+    const entered = await progressInput.inputValue();
+    assert.equal(entered, "1", "a passive read must not replace a re-entered count");
+    if (pressed) await page.mouse.up();
+    else await updateProgress.click();
+    await resetting.getByText(/章节进度已提交为 1\/2/).first().waitFor();
+    await resetting.getByText("已同步 Bangumi 数据。").waitFor();
+    log((pressed ? "按住更新时" : "输入中") + "收到另一页进度，仍提交重新输入的原集数", ["1", [1001]], [entered, await readProgress()]);
+  }
   await page.locator(pause).click();
   await second.locator(pause + ".active").waitFor();
   await second.bringToFront();
