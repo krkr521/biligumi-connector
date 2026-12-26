@@ -69,6 +69,7 @@ function setupAutoIdentification(source) {
   let stored = {};
   Object.assign(api.state, {
     token: "test", subject: { id: 111 }, episodes: episodes([1, 2, 3, 4, 5, 6]), episodeCollections: [],
+    isCurrentLongVideoBinding: async id => id === api.state.subjectId,
     longVideoEpisodeGuessEnabled: true, longVideoEpisodeModes: {}, longVideoIdentifyDismissedKey: "",
     pageKey: "BVTEST", autoWatchFailures: {}, collectionWrites: new Map(),
   });
@@ -1544,7 +1545,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       assert.equal(api.getLongVideoBindReadiness(video, 222).action, automatic ? "auto" : "prompt");
       const writes = [];
       api.writeJsonValueAsync = async (_, next) => writes.push(next);
-      const pending = api.setLongVideoEpisodeModeDecision(automatic, () => true, automatic ? 222 : undefined);
+      const pending = api.setLongVideoEpisodeModeDecision(automatic, () => true, { subjectId: 222, mode: "bind", automatic });
       await flush();
       api.part = { ...api.part, partCount: 2 };
       saves[0].resolve();

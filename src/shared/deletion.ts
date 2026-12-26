@@ -372,11 +372,13 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       && Number.isSafeInteger(row[4]) && row[4] <= now && row[4] > now - 24 * 60 * 60 * 1000);
   }
 
-  function isEpisodeRetrySuperseded(signal: string, latest: string): boolean {
-    if (signal === latest) return false;
-    const [subject, sender, sequence, account] = signal.split("|", 4);
-    return readEpisodeRetryReceipts(latest).some(([key, owner, target, episode]) =>
-      key === sender + ":" + sequence && owner === Number(account) && target === Number(subject) && episode === null);
+  function isEpisodeRetrySuperseded(signal: string, latest: string, subjectId?: number): boolean {
+    const [subject, sender, sequence, account, , , , registered] = signal.split("|", 8);
+    if (!registered || !account) return false;
+    // Once registered, only a live receipt can authorize the replay. A
+    // superseding reset can outlive its receipt after eviction or expiry.
+    return !readEpisodeRetryReceipts(latest).some(([key, owner, target, episode]) =>
+      key === sender + ":" + sequence && owner === Number(account) && target === (subjectId ?? Number(subject)) && episode !== null);
   }
 
   // Acknowledgements are scoped by public account and episode IDs, never by
@@ -384,6 +386,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
   function bindEpisodeProgressChanges(): (value: unknown) => void {
     const source = Math.random().toString(36).slice(2);
     let sequence = 0;
+    const waiting = new Set<string>();
     const invalidate = (ids?: number[], type?: WatchedStatus) => {
       if (!state.subjectId || !state.token) return;
       const writes = getCollectionWriteState(state.subjectId);
@@ -456,7 +459,16 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     // Covers a suspended tab or an adapter without change listeners.
     window.addEventListener("focus", () => invalidate());
     state.notifyEpisodeChange = (context, ids, type, batchIds, waitingForRelay) => {
-      const signal = [context.subjectId, source, ++sequence];
+      // A preflight GET has not changed any episode. Subject 0 is ignored
+      // by older tabs and cannot invalidate another pending save.
+      const preflight = waitingForRelay && !ids?.length;
+      const signal = [preflight ? 0 : context.subjectId, source, ++sequence];
+      const key = source + ":" + sequence;
+      context.finishEpisodeReceipt?.();
+      if (waitingForRelay) {
+        waiting.add(key);
+        context.finishEpisodeReceipt = () => waiting.delete(key);
+      }
       if (state.accountId && context.accountVersion === state.accountVersion && context.token === state.token) {
         signal.push(state.accountId, ids?.join(",") || "");
         if (ids?.length && type != null) {
@@ -478,7 +490,10 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       // a short storage lock, never across a network request or a prompt.
       return withBindingsLock(async () => {
         const previous = await readValueFresh(STORAGE.episodeChange, "").catch(() => "");
-        const receipts = readEpisodeRetryReceipts(previous);
+        // Retire this tab's finished waits with its next real notification.
+        // Cancelling a prompt must not itself broadcast a new watch action.
+        const receipts = readEpisodeRetryReceipts(previous)
+          .filter(([id]) => !id.startsWith(source + ":") || waiting.has(id));
         const accountId = Number(signal[3]);
         if (accountId && ids?.length) {
           for (const receipt of receipts) {
@@ -486,9 +501,10 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
             if (id !== null && account === accountId && subject === context.subjectId
               && (!id || ids.includes(id) || batchIds?.includes(id))) receipt[3] = null;
           }
-          if (waitingForRelay) {
-            receipts.push([source + ":" + signal[2], accountId, context.subjectId, context.progressRetry ? 0 : ids[0], Date.now()]);
-          }
+        }
+        const target = context.progressRetry ? 0 : ids?.[0];
+        if (accountId && waitingForRelay && target != null) {
+          receipts.push([key, accountId, context.subjectId, target, Date.now()]);
         }
         if (receipts.length) {
           while (signal.length < 7) signal.push("");
@@ -523,6 +539,16 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         if (progress.confirmed.has(id)) (progress.changedElsewhere ??= new Set()).add(id);
       }
     };
+  }
+
+  function isManualProgressBindingCurrent(context: CollectionOperationContext): Promise<boolean> {
+    // Refresh the extension mirror before resolving a title-only or
+    // paused part binding. Never migrate aliases during a retry.
+    return withBindingsLock(async () => {
+      await Promise.all([STORAGE.bindings, STORAGE.bindingSubjects, STORAGE.collectionMappings]
+        .map(key => readJsonValueFresh(key, {})));
+      return isCollectionOperationContextCurrent(context) && getCurrentBinding(() => {}) === context.subjectId;
+    });
   }
 
   async function saveProgressFromInput(): Promise<void> {
@@ -599,8 +625,21 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
           retry.stopped = new Error("等待重试期间账号、绑定或章节进度已变化，请刷新后重新确认。");
           throw retry.stopped;
         };
+        const revalidateBinding = async () => {
+          if (!currentTarget()) return false;
+          const bound = await isManualProgressBindingCurrent(context);
+          if (!currentTarget()) return false;
+          const live = getNormalEpisodes();
+          if (!bound || !hasCollection() || deletion !== writes.deletionVersion || live.length !== episodeIds.length
+            || live.some((ep, i) => ep.id !== episodeIds[i])) conflict();
+          return true;
+        };
+        retry.revalidateBinding = revalidateBinding;
         retry.withoutProgressLock = async ask => {
           const remote = writes.remoteProgressVersion;
+          if (queue.verifying && state.accountId) {
+            retry.signal = await state.notifyEpisodeChange?.(context, [], undefined, undefined, true);
+          }
           const signal = retry.signal ?? await readValueFresh(STORAGE.episodeChange, "");
           const previous = new Map(state.episodeCollections.map(row => [row.episode.id, row.type]));
           release?.();
@@ -616,23 +655,16 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
           if (!currentTarget()) return "cancel";
           if (acquire) release = await acquire(false);
           if (!currentTarget()) return "cancel";
-          // Refresh the extension mirror before resolving the current binding.
-          // A manual action can use a title-only or a paused part binding.
-          const bound = await withBindingsLock(async () => {
-            await Promise.all([STORAGE.bindings, STORAGE.bindingSubjects, STORAGE.collectionMappings]
-              .map(key => readJsonValueFresh(key, {})));
-            return currentTarget() && getCurrentBinding(() => {}) === context.subjectId;
-          });
           const [latest, token] = await Promise.all([readValueFresh(STORAGE.episodeChange, ""), readValueFresh(STORAGE.token, "")]);
           const [subject, , , account] = latest.split("|");
           const changed = (latest !== signal && subject === String(context.subjectId)
             && (!account || !state.accountId || account === String(state.accountId)))
-            || (retry.signal && isEpisodeRetrySuperseded(retry.signal, latest));
+            || (retry.signal && isEpisodeRetrySuperseded(retry.signal, latest, context.subjectId));
           if (!currentTarget()) return "cancel";
-          const live = getNormalEpisodes();
-          if (token !== context.token || !bound || !hasCollection() || deletion !== writes.deletionVersion
-            || changed || remote !== writes.remoteProgressVersion || live.length !== episodeIds.length
-            || live.some((ep, i) => ep.id !== episodeIds[i])) conflict();
+          if (token !== context.token || changed || remote !== writes.remoteProgressVersion) conflict();
+          // For a failed PATCH the transport checks the binding before
+          // reading and replaying it. A pending GET has no write scope.
+          if (queue.verifying && !await revalidateBinding()) return "cancel";
           retry.resumed = true;
           if (queue.verifying) return choice;
           // A timeout may already have committed the PATCH. Reuse its full
@@ -649,6 +681,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         context.progressRetry = retry;
         await run(!!release);
       } finally {
+        context.finishEpisodeReceipt?.();
         delete context.progressRetry;
         release?.();
         if (waited && state.busyOwner === context) {
@@ -963,6 +996,9 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         }
         return;
       }
+      // A direct or automatic-relay preflight can span a binding change
+      // just like a manual relay decision. Check before the next mutation.
+      if (context.progressRetry) context.progressRetry.resumed = true;
     }
     const episodes = getNormalEpisodes();
     if (episodes.length !== episodeIds.length || episodes.some((ep, index) => ep.id !== episodeIds[index])) {
@@ -979,6 +1015,10 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       if (wantedDone.has(episodeId) && (!isDone || uncertain)) toDone.push(episodeId);
       if (!wantedDone.has(episodeId) && (isDone || uncertain)) toUndone.push(episodeId);
     }
+
+    // Even a no-op reset clears local fragments and retires older retries.
+    if (!toDone.length && !toUndone.length && context.progressRetry?.resumed
+      && !await context.progressRetry.revalidateBinding?.()) return;
 
     // Each PATCH commits independently. Keep the first batch even if the
     // second fails, and leave unrelated automatic marks intact.
@@ -1255,7 +1295,11 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         canContinue,
         withoutProgressLock,
         validateEpisodeProgress: rows => context.progressRetry?.validateEpisodeProgress?.(rows),
-        revalidateBinding: automatic?.revalidateBinding,
+        revalidateBinding: automatic ? automatic.revalidateBinding : context.progressRetry?.revalidateBinding
+          ?? (async () => !reply.superseded && await isManualProgressBindingCurrent(context) && !reply.superseded
+            && deletionVersion === writes.deletionVersion && !state.collectionEditContext?.deleting
+            && hasCollection() && getNormalEpisodes().some(ep => ep.id === id)),
+        revalidateBindingOnRetryOnly: !automatic && !context.progressRetry?.resumed,
         expectNoContent: true,
       });
       // A tracking rewrite can finish on either side of the network reply.
@@ -1287,6 +1331,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       throw error;
     } finally {
       release?.();
+      context.finishEpisodeReceipt?.();
       replies.delete(reply);
       manualMark?.marking?.delete(context);
       if (reply.superseded && state.busyOwner === context) {

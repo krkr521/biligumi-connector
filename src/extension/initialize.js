@@ -2,8 +2,8 @@
     state.aiTitles = createAiTitles();
     refreshBangumiStatus();
     bindAccessTokenChanges();
-    episodeStorageChangeHandler = bindEpisodeProgressChanges();
     bindingStorageChangeHandler = bindCurrentBindingChanges();
+    episodeStorageChangeHandler = bindPlaybackReturn(bindingStorageChangeHandler);
     normalizeStoredWhitelist();
     refreshPageContext();
     state.subjectId = getCurrentBinding();

@@ -156,6 +156,8 @@ function loadDisplayNo(episodes) {
     sort: index,
   }));
   const sandbox = {
+    state: { waitingForOwnerCard: null },
+    isCurrentVideoAutoProgressDisabled: () => false,
     getNormalEpisodes: () => episodes,
     getProgressInfo: () => ({ total: 13, watched: 0, summary: "0/13 已看" }),
     renderLongVideoEpisodeHint: () => "",
@@ -174,6 +176,13 @@ function loadDisplayNo(episodes) {
   assert.match(html, />01<\/button>/);
   assert.match(html, />12<\/button>/);
   assert.ok(!html.includes(">13</button>"), "a real EP0 season must not be relabeled as 01-13");
+  assert.doesNotMatch(html, /UP 主信息待确认/);
+  sandbox.state.waitingForOwnerCard = {};
+  const pending = sandbox.renderEpisodeGrid();
+  assert.match(pending, /UP 主信息待确认/);
+  assert.equal(pending.split('data-action="toggle-episode"').length - 1, 13);
+  sandbox.isCurrentVideoAutoProgressDisabled = () => true;
+  assert.doesNotMatch(sandbox.renderEpisodeGrid(), /UP 主信息待确认/);
 }
 
 const renderGridSource = extractFunction(userscriptSource, "renderEpisodeGrid");

@@ -31,6 +31,7 @@ declare const state: AutoWatchObservation & AutoWatchSync & Pick<import("./long-
   routeSelectionKey: string;
   routePlayback?: object | null;
   waitingForOwnerCard?: Element | null;
+  resumeOwnerCard?: () => void;
   unconfirmedVideoTitle: string;
   rawTitle: string;
   currentEpisodePartKey?: string;
@@ -234,6 +235,13 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
 
   async function checkAutoWatchProgress(): Promise<void> {
     if (state.routeRefreshPending && state.routePlayback) return;
+    // The page snapshot can confirm a reused card without any DOM mutation.
+    // Discard the old sample even when this check resolves the new owner.
+    if (state.waitingForOwnerCard && !state.routeRefreshPending && !isVideoCollectionSelectionAheadOfRoute()) {
+      if (state.autoWatchLastVideoKey || state.autoWatchBoundary) resetAutoWatchObservationState();
+      state.resumeOwnerCard?.();
+      return;
+    }
     // A direct BV binding may load before Bilibili replaces the old heading
     // and player. Never transfer that player's threshold to the new subject.
     if (state.routeRefreshPending || state.unconfirmedVideoTitle || isVideoCollectionSelectionAheadOfRoute()

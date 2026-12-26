@@ -42,6 +42,10 @@
     if (routeSelectionChanged) refreshBangumiStatus();
     // A timeout lets us display a direct BV/AV binding. It does not make
     // the previous archive's H1 safe to use as an alias for the new one.
+    // A replaced H1 can precede the browser caption by several seconds.
+    // An unconfirmed intermediate screen provides no new heading to retain.
+    if (videoChanged && oldHeading && oldHeading !== state.unconfirmedVideoTitle) state.previousVideoHeading = oldHeading;
+    if (!bothVideoRoutes) delete state.previousVideoHeading;
     if (videoChanged || !bothVideoRoutes) {
       state.unconfirmedVideoTitle = waitingForHeading ? newHeading || state.unconfirmedVideoTitle || oldHeading : "";
     }
@@ -62,9 +66,6 @@
         state.collectionEditorContext = { ...editor, ...captureRouteContext() };
       }
     }
-    // Early bridge attempts may all have seen the preceding archive.
-    // The existing episode refreshes will check this late snapshot too.
-    if (videoChanged && state.unconfirmedVideoTitle) refreshPageInitialState();
     // The bridge may now reveal a different part, episode or binding.
     // Renew only the sampled timeline and its own pending automatic PATCH.
     const playback = state.routePlayback;
@@ -186,5 +187,10 @@
       scheduleEpisodeContextRefresh();
     } else {
       injectWhenReady(true);
+    }
+    // The player's metadata may have fired while the route was pending.
+    // A later bridge reply can confirm an unchanged H1 or uploader card.
+    if ((videoChanged && state.unconfirmedVideoTitle) || ((videoChanged || titleChanged) && state.waitingForOwnerCard)) {
+      Promise.resolve(refreshPageInitialState()).then(state.resumeOwnerCard, state.resumeOwnerCard);
     }
   }

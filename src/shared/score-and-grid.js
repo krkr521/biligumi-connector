@@ -181,6 +181,8 @@
     return `
       <div class="biligumi-row">
         ${longVideoHint}
+        ${state.waitingForOwnerCard && !isCurrentVideoAutoProgressDisabled()
+          ? '<div class="biligumi-notice">UP 主信息待确认，暂不自动标记，仍可手动更新进度。</div>' : ""}
         <div class="biligumi-episode-head">
           <div class="biligumi-label">我的完成度</div>
           ${autoProgressToggle}

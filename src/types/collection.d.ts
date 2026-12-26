@@ -30,7 +30,8 @@ export interface EpisodeAcknowledgements {
 }
 
 export interface CollectionOperationContext {
-  progressRetry?: Pick<BgmRequestOptions, "withoutProgressLock" | "validateEpisodeProgress"> & { resumed?: boolean; stopped?: Error; signal?: string };
+  finishEpisodeReceipt?: () => void;
+  progressRetry?: Pick<BgmRequestOptions, "withoutProgressLock" | "validateEpisodeProgress" | "revalidateBinding"> & { resumed?: boolean; stopped?: Error; signal?: string };
   progressRefresh?: Pick<CollectionWriteState, "version" | "readSeq" | "publishedRead"> & EpisodeAcknowledgements;
   progressRechecked?: boolean;
   readonly deleting?: boolean;
@@ -176,6 +177,7 @@ export interface BgmRequestOptions {
   validateEpisodeProgress?: (rows: EpisodeCollection[]) => void;
   canContinue?: () => boolean;
   revalidateBinding?: () => Promise<boolean>;
+  revalidateBindingOnRetryOnly?: boolean;
   method?: BgmMethod;
   body?: BgmRequestBody;
   auth?: boolean;

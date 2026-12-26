@@ -285,6 +285,10 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
     const canRetry = () => !options.relayConsumers || options.relayConsumers.some((item) => isBgmApiRelayScopeActive(item.relayScope));
     const write = options.writeScope;
     const waiting = !options.replay && write?.transport;
+    // A click already identifies its episode. Refresh the saved binding
+    // before a verification GET and again before replaying the mutation.
+    const first = options.revalidateBindingOnRetryOnly && !options.replay
+      ? { ...options, revalidateBinding: undefined } : options;
     try {
       if (waiting) await waiting;
       for (let attempt = 0; ; attempt += 1) {
@@ -309,14 +313,14 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
             // Storage change notifications can lag behind a token replacement
             // or clear in another tab. Reserve the transport before yielding
             // so an overlapping edit cannot overtake the account check.
-            write.authorizing = assertBgmReplayAllowed(options);
+            write.authorizing = assertBgmReplayAllowed(first);
             write.transport = write.authorizing.then(() => {
               delete write.authorizing;
               return send();
             });
             return await write.transport;
           }
-          if (waiting || attempt || options.replay) return await assertBgmReplayAllowed(options, send);
+          if (waiting || attempt || options.replay) return await assertBgmReplayAllowed(attempt ? options : first, send);
           return await send();
         } catch (error) {
           const failure = error as BgmApiError | null;

@@ -210,6 +210,25 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(scope.shouldRenderFullPanel(), true);
   });
 
+  test(label + ": an empty uploader slot waits for its owner, without disabling ordinary ownerless pages", () => {
+    const { scope, snapshot } = ownerHarness(source, label);
+    snapshot("BV1TEST", {});
+    scope.document.querySelector = () => null;
+    assert.equal(scope.getAutoWatchThreshold(), 50);
+    assert.ok(!scope.state.waitingForOwnerCard);
+    const slot = {};
+    scope.document.querySelector = selector => selector === ".up-info-container, .up-panel-container" ? slot : null;
+    assert.equal(scope.getPageOwnerInfo().mid, "");
+    assert.equal(scope.state.waitingForOwnerCard, slot);
+    assert.equal(scope.state.ownerCards.has(slot), false);
+    snapshot("BV1TEST", { mid: 42, name: "新频道" });
+    assert.equal(scope.getAutoWatchThreshold(), 90);
+    assert.equal(scope.state.waitingForOwnerCard, slot);
+    scope.state.waitingForOwnerCard = null;
+    assert.equal(scope.getPageOwnerInfo().mid, "42");
+    assert.ok(!scope.state.waitingForOwnerCard);
+  });
+
   test(label + ": a mounted uploader card only covers the confirmed archive until the new owner arrives", () => {
     const { scope, anchor, snapshot } = ownerHarness(source, label);
     snapshot("BV1TEST", { mid: 420, name: "旧频道" });

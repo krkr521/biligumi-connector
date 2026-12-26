@@ -121,6 +121,23 @@ module.exports = async function ratings({ page, io, isExt, panel, url, video, ht
   log("改写跟踪参数后评分不覆盖已确认的单集撤销", ["0", [[1001, 0], [1001, 2]]],
     [afterRating, (await episodeRequests("PATCH")).map(({ body }) => [...body.episode_id, body.type])]);
 
+  if (!isExt) {
+    await page.goto(url + "?case=restore");
+    await progress.waitFor();
+    await action("delete-collection").click();
+    await action("confirm-delete-collection").waitFor();
+    // Restore from the page cache without delivering a GM change event.
+    await page.evaluate(() => {
+      fixture.requests.length = 0;
+      GM_setValue("biligumi.token", "fake-account-b");
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    });
+    await panel.locator("[data-role=rate-preview]").filter({ hasText: "7" }).first().waitFor();
+    log("恢复休眠页时补读账号，关闭旧确认且不写入", [0, ["B"], []],
+      [await action("confirm-delete-collection").count(), (await requests()).filter(r => r.p === "/v0/me").map(r => r.user),
+        (await requests()).filter(r => r.method !== "GET")]);
+  }
+
   await page.goto(url + "?case=editor-rebind");
   await progress.waitFor();
   await action("edit-collection").click();

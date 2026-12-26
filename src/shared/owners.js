@@ -221,7 +221,10 @@
       const cards = state.ownerCards ||= new WeakMap();
       const previous = cards.get(domOwner.node);
       const identity = domMid || domOwner.name;
-      if (!hasCurrentVideoOwner && previous && previous.archive !== archive && previous.identity === identity) {
+      // A real uploader slot may still be empty on first paint. Pages with
+      // no slot at all retain their ordinary per-archive fallback.
+      if ((!mid && !identity && !cleanOwnerName(owner.name))
+        || (!hasCurrentVideoOwner && previous && previous.archive !== archive && previous.identity === identity)) {
         state.waitingForOwnerCard = domOwner.node;
         return { mid: "", uid: "", name: "", username: "" };
       }
@@ -273,7 +276,8 @@
     );
     if (directAnchor && !isNonOwnerSpaceAnchor(directAnchor)) return ownerInfoFromAnchor(directAnchor);
     const node = document.querySelector(".up-name, .upname, .up-detail-top a, .up-detail a");
-    return { mid: "", uid: "", name: cleanOwnerName(node?.textContent), username: "", node };
+    return { mid: "", uid: "", name: cleanOwnerName(node?.textContent), username: "",
+      node: node || document.querySelector(".up-info-container, .up-panel-container") };
   }
 
   function findDomOwnerByRole() {

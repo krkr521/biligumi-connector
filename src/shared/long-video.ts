@@ -3,6 +3,7 @@ import type { BgmPage, CollectionState } from "../types/collection";
 import type { ActiveDetection, Episode, EpisodeListState, EpisodeSegment, LongVideoDetection, LongVideoGuess } from "../types/episodes";
 import type { VideoOwner as Owner, InferenceSubject } from "../types/inference";
 import type { AiEpisodeSpan } from "./ai-client";
+import type { BindingMode } from "../types/storage";
 
 export type {
   getCurrentVideoProgressKey,
@@ -35,6 +36,7 @@ type MovieSubject = InferenceSubject;
 type MovieClassification = { isMovie: boolean; checkedAt: number | string };
 type MovieCache = Record<string, MovieClassification>;
 type VideoFlags = Record<string, boolean>;
+type LongVideoDecisionTarget = { subjectId: number; mode: BindingMode; automatic?: boolean };
 type AiVideoKind = "single" | "multi" | "movie" | "commentary" | "unverified" | "unavailable";
 type AiVideoAdvice = { kind: AiVideoKind; segment?: EpisodeSegment; inferredSpan?: boolean };
 type LongVideoMaps = {
@@ -63,6 +65,7 @@ export type LongVideoState = Pick<CollectionState, "subjectId" | "message" | "er
   subject: InferenceSubject | null;
   autoEpisodeSyncLastKey: string;
   longVideoEpisodeGuessEnabled: boolean;
+  isCurrentLongVideoBinding?: (subjectId: number) => Promise<boolean>;
   longVideoEpisodeOffsets: Record<string, number>;
   longVideoEpisodeGuess: LongVideoGuess | null;
   longVideoDetectionCache: { key: string; value: ActiveDetection } | null;
@@ -204,15 +207,16 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
   function updateLongVideoMap<K extends keyof LongVideoMaps>(
     name: K,
     update: (draft: (typeof state)[K]) => (typeof state)[K] | null,
-    checkAutoIdentify = false,
+    target?: LongVideoDecisionTarget,
     run = withBindingsLock,
   ): Promise<boolean> {
     return run(async () => {
       const latest = await readJsonValueFresh(STORAGE[name], {}) as (typeof state)[K];
       // The preference listener can be queued behind this automatic save.
       // A disabled default must also cause a pending bind to ask again.
-      if (checkAutoIdentify && state.longVideoEpisodeGuessEnabled
+      if (target?.automatic && state.longVideoEpisodeGuessEnabled
         && await readValueFresh(STORAGE.longVideoEpisodeGuess, "0") !== "1") state.longVideoEpisodeGuessEnabled = false;
+      if (target?.mode === "identify" && !await state.isCurrentLongVideoBinding?.(target.subjectId)) return false;
       const next = update({ ...latest });
       if (next) await writeJsonValueAsync(STORAGE[name], next);
       // Preserve other tabs' raw entries on disk, but use the same parsers
@@ -770,7 +774,9 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
     };
   }
 
-  async function setLongVideoEpisodeModeDecision(enabled: boolean, canSave?: () => boolean, autoSubjectId?: number): Promise<boolean> {
+  async function setLongVideoEpisodeModeDecision(
+    enabled: boolean, canSave?: () => boolean, target?: LongVideoDecisionTarget,
+  ): Promise<boolean> {
     // Guarded requests can wait for the current row until they acquire
     // the lock. An unguarded call must identify its destination up front.
     let key = getLongVideoDecisionKey(!canSave);
@@ -781,16 +787,17 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
       // the whole BV to the selected part while the lock is pending.
       if (canSave) key = getLongVideoDecisionKey(true);
       if (!key) throw new Error("当前分P标题尚未加载，请等待分P列表显示后重试。");
-      if (autoSubjectId != null) {
-        // The shared lock may have been held by a settings change or a
-        // manual choice in another tab. Automatic defaults must yield to both.
+      if (target?.mode === "identify" || target?.automatic) {
+        // A queued identification prompt can outlive an explicit choice
+        // saved in another tab. A fresh binding has its own confirmation.
         const modes = normalizeStoredMap(next, initialBoolean);
-        if (getLongVideoBindReadiness(getActiveVideoElement(), autoSubjectId, modes).action !== "auto"
-          || state.aiTitles?.longVideoPending?.(autoSubjectId)) return null;
+        if (target.mode === "identify" && getStoredLongVideoEpisodeModeDecision(modes) !== null) return null;
+        if (target.automatic && (getLongVideoBindReadiness(getActiveVideoElement(), target.subjectId, modes).action !== "auto"
+          || state.aiTitles?.longVideoPending?.(target.subjectId))) return null;
       }
       next[key] = Boolean(enabled);
       return next;
-    }, autoSubjectId != null);
+    }, target);
     if (changed && key === getLongVideoDecisionKey()) resetAutoWatchObservationState();
     return changed;
   }
@@ -808,7 +815,7 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
         if (k.startsWith(partPrefix)) delete next[k];
       }
       return next;
-    }, false, run);
+    }, undefined, run);
     if (key === getLongVideoDecisionKey()) resetAutoWatchObservationState();
   }
 

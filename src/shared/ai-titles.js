@@ -53,6 +53,14 @@
     }
     // Use the same archive-scoped, P-ordered menu as episode detection.
     // Neighboring BV entries in a collection are separate uploads.
+    let pageTitle = document.title;
+    // Suppress only a caption that still names the preceding archive.
+    // Distinct subtitles and alternate names remain useful to the model.
+    const previous = state.previousVideoHeading;
+    if (previous && normalizeBindingToken(normalizeTitleText(videoTitle)) !== previous) {
+      const tab = normalizeBindingToken(normalizeTitleText(pageTitle));
+      if (tab === previous || tab.replace(/^[（(]\d+\+?[)）]/, "") === previous) pageTitle = "";
+    }
     const bvid = getBvIdFromUrl();
     const av = bvid ? null : getCurrentAvEpisodePart();
     const archive = bvid || av?.bvid;
@@ -90,7 +98,7 @@
     const outer = uploads || (currentPartCount > 1 && selectedVideo && selectedVideo !== partTitle
       ? { currentTitle: selectedVideo, otherTitles: [] } : null);
     return {
-      pageTitle: document.title, videoTitle, seriesTitle: getSeriesTitle(),
+      pageTitle, videoTitle, seriesTitle: getSeriesTitle(),
       collectionTitle: (header && getElementTitleText(header)) || (current && text(video.ugc_season?.title)) || getBilibiliCollectionTitle(),
       selectedVideo, partTitle, partNumber: part?.partNo || null, episodeLabel: "",
       ...(outer ? { collectionUploads: { currentTitle: outer.currentTitle, otherTitles: outer.otherTitles, currentPartCount } } : {}),

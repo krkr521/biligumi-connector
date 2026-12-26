@@ -369,7 +369,8 @@ module.exports = async function ai({ ctx, page, io, isExt, log, panel, action, r
   await page.evaluate(bv => {
     history.pushState({}, "", "/video/" + bv + "/");
     document.querySelector("h1").textContent = document.querySelector(".video-pod").textContent = "待确认的新作品";
-    document.title = "待确认的新作品_哔哩哔哩_bilibili";
+    // The tab still names the previous video, now with an unread count.
+    document.title = "(1) " + document.title;
   }, other);
   await action("add-whitelist").waitFor();
   await page.waitForTimeout(1050);
@@ -392,6 +393,10 @@ module.exports = async function ai({ ctx, page, io, isExt, log, panel, action, r
   await ownerSlider.press("Escape");
   await ownerSlider.waitFor({ state: "detached" });
   await setStorage("biligumi.autoWatchThresholds", previousThresholds);
+  log("主标题已换但标签滞后时，旧作品不会混入新章节请求", ["", false],
+    [(await calls()).at(-1).fields.pageTitle, JSON.stringify((await calls()).at(-1).fields).includes("测试动画 第1集")]);
+  await page.evaluate(() => { document.title = "待确认的新作品_哔哩哔哩_bilibili"; });
+  await page.waitForTimeout(1100);
   log("新卡片确认同一 UP 后继续识别，未提交进度", [6, "待确认的新作品", []],
     [(await calls()).length, (await calls()).at(-1).fields.videoTitle, (await requests()).filter(row => row.method === "PATCH")]);
   await setStorage(key, stored);

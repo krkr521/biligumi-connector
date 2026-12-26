@@ -91,6 +91,89 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     return api;
   }
 
+  function resumeTab() {
+    const source = readSource(file);
+    const STORAGE = extractObjectConstant(source, "STORAGE");
+    const events = {}, signals = [], bindings = [], accounts = [];
+    const state = { token: "fixture-a", accountVersion: 1, bindings: { OLD: 101 }, collectionMappings: {} };
+    const values = { [STORAGE.token]: state.token, [STORAGE.bindings]: JSON.stringify(state.bindings),
+      [STORAGE.episodeChange]: "initial" };
+    const addEventListener = (name, fn) => { events[name] = fn; };
+    const readValue = (key, fallback) => values[key] ?? fallback;
+    const api = {
+      STORAGE, state, document: { addEventListener }, window: { addEventListener }, readValue,
+      readValueFresh: async (key, fallback) => readValue(key, fallback),
+      isSupportedWatchPage: () => true, bindEpisodeProgressChanges: () => value => signals.push(value),
+      syncAccessTokenFromStorage(value) {
+        if (value === state.token) return;
+        accounts.push(value);
+        state.token = value;
+        state.accountVersion++;
+      },
+    };
+    runInSandbox(["bindPlaybackReturn", "isInitialRecord", "tryParseJson"].map(name => extractFunction(source, name)).join("\n"), api);
+    const notify = api.bindPlaybackReturn((...args) => bindings.push(args));
+    return { api, state, STORAGE, values, events, signals, bindings, accounts, notify };
+  }
+
+  test(label + ": a restored tab reconciles missed account, binding and episode notifications without polling the server", async () => {
+    const { api, state, STORAGE, values, events, signals, bindings, accounts, notify } = resumeTab();
+    values[STORAGE.token] = "fixture-b";
+    values[STORAGE.bindings] = '{"OLD":202}';
+    values[STORAGE.episodeChange] = "101|peer|2|22|1010|0";
+    api.document.hidden = true;
+    events.visibilitychange();
+    events.pageshow({ persisted: false });
+    await new Promise(setImmediate);
+    assert.deepEqual(accounts, []);
+    api.document.hidden = false;
+    events.pageshow({ persisted: true });
+    events.focus();
+    await new Promise(setImmediate);
+    assert.deepEqual(accounts, ["fixture-b"]);
+    assert.deepEqual(signals, [values[STORAGE.episodeChange]]);
+    assert.deepEqual(bindings, [[STORAGE.bindings, '{"OLD":101}', '{"OLD":202}']]);
+    state.bindings = { OLD: 202 };
+    notify(values[STORAGE.episodeChange] = "101|peer|3|22|1011|2");
+    events.focus();
+    await new Promise(setImmediate);
+    assert.equal(signals.length, 2, "do not reapply an already delivered signal");
+    assert.equal(bindings.length, 1, "focus by itself keeps drafts and playback intact");
+    delete values[STORAGE.token];
+    values[STORAGE.collectionMappings] = '{"OLD":[]}';
+    events.visibilitychange();
+    await new Promise(setImmediate);
+    assert.deepEqual(accounts, ["fixture-b", ""]);
+    assert.equal(signals.length, 2);
+    assert.deepEqual(bindings.at(-1), [STORAGE.collectionMappings, "{}", '{"OLD":[]}']);
+  });
+
+  test(label + ": a competing storage event, another focus or a failed read cannot restore a stale account or episode", async () => {
+    for (const mode of ["account", "focus", "notify", "failed"]) {
+      const { api, state, STORAGE, values, events, signals, accounts, notify } = resumeTab();
+      const read = Promise.withResolvers();
+      const fresh = api.readValueFresh;
+      const held = mode === "notify" ? STORAGE.episodeChange : STORAGE.token;
+      api.readValueFresh = async (key, fallback) => key === held ? read.promise : fresh(key, fallback);
+      events.focus();
+      await new Promise(setImmediate);
+      if (mode === "account") api.syncAccessTokenFromStorage("fixture-b");
+      if (mode === "focus") {
+        values[STORAGE.token] = "fixture-b";
+        api.readValueFresh = fresh;
+        events.focus();
+      }
+      if (mode === "notify") notify("delivered");
+      if (mode === "failed") read.reject(new Error("unavailable"));
+      else read.resolve("stale");
+      await new Promise(setImmediate);
+      const switched = mode === "account" || mode === "focus";
+      assert.deepEqual(accounts, switched ? ["fixture-b"] : [], mode);
+      assert.equal(state.token, switched ? "fixture-b" : "fixture-a", mode);
+      assert.deepEqual(signals, mode === "notify" ? ["delivered"] : [], mode);
+    }
+  });
+
   test(label + ": sync history distinguishes EP0, missing numbers, duplicate sorts and ordinary episodes", async () => {
     const db = fixture(file);
     const a = episodeTab(db, 101, [0, null, "", "  ", "1", 1, 1011, 1.5]);

@@ -2,8 +2,8 @@
     state.aiTitles = createAiTitles();
     refreshBangumiStatus();
     bindAccessTokenChanges();
-    const onEpisodeChange = bindEpisodeProgressChanges();
     const onBindingChange = bindCurrentBindingChanges();
+    const onEpisodeChange = bindPlaybackReturn(onBindingChange);
     if (typeof GM_addValueChangeListener === "function") {
       for (const key of [STORAGE.bindings, STORAGE.collectionMappings, STORAGE.longVideoEpisodeModes,
         STORAGE.longVideoEpisodeVideoOffsets, STORAGE.longVideoEpisodeOffsets, STORAGE.longVideoEpisodeGuess]) {

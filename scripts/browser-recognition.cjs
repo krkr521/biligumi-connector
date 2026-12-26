@@ -159,6 +159,30 @@ module.exports = async function recognition({ page, io, isExt, log, panel, actio
   await panel.locator('[data-episode-id="2003"][data-done="1"]').waitFor();
   log("新标题到达后只标记新视频的第 2 集", [[2003]], await writes());
 
+  // This time the new player is already ready while the route is settling.
+  // Only the page snapshot changes after the heading, not the uploader DOM.
+  await open({ bindings: { [video]: 101, [other]: 202 }, auto: true, initialDuration: 3 });
+  await current(1001).waitFor();
+  await page.evaluate(bvid => history.pushState({}, "", "/video/" + bvid + "/"), other);
+  await load(3, 0.1);
+  await page.evaluate(() => {
+    const title = "另一部动画 第2集";
+    document.querySelector("h1").firstChild.nodeValue = title;
+    document.title = title + "_哔哩哔哩_bilibili";
+    document.querySelector(".video-pod").firstChild.nodeValue = title;
+  });
+  const waitingForOwner = panel.getByText(/UP 主信息待确认/);
+  await waitingForOwner.waitFor();
+  await page.evaluate(bvid => {
+    Object.assign(window.__INITIAL_STATE__.videoData, { bvid, title: "另一部动画 第2集", duration: 3 });
+    window.__INITIAL_STATE__.bvid = bvid;
+  }, other);
+  await waitingForOwner.waitFor({ state: "detached" });
+  await current(2003).waitFor();
+  await playToEnd();
+  await panel.locator('[data-episode-id="2003"][data-done="1"]').waitFor();
+  log("播放器先就绪时，页面快照确认同一 UP 后恢复自动进度", [[2003]], await writes());
+
   const binding = { "title:123456|exampleanimepart2": 101 };
   await open({ title: "【第二季】Example Anime Part-2 第1集", bindings: binding,
     names: ["Example Anime Season 1 Part 2", "Example Anime Part-2"] });

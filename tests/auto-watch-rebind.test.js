@@ -800,6 +800,56 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.deepEqual(loads, []);
   });
 
+  test(label + ": queued identification rechecks the binding and an earlier committed choice under the lock", async () => {
+    for (const automatic of [true, false]) {
+      for (const change of ["same", "other video", "unbind", "rebind", "playlist", "manual", "account", "logout"]) {
+        const { scope, state, storage, key, rule, settle } = longVideoEvents(file);
+        const source = readSource(file);
+        runInSandbox(["updateLongVideoMap", "setLongVideoEpisodeModeDecision"]
+          .map(name => extractFunction(source, name, { async: name === "setLongVideoEpisodeModeDecision" })).join("\n"), scope);
+        scope.getLongVideoBindReadiness = () => ({ action: "auto" });
+        scope.STORAGE.token = "token";
+        storage.token = state.token;
+        scope.readValueFresh = async name => String(storage[name]);
+        storage.modes = state.longVideoEpisodeModes = {};
+        storage.guess = 1;
+        state.longVideoEpisodeGuessEnabled = true;
+        const gate = Promise.withResolvers();
+        scope.bindingsUpdateQueue = gate.promise;
+        const pending = scope.setLongVideoEpisodeModeDecision(true, () => true, { subjectId: 101, mode: "identify", automatic });
+        await flush();
+        if (change === "other video") storage.bindings.BVother = 202;
+        if (change === "unbind") storage.bindings = { "unbound:BVtest": 101 };
+        if (change === "rebind") storage.bindings = { BVtest: 202 };
+        if (change === "playlist") storage.mappings = { BVTEST: [rule] };
+        if (change === "manual") storage.modes = { [key]: false };
+        if (change === "account") storage.token = "next";
+        if (change === "logout") storage.token = "";
+        gate.resolve();
+        const allowed = change === "same" || change === "other video";
+        assert.equal(await pending, allowed, change);
+        assert.equal(storage.modes[key], allowed ? true : change === "manual" ? false : undefined, change);
+        assert.equal(storage.writes, Number(allowed), change);
+        await settle();
+        assert.equal(state.subjectId, change === "unbind" ? null : ["rebind", "playlist"].includes(change) ? 202 : 101, change);
+      }
+    }
+  });
+
+  test(label + ": identification accepts the same title alias before and after direct migration", async () => {
+    for (const kind of ["title", "migrated", "replaced", "unbound"]) {
+      const { scope, state, storage } = bindingEvents(file);
+      scope.STORAGE.token = "token";
+      storage.token = state.token;
+      state.bindings = { "title:42|series": 101 };
+      storage.bindings = { ...state.bindings };
+      if (kind === "migrated") storage.bindings.BVtest = 101;
+      if (kind === "replaced") storage.bindings["title:42|series"] = 202;
+      if (kind === "unbound") storage.bindings["unbound:BVtest"] = 101;
+      assert.equal(await state.isCurrentLongVideoBinding(101), kind === "title" || kind === "migrated", kind);
+    }
+  });
+
   test(label + ": a queued direct binding, removal or title migration cannot overwrite a newly confirmed playlist", async () => {
     for (const change of ["bind", "unbind", "migrate"]) {
       const { scope, storage, rule } = ordinaryPlaylist(file);

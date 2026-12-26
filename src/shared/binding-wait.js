@@ -171,7 +171,12 @@
     pending.saving = true;
     render();
     try {
-      await setLongVideoEpisodeModeDecision(Boolean(enabled), () => state.longVideoBindingPrompt === pending && isCurrent());
+      const saved = await setLongVideoEpisodeModeDecision(Boolean(enabled), () => state.longVideoBindingPrompt === pending && isCurrent(),
+        { subjectId: Number(pending.subjectId), mode: pending.mode || "bind" });
+      if (saved === false) {
+        if (state.longVideoBindingPrompt === pending) clearLongVideoBindingPrompt({ render: true });
+        return;
+      }
     } catch (error) {
       if (state.longVideoBindingPrompt !== pending) return;
       if (!isCurrent()) {

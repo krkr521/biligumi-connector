@@ -10,8 +10,11 @@
     state.observedSeasonEpisodeKey = playingEpisode();
     const resumeOwner = () => {
       if (!state.waitingForOwnerCard || state.routeRefreshPending || state.routeSelectionKey !== getCurrentRouteSelectionKey()) return;
+      const slot = state.waitingForOwnerCard;
       const owner = getPageOwnerInfo();
-      if (!owner.mid && !owner.name) return;
+      // Only an empty placeholder may disappear into a genuine ownerless
+      // page. Removing the previous video's card is not a positive signal.
+      if (!owner.mid && !owner.name && (slot.isConnected || slot !== state.waitingForOwnerCard || state.ownerCards?.has(slot))) return;
       state.waitingForOwnerCard = null;
       if (state.deferBindingRefresh?.(() => refreshEpisodeContextIfChanged(episodeContextRefreshSeq))) {
         render(true);
@@ -24,6 +27,7 @@
         render(true);
       }
     };
+    state.resumeOwnerCard = resumeOwner;
     // An identical H1 can be rendered after the last scheduled page read.
     // Use the normal route pass so binding migration keeps its write context.
     document.addEventListener("loadedmetadata", event => {
@@ -44,7 +48,7 @@
       const hrefChanged = lastHref !== location.href;
       const card = state.waitingForOwnerCard;
       if (!hrefChanged && card && (!card.isConnected || mutations.some(change => change.target === card
-        || (change.type !== "attributes" && card.contains(change.target))))) resumeOwner();
+        || (change.attributeName !== "class" && card.contains(change.target))))) resumeOwner();
       if (!hrefChanged && state.unconfirmedVideoTitle && !state.routeRefreshPending
         && mutations.some(mutation => mutation.type !== "attributes")) {
         const title = normalizeBindingToken(normalizeTitleText(getPageTitle()));
@@ -383,9 +387,54 @@
     return null;
   }
 
+  // A suspended tab can miss storage events. Confirm the local account
+  // before replaying the last progress notice or resuming its bindings.
+  function bindPlaybackReturn(onBindingChange) {
+    const receive = bindEpisodeProgressChanges();
+    let seen = readValue(STORAGE.episodeChange, "");
+    let revision = 0;
+    const notify = value => {
+      if (typeof value === "string") seen = value;
+      receive(value);
+    };
+    const reconcile = async () => {
+      if (document.hidden) return;
+      const request = ++revision;
+      const version = state.accountVersion;
+      const token = await readValueFresh(STORAGE.token, "");
+      if (request !== revision || version !== state.accountVersion) return;
+      syncAccessTokenFromStorage(token);
+      if (!isSupportedWatchPage()) return;
+      const prior = seen;
+      const account = state.accountVersion;
+      const [latest, bindings, mappings] = await Promise.all([
+        token ? readValueFresh(STORAGE.episodeChange, "").catch(() => null) : null,
+        readValueFresh(STORAGE.bindings, "{}").catch(() => null),
+        readValueFresh(STORAGE.collectionMappings, "{}").catch(() => null),
+      ]);
+      if (request !== revision || account !== state.accountVersion) return;
+      if (latest && latest !== seen && prior === seen) notify(latest);
+      // Pass only actual changes to the regular path. Its locked reread
+      // preserves a newer edit, an open dialog and ongoing playback.
+      for (const [key, current, stored] of [
+        [STORAGE.bindings, state.bindings, bindings],
+        [STORAGE.collectionMappings, state.collectionMappings, mappings],
+      ]) {
+        if (!stored) continue;
+        const before = JSON.stringify(current);
+        if (stored !== before && isInitialRecord(tryParseJson(stored))) onBindingChange(key, before, stored);
+      }
+    };
+    const resume = () => { reconcile().catch(() => {}); };
+    window.addEventListener("focus", resume);
+    window.addEventListener("pageshow", event => { if (event.persisted) resume(); });
+    document.addEventListener("visibilitychange", resume);
+    return notify;
+  }
+
   function bindCurrentBindingChanges() {
     let pending, onLongVideoChange, scheduled = false;
-    const signature = (bindings, mappings) => {
+    const describe = (bindings, mappings) => {
       const layout = getCurrentCollectionLayoutContext(mappings);
       const part = getCurrentCollectionPartContext();
       const { rule, ambiguous } = getCollectionMappingResolution(part, mappings);
@@ -400,9 +449,12 @@
           if (key.startsWith("title:") && tokens.some(token => key.endsWith("|" + token))) aliases.push([key, bindings[key]]);
         }
       }
-      return JSON.stringify([layout?.currentKind, layout?.singleEpisodeSeason, ambiguous,
-        selected && { ...selected, createdAt: undefined }, direct, aliases, state.aiTitles?.isNonMain?.(bindings)]);
+      const nonMain = state.aiTitles?.isNonMain?.(bindings);
+      const signature = JSON.stringify([layout?.currentKind, layout?.singleEpisodeSeason, ambiguous,
+        selected && { ...selected, createdAt: undefined }, direct, aliases, nonMain]);
+      return { signature, subjectId: selected?.subjectId || direct, aliases, ambiguous, nonMain };
     };
+    const signature = (bindings, mappings) => describe(bindings, mappings).signature;
     const editing = () => state.inlineConfirm || state.apiRelayPrompt
       || state.collectionEditorOpen || state.longVideoBindingPrompt || state.collectionDeleteConfirmContext
       || state.collectionEditContext?.deleting;
@@ -461,6 +513,25 @@
           else if (!state.resumeBindingRefresh) pending = null;
         });
       }, 0);
+    };
+    // Identification belongs to the existing binding. An unbind can finish
+    // while the original prompt or the binding lock still delays the panel.
+    state.isCurrentLongVideoBinding = async subjectId => {
+      const route = captureRouteContext();
+      const [bindings, mappings] = await Promise.all([STORAGE.bindings, STORAGE.collectionMappings]
+        .map(key => readJsonValueFresh(key, {})));
+      const token = await readValueFresh(STORAGE.token, "");
+      if (!isRouteContextCurrent(route) || Number(state.subjectId) !== subjectId || token !== String(state.token || "")) return false;
+      const latest = describe(normalizeBindings(bindings), normalizeCollectionMappings(mappings));
+      const current = pending?.current ?? signature(state.bindings, state.collectionMappings);
+      if (!pending && latest.signature !== current) {
+        resetAutoWatchObservationState();
+        pending = { route, current, generation: state.autoWatchGeneration };
+        schedule();
+      }
+      if (latest.ambiguous || latest.nonMain) return false;
+      if (latest.subjectId) return latest.subjectId === subjectId;
+      return latest.signature === current && latest.aliases.some(([, id]) => id === subjectId);
     };
     return (key, before, after) => {
       if (key !== STORAGE.bindings && key !== STORAGE.collectionMappings) {

@@ -52,8 +52,10 @@ export type ConnectorState = CollectionState & EpisodeListState & BindingStore &
   & EditorState & SubjectBundleState & LongVideoState & AutoWatchObservation & AutoWatchSync & {
     routeSelectionKey: string;
     unconfirmedVideoTitle: string;
+    previousVideoHeading?: string;
     ownerCards?: WeakMap<Element, { archive: string; identity: string }>;
     waitingForOwnerCard?: Element | null;
+    resumeOwnerCard?: () => void;
     resumeBindingRefresh?: () => void;
     deferBindingRefresh?: (retry: () => void) => boolean;
     routeSubjectReuse: CollectionState["subjectBundleContext"];

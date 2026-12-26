@@ -92,7 +92,7 @@
                 <input id="biligumi-auto-watch-threshold" type="range" min="10" max="100" step="10" data-role="settings-auto-watch-threshold" value="${autoWatchThreshold}" ${state.waitingForOwnerCard ? "disabled" : ""}>
                 <span class="biligumi-threshold-value" data-role="settings-auto-watch-threshold-value">${autoWatchThreshold}%</span>
               </div>
-              <div class="biligumi-settings-help"><span data-role="settings-threshold-owner">${state.waitingForOwnerCard ? "正在等待当前视频的 UP 主信息，确认前暂停自动标记和阈值设置。" : `当前来源：${escapeHtml(autoWatchScopeLabel)}。`}</span>普通视频按本视频进度，自动分集按推测到的当前集局部进度；达到此比例后自动标记。单次向前跳转达到 5 分钟或打开页面时已在标准线之后，不会触发。</div>
+              <div class="biligumi-settings-help"><span data-role="settings-threshold-owner">${state.waitingForOwnerCard ? "当前 UP 主信息尚未确认，暂时停用自动标记和阈值设置，仍可手动更新进度。" : `当前来源：${escapeHtml(autoWatchScopeLabel)}。`}</span>普通视频按本视频进度，自动分集按推测到的当前集局部进度；达到此比例后自动标记。单次向前跳转达到 5 分钟或打开页面时已在标准线之后，不会触发。</div>
             </div>
             <div class="biligumi-settings-field">
               <label class="biligumi-settings-check">
@@ -129,8 +129,7 @@
     if (!snapshot?.ownerPending || state.routeRefreshPending || state.routeSelectionKey !== getCurrentRouteSelectionKey()) return;
     const context = getLongVideoSettingsContext();
     const scopeKey = getAutoWatchScopeKey();
-    const owner = getPageOwnerInfo();
-    if (state.waitingForOwnerCard || (!owner.mid && !owner.name)) return;
+    if (state.waitingForOwnerCard) return;
     const threshold = settings.querySelector("[data-role='settings-auto-watch-threshold']");
     const offset = settings.querySelector("[data-role='settings-long-video-offset']");
     if (!threshold?.disabled || !offset?.disabled) return;

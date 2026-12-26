@@ -102,7 +102,8 @@ declare const showError: typeof import("./relay").showError;
     if (!readiness) return;
     if (readiness.action === "auto") {
       const saved = await setLongVideoEpisodeModeDecision(true,
-        () => isRouteContextCurrent(routeContext) && isCurrentRequest(), safeSubjectId).catch(reportError);
+        () => isRouteContextCurrent(routeContext) && isCurrentRequest(),
+        { subjectId: safeSubjectId, mode: "bind", automatic: true }).catch(reportError);
       if (!isRouteContextCurrent(routeContext) || !isCurrentRequest()) return;
       if (saved === false) readiness = getLongVideoBindReadiness(getActiveVideoElement(), safeSubjectId);
     }
@@ -128,7 +129,7 @@ declare const showError: typeof import("./relay").showError;
       if (isCurrent()) throw error;
     };
     if (!isCurrent()) return;
-    const saved = await setLongVideoEpisodeModeDecision(true, isCurrent, subjectId).catch(reportError);
+    const saved = await setLongVideoEpisodeModeDecision(true, isCurrent, { subjectId, mode, automatic: true }).catch(reportError);
     if (!isCurrent()) return;
     if (saved === false) {
       if (mode === "identify") return;

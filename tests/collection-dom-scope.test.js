@@ -222,7 +222,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
 
   function aiFixture(titles, urlPart, document) {
     const api = setup(source, document, { titles, urlPart });
-    loadParsingFixture(source, ["collectAiTitleFields", "getAiSelectedVideo", "getAiPartEpisodeHint",
+    loadParsingFixture(source, ["collectAiTitleFields", "normalizeBindingToken", "getAiSelectedVideo", "getAiPartEpisodeHint",
       "getAiCollectionUploads", "collectPublicCollectionUploads"], api, []);
     Object.assign(api, {
       getPageTitle: () => titles[urlPart - 1], getSeriesTitle: () => "", getBilibiliCollectionTitle: () => "",
@@ -230,6 +230,26 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     });
     return api;
   }
+
+  test(label + ": AI omits a stale tab caption but preserves an independent current title or subtitle", () => {
+    const titles = ["新作 01", "新作 02"];
+    const { document } = ugcFixture(partList(titles, 0));
+    const api = aiFixture(titles, 1, document);
+    api.state.previousVideoHeading = "旧作第3集";
+    for (const title of ["旧作 第3集", "(3) 旧作 第3集_哔哩哔哩_bilibili", "（99+） 旧作 第3集"]) {
+      document.title = title;
+      const fields = api.collectAiTitleFields();
+      assert.equal(fields.pageTitle, "");
+      assert.equal(fields.videoTitle, titles[0]);
+    }
+    for (const title of ["新作 01_哔哩哔哩_bilibili", "新作 第3集", "第一话 重逢", "旧作 第3集 后日谈"]) {
+      document.title = title;
+      assert.equal(api.collectAiTitleFields().pageTitle, title);
+    }
+    api.state.previousVideoHeading = "新作01";
+    document.title = "(1) 新作 01_哔哩哔哩_bilibili";
+    assert.equal(api.collectAiTitleFields().pageTitle, document.title);
+  });
 
   test(label + ": AI gets a bounded ordered window of the selected BV, including reversed menus", () => {
     const titles = Array.from({ length: 12 }, (_, i) => "(" + (i + 1) + ")").concat("(周更)");
