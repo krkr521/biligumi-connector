@@ -391,6 +391,21 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       key === sender + ":" + sequence && owner === Number(account) && target === (subjectId ?? Number(subject)) && episode !== null);
   }
 
+  // The tenth field records only explicit, verified collection removals.
+  // Preserve them over the retry window even if another subject changes.
+  function readCollectionRemovals(signal: string): CollectionRemoval[] {
+    const tail = signal.split("|", 10)[9];
+    if (!tail || tail.length > 4096) return [];
+    let entries: unknown;
+    try { entries = JSON.parse(tail); } catch (_) { return []; }
+    if (!Array.isArray(entries)) return [];
+    const now = Date.now();
+    return entries.slice(-32).filter(row => Array.isArray(row) && row.length === 4
+      && typeof row[0] === "string" && /^[a-z0-9]{1,16}:\d{1,12}$/.test(row[0])
+      && Number.isSafeInteger(row[1]) && row[1] > 0 && Number.isSafeInteger(row[2]) && row[2] > 0
+      && Number.isSafeInteger(row[3]) && row[3] > now - 24 * 60 * 60 * 1000);
+  }
+
   // Acknowledgements are scoped by public account and episode IDs, never by
   // credentials. Only a read with this page's account can update its display.
   function bindEpisodeProgressChanges(latest?: () => unknown): (value: unknown, missed?: boolean, previous?: string, late?: boolean) => void {
@@ -404,20 +419,6 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       const known = seen.delete(id);
       seen.add(id);
       return known;
-    };
-    // The tenth field records only explicit, verified collection removals.
-    // Preserve them over the retry window even if another subject changes.
-    const removals = (signal: string): CollectionRemoval[] => {
-      const tail = signal.split("|", 10)[9];
-      if (!tail || tail.length > 4096) return [];
-      let entries: unknown;
-      try { entries = JSON.parse(tail); } catch (_) { return []; }
-      if (!Array.isArray(entries)) return [];
-      const now = Date.now();
-      return entries.slice(-32).filter(row => Array.isArray(row) && row.length === 4
-        && typeof row[0] === "string" && /^[a-z0-9]{1,16}:\d{1,12}$/.test(row[0])
-        && Number.isSafeInteger(row[1]) && row[1] > 0 && Number.isSafeInteger(row[2]) && row[2] > 0
-        && Number.isSafeInteger(row[3]) && row[3] > now - 24 * 60 * 60 * 1000);
     };
     // A mixed target sends two PATCHes. A sleeping tab may miss the first
     // header or both. Keep ambiguous replies distinct from successful
@@ -598,14 +599,17 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     };
     // A PATCH can settle after logout and re-entry. Keep its public owner
     // and the last observed removal, never a replacement session’s identity.
-    const writers = new WeakMap<CollectionOperationContext, { accountId: number; removal?: string }>();
+    const writers = new WeakMap<CollectionOperationContext, { accountId: number; removal?: string; collectionCreatedAt?: number }>();
     state.captureEpisodeWriter = context => {
       const accountId = state.accountId;
       if (!accountId || !isCollectionOperationContextCurrent(context)) return;
       const signal = latest?.();
-      const removal = typeof signal === "string" ? removals(signal)
+      const removal = typeof signal === "string" ? readCollectionRemovals(signal)
         .find(([, owner, subject]) => owner === accountId && subject === context.subjectId)?.[0] : undefined;
-      writers.set(context, { accountId, removal });
+      // Date the operation before dispatch. A delayed reply cannot take
+      // ownership of a replacement created while the PATCH was in flight.
+      const { collectionCreatedAt } = getCollectionWriteState(context.subjectId, context.accountVersion);
+      writers.set(context, { accountId, removal, collectionCreatedAt });
     };
     state.notifyEpisodeChange = (context, ids, type, batchIds, waitingForRelay, run = withBindingsLock) => {
       // A preflight GET has not changed any episode. Subject 0 is ignored
@@ -646,12 +650,15 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       if (removed && !signal[3]) return Promise.resolve(undefined);
       const writes = !removed && signal[3] && sameSession() && state.catchUpEpisodeChange ? getCollectionWriteState(context.subjectId, context.accountVersion) : undefined;
       const deletion = writes?.deletionVersion;
+      // Preflight relay decisions precede the first PATCH. Once a writer
+      // exists, use only the collection it actually started on.
+      const creation = writer ? writer.collectionCreatedAt : waitingForRelay ? writes?.collectionCreatedAt : undefined;
       // A storage failure cannot turn a successful PATCH into a retry.
       // Different episodes can finish in parallel. Merge their receipts under
       // a short storage lock, never across a network request or a prompt.
       return run(async () => {
         const previous = await readValueFresh(STORAGE.episodeChange, "").catch(() => "");
-        let deleted = removals(previous);
+        let deleted = readCollectionRemovals(previous);
         const completedAt = context.deletionCompletedAt;
         // Two verification GETs can finish in reverse order. Keep the
         // latest receipt and any playback recorded since that removal.
@@ -659,8 +666,9 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
           && target === context.subjectId && time > completedAt && time <= Date.now())) return previous;
         // A different route may have seen this removal while showing
         // another subject. Do not cancel a new watch on the replacement.
-        if (writer && deleted.some(([receipt, account, subject]) => account === writer.accountId
-          && subject === context.subjectId && receipt !== writer.removal) && !isCollectionOperationContextCurrent(context)) {
+        if (writer && deleted.some(([receipt, account, subject, time]) => account === writer.accountId
+          && subject === context.subjectId && receipt !== writer.removal && !(creation && creation > time && creation <= Date.now()))
+          && !isCollectionOperationContextCurrent(context)) {
           // Also retire an ambiguous result kept in this tab. A later
           // GET of a replacement cannot confirm a pre-deletion PATCH.
           if (writes && sameSession()) await state.catchUpEpisodeChange?.(previous);
@@ -688,11 +696,34 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         const receipts = readEpisodeRetryReceipts(previous)
           .filter(([id]) => !id.startsWith(source + ":") || waiting.has(id));
         const accountId = Number(signal[3]);
+        // A verified deletion may arrive after a new watch or a new retry
+        // prompt. The publication time alone cannot distinguish old replies.
+        // Keep the original row lengths: an older tab rewriting a notice
+        // for another subject drops any unfamiliar receipt or change row.
+        // The optional last field dates only those rows that survive.
+        type Origin = [key: string, account: number, subject: number, creation: number];
+        const origins = new Map<string, Origin>();
+        const tail = previous.split("|", 13)[12];
+        if (tail && tail.length <= 8192) {
+          let entries: unknown;
+          try { entries = JSON.parse(tail); } catch (_) { /* Optional provenance only. */ }
+          if (Array.isArray(entries)) for (const item of entries.slice(-64)) {
+            if (Array.isArray(item) && item.length === 4 && typeof item[0] === "string"
+              && Number.isSafeInteger(item[3]) && item[3] > 0) origins.set(item[0], [item[0], item[1], item[2], item[3]]);
+          }
+        }
+        const originOf = (row: EpisodeRetryReceipt | EpisodeChange) => {
+          const origin = origins.get(row[0]);
+          const published = row.length === 5 ? row[4] : row[3];
+          return origin && origin[1] === row[1] && origin[2] === row[2] && origin[3] <= published ? origin : undefined;
+        };
+        const newerCollection = (row: EpisodeRetryReceipt | EpisodeChange) => removed && completedAt
+          && (originOf(row)?.[3] ?? 0) > completedAt;
         if (accountId && (removed || ids?.length)) {
           for (const receipt of receipts) {
             const [, account, subject, id] = receipt;
             if (id !== null && account === accountId && subject === context.subjectId
-              && (removed || !id || ids?.includes(id) || batchIds?.includes(id))) receipt[3] = null;
+              && !newerCollection(receipt) && (removed || !id || ids?.includes(id) || batchIds?.includes(id))) receipt[3] = null;
           }
         }
         const target = context.progressRetry ? 0 : ids?.[0];
@@ -729,13 +760,12 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
           while (signal.length < 9) signal.push("");
           signal.push(JSON.stringify(deleted.slice(-32)));
         }
-        // Only the latest write to each chapter matters. A
-        // deletion retires all receipts for that account and series.
+        // Keep the latest write to each chapter in the surviving collection.
         const history = changes(previous);
         if (accountId && (removed || (ids?.length && (type === 0 || type === 2 || uncertain)))) {
           const changed = new Set(ids);
           for (const row of history) {
-            if (row[1] === accountId && row[2] === context.subjectId) {
+            if (row[1] === accountId && row[2] === context.subjectId && !newerCollection(row)) {
               row[5] = removed ? [] : row[5].filter(id => !changed.has(id));
             }
           }
@@ -759,6 +789,19 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
           const epoch = /^([a-z0-9]{1,16}:\d{1,12}):(\d{1,12})$/.exec(previous.split("|", 12)[11] || "");
           while (signal.length < 11) signal.push("");
           signal.push(epoch ? epoch[1] + ":" + (Number(epoch[2]) + 1) : key + ":1");
+        }
+        if (accountId && creation && creation <= now) origins.set(key, [key, accountId, context.subjectId, creation]);
+        if (origins.size) {
+          const kept: Origin[] = [];
+          for (const row of [...receipts.slice(-32), ...recent]) {
+            if (row[3] === null) continue;
+            const origin = originOf(row);
+            if (origin) kept.push(origin);
+          }
+          if (kept.length) {
+            while (signal.length < 12) signal.push("");
+            signal.push(JSON.stringify(kept));
+          }
         }
         const value = signal.join("|");
         try {
@@ -833,7 +876,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       const parseIds = (list = "") => list.split(",").map(Number).filter(id => Number.isSafeInteger(id) && id > 0);
       const current = (owner: number, target: number) => owner === state.accountId && target === state.subjectId;
       const covered = new Set<number>();
-      const removed = late ? removals(previous) : [];
+      const removed = late ? readCollectionRemovals(previous) : [];
       if (late) {
         const [target, , , owner, affected, , unchanged] = previous.split("|", 7);
         if (owner === String(state.accountId) && target === String(state.subjectId)) {
@@ -847,9 +890,9 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         }
       }
       const relevant = (ids: number[]) => !late ? ids : covered.has(0) ? [] : ids.filter(id => !covered.has(id));
-      handledRemovals ??= new Set(removals(previous).map(([seen]) => seen));
+      handledRemovals ??= new Set(readCollectionRemovals(previous).map(([seen]) => seen));
       if (deleted) {
-        for (const [receipt, owner, target, created] of removals(value)) {
+        for (const [receipt, owner, target, created] of readCollectionRemovals(value)) {
           if (remember(handledRemovals, receipt)) continue;
           if (owner !== state.accountId || receipt.startsWith(source + ":")
             || removed.some(([, account, subjectId]) => account === owner && subjectId === target)) continue;
@@ -1084,8 +1127,15 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
           if (acquire) release = await acquire(false);
           if (!currentTarget()) return "cancel";
           const [latest, token] = await Promise.all([readValueFresh(STORAGE.episodeChange, ""), readValueFresh(STORAGE.token, "")]);
-          const [subject, , , account] = latest.split("|");
-          const changed = (latest !== signal && subject === String(context.subjectId)
+          const [subject, sender, sequence, account, , action] = latest.split("|");
+          const creation = writes.collectionCreatedAt;
+          // Only the matching, older removal can be ignored. A missing or
+          // superseded retry receipt still stops this batch below.
+          const earlierRemoval = action === "deleted" && retry.signal && creation && creation <= Date.now()
+            && account === String(state.accountId)
+            && readCollectionRemovals(latest).some(([key, owner, target, time]) => key === sender + ":" + sequence
+              && owner === state.accountId && target === context.subjectId && time < creation);
+          const changed = (latest !== signal && !earlierRemoval && subject === String(context.subjectId)
             && (!account || !state.accountId || account === String(state.accountId)))
             || (retry.signal && isEpisodeRetrySuperseded(retry.signal, latest, context.subjectId));
           if (!currentTarget()) return "cancel";

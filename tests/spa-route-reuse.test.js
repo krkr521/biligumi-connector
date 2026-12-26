@@ -326,7 +326,7 @@ for (const [label, file, extension] of [["userscript", USERSCRIPT_PATH, false], 
         const scope = routeHarness(source, extension, [
           "patchEpisodes", "toggleEpisode", "finishManualProgressQueue", "inheritPendingEpisodeProgress",
           "isEpisodeWriteUncertain", "applySingleEpisodeProgress", "bindEpisodeProgressChanges",
-          "readEpisodeRetryReceipts", "getEpisodeCollectionType", "applyLocalEpisodeProgress",
+          "readEpisodeRetryReceipts", "readCollectionRemovals", "getEpisodeCollectionType", "applyLocalEpisodeProgress",
         ]);
         const { state } = scope;
         const click = deferred(), mark = deferred(), read = deferred(), bridge = deferred();
@@ -709,7 +709,7 @@ for (const [label, file, extension] of [["userscript", USERSCRIPT_PATH, false], 
 
   test(label + ": a folded progress draft belongs to the original collection even after a tracking rewrite", async () => {
     for (const mode of ["deleted", "other", "same"]) {
-      const scope = routeHarness(source, extension, ["bindEpisodeProgressChanges", "readEpisodeRetryReceipts",
+      const scope = routeHarness(source, extension, ["bindEpisodeProgressChanges", "readEpisodeRetryReceipts", "readCollectionRemovals",
         "getNormalEpisodes", "getEpisodeSortValue", "cancelPendingAutoWatch"]);
       const { state } = scope;
       scope.URL = URL;

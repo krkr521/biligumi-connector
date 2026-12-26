@@ -1178,7 +1178,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       scope.readValue = key => storage[key] ?? "";
       scope.writeValueAsync = async (key, value) => { storage[key] = value; };
       storage.event = "";
-      runInSandbox(["bindEpisodeProgressChanges", "bindPlaybackReturn", "readEpisodeRetryReceipts"]
+      runInSandbox(["bindEpisodeProgressChanges", "bindPlaybackReturn", "readEpisodeRetryReceipts", "readCollectionRemovals"]
         .map(name => extractFunction(source, name)).join("\n"), scope);
       return player;
     };
@@ -1295,7 +1295,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
             stored.fragments = structuredClone(value);
           },
         });
-        const names = ["bindEpisodeProgressChanges", "bindPlaybackReturn", "readEpisodeRetryReceipts",
+        const names = ["bindEpisodeProgressChanges", "bindPlaybackReturn", "readEpisodeRetryReceipts", "readCollectionRemovals",
           "clearCollectionSegmentProgressForSubject", "saveProgressFromInput", "applyProgressTarget",
           "isManualProgressBindingCurrent", "finishManualProgressQueue", "inheritPendingEpisodeProgress",
           "acknowledgeEpisodeWrites", "markEpisodeProgressConflict", "readEpisodeWriteResult"];

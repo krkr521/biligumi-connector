@@ -41,7 +41,7 @@ function sandbox(source, extension, names, extra = {}) {
   const functions = [...new Set([
     "captureCollectionOperationContext", "isCollectionOperationContextCurrent", "setAccessTokenState", "resetAutoWatchObservationState", "getCollectionWriteState", "retireCollectionProgress", "trackCollectionWrite",
     "finishManualProgressQueue", "reconcileEpisodeProgress", "markEpisodeProgressConflict", "inheritPendingEpisodeProgress", "needsEpisodeProgressRecheck",
-    "expireEpisodeAcknowledgements", "confirmEpisodeProgress", "readEpisodeRetryReceipts", "isEpisodeRetrySuperseded", "isManualProgressBindingCurrent",
+    "expireEpisodeAcknowledgements", "confirmEpisodeProgress", "readEpisodeRetryReceipts", "readCollectionRemovals", "isEpisodeRetrySuperseded", "isManualProgressBindingCurrent",
     "writeCollectionEdit", "handleCollectionOperationFailure", "cancelPendingAutoWatch", "getPendingEpisodeProgress", "applyProgressTarget", "ensureToken", "hasCollection", "getCollectionType", "ensureCollectionForEpisodeSync",
     "initialSyncEntry", "normalizeStoredMap", "initialNumber", "isInitialRecord",
     "getEpisodeSortValue", "getNormalEpisodes", "getEpisodeCollectionType", "collectionMatchesPatch", "setBusy", "applySingleEpisodeProgress", "isEpisodeWriteUncertain", "acknowledgeEpisodeWrites", "readEpisodeWriteResult",
@@ -3815,6 +3815,156 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(state.collection, null);
     assert.equal(state.collectionStatusKnown, false);
   });
+
+  for (const mode of ["late mark", "late undo", "early mark", "early undo", "old reply", "mixed"]) {
+    test(label + ": a delayed deletion preserves only the replacement's progress receipts (" + mode + ")", async () => {
+      const locks = progressLocks(), store = new Map(), watched = new Set(), submitted = [];
+      const sent = deferred(), reply = deferred(), verifying = deferred(), verified = deferred();
+      const undo = mode.endsWith("undo"), old = mode === "old reply" || mode === "mixed";
+      let now = 90_000_000, stored = "", exists = true;
+      const tab = role => {
+        const page = progressSandbox(source, extension, {
+          Date: { now: () => now }, navigator: { locks }, BINDINGS_LOCK_NAME: "storage",
+          window: { addEventListener: noop, setTimeout: noop },
+          document: { addEventListener: noop, querySelector: () => ({ value: undo ? "1" : "0" }) },
+          getCurrentUsername: async () => "account_A", readValue: () => stored,
+          readValueFresh: async key => key === page.STORAGE.token ? page.state.token : key === page.STORAGE.episodeChange ? stored : "",
+          writeValueAsync: async (_key, value) => { stored = value; },
+          readJsonValueFresh: async (key, fallback) => store.get(key) ?? fallback,
+          writeJsonValueAsync: async (key, value) => store.set(key, value),
+          requestBangumiFirstPartyDelete: async (_id, _user, _token, context) => {
+            exists = false;
+            watched.clear();
+            context.deletionCompletedAt = ++now;
+            verifying.resolve();
+            await verified.promise; // The original account's 404 arrives late.
+            await context.onVerifiedDeletion();
+          },
+          bgmRequest: async (path, { method = "GET", body }) => {
+            if (method === "GET") return path.startsWith("/v0/subjects/") ? { id: 101 } : exists ? { type: 3 } : null;
+            if (method === "POST") exists = true;
+            else {
+              if (role === "reader") submitted.push([body.type, ...body.episode_id]);
+              for (const id of body.episode_id) body.type === 2 ? watched.add(id) : watched.delete(id);
+              if (role === "old") sent.resolve();
+            }
+            return page.api.trackCollectionWrite(role === "old" ? reply.promise : Promise.resolve(), 101, page.state.accountVersion);
+          },
+          bgmRequestPagedData: async path => {
+            if (path.startsWith("/v0/episodes?")) return { data: page.state.episodes };
+            // A stale replica already appears to match the explicit target.
+            const ids = role === "reader" ? undo ? [1001] : [] : [...watched];
+            return { data: ids.map(id => ({ episode: { id }, type: 2 })), notFound: !exists };
+          },
+        }, ["bindEpisodeProgressChanges", "bindPlaybackReturn", "withBindingsLock", "deleteCollection", "updateCollection",
+          "updateStoredCollectionSegmentProgress", "clearCollectionSegmentProgressForSubject"], true);
+        page.state.accountVersion = 1;
+        page.api.bindPlaybackReturn(noop);
+        return page;
+      };
+      const creator = tab("creator"), deleting = tab("deleting");
+      const pending = old && tab("old").api.toggleEpisode(1002, false);
+      if (old) await sent.promise;
+      const removal = deleting.api.deleteCollection(101);
+      await verifying.promise;
+      if (mode.startsWith("early")) { verified.resolve(); await removal; }
+      await creator.api.loadSubjectBundle(null, undefined, "", true);
+      assert.equal(creator.state.collection, null);
+      now += 100;
+      await creator.api.updateCollection({ type: 3 });
+      now += 100;
+      if (mode !== "old reply") await creator.api.toggleEpisode(1001, false);
+      if (undo) { now += 100; await creator.api.toggleEpisode(1001, true); }
+      now += 100;
+      reply.resolve();
+      await pending;
+      now += 100;
+      verified.resolve();
+      await removal;
+      const rows = JSON.parse(stored.split("|")[10] || "[]");
+      assert.equal(rows.length, mode === "old reply" ? 0 : 1);
+      if (rows.length) {
+        assert.equal(rows[0].length, 6, "other tabs still receive the original progress row");
+        assert.deepEqual(JSON.parse(stored.split("|")[12]), [[rows[0][0], 77, 101, creator.api.getCollectionWriteState(101).collectionCreatedAt]]);
+      }
+      const reader = tab("reader");
+      Object.assign(reader.state, { collection: null, collectionStatusKnown: false });
+      await reader.api.loadSubjectBundle();
+      assert.equal(reader.api.getEpisodeCollectionType(1001), undo ? 2 : 0);
+      await reader.api.saveProgressFromInput();
+      assert.deepEqual(submitted, mode === "old reply" ? [] : [[undo ? 2 : 0, 1001]]);
+      assert.deepEqual([...watched], undo ? [1001] : []);
+    });
+  }
+
+  for (const mode of ["single", "batch"]) {
+    for (const event of ["older deletion", "newer deletion", "user cancelled", "new mark", "other account", "missing receipt"]) {
+      test(label + ": an older removal cannot cancel a new collection's relay choice (" + mode + ", " + event + ")", async () => {
+        const locks = progressLocks(), asked = deferred(), choice = deferred(), sent = [], store = new Map();
+        let stored = "", now = 90_000_000;
+        const tab = () => {
+          const page = progressSandbox(source, extension, {
+            Date: { now: () => now }, navigator: { locks }, BINDINGS_LOCK_NAME: "storage",
+            window: { addEventListener: noop, setTimeout: noop },
+            document: { addEventListener: noop, querySelector: () => ({ value: "1" }) },
+            readValue: () => stored, readValueFresh: async key => key === page.STORAGE.token ? page.state.token : key === page.STORAGE.episodeChange ? stored : "",
+            writeValueAsync: async (_key, value) => { stored = value; },
+            readJsonValueFresh: async (key, fallback) => store.get(key) ?? fallback,
+            writeJsonValueAsync: async (key, value) => store.set(key, value),
+            bgmRequest: async (path, { method = "GET", body, withoutProgressLock }) => {
+              if (method === "GET") return path.startsWith("/v0/subjects/") ? { id: 101 } : { type: 3 };
+              if (method === "POST") return;
+              const decision = await withoutProgressLock(() => { asked.resolve(); return choice.promise; });
+              if (decision === "cancel") throw new Error("cancelled");
+              sent.push([decision, body.type, ...body.episode_id]);
+            },
+            bgmRequestPagedData: async path => ({ data: path.startsWith("/v0/episodes?") ? page.state.episodes : [] }),
+          }, ["bindEpisodeProgressChanges", "bindPlaybackReturn", "withBindingsLock", "updateCollection",
+            "updateStoredCollectionSegmentProgress", "clearCollectionSegmentProgressForSubject"], true);
+          page.state.accountVersion = 1;
+          page.api.bindPlaybackReturn(noop);
+          return page;
+        };
+        const peer = tab(), player = tab(), removal = peer.api.captureCollectionOperationContext();
+        removal.deletionCompletedAt = now++;
+        player.state.collection = null;
+        await player.api.updateCollection({ type: 3 });
+        now++;
+        const writing = (mode === "batch" ? player.api.saveProgressFromInput() : player.api.toggleEpisode(1001, false)).catch(player.api.showError);
+        await asked.promise;
+        // A tab that only knows the original five fields must still carry
+        // this live retry when it updates an unrelated collection.
+        const retryRows = JSON.parse(stored.split("|")[7]);
+        assert.equal(retryRows.length, 1);
+        assert.equal(retryRows[0].length, 5);
+        assert.equal(JSON.parse(stored.split("|")[12])[0][0], retryRows[0][0]);
+        if (event === "newer deletion") removal.deletionCompletedAt = ++now;
+        if (event === "new mark" || event === "other account") {
+          // A newer mark can lose its header when the late deletion takes
+          // the lock. Its invalidation of an overlapping retry must survive.
+          const other = tab();
+          if (event === "other account") other.state.accountId = 88;
+          const mark = other.api.captureCollectionOperationContext();
+          other.api.getCollectionWriteState(101).collectionCreatedAt = now - 1;
+          other.state.captureEpisodeWriter(mark);
+          await other.state.notifyEpisodeChange(mark, [1001], 2);
+        }
+        await peer.state.notifyEpisodeChange(removal, undefined, "deleted");
+        if (event === "missing receipt") {
+          const fields = stored.split("|");
+          fields[7] = "";
+          stored = fields.join("|");
+        }
+        await player.state.catchUpEpisodeChange();
+        choice.resolve(event === "user cancelled" ? "cancel" : "official");
+        await writing;
+        // Let the released Web Lock's callback settle before checking its registry.
+        await new Promise(setImmediate);
+        assert.deepEqual([...locks.held].map(lock => lock.name), []);
+        assert.deepEqual(sent, event === "older deletion" || event === "other account" ? [["official", 2, 1001]] : [], player.state.error);
+      });
+    }
+  }
 
   test(label + ": a late verification dates the removal to the matching website result and preserves newer receipts", async () => {
     for (const mode of ["success", "missing time", "invalid time", "mismatch", "not removed", "newer deletion", "other subject"]) {
