@@ -107,6 +107,9 @@ function mockAi(results) {
       { first: 12, last: 19, choice: 1, episode: 1, segments: 1 },
     ] }
       : fields.chapterMatch ? { choice: held ? 1 : fixture.noMatch ? null : 2 }
+      : fields.videoTitle === "【新番】葬送的芙莉莲 第03话" ? {
+        title: fixture.emptySampleTitle ? "" : "葬送的芙莉莲", seriesTitle: null, kind: "main", season: 1, episode: 3, episodeTitle: null,
+      }
       : fixture.splitSeason ? fixture.titleReply || { title: "从零开始的异世界生活 第四季", seriesTitle: null, kind: "compilation",
         episode: null, season: 4, episodeTitle: null }
       : (match?.modelTitle ? { ...match.expected, title: match.modelTitle } : match?.expected)
@@ -238,10 +241,15 @@ module.exports = async function ai({ ctx, page, io, isExt, log, panel, action, r
   await (await field("effort")).selectOption(" ");
   await (await field("effort-id")).fill("high");
   await (await field("test")).click();
-  await status("已连通");
+  await status("已连通 · 葬送的芙莉莲 · 第 3 集");
   const testCall = await options.evaluate(() => fixture.ai.at(-1));
-  log("自定义模型测试仅提交内置示例且不保存", ["vendor/custom", "high", true, config],
-    [testCall.model, testCall.effort, testCall.fields.videoTitle.includes("示例动画"), await readConfig()]);
+  log("自定义模型测试仅提交内置示例且不保存", ["vendor/custom", "high", "【新番】葬送的芙莉莲 第03话", config],
+    [testCall.model, testCall.effort, testCall.fields.videoTitle, await readConfig()]);
+  await options.evaluate(() => { fixture.emptySampleTitle = true; });
+  await (await field("test")).click();
+  await status("接口已响应，但未能识别内置示例");
+  log("示例无匹配时说明接口已响应，设置保持原样", config, await readConfig());
+  await options.evaluate(() => { fixture.emptySampleTitle = false; });
   await (await field("clear")).click();
   await (await field("cancel")).click();
   log("取消清除时保留配置", config, await readConfig());

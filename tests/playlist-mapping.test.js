@@ -31,6 +31,8 @@ function fixture(source) {
     getVideoPartListNodes: () => titles.map(textContent => ({ textContent })),
     isActiveVideoPartNode: () => false, getCurrentLongVideoPartBindingKey: () => "",
     isAutoWatchPageAllowed: async () => true, withBindingsLock: callback => callback(),
+    isAutoWatchLongVideoContextCurrent: async () => true,
+    getNormalEpisodes: () => [1, 2, 3].map(sort => ({ sort, id: 10 + sort, type: 0 })),
     updateStoredCollectionSegmentProgress: async (callback, valid) => {
       if (await valid()) callback(storage.progress);
     },
@@ -44,6 +46,7 @@ function fixture(source) {
     "validateCollectionRangeBindingWrite", "putCollectionMappingRule", "removeCollectionMappingRule",
     "getPlaylistRangeAt", "getPlaylistRangeRows", "getCurrentCollectionLayoutContext", "getCurrentCollectionPartContext",
     "renderCollectionMappingHint", "aiPlaylistRangeAt", "escapeHtml",
+    "isPlaylistTargetCurrent", "getEpisodeSortValue", "getCurrentNormalEpisode",
     "getCollectionMappingRules", "getCollectionMappingResolution", "getCollectionMappingRule", "getCollectionMappedEpisodeNo",
     "normalizeBindings", "getDirectBindingKeysForCurrentPage", "getCurrentBinding", "isCurrentOrdinaryEpisodeCollection",
     "detectCurrentEpisodeNo", "formatCollectionSourceRange", "buildCollectionRangeBindingProposal",
@@ -80,7 +83,6 @@ for (const [platform, path] of [["userscript", USERSCRIPT_PATH], ["extension", E
     assert.equal(api.formatCollectionSourceRange(storage.mappings[bvid][0]), "P1–P4");
     assert.equal(api.formatCollectionSourceRange(storage.mappings[bvid][1]), "P6");
     await assert.rejects(api.buildCollectionRangeBindingProposal(202), /解除/);
-    api.getNormalEpisodes = () => [{ id: 11 }, { id: 12 }];
     assert.equal(api.isCurrentCollectionPartAutoMarkEligible({ active: true, episode: { id: 11 } }), false);
     api.state.currentEpisodeNo = null;
     assert.equal(api.isCurrentCollectionPartAutoMarkEligible(), false);
@@ -88,6 +90,81 @@ for (const [platform, path] of [["userscript", USERSCRIPT_PATH], ["extension", E
     for (const p of [5, 9, 10]) assert.deepEqual(select(p), [null, null, false]);
     write({ ...range(10, 10, 202, 3), partTitles: ["第3话"] });
     assert.deepEqual(select(10), [202, 3, true]);
+  });
+
+  test(platform + ": a confirmed playlist only credits the saved chapter IDs after a reload or progress refresh", async () => {
+    const { api, storage, select } = fixture(source);
+    const rule = storage.mappings[bvid][0];
+    rule.targetEpisodeIds = [11, 12];
+    const original = api.getNormalEpisodes();
+    api.state.subject = { id: 101 };
+    api.state.episodes = original;
+    api.getNormalEpisodes = () => api.state.episodes;
+    assert.deepEqual(select(3), [101, 2, true]);
+    assert.equal(api.getCurrentNormalEpisode(original, true).id, 12);
+    assert.equal(api.isCurrentCollectionPartAutoMarkEligible({ active: true, episode: { id: 12 } }), true);
+    for (const changed of [
+      [{ id: 10, type: 0, sort: 0 }, ...original],
+      original.with(1, { ...original[1], id: 999 }),
+      original.with(0, { ...original[0], subject_id: 202 }),
+      original.slice(0, 1),
+    ]) {
+      api.state.episodes = changed;
+      assert.equal(api.getCurrentNormalEpisode(changed, true), null);
+      assert.equal(api.isCurrentCollectionPartAutoMarkEligible(), false);
+      assert.equal(api.isCurrentCollectionPartAutoMarkEligible({ active: true, episode: changed[1] }), false);
+      assert.match(api.renderCollectionMappingHint(), /章节与绑定时不一致/);
+    }
+    api.state.episodes = [...original, { id: 14, type: 0, sort: 4 }];
+    assert.equal(api.isCurrentCollectionPartAutoMarkEligible(), true, "a new tail does not shift the range");
+    assert.equal(api.getCurrentNormalEpisode().id, 12);
+    const operation = {};
+    assert.equal(await api.recordCurrentCollectionSegmentProgressIfNeeded(undefined, operation), false);
+    rule.targetEpisodeIds[1] = 999;
+    assert.equal(await operation.revalidateBinding(), false, "a competing edit cannot inherit the earlier threshold");
+    assert.equal(api.sameCollectionMappingRule(rule, { ...rule, targetEpisodeIds: undefined }), false);
+  });
+
+  test(platform + ": legacy playlists retain compatible ordinals but stop on a changed numbering base or gaps", () => {
+    const { api, storage, select } = fixture(source);
+    const episodes = api.getNormalEpisodes();
+    const zero = [{ type: 0, id: 10, sort: 0 }, ...episodes];
+    assert.deepEqual(select(1), [101, 1, true]);
+    for (const changed of [zero, [], episodes.with(1, { id: 12, sort: 3 }), episodes.with(0, { id: 11, sort: null }),
+      episodes.with(0, { sort: 1 }), episodes.with(0, { sort: 1, id: 0 })]) {
+      api.getNormalEpisodes = () => changed;
+      assert.deepEqual(select(1), [101, 1, false]);
+    }
+    storage.mappings[bvid][0].targetEpisodeZero = true;
+    api.getNormalEpisodes = () => zero;
+    assert.deepEqual(select(1), [101, 1, true]);
+    api.getNormalEpisodes = () => episodes;
+    assert.deepEqual(select(1), [101, 1, false]);
+  });
+
+  test(platform + ": an offset range remains valid across unrelated edits, incomplete metadata and later uploads", () => {
+    const { api, storage, select } = fixture(source);
+    const rule = storage.mappings[bvid][1];
+    const original = api.getNormalEpisodes().map(ep => ({ ...ep, sort: ep.sort + 37 }));
+    api.getNormalEpisodes = () => original;
+    assert.deepEqual(select(6), [101, 3, true], "legacy P6 maps to the third row (continuous label 40)");
+    rule.targetEpisodeIds = [13];
+    for (const episodes of [
+      original, original.with(0, { ...original[0], sort: null }),
+      original.with(1, { id: 902, type: 0, sort: 38.5 }),
+      [...original, { id: 14, type: 0, sort: 41 }, { id: 15, type: 0, sort: 41.5 }],
+    ]) {
+      api.getNormalEpisodes = () => episodes;
+      assert.deepEqual(select(6), [101, 3, true]);
+      assert.equal(api.getCurrentNormalEpisode().id, 13);
+    }
+    for (const episodes of [[], original.slice(1), original.with(2, { type: 0, sort: 40 }),
+      original.with(2, { ...original[2], id: 888 }), original.with(2, { ...original[2], subject_id: 202 }),
+      [{ id: 10, type: 0, sort: 37 }, ...original]]) {
+      api.getNormalEpisodes = () => episodes;
+      assert.deepEqual(select(6), [101, 3, false]);
+      assert.equal(api.getCurrentNormalEpisode(), null);
+    }
   });
 
   test(platform + ": a matching preview explains an unnumbered part without enabling progress", () => {
@@ -164,6 +241,8 @@ for (const [platform, path] of [["userscript", USERSCRIPT_PATH], ["extension", E
       { partTitles: null }, { partTitles: [null] }, { partTitles: ["", "", "", ""] }, { sourceStart: 0 },
       { sourceEnd: 4 }, { segmentCount: 9 }, { targetStart: null }, { sourceStart: 9999, sourceEnd: 10000 },
       { partTitles: Array(202).fill("1"), sourceEnd: 101 }, { partTitles: Array(4).fill("1".repeat(513)) },
+      ...[null, "11,12", [11], [11, 12, 13], [11, 11], [11, -1], [11, 0], [11, 1.5], [11, "12"],
+        [11, Number.MAX_SAFE_INTEGER + 1], Array(2)].map(targetEpisodeIds => ({ targetEpisodeIds })),
     ]) assert.equal(api.normalizeCollectionMappingRule({ ...existing, ...patch }), null);
     api.removeCollectionMappingRule(storage.mappings, bvid, existing);
     assert.equal(storage.mappings[bvid].length, 2);

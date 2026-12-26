@@ -348,10 +348,16 @@ declare const refreshEpisodeContextIfChanged: typeof import("./episode-recogniti
 
   // Only unmistakable non-episodes may suppress progress. OVA, OAD, SP
   // and movies can have their own Bangumi chapters.
-  function isPromotionOrClipTitle(value: string): boolean {
+  function isPromotionOrClipTitle(value: string, official = false): boolean {
     const title = String(value || "").normalize("NFKC");
-    return /(?:^|[^a-z])(?:pv|(?:tv\s*)?cm|(?:nc\s*[-_]?\s*)?(?:op|ed)|mv|trailer|teaser|clips?)(?![a-z])/i.test(title)
-      || /番宣|[预預予]告|宣[传傳]片|先[导導]片|特[报報]|花絮|幕[后後]|片段|片[头頭尾]曲|主[题題]曲|访谈|訪談|采访|採訪/.test(title);
+    if (/(?:^|[^a-z])(?:pv|(?:tv\s*)?cm|(?:nc\s*[-_]?\s*)?(?:op|ed)|mv|trailer|teaser|clips?)(?![a-z])/i.test(title)) return true;
+    // Official episode subtitles such as 幕后的黑手 are not extra labels.
+    // Keep labels with punctuation, e.g. 预告：下一集 and 幕后花絮！.
+    const labels = /番宣|[预預予]告(?:片)?|宣[传傳]片|先[导導]片|特[报報]|花絮|幕[后後]|片段|片[头頭尾]曲|主[题題]曲|访谈|訪談|采访|採訪/g;
+    for (const label of title.matchAll(labels)) {
+      if (official !== true || /^(?:$|[\s\d\p{P}\p{S}]|完整版|合集|集锦|集錦)/u.test(title.slice(label.index + label[0].length))) return true;
+    }
+    return false;
   }
 
   function isAutoPreviewTitle(value: string): boolean {

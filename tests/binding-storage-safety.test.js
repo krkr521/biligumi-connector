@@ -59,6 +59,35 @@ function fixture(file, additionalNames = []) {
 
 for (const [platform, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
   const updateBindings = "updateBindings";
+  test(platform + ": model exclusions follow their owning BV, part or season when bindings change", async () => {
+    const api = fixture(file);
+    const key = api.STORAGE.bindings;
+    const archive = "ai-extra:BVTEST:p2|BVtest";
+    const part = "ai-extra:BVTEST:p3|bili:BVTEST:p3";
+    const season = "ai-extra:bangumi:ep20|bili:md2|section:main";
+    const special = "ai-extra:bangumi:ep23|bili:md2|section:bonus";
+    const initial = {
+      BVtest: 101, "bili:BVTEST:p3": 101, [archive]: 101, [part]: 101,
+      "bili:md2|section:main": 202, "bili:md2|section:bonus": 202, [season]: 202, [special]: 202,
+    };
+    api.store[key] = JSON.stringify(initial);
+    await api.updateBindings(next => { delete next.BVtest; return false; });
+    assert.deepEqual(JSON.parse(api.store[key]), initial);
+    await api.updateBindings(next => {
+      delete next.BVtest;
+      next["bili:md2|section:main"] = 303;
+    });
+    await api.updateBindings(next => {
+      next.BVtest = 101;
+      next["bili:md2|section:main"] = 202;
+    });
+    const expected = { ...initial };
+    delete expected[archive];
+    delete expected[season];
+    assert.deepEqual(JSON.parse(api.store[key]), expected);
+    assert.deepEqual(structuredClone(api.state.bindings), expected);
+  });
+
   test(platform + ": binding rereads publish numeric IDs and protect invalid stored entries", async () => {
     const api = fixture(file);
     const key = api.STORAGE.bindings;

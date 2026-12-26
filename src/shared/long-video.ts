@@ -53,6 +53,7 @@ type BindReadiness =
 export type LongVideoState = Pick<CollectionState, "subjectId" | "message" | "error"> & Pick<EpisodeListState, "currentEpisodeNo" | "currentEpisodeNumberSource"> & LongVideoMaps & {
   aiTitles?: {
     isNonMain?(): boolean;
+    longVideoPending?(subjectId: number): boolean;
     longVideoKind?(subjectId: number): AiVideoKind | null;
     longVideoSingle?(subjectId: number): number | null;
     longVideoSpan?(subjectId: number): AiEpisodeSpan | null;
@@ -778,7 +779,8 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
         // The shared lock may have been held by a settings change or a
         // manual choice in another tab. Automatic defaults must yield to both.
         const modes = normalizeStoredMap(next, initialBoolean);
-        if (getLongVideoBindReadiness(getActiveVideoElement(), autoSubjectId, modes).action !== "auto") return null;
+        if (getLongVideoBindReadiness(getActiveVideoElement(), autoSubjectId, modes).action !== "auto"
+          || state.aiTitles?.longVideoPending?.(autoSubjectId)) return null;
       }
       next[key] = Boolean(enabled);
       return next;

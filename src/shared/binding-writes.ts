@@ -25,11 +25,15 @@ declare const showError: typeof import("./relay").showError;
 
   function captureVideoPartBindingGuard(identifySubjectId?: number): IsCurrentRequest {
     const part = getCurrentVideoPartContext();
+    const accountVersion = state.accountVersion;
     const bvid = part?.bvid;
     const partNo = part?.partNo;
     let title = part?.title;
     const matches = () => {
-      if (identifySubjectId != null && Number(state.subjectId) !== identifySubjectId) return false;
+      // Keep saved video preferences across accounts, but retire an open
+      // identification prompt or queued choice with its original session.
+      if (identifySubjectId != null && (state.accountVersion !== accountVersion
+        || Number(state.subjectId) !== identifySubjectId)) return false;
       if (!bvid) return true;
       if (isVideoCollectionSelectionAheadOfRoute()) return false;
       const live = getCurrentVideoPartContext();

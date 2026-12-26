@@ -332,7 +332,9 @@ type AiFormAdapter = {
           }
           if (!host.isConnected) return;
           status("正在用示例标题测试…");
-          const result = await runAiRecognition(next, { videoTitle: "【新番】示例动画 第二季 第03话「重逢」" }, adapter.transport);
+          // The title prompt explicitly rejects generic placeholders. Use a
+          // fixed public work, never the user's current video or account.
+          const result = await runAiRecognition(next, { videoTitle: "【新番】葬送的芙莉莲 第03话" }, adapter.transport);
           if (!("title" in result)) throw new Error("测试未返回番名。");
           status(`已连通 · ${result.title}${result.episode == null ? "" : " · 第 " + result.episode + " 集"}。测试不会保存配置。`);
           return;
@@ -342,7 +344,9 @@ type AiFormAdapter = {
         restore();
         status(!next ? "已清除 AI 配置和密钥。" : next.enabled ? "已保存并开启，仅自动识别白名单内的视频。" : "设置已保存，AI 识别已关闭。");
       } catch (error) {
-        status(error instanceof Error ? error.message : "操作失败，请重试。", true);
+        if (action === "test" && error instanceof Error && "errorKind" in error && error.errorKind === "unrecognized-title") {
+          status("接口已响应，但未能识别内置示例。请检查模型和输出格式。", true);
+        } else status(error instanceof Error ? error.message : "操作失败，请重试。", true);
       } finally {
         fieldset.disabled = false;
         if (host.isConnected && document.activeElement === document.body) {

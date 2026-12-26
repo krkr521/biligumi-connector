@@ -2,7 +2,7 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { USERSCRIPT_PATH, EXTENSION_PATH, readSource } = require("./_source");
+const { USERSCRIPT_PATH, EXTENSION_PATH, readSource, extractFunction, runInSandbox } = require("./_source");
 const { loadParsingFixture } = require("./_parsing-fixture");
 
 const span = { start: 1, end: 12, evidence: "从开篇连播到终幕" };
@@ -60,8 +60,146 @@ function fixture(source, bound = false, partTitle = "第二季 " + span.evidence
   return { panel, state, calls, model, flush, select, api };
 }
 
+// Keep the real readiness, prompt and save checks. Only delay the shared
+// storage lock so another tab can change accounts or settings first.
+function automaticFixture(source) {
+  const testCase = fixture(source, true);
+  const { state, api } = testCase;
+  const saves = [];
+  Object.assign(state, { longVideoEpisodeGuessEnabled: true, longVideoEpisodeModes: {} });
+  Object.assign(api, {
+    longVideoAutoAcceptInFlight: false, getLongVideoIdentifyDismissKey: () => "video",
+    classifyAnimeMovieSubject: async () => false, resolveLongVideoBindingSubject: () => state.subject,
+    getAnimeMoviePlatformDecision: () => false, getLoadedAnimeMovieClassification: () => false,
+    getLongVideoDecisionKey: () => "video", hasLongVideoSeasonConflict: () => false,
+    getStoredLongVideoEpisodeModeDecision: modes => modes.video ?? null,
+    getLongVideoEpisodeModeDecision: () => state.longVideoEpisodeModes.video ?? null,
+    getAiLongVideoAdvice: kind => kind === "commentary",
+    captureRouteContext: () => ({}), isRouteContextCurrent: () => true, captureVideoPartBindingGuard: () => () => true,
+    normalizeStoredMap: map => map, initialBoolean: Boolean, resetAutoWatchObservationState() {},
+    refreshLongVideoEpisodeGuess() {}, checkAutoWatchProgress: async () => {}, showError: assert.fail,
+    matchAiChapter: () => ({}), getAiPartEpisodeHint: () => null,
+    async updateLongVideoMap(name, mutate) {
+      const lock = Promise.withResolvers();
+      saves.push(lock);
+      await lock.promise;
+      const next = mutate({ ...state[name] });
+      if (next) state[name] = next;
+      return Boolean(next);
+    },
+  });
+  runInSandbox([
+    extractFunction(source, "maybeOfferLongVideoAutoIdentify"),
+    extractFunction(source, "applyLongVideoAutoAccept", { async: true }),
+    extractFunction(source, "setLongVideoEpisodeModeDecision", { async: true }),
+  ].join("\n"), api);
+  return { ...testCase, saves };
+}
+
 for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
   const source = readSource(path);
+
+  test(label + ": hidden players wait for their own commentary verdict before saving a long-video mode", async () => {
+    for (const phase of ["startup", "inflight", "switch", "old-timeline", "late-duration"]) {
+      const { api, panel, state, calls, model, flush, saves } = automaticFixture(source);
+      const reply = { choice: 1, videoKind: "commentary", ranges: [], episodeSpan: null };
+      const held = Promise.withResolvers();
+      model.reply = phase === "inflight" ? held.promise : reply;
+      if (phase === "startup") api.document.hidden = true;
+      if (phase === "late-duration") model.duration = 1200;
+      if (phase === "old-timeline") model.reply = multi(1);
+      await flush();
+      api.document.hidden = true;
+      if (phase === "switch" || phase === "old-timeline") {
+        assert.equal(panel.longVideoKind(202), phase === "switch" ? "commentary" : "multi");
+        state.accountVersion++;
+        if (phase === "old-timeline") Object.assign(state, {
+          longVideoEpisodeGuess: { active: true }, currentEpisodeNumberSource: "ordinal", currentEpisodeNo: 2,
+        });
+      }
+      model.duration = 22936;
+      panel.sync();
+      await flush();
+      assert.equal(calls.length, ["switch", "old-timeline", "inflight"].includes(phase) ? 1 : 0, phase);
+      assert.equal(api.maybeOfferLongVideoAutoIdentify(), true, phase);
+      assert.equal(saves.length, 0, phase);
+      api.document.hidden = false;
+      model.reply = reply;
+      held.resolve(reply);
+      panel.sync();
+      await flush();
+      assert.equal(panel.longVideoKind(202), "commentary", phase);
+      assert.equal(api.maybeOfferLongVideoAutoIdentify(), false, phase);
+      assert.equal(saves.length, 0, phase);
+    }
+  });
+
+  test(label + ": stale standalone evidence cannot release a hidden player's long-video decision", async () => {
+    for (const changed of [false, true]) {
+      const { api, state, model, panel, flush, calls, saves } = automaticFixture(source);
+      const title = "测试动画 第二季 第19话";
+      const context = { key: title, subject: state.subject, episodes: state.episodes, tokenSnapshot: "first" };
+      Object.assign(state, { routeSelectionKey: "/video/BVTEST:p1", token: "first",
+        currentEpisodeNumberSource: "label", currentEpisodeNo: 19,
+        standaloneEpisodeInference: { context, result: { sourceEpisodeNo: 19, episodeId: 2007 } } });
+      Object.assign(api, {
+        getCurrentVideoPartContext: () => ({ bvid: "BVTEST", partCount: 1, partNo: 1, title: "" }),
+        getPageTitle: () => title, collectAiTitleFields: () => ({ videoTitle: title, partNumber: 1 }),
+        getStandaloneEpisodeInferenceContext: () => ({ ...context, tokenSnapshot: state.token }),
+      });
+      runInSandbox(["isStandaloneEpisodeInferenceContextCurrent", "getStandaloneEpisodeInferenceResult"]
+        .map(name => extractFunction(source, name)).join("\n"), api);
+      model.reply = { choice: 1, videoKind: "commentary", ranges: [], episodeSpan: null };
+      await flush();
+      assert.equal(calls.length, 0);
+      api.document.hidden = true;
+      if (changed) {
+        state.accountVersion++;
+        state.token = "second";
+      }
+      assert.equal(panel.longVideoPending(202), changed);
+      api.maybeOfferLongVideoAutoIdentify();
+      assert.equal(saves.length, changed ? 0 : 1);
+      saves[0]?.resolve();
+      api.document.hidden = false;
+      panel.sync();
+      await flush();
+      assert.equal(calls.length, changed ? 1 : 0);
+      assert.equal(panel.longVideoKind(202), changed ? "commentary" : null);
+    }
+  });
+
+  test(label + ": hidden players preserve explicit choices and resume automatic defaults with AI disabled", async () => {
+    for (const mode of [true, false]) {
+      const { api, state, flush, saves } = automaticFixture(source);
+      state.longVideoEpisodeModes.video = mode;
+      api.document.hidden = true;
+      await flush();
+      assert.equal(api.maybeOfferLongVideoAutoIdentify(), false);
+      assert.equal(saves.length, 0);
+    }
+    for (const change of ["none", "account", "enable"]) {
+      const { api, state, panel, flush, saves } = automaticFixture(source);
+      api.document.hidden = true;
+      const loading = Promise.withResolvers();
+      api.readAiEnabled = () => loading.promise;
+      const refresh = panel.refreshSettings();
+      assert.equal(api.maybeOfferLongVideoAutoIdentify(), true);
+      assert.equal(saves.length, 0, "a pending settings read is not an opt-out");
+      loading.resolve(false);
+      await refresh;
+      assert.equal(api.maybeOfferLongVideoAutoIdentify(), true);
+      assert.equal(saves.length, 1);
+      if (change === "account") state.accountVersion++;
+      if (change === "enable") {
+        api.readAiEnabled = () => true;
+        await panel.refreshSettings();
+      }
+      saves[0].resolve();
+      await flush();
+      assert.deepEqual(state.longVideoEpisodeModes, change === "none" ? { video: true } : {}, change);
+    }
+  });
 
   test(label + ": locally recognized extras skip all chapter work even on a bound long video", async () => {
     for (const title of ["正式 PV1", "第2集CM", "Official Trailer", "预告片", "OP", "ED", "花絮"]) {

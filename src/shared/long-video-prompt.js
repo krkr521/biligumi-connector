@@ -22,7 +22,7 @@
     if (part && part.partCount > 1 && !part.title) return false;
     const key = getLongVideoIdentifyDismissKey(part);
     const pending = longVideoAutoAcceptInFlight;
-    if (pending && pending.key === key && isRouteContextCurrent(pending.route)
+    if (pending && pending.key === key && pending.account === state.accountVersion && isRouteContextCurrent(pending.route)
       && getLongVideoEpisodeModeDecision() === null) return true;
     classifyAnimeMovieSubject(state.subjectId).catch(() => {});
     if (isOfficialBangumiPage() || !/\/video\//i.test(location.pathname)) return false;
@@ -42,10 +42,11 @@
     if (readiness.action === "auto") {
       // The key includes the part and subject. A stale route may finish after
       // the new one starts, but cannot release its guard or refresh its player.
-      const request = { key, route: captureRouteContext() };
+      const request = { key, route: captureRouteContext(), account: state.accountVersion };
       longVideoAutoAcceptInFlight = request;
       const samePart = captureVideoPartBindingGuard(Number(state.subjectId));
-      const isCurrent = () => longVideoAutoAcceptInFlight === request && getLongVideoIdentifyDismissKey() === key
+      const isCurrent = () => longVideoAutoAcceptInFlight === request && request.account === state.accountVersion
+        && getLongVideoIdentifyDismissKey() === key
         && isRouteContextCurrent(request.route) && samePart();
       applyLongVideoAutoAccept(state.subjectId, request.route, "identify", isCurrent)
         .catch((error) => {

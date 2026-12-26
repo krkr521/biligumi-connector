@@ -105,7 +105,12 @@
         || !Array.isArray(links)) return false;
       const chapters = [...page.data].sort((a, b) => a.sort - b.sort);
       const zero = getEpisodeSortValue(chapters[0]) === 0;
-      for (const span of spans) span.targetEpisodeZero = zero;
+      for (const span of spans) {
+        span.targetEpisodeZero = zero;
+        const start = span.episode - 1;
+        const count = (span.last - span.first + 1) / span.segments;
+        span.targetEpisodeIds = chapters.slice(start, start + count).map(chapter => chapter.id);
+      }
       // A complete EP0–EP24 season may be uploaded as 1–25. Require every
       // source label, chapter and boundary to agree before accepting +1.
       const start = spans[0].first;
@@ -211,7 +216,8 @@
           bvid: source.bvid, id: "playlist:" + first + "-" + last + ":" + savedAt, seasonKey: "playlist",
           sourceStart: first, sourceEnd: first + (last - first + 1) / segments - 1,
           targetStart: episode, subjectId: results[choice - 1].id, targetEpisodeZero: row.targetEpisodeZero === true,
-          partTitles: source.parts.slice(first - 1, last), segmentCount: segments, autoProgress: true,
+          partTitles: source.parts.slice(first - 1, last), targetEpisodeIds: row.targetEpisodeIds,
+          segmentCount: segments, autoProgress: true,
         };
         validateCollectionRangeBindingWrite(mappings, { rule }, bindings);
         putCollectionMappingRule(mappings, rule);

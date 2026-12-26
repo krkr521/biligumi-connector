@@ -2,7 +2,7 @@
 
 const { mockAi } = require("./browser-ai.cjs");
 
-module.exports = async function playlist({ page, io, isExt, log, panel, action, requests, readStorage, url, video, html, loadMedia }) {
+module.exports = async function playlist({ page, io, isExt, log, panel, action, requests, readStorage, setStorage, url, video, other, html, loadMedia }) {
   const key = "biligumi.collectionMappings";
   const config = { enabled: true, endpoint: "https://fixture.invalid/v1/chat/completions", key: "fixture-only",
     model: "gpt-6-luna", effort: "low", format: "json_schema" };
@@ -78,6 +78,16 @@ module.exports = async function playlist({ page, io, isExt, log, panel, action, 
     history.pushState({}, "", "?p=" + p);
   }, p);
   const selected = id => panel.locator('[data-episode-id="' + id + '"].current').waitFor();
+  const crossThreshold = async () => {
+    for (const time of [55, 62]) {
+      await page.locator("video").evaluate(async (el, time) => {
+        const seeked = new Promise(resolve => el.addEventListener("seeked", resolve, { once: true }));
+        el.currentTime = time;
+        await seeked;
+      }, time);
+      await page.waitForTimeout(250);
+    }
+  };
   await panel.locator('[data-action="search"]:disabled').waitFor();
   log("识别番名时保留输入、设置和刷新", [true, true, true, true], [
     await input.isEditable(), await search.isDisabled(), await action("settings").first().isEnabled(), await action("refresh").isEnabled(),
@@ -242,6 +252,40 @@ module.exports = async function playlist({ page, io, isExt, log, panel, action, 
     await count(), await panel.locator(".biligumi-episode.current").count(), await action("ai-recognize").count(),
     await action("toggle-episode").first().isEnabled(), await mappings(),
   ]);
+  const teaser = { ...initial, splitSeason: { subjects: [existing] },
+    titleReply: { ...initial.titleReply, kind: "preview", episode: 2 },
+    playlistReply: { choice: 1, videoKind: "single", ranges: [] } };
+  const teaserParts = ["第1集", "第2集 先行公开"];
+  const teaserTitle = "测试动画 第一季";
+  await open(teaserTitle, teaserParts, teaser, saved, 120, 2);
+  await enabled.waitFor();
+  await enabled.click();
+  await nonMain.waitFor();
+  const callsAtBind = await count();
+  await setStorage("biligumi.whitelist", JSON.stringify([video, other]));
+  await page.waitForTimeout(1200);
+  await crossThreshold();
+  const teaserProgress = async () => [await nonMain.count(), await panel.locator(".biligumi-episode.current").count(),
+    await count(), (await requests()).filter(row => row.method === "PATCH")];
+  log("白名单新增其他视频不丢失模型的预告判断或重复识别", [1, 0, callsAtBind, []], await teaserProgress());
+  const teaserStorage = { ...saved, "biligumi.bindings": await readStorage("biligumi.bindings"),
+    "biligumi.bindingSubjects": await readStorage("biligumi.bindingSubjects") };
+  await open(teaserTitle, teaserParts, teaser, teaserStorage, 120, 2);
+  await nonMain.waitFor();
+  await crossThreshold();
+  log("重开仅由模型识别的预告，跨过阈值不误写正片", [1, 0, 0, []], await teaserProgress());
+  await panel.locator('[data-episode-id="30402"]').click();
+  await panel.locator('[data-episode-id="30402"][data-done="1"]').waitFor();
+  log("预告仍允许用户手动标记指定章节", [30402],
+    (await requests()).filter(row => row.method === "PATCH").flatMap(row => row.body.episode_id));
+  await change(1);
+  await selected(30401);
+  await action("unbind").first().click();
+  await action("inline-confirm-accept").click();
+  await input.waitFor();
+  const unbound = JSON.parse(await readStorage("biligumi.bindings"));
+  log("从正片解除整条 BV 的绑定时同步移除 P2 的非正片判断", [false, []],
+    [Boolean(unbound[video]), Object.keys(unbound).filter(key => key.startsWith("ai-extra:"))]);
   await open("测试动画 第1–2集 + PV", ["第1话", "第2集 Official Trailer", "第2话"], {
     ...initial, splitSeason: { subjects: [existing] },
   }, { ...saved, "biligumi.bindings": JSON.stringify({ [video]: 304 }) });
@@ -325,6 +369,27 @@ module.exports = async function playlist({ page, io, isExt, log, panel, action, 
   await change(4);
   await selected(30604);
   log("显式季号保存后切到末尾不重复分析", [1, 2], [(await mappings()).length, await count()]);
+  const episodeIds = [30601, 30602, 30603, 30604];
+  log("播放列表保存核对过的章节 ID", episodeIds, (await mappings())[0].targetEpisodeIds);
+  const snapshot = { ...saved, [key]: await readStorage(key) };
+  const shifted = structuredClone(season);
+  const updated = shifted.splitSeason.subjects[0];
+  updated.total_episodes = updated.eps = 5;
+  updated.episodes.unshift({ ...updated.episodes[0], id: 30600, sort: 0, ep: 0, name_cn: "序章" });
+  for (const [data, expected] of [[season, [30602]], [shifted, []]]) {
+    await open("测试动画 第三季", ["S3E1", "S3E2", "S3E3", "S3E4"], data, snapshot, 120, 2);
+    if (expected.length) await selected(30602);
+    else await panel.getByText(/章节与绑定时不一致/).waitFor();
+    await crossThreshold();
+    if (expected.length) await panel.locator('[data-episode-id="30602"][data-done="1"]').waitFor();
+    else await page.waitForTimeout(600);
+    log(expected.length ? "重开 P2 只标记确认的章节" : "补入 EP0 后暂停映射，保留手动操作",
+      [expected, expected, true, episodeIds], [
+        await panel.locator(".biligumi-episode.current").evaluateAll(rows => rows.map(row => Number(row.dataset.episodeId))),
+        (await requests()).filter(row => row.method === "PATCH").flatMap(row => row.body.episode_id),
+        await action("toggle-episode").first().isEnabled(), (await mappings())[0].targetEpisodeIds,
+      ]);
+  }
 
   const numbered = async (current, total, season, ranges) => {
     const labels = Array.from({ length: total }, (_, i) => season === 1 ? "(" + (i + 1) + ")" : "0" + (i + 1));

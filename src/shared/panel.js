@@ -90,6 +90,10 @@
     if (context) {
       const rule = getCollectionMappingRule(context);
       if (rule) {
+        if (rule.seasonKey === "playlist" && state.subject?.id === rule.subjectId && state.episodes.length
+          && !isPlaylistTargetCurrent(rule, getNormalEpisodes())) {
+          return `<div class="biligumi-notice">Bangumi 章节与绑定时不一致，已暂停 ${escapeHtml(formatCollectionSourceRange(rule))} 的自动标记。请刷新核对，必要时解绑这段后重新绑定。</div>`;
+        }
         const targetNo = getCollectionMappedEpisodeNo(context, rule);
         const targetLabel = Number.isFinite(targetNo) && targetNo > 0
           ? formatCollectionTargetEpisodeLabel(targetNo, rule)

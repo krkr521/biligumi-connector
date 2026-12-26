@@ -102,6 +102,27 @@ for (const [platform, source] of [["userscript", user], ["worker", worker]]) {
     assert.equal(official.collectionUploads, undefined);
   });
 
+  test(platform + ": distinguish the official playback position from real EP0-based labels in every request", () => {
+    const fields = { videoTitle: "测试动画 第1集", pageTitle: "测试动画 第1集_哔哩哔哩", selectedVideo: "第2集 重逢",
+      partNumber: null, episodeLabel: "2 重逢", officialEpisodePosition: 3 };
+    const candidate = { episode: 2, sort: 2, ep: 2, titleCn: "重逢" };
+    const chapterMatch = { subjectTitle: "测试动画", chapterCount: 6, candidates: [candidate] };
+    for (const extra of [{}, { chapterMatch }]) {
+      const { messages } = JSON.parse(api.aiChatBody(config, { ...fields, ...extra }));
+      const data = JSON.parse(messages[1].content);
+      assert.equal(data.officialEpisodePosition, 3);
+      assert.equal(data.episodeLabel, "2 重逢");
+      assert.equal(data.selectedVideo, "第2集 重逢");
+      assert.equal(data.videoTitle, "测试动画 第1集");
+      assert.match(messages[0].content, /selectedVideo.*当前播放行.*封面.*上一集/);
+      assert.match(messages[0].content, /officialEpisodePosition.*第 0 集.*第 3 个位置.*第 2 集/);
+    }
+    for (const officialEpisodePosition of [0, -1, 1.5, "3", 10001, null, { id: 3 }]) {
+      assert.equal(api.aiTitleFields({ ...fields, officialEpisodePosition }).officialEpisodePosition, undefined);
+    }
+    assert.equal(api.aiTitleFields({ ...fields, partNumber: 1 }).officialEpisodePosition, undefined);
+  });
+
   test(platform + ": Chat Completions schema and both measured short / collaboration results", async () => {
     for (const { fields, expected } of examples) {
       let calls = 0;
@@ -206,6 +227,7 @@ for (const [platform, source] of [["userscript", user], ["worker", worker]]) {
         assert.match(request.messages[0].content, /高置信.*唯一匹配/);
         assert.match(request.messages[0].content, /不得仅凭时长判断/);
         assert.match(request.messages[0].content, /中日文篇名.*首播日期.*跳季和倒序.*按各篇话数/);
+        assert.match(request.messages[0].content, /EP0 对应 ranges\.episode=1.*EP1 对应 2/);
         assert.match(request.messages[0].content, /横跨多个独立条目.*choice 填 null/);
         if (format === "json_schema") {
           const { name, strict, schema } = request.response_format.json_schema;
@@ -819,6 +841,28 @@ for (const [platform, source] of [["userscript", user], ["extension", content]])
     assert.equal(api.getCurrentNormalEpisode(episodes).id, 31);
   });
 
+  test(platform + ": the official AI input has a real label, never a fabricated label from the list position", () => {
+    const state = { officialBangumiPlayingSection: null };
+    const api = from(source, ["getActiveEpisodeText", "collectAiTitleFields"], {
+      state, getBvIdFromUrl: () => "", getCurrentPartNoFromUrl: () => null, getActiveEpisodeNodeText: () => "",
+      isOfficialBangumiPage: () => true, getOfficialBangumiPlayingSectionTitle: () => "正片", getSeriesTitle: () => "动画",
+      getPageTitle: () => "动画 第2集 幕后的黑手", getOfficialBangumiProgressEpisodeNo: () => 3,
+      getOfficialBangumiInitialEpisode: () => null,
+      document: { title: "动画 第2集_哔哩哔哩", querySelector: () => null },
+    });
+    assert.equal(api.getActiveEpisodeText(), "第3话", "the original local ordinal fallback is preserved");
+    const fields = api.collectAiTitleFields();
+    assert.equal(fields.officialEpisodePosition, 3);
+    assert.equal(fields.videoTitle, "动画 第2集 幕后的黑手");
+    assert.equal(fields.episodeLabel, "");
+    api.getOfficialBangumiInitialEpisode = () => ({ id: "123", title: "2", longTitle: "幕后的黑手" });
+    assert.equal(api.collectAiTitleFields().episodeLabel, "2 幕后的黑手");
+    state.officialBangumiPlayingSection = { episodeText: "第3集 重逢", episodeId: "124" };
+    const live = api.collectAiTitleFields();
+    assert.equal(live.selectedVideo, "第3集 重逢");
+    assert.equal(live.episodeLabel, "", "a resumed episode cannot inherit the preload's label");
+  });
+
   test(platform + ": only the current official episode may render a response, even with an identical title", async () => {
     const request = Promise.withResolvers();
     const state = { pageKey: "series", accountVersion: 1, whitelist: ["bili:ss42"], routeSelectionKey: "/bangumi/play/ss42",
@@ -831,6 +875,8 @@ for (const [platform, source] of [["userscript", user], ["extension", content]])
       parseList: JSON.parse, storedWhitelistText: raw => raw,
       getCurrentRouteSelectionKey: () => state.routeSelectionKey, isOfficialBangumiPage: () => true,
       getOfficialBangumiPlayingSectionTitle: () => "番外", getSeriesTitle: () => "动画",
+      getOfficialBangumiInitialEpisode: () => ({ id: state.officialBangumiPlayingSection.episodeId, title: "第1话" }),
+      getOfficialBangumiProgressEpisodeNo: () => null,
       getActiveEpisodeText: () => "第1话", getPageTitle: () => "特别篇", getPageInitialState: () => ({}),
       document: { title: "动画_哔哩哔哩", addEventListener() {} },
       window: { setTimeout: () => 1, clearTimeout() {} }, readAiEnabled: () => true,

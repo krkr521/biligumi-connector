@@ -37,10 +37,18 @@
     if (isOfficialBangumiPage()) {
       const collectionTitle = getOfficialBangumiPlayingSectionTitle();
       const playing = state.officialBangumiPlayingSection;
+      const selectedVideo = playing?.episodeText || "";
+      // A resumed season may still preload another EP. Keep the current
+      // label separate from both the page heading and the list position.
+      const initial = getOfficialBangumiInitialEpisode();
+      const label = initial && (!playing?.episodeId || initial.id === playing.episodeId)
+        ? [initial.title, initial.longTitle].filter(Boolean).join(" ") : "";
+      const position = getOfficialBangumiProgressEpisodeNo();
       return {
         pageTitle: document.title, videoTitle, seriesTitle: getSeriesTitle(), collectionTitle,
-        selectedVideo: playing?.episodeText || "", partTitle: "", partNumber: null,
-        episodeLabel: getActiveEpisodeText(),
+        selectedVideo, partTitle: "", partNumber: null,
+        episodeLabel: label || (selectedVideo ? "" : getActiveEpisodeText(undefined, true)),
+        ...(position ? { officialEpisodePosition: position } : {}),
       };
     }
     // Use the same archive-scoped, P-ordered menu as episode detection.
@@ -232,12 +240,16 @@
     async function refreshWhitelist() {
       const seq = ++whitelistRevision;
       let loadBoundSubject = false;
+      let stillAllowed = false;
       // Read the latest value even when a delayed storage event arrives out of order.
       try {
         const raw = await readValueFresh(STORAGE.whitelist, "[]");
         if (seq !== whitelistRevision) return;
         const whitelist = parseList(storedWhitelistText(raw));
         if (whitelistReadable && JSON.stringify(state.whitelist) === JSON.stringify(whitelist)) return;
+        // Updating another uploader does not invalidate a decision for this
+        // video or justify a second model call. Revocations still retire it.
+        stillAllowed = allowed() && allowed(whitelist);
         // An existing binding on a previously collapsed page has no bundle.
         loadBoundSubject = state.subjectId && !state.subject && !state.routeRefreshPending
           && !shouldRenderFullPanel() && shouldRenderFullPanel(whitelist);
@@ -247,8 +259,10 @@
         if (seq !== whitelistRevision) return;
         whitelistReadable = false;
       }
-      forgetAnalysis();
-      reset();
+      if (!stillAllowed) {
+        forgetAnalysis();
+        reset();
+      }
       render(true);
       if (loadBoundSubject) loadSubjectBundle().catch(showError);
     }
@@ -315,10 +329,49 @@
       return { fields, timeline, ordinal, inferred, long };
     }
 
+    // Keep a model-only exclusion in the same atomic write as the binding.
+    // A whole-BV or season alias must never mark its other parts as extras.
+    // Use only the public playback identity, never a title or account token.
+    function nonMainBindingKey() {
+      if (/^\/video\/BV/i.test(state.routeSelectionKey)) {
+        const part = getCurrentVideoPartContext();
+        if (!part || (part.partCount > 1 && !part.title)) return "";
+        return "ai-extra:" + part.bvid + ":p" + part.partNo;
+      }
+      const key = getCurrentVideoProgressKey();
+      return key ? "ai-extra:" + key : "";
+    }
+
+    function modelNonMainKey() {
+      return nonMainStamp && nonMainStamp === videoStamp() ? nonMainBindingKey() : "";
+    }
+
+    // Binding snapshots are replaced on read/write. Index just the saved
+    // exclusions once per snapshot, not the entire library on every tick.
+    let indexedBindings;
+    const savedExtras = new Map();
+    function savedNonMain(bindings) {
+      if (!state.subjectId || !bindings) return false;
+      if (bindings !== indexedBindings) {
+        indexedBindings = bindings;
+        savedExtras.clear();
+        for (const key of Object.keys(bindings)) {
+          if (!key.startsWith("ai-extra:")) continue;
+          const split = key.indexOf("|");
+          if (split < 0 || bindings[key.slice(split + 1)] !== bindings[key]) continue;
+          const playback = key.slice(0, split);
+          if (!savedExtras.has(playback)) savedExtras.set(playback, new Set());
+          savedExtras.get(playback).add(bindings[key]);
+        }
+      }
+      return savedExtras.size > 0 && savedExtras.get(nonMainBindingKey())?.has(state.subjectId);
+    }
+
     // The upload heading may describe the whole season plus its trailers.
     // A confirmed P has its own title. Never classify it from its neighbors.
-    function currentPartIsExtra(fields) {
+    function currentPartIsExtra(fields, bindings = state.bindings) {
       if (nonMainStamp && nonMainStamp === videoStamp()) return true;
+      if (savedNonMain(bindings)) return true;
       // Playback checks run repeatedly. A live menu row avoids collecting
       // neighboring labels, uploader metadata and series titles on each tick.
       if (!fields && /^\/video\/BV/i.test(state.routeSelectionKey)) {
@@ -329,11 +382,12 @@
       if (row.partTitle && (row.partNumber > 1 || row.collectionUploads?.currentPartCount > 1 || row.nearbyParts?.length)) {
         return isPromotionOrClipTitle(row.partTitle);
       }
-      return [row.partTitle, row.selectedVideo, row.episodeLabel, row.videoTitle].some(isPromotionOrClipTitle);
+      const official = isOfficialBangumiPage();
+      return [row.partTitle, row.selectedVideo, row.episodeLabel, row.videoTitle].some(text => isPromotionOrClipTitle(text, official));
     }
 
-    function isNonMain() {
-      return Boolean(enabled && allowed() && settled() && currentPartIsExtra());
+    function isNonMain(bindings) {
+      return Boolean(enabled && allowed() && settled() && currentPartIsExtra(undefined, bindings));
     }
 
     function canUsePartTitle(heading) {
@@ -473,11 +527,15 @@
         request.fixed = true;
         return;
       }
-      if (timeline || ordinal != null || inferred) {
+      // A temporary AI timeline can still be on screen after an account
+      // switch. Its ordinal is no longer independent evidence for this user.
+      const needsDecision = long && getLongVideoEpisodeModeDecision() == null;
+      const expiredTimeline = needsDecision && state.longVideoEpisodeGuess?.active;
+      if (inferred || (!expiredTimeline && (timeline || ordinal != null))) {
         request.fixed = true;
         return;
       }
-      if (long && getLongVideoEpisodeModeDecision() == null) {
+      if (needsDecision) {
         const id = state.subjectId;
         if (!hasVideoDecision(id) || manual) {
           const stamp = videoStamp();
@@ -504,7 +562,7 @@
       }
       // Late player metadata must not invalidate an in-flight or completed match.
       const duration = Math.round(getLongVideoDurationSeconds(getActiveVideoElement())) || null;
-      const decision = matchAiChapter(index, fields, getAiPartEpisodeHint(fields, true), duration);
+      const decision = matchAiChapter(index, fields, getAiPartEpisodeHint(fields, true), duration, isOfficialBangumiPage());
       request.chapter = decision.chapter;
       const candidates = decision.candidates;
       request.issue = candidates ? "未识别集数" : decision.issue;
@@ -606,10 +664,18 @@
     }
 
     function longVideoPending(id) {
-      return Boolean(enabled && !document.hidden && id && state.subjectId === id && allowed() && settled()
-        && !currentPartIsExtra()
-        && state.currentEpisodeNumberSource !== "ordinal" && !state.standaloneEpisodeInference?.result
-        && !hasVideoDecision(id) && (!current() || active.pending));
+      // Visibility defers paid recognition, never authorizes saving the
+      // automatic multi-episode default. Wait for the settings read too.
+      if (enabled === false || !id || state.subjectId !== id || !/^\/video\/BV/i.test(state.routeSelectionKey)
+        || !allowed() || !settled()) return false;
+      if (enabled === null) return true;
+      if (currentPartIsExtra() || hasVideoDecision(id)
+        || (state.standaloneEpisodeInference?.result && getStandaloneEpisodeInferenceResult()?.episodeId)
+        || (state.currentEpisodeNumberSource === "ordinal" && state.currentEpisodeNo != null
+          && !state.longVideoEpisodeGuess?.active)) return false;
+      // A short-video match may have finished before metadata revealed the
+      // duration. Give the new selection its own long-video decision.
+      return !current() || active.pending || Boolean(active.signature && active.signature !== JSON.stringify(matchInput()));
     }
 
     function preview() {
@@ -862,5 +928,6 @@
       }
     }
     return { footer, inputKeyword, retry, sync, observe, keyword, episodeId, refreshSettings,
-      preparePreview, preview, bindingPending, isNonMain, canUsePartTitle, longVideoKind, longVideoSpan, longVideoSingle, longVideoPending };
+      preparePreview, preview, bindingPending, isNonMain, modelNonMainKey,
+      canUsePartTitle, longVideoKind, longVideoSpan, longVideoSingle, longVideoPending };
   }

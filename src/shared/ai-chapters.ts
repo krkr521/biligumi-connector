@@ -33,7 +33,7 @@ type ChapterDecision = { issue?: string; chapter?: IndexedChapter; candidates?: 
     return { title: names[0] || "", names, rows };
   }
 
-  function matchAiChapter(index: ChapterIndex, fields: AiFields, partHint: number | null, duration: number | null): ChapterDecision {
+  function matchAiChapter(index: ChapterIndex, fields: AiFields, partHint: number | null, duration: number | null, official = false): ChapterDecision {
     const { rows, names } = index;
     if (!rows.length) return { issue: "暂无正片章节" };
     // A multi-P upload's heading can be a range or the first episode.
@@ -42,8 +42,9 @@ type ChapterDecision = { issue?: string; chapter?: IndexedChapter; candidates?: 
     if (multi && !fields.partTitle) return { issue: "缺少分 P 标题" };
     const texts = [...new Set((multi ? [fields.partTitle]
       : [fields.partTitle, fields.selectedVideo || "", fields.episodeLabel, fields.videoTitle]).filter(Boolean))];
-    const extra = (text: string) => isPromotionOrClipTitle(text) || isNonMainEpisodeTitle(text)
-      || /特别篇|特別篇|番外|联动|聯動|迷你动画|迷你動畫|片段|(?:^|[^a-z])(?:ova|oad|sp|pv)(?![a-z])/i.test(text);
+    const extra = (text: string) => isPromotionOrClipTitle(text, official)
+      || (official ? isOfficialBangumiExtraTitle(text) : isNonMainEpisodeTitle(text))
+      || /特别篇|特別篇|番外|联动|聯動|迷你动画|迷你動畫|(?:^|[^a-z])(?:ova|oad|sp|pv)(?![a-z])/i.test(text);
     if (texts.some(text => extra(text) || hasEpisodeRangeMarker(text)
       || /^[\s(（【\[]*(?:周更|週更|待更新|预留|預留|占位|敬请期待)[\s)）】\]]*$/.test(text))) {
       // Intentionally skipped extras and placeholders are not recognition failures.
@@ -55,11 +56,18 @@ type ChapterDecision = { issue?: string; chapter?: IndexedChapter; candidates?: 
       return other && other !== season;
     })) return { issue: "季度不符" };
 
-    const labels = new Set(texts.map(text => detectEpisodeNo(text, { allowZero: true })).filter(n => n != null));
+    // A resumed playing row can advance before the page heading. Keep the
+    // checks for trailers and seasons above, but use the live label here.
+    const selected = official && fields.selectedVideo ? detectEpisodeNo(fields.selectedVideo, {
+      official, allowZero: true, allowBare: /^[\d０-９]+(?:[.．][\d０-９]+)?$/.test(fields.selectedVideo),
+    }) : null;
+    const current = selected == null ? texts : [fields.selectedVideo || "", fields.episodeLabel].filter(Boolean);
+    const labels = new Set(current.map(text => detectEpisodeNo(text, { allowZero: true, official })).filter(n => n != null));
+    if (selected != null) labels.add(selected);
     if (partHint != null) labels.add(partHint);
     const normalize = (value: string) => value.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
     const works = names.map(normalize).filter(Boolean);
-    const subtitles = texts.map(text => {
+    const subtitles = current.map(text => {
       const token = normalize(text.normalize("NFKC").replace(/第\s*[\d.零〇一二两兩三四五六七八九十百]+\s*[话話集]|(?:s\d+\s*)?ep?(?:isode)?\.?\s*[\d.]+|#\s*[\d.]+/gi, ""));
       const work = works.find(name => token.startsWith(name));
       return work ? token.slice(work.length) : token;

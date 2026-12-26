@@ -13,6 +13,7 @@ type EpisodeInference = { episodeId: number };
 type SkipButtonPlacement = { host: HTMLElement; after: Element };
 
 declare const state: EpisodeListState & AutoWatchObservation & {
+  collectionMappings: import("../types/mapping").MappingTable;
   aiTitles?: { episodeId(): number | null | undefined; isNonMain?(): boolean };
   routeSelectionKey: string;
   longVideoEpisodeGuess?: LongVideoGuess | null;
@@ -27,6 +28,9 @@ declare const refreshLongVideoEpisodeGuess: typeof import("./timeline").refreshL
 declare const getLongVideoEpisodeModeDecision: typeof import("./long-video").getLongVideoEpisodeModeDecision;
 declare const getAutoWatchProgressSample: typeof import("./auto-watch").getAutoWatchProgressSample;
 declare const getNormalEpisodes: typeof import("./episodes").getNormalEpisodes;
+declare const getCurrentCollectionPartContext: typeof import("./collection-layout").getCurrentCollectionPartContext;
+declare const getCollectionMappingRule: typeof import("./collection-layout").getCollectionMappingRule;
+declare const isPlaylistTargetCurrent: typeof import("./collection-layout").isPlaylistTargetCurrent;
 declare const getEpisodeSortValue: typeof import("./episodes").getEpisodeSortValue;
 declare const getEpisodeLabelLocalNo: typeof import("./parts").getEpisodeLabelLocalNo;
 declare const getStandaloneEpisodeInferenceResult: typeof import("./inference").getStandaloneEpisodeInferenceResult;
@@ -234,6 +238,13 @@ declare const isCurrentEpisodeNumber: typeof import("./episodes").isCurrentEpiso
   }
 
   function getCurrentNormalEpisode(episodes = getNormalEpisodes(), forDisplay = false): Episode | null {
+    if (state.collectionMappings?.[getBvIdFromUrl().toUpperCase()]?.some(rule => rule.seasonKey === "playlist")) {
+      const context = getCurrentCollectionPartContext();
+      if (context?.seasonKey === "playlist") {
+        const rule = getCollectionMappingRule(context);
+        if (!rule || !isPlaylistTargetCurrent(rule, episodes)) return null;
+      }
+    }
     // Explicit collection mappings, official list positions and timelines
     // already identify an episode independently of title cleaning.
     let matchedId: number | undefined;

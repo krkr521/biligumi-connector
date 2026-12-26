@@ -2,6 +2,7 @@ import type {
   CollectionPart, MappingRule, MappingTable, ParsedRow, PartLabel, PartRow, SegmentProgress, MappingDraft,
 } from "../types/mapping";
 import type { BindingSubjects } from "../types/storage";
+import type { Episode } from "../types/episodes";
 
 type PlaylistRule = MappingRule & { partTitles: string[] };
 
@@ -19,6 +20,7 @@ export type {
   getCurrentDirectBindingSubjectId,
   isCollectionRangeMappingEligible,
   isCurrentOrdinaryEpisodeCollection,
+  isPlaylistTargetCurrent,
   normalizeCollectionSegmentProgress,
   parseChineseNumber,
   parseCollectionPartTitle,
@@ -42,6 +44,7 @@ declare const state: {
   collectionMappings: MappingTable;
 };
 declare const stripTrailingDurationText: typeof import("./episodes").stripTrailingDurationText;
+declare const getEpisodeSortValue: typeof import("./episodes").getEpisodeSortValue;
 declare const isNonMainEpisodeTitle: typeof import("./titles").isNonMainEpisodeTitle;
 declare const hasMultipleEpisodeLabels: typeof import("./titles").hasMultipleEpisodeLabels;
 declare const normalizeEpisodeSeparators: typeof import("./titles").normalizeEpisodeSeparators;
@@ -489,13 +492,16 @@ declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").nor
     });
   }
 
-  function getCurrentCollectionLayoutContext() {
+  function getCurrentCollectionLayoutContext(mappings?: MappingTable) {
     const nodes = getVideoPartListNodes();
     const part = getCurrentVideoPartContext(nodes);
     if (!part) return null;
-    const rules = typeof state !== "undefined" && state.collectionMappings?.[part.bvid];
+    const rules = (mappings ?? (typeof state !== "undefined" ? state.collectionMappings : undefined))?.[part.bvid];
     const playlist = rules && rules.some(rule => rule.seasonKey === "playlist");
     if (!playlist && part.partCount <= 1) return null;
+    // Physical ownership survives a partial menu or changed title. Keep
+    // the range paused instead of reviving a previous long-video timeline.
+    const playlistRule = playlist ? getPlaylistRangeAt(rules, part.partNo) : null;
     const rows = getCollectionPartRows(nodes);
     const currentRow = rows.find((row) => row.partNo === part.partNo) || null;
     const parsedRows = playlist
@@ -531,7 +537,7 @@ declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").nor
       && !parsedRows.some(row => row.parsed.seasonKey === qualifiedCurrentRow.parsed.seasonKey
         && row.parsed.episodeNo !== qualifiedCurrentRow.parsed.episodeNo);
     const currentLongVideo = currentRow && currentRow.longVideo || parseLongVideoPartTitle(part.title);
-    const isLongRange = currentLongVideo
+    const isLongRange = !playlistRule && currentLongVideo
       && currentLongVideo.episodeStart != null
       && currentLongVideo.episodeEnd != null
       && Number.isInteger(Number(currentLongVideo.episodeStart))
@@ -543,6 +549,7 @@ declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").nor
       parsedRows,
       currentRow,
       singleEpisodeSeason,
+      playlistRule,
       currentParsed: qualifiedCurrentRow && qualifiedCurrentRow.parsed || null,
       currentLongVideo: isLongRange ? currentLongVideo : null,
       currentKind: qualifiedCurrentRow ? "episode" : (isLongRange ? "long-range" : "unmapped"),
@@ -727,6 +734,28 @@ declare const normalizeBindingEpisodeTotal: typeof import("./initial-state").nor
     if (!context || !rule || rule.targetStart == null) return null;
     const target = Number(rule.targetStart) + Number(context.episodeNo) - Number(rule.sourceStart);
     return Number.isFinite(target) && target > 0 ? target : null;
+  }
+
+  // A later edit on Bangumi can insert EP0, split chapters or replace an ID
+  // without changing any Bilibili row. Keep the binding available for manual
+  // use, but only credit the range verified at confirmation. Older records
+  // still carry their numbering base and required a contiguous chapter list.
+  function isPlaylistTargetCurrent(rule: MappingRule, episodes: Episode[]): boolean {
+    if (!rule.targetStart) return false;
+    const start = rule.targetStart - 1;
+    const end = start + rule.sourceEnd - rule.sourceStart;
+    const first = getEpisodeSortValue(episodes[0]);
+    if (end >= episodes.length || (Number.isFinite(first) && (first === 0) !== rule.targetEpisodeZero)) return false;
+    const ids = rule.targetEpisodeIds;
+    // Exact IDs still identify this range if unrelated chapters or their
+    // metadata change. Legacy ranges only have the verified positions.
+    if (ids ? ids.length !== end - start + 1 : !Number.isSafeInteger(first)) return false;
+    for (let i = ids ? start : 0; i <= end; i++) {
+      const ep = episodes[i];
+      if (!ep || !Number.isSafeInteger(ep.id) || ep.id <= 0 || (ep.subject_id != null && ep.subject_id !== rule.subjectId)) return false;
+      if (ids ? ep.id !== ids[i - start] : getEpisodeSortValue(ep) !== first + i) return false;
+    }
+    return true;
   }
 
   function putCollectionMappingRule(mappings: MappingTable, rule: MappingDraft): MappingRule {

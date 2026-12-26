@@ -41,7 +41,7 @@ type GroupProposal = RangeGroup & {
 
 declare const state: Pick<CollectionState, "accountId" | "subjectId"> & Pick<EpisodeListState, "currentEpisodeNo" | "currentEpisodeNumberSource"> & Pick<AutoWatchObservation, "autoWatchRecordedFragment"> & {
   subject: InferenceSubject | null;
-  aiTitles?: { keyword(): string | undefined };
+  aiTitles?: { keyword(): string | undefined; isNonMain?(bindings?: Record<string, number>): boolean };
   bindings: Record<string, number>;
   longVideoEpisodeGuess: LongVideoGuess | null;
 };
@@ -60,6 +60,7 @@ declare const getCollectionMappingRules: typeof import("./collection-layout").ge
 declare const getCollectionMappedEpisodeNo: typeof import("./collection-layout").getCollectionMappedEpisodeNo;
 declare const isCollectionRangeMappingEligible: typeof import("./collection-layout").isCollectionRangeMappingEligible;
 declare const isCurrentOrdinaryEpisodeCollection: typeof import("./collection-layout").isCurrentOrdinaryEpisodeCollection;
+declare const isPlaylistTargetCurrent: typeof import("./collection-layout").isPlaylistTargetCurrent;
 declare const inferCollectionRangeBindingStart: typeof import("./inference").inferCollectionRangeBindingStart;
 declare const getCurrentLongVideoRangeGroupContext: typeof import("./parts").getCurrentLongVideoRangeGroupContext;
 declare const getLongVideoEpisodeModeDecision: typeof import("./long-video").getLongVideoEpisodeModeDecision;
@@ -371,9 +372,11 @@ declare const withBindingsLock: Platform["withBindingsLock"];
     // ordinal. Never pair the updated mapping with a stale episode label.
     if (rule.seasonKey === "playlist") {
       if (target == null || state.currentEpisodeNumberSource !== "ordinal" || state.currentEpisodeNo !== target) return false;
+      const episodes = getNormalEpisodes();
+      if (!isPlaylistTargetCurrent(rule, episodes)) return false;
       // A saved long-video preference can outlive a previous binding.
       const guess = longVideoGuess === undefined ? state.longVideoEpisodeGuess : longVideoGuess;
-      return !guess?.active || (!!guess.episode && guess.episode.id === getNormalEpisodes()[target - 1]?.id);
+      return !guess?.active || (!!guess.episode && guess.episode.id === episodes[target - 1].id);
     }
     return target != null && (state.currentEpisodeNo == null
       || (state.currentEpisodeNumberSource === "ordinal" && state.currentEpisodeNo === target));
@@ -441,6 +444,7 @@ declare const withBindingsLock: Platform["withBindingsLock"];
     context = getCurrentCollectionPartContext(),
     subjectId = state.subjectId,
   ): boolean {
+    if (state.aiTitles?.isNonMain?.(bindings)) return false;
     const part = context && getCollectionPartDirectBindingSubjectId(context, bindings);
     return subjectId != null && (part ?? getCurrentDirectBindingSubjectId(bindings)) === subjectId;
   }
@@ -473,7 +477,15 @@ declare const withBindingsLock: Platform["withBindingsLock"];
       if (options.fragmentsOnly) return false;
       const layout = getCurrentCollectionLayoutContext();
       if (layout && layout.currentKind !== "long-range") return false;
-      return withBindingsLock(guard(stillBound));
+      return withBindingsLock(guard(async () => {
+        // A playlist confirmed elsewhere can replace a direct BV binding
+        // without changing its stored subject ID. Recheck on retries too.
+        if (getBvIdFromUrl()) {
+          const latest = normalizeCollectionMappings(await readJsonValueFresh(STORAGE.collectionMappings, {}));
+          if (getCurrentCollectionLayoutContext(latest)?.currentKind !== layout?.currentKind) return false;
+        }
+        return stillBound();
+      }));
     }
     // Invalid numbering cannot contribute watched fragments: after an uploader
     // repairs the labels, old indexes could otherwise stand for different parts.

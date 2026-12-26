@@ -15,7 +15,7 @@ const functions = [
   "indexAiChapters", "matchAiChapter", "isPromotionOrClipTitle", "getEpisodeDisplayDurationSeconds", "parseEpisodeDurationText",
   "getEpisodeDisplayNo", "getEpisodeSortValue", "getCollectionInferenceSeasonInfo",
   "getAiPartEpisodeHint", "getQualifiedCollectionPartRows", "parseBareCollectionEpisodeTitle", "stripTrailingDurationText",
-  "detectEpisodeNo", "normalizeTitleText", "isNonMainEpisodeTitle", "hasEpisodeRangeMarker", "hasMultipleEpisodeLabels",
+  "detectEpisodeNo", "normalizeTitleText", "isNonMainEpisodeTitle", "isOfficialBangumiExtraTitle", "hasEpisodeRangeMarker", "hasMultipleEpisodeLabels",
   "normalizeEpisodeSeparators", "isTotalEpisodeCountMatch", "isEpisodeRangeMatch", "isCommonResolutionNumber", "parseChineseNumber",
 ];
 const subject = { id: 1234, name: "Example S2", name_cn: "测试动画 第二季" };
@@ -93,6 +93,36 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       assert.equal(decision.candidates, undefined, title);
     }
     assert.equal(match("第1集", []).candidates, undefined);
+  });
+
+  test(label + ": official subtitles keep their word boundaries in both promo and chapter checks", () => {
+    const index = api.indexAiChapters(subject, episodes);
+    const official = videoTitle => api.matchAiChapter(index, { videoTitle, episodeLabel: "2" }, null, 1440, true);
+    for (const title of ["第2集 幕后的黑手", "第2集 采访者", "第2集 情报战", "第2集 OPERATION STRIX", "第2集 EDEN", "第2集 插入曲的故事"]) {
+      assert.equal(api.isPromotionOrClipTitle(title, true), false, title);
+      assert.equal(official(title).chapter?.id, 120, title);
+    }
+    for (const title of ["第2集 预告片", "幕后 (1/1)", "第2集 宣传片", "第2集 片段", "第2集 Trailer", "第2集 PV2",
+      "第2集 幕后花絮！", "第2集 预告：下一集", "第2集 片段合集", "第2集 番宣/先導片"]) {
+      assert.equal(api.isPromotionOrClipTitle(title, true), true, title);
+      assert.equal(official(title).chapter, undefined, title);
+    }
+  });
+
+  test(label + ": a resumed official row outranks a lagging cover, and a list position is never a chapter label", () => {
+    const index = api.indexAiChapters(subject, [row(0, "序章"), ...episodes]);
+    const fields = { videoTitle: "测试动画 第1话 初遇", officialEpisodePosition: 3 };
+    for (const selectedVideo of ["第2集 重逢", "2", "２"]) {
+      const match = api.matchAiChapter(index, { ...fields, selectedVideo }, null, 1440, true);
+      assert.equal(match.chapter?.id, 120, selectedVideo);
+    }
+    assert.equal(api.matchAiChapter(index, { ...fields, videoTitle: "测试动画" }, null, 1440, true).chapter, undefined);
+    assert.equal(api.matchAiChapter(index, { ...fields, selectedVideo: "第2集 预告片" }, null, 1440, true).chapter, undefined);
+    for (const videoTitle of ["特别篇 第2集", "第2集 PV", "第1-3集"]) {
+      const result = api.matchAiChapter(index, { ...fields, videoTitle, selectedVideo: "2" }, null, 1440, true);
+      assert.equal(result.chapter, undefined);
+      assert.equal(result.candidates, undefined);
+    }
   });
 
   test(label + ": a mixed upload uses the playing row, including P1, for promo detection", () => {

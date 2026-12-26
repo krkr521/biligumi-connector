@@ -9,10 +9,11 @@ export type {
   updateStoredBindingSubjects, updateStoredCollectionMappings, updateStoredCollectionSegmentProgress, withBindingsLock,
 };
 
-declare const state: BindingStore;
+declare const state: BindingStore & { routeSelectionKey: string };
 declare const readJsonValueFresh: Platform["readJsonValueFresh"];
 declare const writeJsonValueAsync: Platform["writeJsonValueAsync"];
 declare const normalizeCollectionMappings: typeof import("./episode-recognition").normalizeCollectionMappings;
+declare const sameCollectionMappingRule: typeof import("./episode-recognition").sameCollectionMappingRule;
 declare const normalizeCollectionSegmentProgress: typeof import("./collection-layout").normalizeCollectionSegmentProgress;
 declare const normalizeBindingSubjects: typeof import("./initial-state").normalizeBindingSubjects;
 declare const normalizeBindings: typeof import("./initial-state").normalizeBindings;
@@ -67,19 +68,38 @@ declare function getBindingKeysForCurrentPage(): string[];
 
   async function updateBindings(
     update: (draft: Bindings, mappings?: MappingTable) => boolean | void,
-    options: { readMappings?: boolean } = {},
+    options: { hasCollectionContext?: boolean } = {},
   ): Promise<Bindings> {
     return withBindingsLock(async () => {
       const stored = await readJsonValueFresh(STORAGE.bindings, {}) as Record<string, unknown>;
       const latest = normalizeBindings(stored);
       const next = { ...latest };
-      // A range and a direct binding share the same lock, but not the same
-      // storage key. Only collection pages need both snapshots.
-      const mappings = options.readMappings
+      // A confirmed playlist can turn an ordinary video into a collection
+      // in another tab, even if this tab never saw a collection context.
+      const directVideo = !options.hasCollectionContext && /^\/video\/BV/i.test(state.routeSelectionKey);
+      const mappings = options.hasCollectionContext || directVideo
         ? normalizeCollectionMappings(await readJsonValueFresh(STORAGE.collectionMappings, {}))
         : undefined;
       const changed = update(next, mappings) !== false;
       if (changed) {
+        if (directVideo && mappings) {
+          const before = getCurrentCollectionLayoutContext();
+          const fresh = getCurrentCollectionLayoutContext(mappings);
+          // Unassigned parts keep their own keys when a different range
+          // changes. Never promote a part binding to the whole BV or vice versa.
+          const isolated = (layout: typeof before) => !!layout && (layout.currentKind !== "episode" || layout.singleEpisodeSeason);
+          const newClaim = fresh?.playlistRule && (!before?.playlistRule || !sameCollectionMappingRule(before.playlistRule, fresh.playlistRule));
+          if (newClaim || fresh?.currentParsed?.seasonKey === "playlist" || isolated(before) !== isolated(fresh)) {
+            throw new Error("播放列表映射已变化，请刷新页面后重新确认绑定或解绑。");
+          }
+        }
+        // A model-only exclusion follows its owning direct alias. Removing
+        // a whole season must leave independent part overrides intact.
+        for (const key of Object.keys(latest)) {
+          if (!key.startsWith("ai-extra:") || !key.includes("|")) continue;
+          const owner = key.slice(key.indexOf("|") + 1);
+          if (latest[owner] === latest[key] && next[owner] !== next[key]) delete next[key];
+        }
         // Do not let an unrelated damaged entry block edits or disappear
         // when saving the normalized snapshot. Never replace that key.
         const invalid = Object.entries(stored).filter(([key]) => !Object.hasOwn(latest, key));

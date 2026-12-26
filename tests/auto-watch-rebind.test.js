@@ -2,7 +2,7 @@
 
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { USERSCRIPT_PATH, EXTENSION_PATH, readSource, extractFunction, runInSandbox } = require("./_source");
+const { USERSCRIPT_PATH, EXTENSION_PATH, readSource, extractFunction, extractConstants, runInSandbox } = require("./_source");
 
 const noop = () => {};
 const flush = () => new Promise((resolve) => setImmediate(resolve));
@@ -78,7 +78,7 @@ function directWatch(file, { av = false, group = false } = {}) {
   const range = "bili:BVTEST:range:s1:1-24";
   const storage = {
     bindings: { [group ? range : av ? path : "BVtest"]: 101 }, modes: {}, videos: {}, owners: {}, reads: 0, writes: 0,
-    whitelist: '["42"]', listReads: 0, paused: {}, thresholds: { scope: 80 },
+    whitelist: '["42"]', listReads: 0, paused: {}, thresholds: { scope: 80 }, mappings: {},
   };
   const patches = [];
   Object.assign(scope.state, {
@@ -89,7 +89,7 @@ function directWatch(file, { av = false, group = false } = {}) {
     location: new URL("https://www.bilibili.com" + path + (group ? "?p=2" : "")),
     STORAGE: {
       bindings: "bindings", longVideoEpisodeModes: "modes", longVideoEpisodeVideoOffsets: "videos", longVideoEpisodeOffsets: "owners",
-      whitelist: "whitelist", disabledAutoProgressVideos: "paused", autoWatchThresholds: "thresholds",
+      whitelist: "whitelist", disabledAutoProgressVideos: "paused", autoWatchThresholds: "thresholds", collectionMappings: "mappings",
     },
     getPageOwnerInfo: () => ({ mid: "42" }),
     isNonMainEpisodeTitle: title => title === "PV",
@@ -112,7 +112,8 @@ function directWatch(file, { av = false, group = false } = {}) {
     "getWhitelistCandidates", "normalizeWhitelistToken", "isWhitelistedPage", "matchesWhitelistEntry",
     "stripWhitelistComment", "sanitizeWhitelistToken", "isSuspiciousWhitelistToken", "storedWhitelistText", "parseList", "tryParseJson",
     "isOfficialBangumiPage", "isNonMainPreviewPage", "shouldUseRawTitleForPreview", "shouldRenderFullPanel", "isAutoWatchPageAllowed",
-    "normalizeBindings", "withBindingsLock", "isAutoWatchDirectBindingCurrent", "recordCurrentCollectionSegmentProgressIfNeeded",
+    "normalizeBindings", "normalizeCollectionMappings", "normalizeCollectionMappingRule",
+    "withBindingsLock", "isAutoWatchDirectBindingCurrent", "recordCurrentCollectionSegmentProgressIfNeeded",
     "normalizeStoredMap", "initialBoolean", "initialNumber", "isInitialRecord", "normalizeLongVideoOffsetSeconds",
     "getAutoWatchThreshold", "normalizeAutoWatchThreshold", "applyStoredAutoWatchThresholds", "getCurrentVideoProgressKey", "isCurrentVideoAutoProgressDisabled",
     "getLongVideoLegacyDecisionKey", "getCurrentPartNoFromUrl", "getLongVideoDecisionKey", "isExplicitLongVideoPartRange",
@@ -122,6 +123,35 @@ function directWatch(file, { av = false, group = false } = {}) {
     async: source.includes("  async function " + name + "("),
   })).join("\n"), scope);
   return { scope, crossThreshold, storage, patches, part };
+}
+
+function ordinaryPlaylist(file) {
+  const watch = directWatch(file);
+  const { scope } = watch;
+  const source = readSource(file);
+  const titles = ["EP1", "EP2", "EP1", "EP2"];
+  const current = { bvid: "BVTEST", partNo: 3, partCount: 4, title: titles[2] };
+  scope.location.search = "?p=3";
+  scope.state.routeSelectionKey = "/VIDEO/BVTEST:p3";
+  scope.state.collectionMappings = {};
+  Object.assign(scope, {
+    ...extractConstants(source, ["MIN_COLLECTION_PARSED_PARTS", "MAX_COLLECTION_SEGMENTS"]),
+    getCurrentVideoPartContext: () => current, getVideoPartListNodes: () => [],
+    getCurrentRouteSelectionKey: () => "/VIDEO/BVTEST:p3",
+    getTitleBindingKey: () => "title:series",
+    getCollectionPartRows: () => titles.map((title, i) => ({ title, partNo: i + 1, parsed: null })),
+    getQualifiedCollectionPartRows: () => [], hasMultipleEpisodeLabels: () => false,
+  });
+  runInSandbox(["getCurrentCollectionLayoutContext", "getCurrentCollectionPartContext", "getBindingKeysForCurrentPage",
+    "getPlaylistRangeRows", "getPlaylistRangeAt", "sameCollectionMappingRule",
+    "parseLongVideoPartTitle", "normalizeEpisodeSeparators", "parseChineseNumber"]
+    .map(name => extractFunction(source, name)).join("\n"), scope);
+  assert.equal(scope.getCurrentCollectionLayoutContext(), null);
+  const rule = {
+    seasonKey: "playlist", sourceStart: 3, sourceEnd: 4, targetStart: 1, subjectId: 202,
+    segmentCount: 1, autoProgress: true, partTitles: titles.slice(2),
+  };
+  return { ...watch, rule, titles };
 }
 
 function watchPreferences(file, draft = "80") {
@@ -445,6 +475,87 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a queued direct binding, removal or title migration cannot overwrite a newly confirmed playlist", async () => {
+    for (const change of ["bind", "unbind", "migrate"]) {
+      const { scope, storage, rule } = ordinaryPlaylist(file);
+      const gate = Promise.withResolvers();
+      scope.bindingsUpdateQueue = gate.promise;
+      if (change === "migrate") storage.bindings = { "title:series": 101 };
+      const before = structuredClone(storage.bindings);
+      const pending = change === "bind" ? scope.bindSubject(303)
+        : change === "unbind" ? scope.unbindSubject()
+          : scope.mergeBindingKeys(scope.getBindingKeysForCurrentPage(), 101, "title:series", scope.captureRouteContext());
+      await flush();
+      storage.mappings = { BVTEST: [rule] };
+      gate.resolve();
+      await assert.rejects(pending, /播放列表映射已变化/, change);
+      assert.deepEqual(storage.bindings, before);
+      assert.equal(storage.writes, 0);
+    }
+  });
+
+  test(label + ": check a new playlist claim even if a stale menu cannot recognize the range", async () => {
+    for (const change of ["claimed", "changed", "unrelated", "paused", "removed", "last removed"]) {
+      const { scope, storage, rule } = ordinaryPlaylist(file);
+      const other = { ...rule, sourceStart: 1, sourceEnd: 2 };
+      const paused = { ...rule, partTitles: ["EP1", "EP2 reupload"] };
+      const before = change === "claimed" || change === "unrelated" ? [other] : [other, paused];
+      scope.state.collectionMappings = scope.normalizeCollectionMappings({ BVTEST: before });
+      assert.equal(scope.getCurrentCollectionLayoutContext().currentKind, "unmapped");
+      const after = {
+        claimed: [other, paused], changed: [other, { ...paused, subjectId: 303 }],
+        unrelated: [{ ...other, subjectId: 303 }], paused: before, removed: [other], "last removed": [],
+      }[change];
+      storage.mappings = { BVTEST: after };
+      const pending = scope.bindSubject(303);
+      if (["claimed", "changed", "last removed"].includes(change)) {
+        await assert.rejects(pending, /播放列表映射已变化/, change);
+        assert.equal(storage.writes, 0, change);
+      } else {
+        await pending;
+        assert.deepEqual(storage.bindings, { BVtest: 101, "bili:BVTEST:p3": 303 }, change);
+      }
+    }
+  });
+
+  test(label + ": a changed playlist title cannot reactivate an old long-video timeline for the same P", () => {
+    const { scope, rule, titles } = ordinaryPlaylist(file);
+    scope.getCurrentVideoPartContext().title = titles[2] = "S2E1-3";
+    const other = { ...rule, sourceStart: 1, sourceEnd: 2 };
+    scope.state.collectionMappings = scope.normalizeCollectionMappings({ BVTEST: [other] });
+    assert.equal(scope.getCurrentCollectionLayoutContext().currentKind, "long-range");
+    scope.state.collectionMappings = scope.normalizeCollectionMappings({ BVTEST: [other, rule] });
+    assert.equal(scope.getCurrentCollectionLayoutContext().currentKind, "unmapped");
+  });
+
+  test(label + ": direct playback and retries recheck playlist ownership under the binding lock", async () => {
+    for (const change of ["subject", "offset", "fragment", "disabled", "incomplete menu"]) {
+      const { scope, storage, patches, crossThreshold, rule } = ordinaryPlaylist(file);
+      if (change === "offset") Object.assign(rule, { subjectId: 101, targetStart: 3 });
+      if (change === "fragment") Object.assign(rule, { sourceStart: 2, sourceEnd: 2, segmentCount: 2, partTitles: ["EP2", "EP1"] });
+      if (change === "disabled") rule.autoProgress = false;
+      if (change === "incomplete menu") rule.partTitles[1] = "another title";
+      const operation = {};
+      storage.mappings = { BVOTHER: [rule] };
+      assert.equal(await scope.recordCurrentCollectionSegmentProgressIfNeeded(undefined, operation), true);
+      const gate = Promise.withResolvers();
+      scope.bindingsUpdateQueue = gate.promise;
+      const pending = crossThreshold();
+      await flush();
+      storage.mappings.BVTEST = [rule];
+      gate.resolve();
+      await pending;
+      assert.deepEqual(patches, [], change);
+      assert.equal(await operation.revalidateBinding(), false, change);
+      delete storage.mappings.BVTEST;
+      scope.getActiveVideoElement().currentTime = 90;
+      await scope.checkAutoWatchProgress();
+      assert.deepEqual(patches, [], "removing the playlist cannot reuse the rejected sample");
+      await crossThreshold();
+      assert.deepEqual(patches, [["/v0/users/-/collections/101/episodes", 1011]], change);
+    }
+  });
+
   test(label + ": short and explicitly ordinary videos do not read timeline offsets", async () => {
     for (const modes of [{}, { "bvid:BVTEST": false }]) {
       const { scope, storage, crossThreshold, patches } = directWatch(file);
@@ -452,7 +563,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       storage.modes = structuredClone(modes);
       const read = scope.readJsonValueFresh;
       scope.readJsonValueFresh = key => {
-        assert.ok(["bindings", "modes", "paused", "thresholds"].includes(key), "ordinary playback should not read " + key);
+        assert.ok(["bindings", "mappings", "modes", "paused", "thresholds"].includes(key), "ordinary playback should not read " + key);
         return read(key);
       };
       await crossThreshold();

@@ -1387,6 +1387,40 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.deepEqual(marked, [1004], "the fifth fixture episode has ID 1004");
   });
 
+  test(label + ": an identify prompt and its queued choice expire on an account change without removing saved modes", async () => {
+    for (const phase of ["same", "before-click", "queued", "logout", "switch-back", "saved-yes", "saved-no"]) {
+      const { api, saves, marked, sample, flush } = setupAiVideo(source, "测试动画 第3集 速看解说", "unverified");
+      const { state } = api;
+      Object.assign(state, { accountVersion: 1, accountId: 11, collectionWriteScopes: new Map(), longVideoEpisodeGuessEnabled: true });
+      Object.assign(api, { pendingRequests: new Map(), subjectBundleRequests: new Map() });
+      runInSandbox(extractFunction(source, "setAccessTokenState"), api);
+      await sample(1140);
+      assert.equal(state.longVideoBindingPrompt.mode, "identify");
+      const key = api.getLongVideoDecisionKey();
+      if (phase === "before-click") api.setAccessTokenState("other");
+      const pending = api.resolveLongVideoBindingPrompt(phase !== "saved-yes");
+      assert.equal(saves.length, phase === "before-click" ? 0 : 1, phase);
+      const saved = { unrelated: true };
+      if (phase.startsWith("saved-")) saved[key] = phase === "saved-yes";
+      await api.writeJsonValueAsync("modes", saved);
+      if (phase !== "before-click") api.setAccessTokenState(phase === "same" ? "test" : phase === "logout" ? "" : "other");
+      if (phase === "switch-back") api.setAccessTokenState("test");
+      saves[0]?.resolve();
+      await pending;
+      await flush();
+      assert.equal(state.longVideoBindingPrompt, null, phase);
+      assert.deepEqual(structuredClone(await api.readJsonValueFresh("modes")),
+        phase === "same" ? { ...saved, [key]: true } : saved, phase);
+      assert.deepEqual(marked, [], phase);
+      if (phase === "same" || phase === "queued") {
+        if (phase === "queued") api.kind = "commentary";
+        await sample(1145);
+        await sample(1165);
+        assert.deepEqual(marked, phase === "same" ? [1000] : [], phase);
+      }
+    }
+  });
+
   test(label + ": mode storage failure waits for an explicit retry and preserves foreground work", async () => {
     const { api, saves, marked, sample, flush } = setupAutoIdentification(source);
     await sample(6909);

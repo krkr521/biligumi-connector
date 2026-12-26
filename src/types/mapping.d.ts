@@ -47,6 +47,9 @@ export interface MappingRule {
   // A confirmed playlist range starts at a physical P. sourceEnd counts
   // logical episodes, while partTitles contains every consecutive P.
   partTitles?: string[];
+  // One verified Bangumi ID per logical episode, also for split uploads.
+  // Older playlist records predate this snapshot.
+  targetEpisodeIds?: number[];
   sourceStart: number;
   sourceEnd: number;
   targetStart: number | null;

@@ -6,6 +6,7 @@
     const isCurrent = () => isRouteContextCurrent(routeContext) && isCurrentRequest();
     const pageBindingKeys = getBindingKeysForCurrentPage(state.bindings);
     const subjectOnly = state.aiTitles?.isNonMain?.();
+    const exclusion = subjectOnly && state.aiTitles?.modelNonMainKey?.();
     const preview = !subjectOnly && state.aiTitles?.preview?.();
     const playlistBound = preview?.ranges?.length ? await confirmAiPlaylistBinding(preview, subjectId, isCurrent) : undefined;
     if (!isCurrent()) return;
@@ -124,6 +125,9 @@
           || liveKeys.length !== pageBindingKeys.length || pageBindingKeys.some(key => !liveKeys.includes(key))) {
           throw new Error("当前分区、分P或标题已变化，请重新确认绑定。");
         }
+        if (exclusion && (state.aiTitles?.modelNonMainKey?.() !== exclusion || !state.aiTitles.isNonMain())) {
+          throw new Error("当前非正片识别已变化，请重新确认绑定。");
+        }
         if (liveContext) {
           // Follow the same precedence as getCurrentBinding. A hidden write
           // would revert on reload and reappear when the override is removed.
@@ -152,11 +156,14 @@
           for (const key of directBindingKeys) {
             delete bindings["unbound:" + key];
             bindings[key] = subjectId;
+            // Retire the exclusion with its exact binding, even when the
+            // user unbinds this BV or season from a different P or episode.
+            if (exclusion && !key.startsWith("title:")) bindings[exclusion + "|" + key] = subjectId;
           }
         }
         applied = true;
         return true;
-      }, { readMappings: Boolean(collectionContext) });
+      }, { hasCollectionContext: Boolean(collectionContext) });
     }
     if (!applied || !isCurrent()) return;
     state.bindingGuardMessage = "";
@@ -331,7 +338,7 @@
           applied = true;
         }
         return applied;
-      }, { readMappings: Boolean(collectionContext) });
+      }, { hasCollectionContext: Boolean(collectionContext) });
     }
     if (!isCurrent()) return;
     if (conflict) return reportConflict();

@@ -304,7 +304,7 @@ declare const getOfficialBangumiProgressEpisodeNo: typeof import("./episodes").g
 
   // @shared binding-store.ts
 
-  function getActiveEpisodeText(archiveBvid = getBvIdFromUrl()): string {
+  function getActiveEpisodeText(archiveBvid = getBvIdFromUrl(), domOnly = false): string {
     const urlPart = getCurrentPartNoFromUrl();
     const bvid = String(archiveBvid || "").toUpperCase();
     const parts = bvid ? getVideoPartListNodes(bvid) : [];
@@ -346,7 +346,7 @@ declare const getOfficialBangumiProgressEpisodeNo: typeof import("./episodes").g
       const text = readActive(selector);
       if (text) return text;
     }
-    const officialProgressNo = getOfficialBangumiProgressEpisodeNo();
+    const officialProgressNo = !domOnly && getOfficialBangumiProgressEpisodeNo();
     if (officialProgressNo) return `第${officialProgressNo}话`;
 
     const hiddenPlayerSelectors = [
@@ -358,6 +358,7 @@ declare const getOfficialBangumiProgressEpisodeNo: typeof import("./episodes").g
       const text = readActive(selector, false);
       if (text) return text;
     }
+    if (domOnly) return "";
     const initial = getPageInitialState();
     const epInfo = initial.epInfo || initial.ep_info || initial.epInfoV2 || {};
     return epInfo.long_title || epInfo.title || epInfo.share_copy || "";

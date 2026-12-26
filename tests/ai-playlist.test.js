@@ -87,6 +87,13 @@ for (const [platform, path] of [["userscript", USERSCRIPT_PATH], ["extension", E
       [range(3, 6, 2, 2)]);
   });
 
+  test(platform + ": playlist verification captures the actual sorted IDs, one per episode regardless of split count", async () => {
+    const subject = { ...show, episodes: [...chapters].reverse() };
+    const plan = [range(1, 2, 1, 2), range(3, 3, 2), range(7, 7, 4)];
+    assert.ok(await playlistValidator([subject]).verifyPlaylistBinding(parts, [subject], plan, () => true));
+    assert.deepEqual(clone(plan.map(row => row.targetEpisodeIds)), [[1001], [1002], [1004]]);
+  });
+
   test(platform + ": refuse incomplete or ambiguous episode evidence and inconsistent candidate metadata", () => {
     const valid = (rows, subject = show) => api.verifyAiPlaylistChapters(show, subject, rows, 4);
     assert.equal(valid([...chapters].reverse()), true);

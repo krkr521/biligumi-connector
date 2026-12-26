@@ -195,7 +195,8 @@ declare const showError: typeof import("./relay").showError;
   }
 
   function sameCollectionMappingRule(left: MappingRule, right: MappingRule): boolean {
-    if (left.seasonKey === "playlist" && JSON.stringify(left.partTitles) !== JSON.stringify(right.partTitles)) return false;
+    if (left.seasonKey === "playlist" && (JSON.stringify(left.partTitles) !== JSON.stringify(right.partTitles)
+      || JSON.stringify(left.targetEpisodeIds) !== JSON.stringify(right.targetEpisodeIds))) return false;
     const fields: (keyof MappingRule)[] = ["id", "seasonKey", "sourceStart", "sourceEnd", "targetStart", "subjectId", "targetEpisodeZero", "segmentCount", "autoProgress"];
     return fields.every((key) => {
       if (key === "id" || key === "seasonKey") return String(left[key] || "") === String(right[key] || "");
@@ -306,6 +307,7 @@ declare const showError: typeof import("./relay").showError;
     if (targetStart != null && !(targetStart > 0)) return null;
     if (!(segmentCount > 0 && segmentCount <= MAX_COLLECTION_SEGMENTS)) return null;
     let partTitles: string[] | undefined;
+    let targetEpisodeIds: number[] | undefined;
     if (seasonKey === "playlist") {
       const titles = rule.partTitles;
       if (!Array.isArray(titles) || !titles.length || titles.length > 200 || sourceStart < 1
@@ -313,11 +315,19 @@ declare const showError: typeof import("./relay").showError;
         || targetStart == null || targetStart + sourceEnd - sourceStart > 10000) return null;
       partTitles = [...titles];
       if (partTitles.some(title => typeof title !== "string" || !title.trim() || title.length > 512)) return null;
+      if (rule.targetEpisodeIds !== undefined) {
+        const ids = rule.targetEpisodeIds;
+        if (!Array.isArray(ids) || ids.length !== sourceEnd - sourceStart + 1) return null;
+        targetEpisodeIds = [...ids];
+        if (targetEpisodeIds.some(id => !Number.isSafeInteger(id) || id <= 0)
+          || new Set(targetEpisodeIds).size !== targetEpisodeIds.length) return null;
+      }
     }
     return {
       id: String(rule.id || `${seasonKey}:${sourceStart}-${sourceEnd}`),
       seasonKey,
       ...(partTitles ? { partTitles } : {}),
+      ...(targetEpisodeIds ? { targetEpisodeIds } : {}),
       sourceStart,
       sourceEnd,
       targetStart,
