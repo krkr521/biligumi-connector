@@ -39,9 +39,12 @@ export interface CollectionOperationContext {
     signal?: string;
     attempts?: ReadonlyMap<number, 0 | 2>;
     publishReset?: (changed?: readonly number[]) => Promise<void>;
+    segmentSnapshot?: Promise<unknown>;
+    tracking?: { ready: Promise<void>; successor?: CollectionOperationContext };
   };
   progressRefresh?: Pick<CollectionWriteState, "version" | "readSeq" | "publishedRead"> & EpisodeAcknowledgements;
   progressRechecked?: boolean;
+  progressInput?: string;
   readonly deleting?: boolean;
   onVerifiedDeletion?: () => Promise<void>;
   readonly subjectId: number;
@@ -53,6 +56,7 @@ export interface CollectionOperationContext {
 export interface ManualProgressQueue {
   latest: CollectionOperationContext;
   refreshOwner?: CollectionOperationContext;
+  submitted?: Map<Promise<unknown>, { ids: readonly number[]; type: 0 | 2; current: () => boolean; finalTarget: boolean }>;
   tail: Promise<void> | null;
   singles?: Set<Promise<boolean>>;
   marking?: Map<CollectionOperationContext, readonly number[]>;

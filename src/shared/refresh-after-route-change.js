@@ -105,9 +105,20 @@
         subjectId: owner.subjectId, token: owner.token, accountVersion: owner.accountVersion,
         pageContext: captureRouteContext(), progressRefresh: owner.progressRefresh,
       };
-      const confirmed = getPendingEpisodeProgress(getCollectionWriteState(owner.subjectId), next);
+      const writes = getCollectionWriteState(owner.subjectId);
+      const confirmed = getPendingEpisodeProgress(writes, next);
       if (confirmed?.size) {
+        // Only newly accepted replies complete pending checks and history.
+        // Carried acknowledgements have already done so on the old route.
+        const marks = [];
+        for (const [id, type] of owner.trackingChanges || []) {
+          writes.unverifiedEpisodes?.delete(id);
+          writes.acknowledgedConflicts?.delete(id);
+          if (type === 2) marks.push(id);
+        }
+        if (marks.length) recordEpisodeSync(marks);
         next.progressRefresh = { ...owner.progressRefresh, confirmed: new Map(confirmed) };
+        if (owner.progressRetry?.tracking) owner.progressRetry.tracking.successor = next;
         progress = next;
         state.collectionRefreshContext = next;
         if (state.subjectBundleContext?.collectionRefreshContext === owner) {

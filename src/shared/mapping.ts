@@ -402,14 +402,31 @@ declare const withBindingsLock: Platform["withBindingsLock"];
 
   async function clearCollectionSegmentProgressForSubject(
     subjectId: number, accountId: number, isCurrent: () => boolean, canCommit?: () => Promise<boolean>,
-    run?: Platform["withBindingsLock"],
+    run?: Platform["withBindingsLock"], snapshot?: unknown,
   ): Promise<void> {
+    const prior = snapshot === undefined ? null : normalizeCollectionSegmentProgress(snapshot);
     await updateStoredCollectionSegmentProgress((progress) => {
       if (!isCurrent()) return false;
       let changed = false;
       for (const key of Object.keys(progress)) {
         const parts = key.split("|");
         if (parts.length !== 5 || parts[2] !== String(subjectId) || parts[4] !== String(accountId)) continue;
+        if (prior) {
+          const old = prior[key];
+          if (!old) continue;
+          const live = progress[key];
+          // A split player appends fragments to the existing set. Keep
+          // only the additions, otherwise an old P1 can still finish a
+          // cleared episode when the next player samples P2 again.
+          if (!old.completed.every(part => live.completed.includes(part))) continue;
+          if (live.completed.length > old.completed.length) {
+            live.completed = live.completed.filter(part => !old.completed.includes(part));
+            changed = true;
+            continue;
+          }
+          // A replacement set with the same contents is a newer watch.
+          if (old.updatedAt !== live.updatedAt) continue;
+        }
         delete progress[key];
         changed = true;
       }

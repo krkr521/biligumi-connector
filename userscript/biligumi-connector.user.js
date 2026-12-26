@@ -4423,18 +4423,43 @@
     // Only metadata rewrites can carry a live watch across the bridge.
     // Keep all other query parameters (including cid and t) significant.
     const owner = state.collectionRefreshContext;
+    const manual = owner && state.manualProgressWrites?.get(`${owner.accountVersion}:${owner.subjectId}`);
+    const submitted = manual && manual.refreshOwner === owner && manual.submitted?.size && !state.autoEpisodeSyncing
+      ? manual.submitted : null;
     const restoringDanmaku = state.danmakuDraftRoute === routeRefreshSeq;
     const submission = state.collectionEditorContext?.saving && state.collectionEditorContext.submission;
     const trackingOnly = unchangedTitle && previousHref && !state.unconfirmedVideoTitle
-      && (state.autoWatchLastVideo || owner?.progressRefresh || restoringDanmaku || submission)
+      && (state.autoWatchLastVideo || owner?.progressRefresh || submitted || owner?.episodeTrackingReady || restoringDanmaku || submission)
       && getRouteHrefWithoutTracking(previousHref) === getRouteHrefWithoutTracking(location.href);
     // Only the immediately preceding route can supply a confirmed watch or
     // undo. A second tracking rewrite can arrive while the bridge is pending.
     if (!trackingOnly) state.routeProgressOwner = null;
     else if (!state.routeRefreshPending) {
-      state.routeProgressOwner = owner?.progressRefresh?.confirmed.size && owner.pageContext.href === previousHref
+      state.routeProgressOwner = (owner?.progressRefresh?.confirmed.size || submitted) && owner.pageContext.href === previousHref
         && owner.pageContext.routeSeq === routeRefreshSeq && owner.pageContext.pageKey === state.pageKey
         && !state.collectionEditContext?.deleting ? owner : null;
+      if (submitted && state.routeProgressOwner) {
+        // Wait only for dispatched PATCHes, never a queued click or the
+        // second half of a target. The original operation stays expired.
+        const sent = [...submitted];
+        const { version, count, readSeq, publishedRead } = getCollectionWriteState(owner.subjectId);
+        owner.episodeTrackingReady = Promise.allSettled(sent.map(([request]) => request)).then(results => {
+          if (state.routeProgressOwner !== owner || state.collectionRefreshContext !== owner) return;
+          const progress = { ...manual.progress, confirmed: new Map(manual.progress.confirmed) };
+          results.forEach((result, index) => {
+            const { ids, type, current, finalTarget } = sent[index][1];
+            if (result.status !== "fulfilled" || !current()) return;
+            // The applied count is no longer a draft. A newer edit of
+            // that very same number, or an unfinished half, still is.
+            if (finalTarget && manual.latest === owner && state.routePanelDraft?.role === "progress"
+              && state.routePanelDraft.value === owner.progressInput) state.routePanelDraft = null;
+            confirmEpisodeProgress(progress, ids, type);
+            const changes = owner.trackingChanges ??= new Map();
+            for (const id of ids) changes.set(id, type);
+          });
+          owner.progressRefresh = { ...progress, version: version + count, readSeq, publishedRead };
+        });
+      }
     }
     const automatic = state.autoEpisodeSyncing;
     let playback = trackingOnly && state.autoWatchLastVideo ? state.routePlayback : null;
@@ -4481,7 +4506,9 @@
       : selection !== (pendingSelection?.selection ?? state.routeSelectionKey) && /^\/video\//i.test(selection)
         ? Promise.allSettled([state.prepareVideoSelection?.(selection), state.aiTitles?.reconcileAccess?.()]) : undefined;
     state.pendingVideoSelection = { selection, ready: preparing };
-    const pageInitialStateReady = preparing ? Promise.allSettled([bridge, preparing]) : bridge;
+    const tracking = state.routeProgressOwner?.episodeTrackingReady;
+    const reset = tracking && state.routeProgressOwner.progressRetry;
+    const pageInitialStateReady = preparing || tracking ? Promise.allSettled([bridge, preparing, tracking]) : bridge;
     // A tracking rewrite or late heading can leave the current editor
     // intact. Recheck its actual binding when the page snapshot arrives.
     // Carry the draft across tracking rewrites, never the authority to send
@@ -4517,7 +4544,7 @@
         if (seq !== routeRefreshSeq) {
           // A second metadata rewrite can overtake this bridge. A reply
           // already waiting for it must follow the newer check as well.
-          const latest = playback?.automatic?.trackingReady;
+          const latest = playback?.automatic?.trackingReady || reset?.tracking?.ready;
           return latest === ready ? undefined : latest;
         }
         // A new sidebar selection can begin while the page-state read is pending.
@@ -4533,6 +4560,7 @@
       };
       const ready = Promise.resolve(pageInitialStateReady).then(refresh, refresh);
       if (playback?.automatic) playback.automatic.trackingReady = ready;
+      if (reset?.publishReset) reset.tracking = { ready };
       return;
     }
     [350, 900, 1800, 3000].forEach((delay, index, list) => {
@@ -4650,9 +4678,20 @@
         subjectId: owner.subjectId, token: owner.token, accountVersion: owner.accountVersion,
         pageContext: captureRouteContext(), progressRefresh: owner.progressRefresh,
       };
-      const confirmed = getPendingEpisodeProgress(getCollectionWriteState(owner.subjectId), next);
+      const writes = getCollectionWriteState(owner.subjectId);
+      const confirmed = getPendingEpisodeProgress(writes, next);
       if (confirmed?.size) {
+        // Only newly accepted replies complete pending checks and history.
+        // Carried acknowledgements have already done so on the old route.
+        const marks = [];
+        for (const [id, type] of owner.trackingChanges || []) {
+          writes.unverifiedEpisodes?.delete(id);
+          writes.acknowledgedConflicts?.delete(id);
+          if (type === 2) marks.push(id);
+        }
+        if (marks.length) recordEpisodeSync(marks);
         next.progressRefresh = { ...owner.progressRefresh, confirmed: new Map(confirmed) };
+        if (owner.progressRetry?.tracking) owner.progressRetry.tracking.successor = next;
         progress = next;
         state.collectionRefreshContext = next;
         if (state.subjectBundleContext?.collectionRefreshContext === owner) {
@@ -6029,8 +6068,9 @@
           if (!event.isTrusted) return;
           const context = panelInputDraftContexts.get(input);
           context.editing = true;
-          context.editedDuring = input.value === input.defaultValue
-            ? getPendingPanelProgressWrite() : null;
+          const pending = getPendingPanelProgressWrite();
+          if (pending?.progressInput !== undefined) delete pending.progressInput;
+          context.editedDuring = input.value === input.defaultValue ? pending : null;
         });
         input.addEventListener?.("blur", event => {
           if (!panelInputDraftContexts.get(input).editing) return;
@@ -13800,11 +13840,11 @@
   }
 
   function isManualProgressBindingCurrent(context,
-    validate, authorize) {
+    validate, authorize, run = withBindingsLock) {
     // A click may queue behind another tab. A batch may need two
     // independent PATCHes. Check the binding for every dispatch, never
     // migrating aliases or retaining the storage lock during a request.
-    return withBindingsLock(async () => {
+    return run(async () => {
       await Promise.all([
         readJsonValueFresh(STORAGE.bindings, {}),
         readJsonValueFresh(STORAGE.collectionMappings, {}),
@@ -13834,6 +13874,7 @@
     }
     // Capture the input now. Only the latest target needs a diff once the
     // previous PATCH has settled and its result is reflected locally.
+    context.progressInput = value;
     const key = `${context.accountVersion}:${context.subjectId}`;
     const queues = state.manualProgressWrites;
     const queue = queues.get(key) ?? { latest: context, tail: null };
@@ -14336,29 +14377,69 @@
     const cleanupFailure = "未能清除本地分段记录，请重新输入 0 重试。";
     let cleanupError = "", switched = false;
     const accountId = state.accountId;
-    const publishReset = (changed) => withBindingsLock(async () => {
+    const commitReset = (changed, snapshot, resumed = false) => withBindingsLock(async () => {
+      // The URL may change after the 204 while we wait for this lock.
+      // Release it before waiting for the bridge and announce only once.
+      let cleanupStarted = false;
+      const interrupted = () => !cleanupStarted && !resumed && context.progressRetry?.tracking;
+      if (interrupted()) return true;
       const held = task => task();
-      const current = () => active() && state.accountId === accountId && queue.latest === context;
+      const next = context.progressRetry?.tracking?.successor;
+      const current = () => state.accountId === accountId && queue.latest === context && (active()
+        || Boolean(next && state.collectionRefreshContext === next && isCollectionOperationContextCurrent(next)
+          && !state.collectionEditContext?.deleting && deletionVersion === writes.deletionVersion
+          && (!state.collectionStatusKnown || hasCollection())));
       if (accountId && accountId > 0 && current()) {
         try {
-          await clearCollectionSegmentProgressForSubject(context.subjectId, accountId, current, async () => {
+          if (snapshot === null) throw new Error(cleanupFailure);
+          // Once the mutation starts, keep the lock until the matching
+          // cancellation has been published, even if the URL changes now.
+          const beginCleanup = () => {
             if (!current()) return false;
+            cleanupStarted = true;
+            return true;
+          };
+          await clearCollectionSegmentProgressForSubject(context.subjectId, accountId, beginCleanup, async () => {
+            if (!current()) return false;
+            if (next && !await isManualProgressBindingCurrent(next, undefined, undefined, held)) return false;
             if (state.catchUpEpisodeChange && !await state.catchUpEpisodeChange()) {
               throw new Error("无法核对最新收藏状态。");
             }
             if (!current()) return false;
             switched = await readValueFresh(STORAGE.token, "") !== context.token;
             return !switched && current();
-          }, held);
+          }, held, snapshot);
         } catch (_) {
           cleanupError = cleanupFailure;
         }
       }
+      if (interrupted()) return true;
       if (changed) await state.notifyEpisodeChange?.(context, changed, 0, episodeIds, false, held);
       else if (!switched && current() && episodeIds.length) {
         await state.notifyEpisodeChange?.(context, episodeIds, undefined, undefined, false, held);
       }
-    }).catch(() => { cleanupError = cleanupFailure; });
+      return false;
+    }).catch(() => { cleanupError = cleanupFailure; return false; });
+    const publishReset = async (changed) => {
+      const snapshot = await context.progressRetry?.segmentSnapshot;
+      if (!context.progressRetry?.tracking) {
+        const interrupted = await commitReset(changed, snapshot);
+        if (!interrupted) return;
+      }
+      const tracking = context.progressRetry?.tracking;
+      // Validate the replacement page without holding the local storage lock.
+      await tracking?.ready.catch(() => {});
+      await commitReset(changed, snapshot ?? null, true);
+      // The old operation can no longer render its warning after a
+      // tracking rewrite. The replacement still owns this same reset.
+      const next = tracking?.successor;
+      if (cleanupError && !state.error && next && state.collectionRefreshContext === next
+        && isCollectionOperationContextCurrent(next) && deletionVersion === writes.deletionVersion
+        && !state.collectionEditContext?.deleting && (!state.collectionStatusKnown || hasCollection())) {
+        state.error = cleanupError;
+        render();
+      }
+    };
     if (count === 0 && context.progressRetry) context.progressRetry.publishReset = publishReset;
 
     // Each PATCH commits independently. Keep the first batch even if the
@@ -14565,6 +14646,7 @@
     const retireEarlier = () => {
       for (const previous of earlier) previous.superseded = true;
     };
+    let submitted;
     try {
       // Batches already hold the exclusive lock. Take a shared lock for a
       // click or playback mark before reserving the transport or announcing
@@ -14669,7 +14751,21 @@
       // A tracking rewrite can finish on either side of the network reply.
       // Validate the refreshed identity before accepting success or failure.
       if (automatic) await Promise.resolve(request).finally(() => automatic.trackingReady);
-      else await request;
+      else {
+        if (manual) {
+          // Only remove fragments present when this reset started. A
+          // different player can earn a new fragment before the reply.
+          if (type === 0 && context.progressRetry?.publishReset && state.accountId) {
+            context.progressRetry.segmentSnapshot = readJsonValueFresh(STORAGE.collectionSegmentProgress, {}).catch(() => null);
+          }
+          submitted = request;
+          (manual.submitted ??= new Map()).set(submitted, {
+            ids: episodeIds, type, current: () => !reply.superseded && deletionVersion === writes.deletionVersion,
+            finalTarget: !!batchIds,
+          });
+        }
+        await request;
+      }
       if (reply.superseded || deletionVersion !== writes.deletionVersion) return false;
       retireEarlier();
       // A waiting retry can acquire our lock before an asynchronous
@@ -14703,6 +14799,7 @@
       if (message) return handleCollectionOperationFailure(context, message, error);
       throw error;
     } finally {
+      if (submitted) manual?.submitted?.delete(submitted);
       release?.();
       context.finishEpisodeReceipt?.();
       replies.delete(reply);
@@ -23703,14 +23800,31 @@
 
   async function clearCollectionSegmentProgressForSubject(
     subjectId, accountId, isCurrent, canCommit,
-    run,
+    run, snapshot,
   ) {
+    const prior = snapshot === undefined ? null : normalizeCollectionSegmentProgress(snapshot);
     await updateStoredCollectionSegmentProgress((progress) => {
       if (!isCurrent()) return false;
       let changed = false;
       for (const key of Object.keys(progress)) {
         const parts = key.split("|");
         if (parts.length !== 5 || parts[2] !== String(subjectId) || parts[4] !== String(accountId)) continue;
+        if (prior) {
+          const old = prior[key];
+          if (!old) continue;
+          const live = progress[key];
+          // A split player appends fragments to the existing set. Keep
+          // only the additions, otherwise an old P1 can still finish a
+          // cleared episode when the next player samples P2 again.
+          if (!old.completed.every(part => live.completed.includes(part))) continue;
+          if (live.completed.length > old.completed.length) {
+            live.completed = live.completed.filter(part => !old.completed.includes(part));
+            changed = true;
+            continue;
+          }
+          // A replacement set with the same contents is a newer watch.
+          if (old.updatedAt !== live.updatedAt) continue;
+        }
         delete progress[key];
         changed = true;
       }

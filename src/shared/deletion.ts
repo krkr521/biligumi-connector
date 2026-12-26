@@ -894,11 +894,11 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
   }
 
   function isManualProgressBindingCurrent(context: CollectionOperationContext,
-    validate?: (bound: boolean) => boolean, authorize?: () => Promise<void>): Promise<boolean> {
+    validate?: (bound: boolean) => boolean, authorize?: () => Promise<void>, run = withBindingsLock): Promise<boolean> {
     // A click may queue behind another tab. A batch may need two
     // independent PATCHes. Check the binding for every dispatch, never
     // migrating aliases or retaining the storage lock during a request.
-    return withBindingsLock(async () => {
+    return run(async () => {
       await Promise.all([
         readJsonValueFresh(STORAGE.bindings, {}),
         readJsonValueFresh(STORAGE.collectionMappings, {}),
@@ -928,6 +928,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     }
     // Capture the input now. Only the latest target needs a diff once the
     // previous PATCH has settled and its result is reflected locally.
+    context.progressInput = value;
     const key = `${context.accountVersion}:${context.subjectId}`;
     const queues = state.manualProgressWrites;
     const queue: ManualProgressQueue = queues.get(key) ?? { latest: context, tail: null };
@@ -1430,29 +1431,69 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     const cleanupFailure = "未能清除本地分段记录，请重新输入 0 重试。";
     let cleanupError = "", switched = false;
     const accountId = state.accountId;
-    const publishReset = (changed?: readonly number[]) => withBindingsLock(async () => {
+    const commitReset = (changed?: readonly number[], snapshot?: unknown, resumed = false) => withBindingsLock(async () => {
+      // The URL may change after the 204 while we wait for this lock.
+      // Release it before waiting for the bridge and announce only once.
+      let cleanupStarted = false;
+      const interrupted = () => !cleanupStarted && !resumed && context.progressRetry?.tracking;
+      if (interrupted()) return true;
       const held: Platform["withBindingsLock"] = task => task();
-      const current = () => active() && state.accountId === accountId && queue.latest === context;
+      const next = context.progressRetry?.tracking?.successor;
+      const current = () => state.accountId === accountId && queue.latest === context && (active()
+        || Boolean(next && state.collectionRefreshContext === next && isCollectionOperationContextCurrent(next)
+          && !state.collectionEditContext?.deleting && deletionVersion === writes.deletionVersion
+          && (!state.collectionStatusKnown || hasCollection())));
       if (accountId && accountId > 0 && current()) {
         try {
-          await clearCollectionSegmentProgressForSubject(context.subjectId, accountId, current, async () => {
+          if (snapshot === null) throw new Error(cleanupFailure);
+          // Once the mutation starts, keep the lock until the matching
+          // cancellation has been published, even if the URL changes now.
+          const beginCleanup = () => {
             if (!current()) return false;
+            cleanupStarted = true;
+            return true;
+          };
+          await clearCollectionSegmentProgressForSubject(context.subjectId, accountId, beginCleanup, async () => {
+            if (!current()) return false;
+            if (next && !await isManualProgressBindingCurrent(next, undefined, undefined, held)) return false;
             if (state.catchUpEpisodeChange && !await state.catchUpEpisodeChange()) {
               throw new Error("无法核对最新收藏状态。");
             }
             if (!current()) return false;
             switched = await readValueFresh(STORAGE.token, "") !== context.token;
             return !switched && current();
-          }, held);
+          }, held, snapshot);
         } catch (_) {
           cleanupError = cleanupFailure;
         }
       }
+      if (interrupted()) return true;
       if (changed) await state.notifyEpisodeChange?.(context, changed, 0, episodeIds, false, held);
       else if (!switched && current() && episodeIds.length) {
         await state.notifyEpisodeChange?.(context, episodeIds, undefined, undefined, false, held);
       }
-    }).catch(() => { cleanupError = cleanupFailure; });
+      return false;
+    }).catch(() => { cleanupError = cleanupFailure; return false; });
+    const publishReset = async (changed?: readonly number[]) => {
+      const snapshot = await context.progressRetry?.segmentSnapshot;
+      if (!context.progressRetry?.tracking) {
+        const interrupted = await commitReset(changed, snapshot);
+        if (!interrupted) return;
+      }
+      const tracking = context.progressRetry?.tracking;
+      // Validate the replacement page without holding the local storage lock.
+      await tracking?.ready.catch(() => {});
+      await commitReset(changed, snapshot ?? null, true);
+      // The old operation can no longer render its warning after a
+      // tracking rewrite. The replacement still owns this same reset.
+      const next = tracking?.successor;
+      if (cleanupError && !state.error && next && state.collectionRefreshContext === next
+        && isCollectionOperationContextCurrent(next) && deletionVersion === writes.deletionVersion
+        && !state.collectionEditContext?.deleting && (!state.collectionStatusKnown || hasCollection())) {
+        state.error = cleanupError;
+        render();
+      }
+    };
     if (count === 0 && context.progressRetry) context.progressRetry.publishReset = publishReset;
 
     // Each PATCH commits independently. Keep the first batch even if the
@@ -1659,6 +1700,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     const retireEarlier = () => {
       for (const previous of earlier) previous.superseded = true;
     };
+    let submitted: Promise<unknown> | undefined;
     try {
       // Batches already hold the exclusive lock. Take a shared lock for a
       // click or playback mark before reserving the transport or announcing
@@ -1763,7 +1805,21 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       // A tracking rewrite can finish on either side of the network reply.
       // Validate the refreshed identity before accepting success or failure.
       if (automatic) await Promise.resolve(request).finally(() => automatic.trackingReady);
-      else await request;
+      else {
+        if (manual) {
+          // Only remove fragments present when this reset started. A
+          // different player can earn a new fragment before the reply.
+          if (type === 0 && context.progressRetry?.publishReset && state.accountId) {
+            context.progressRetry.segmentSnapshot = readJsonValueFresh(STORAGE.collectionSegmentProgress, {}).catch(() => null);
+          }
+          submitted = request;
+          (manual.submitted ??= new Map()).set(submitted, {
+            ids: episodeIds, type, current: () => !reply.superseded && deletionVersion === writes.deletionVersion,
+            finalTarget: !!batchIds,
+          });
+        }
+        await request;
+      }
       if (reply.superseded || deletionVersion !== writes.deletionVersion) return false;
       retireEarlier();
       // A waiting retry can acquire our lock before an asynchronous
@@ -1797,6 +1853,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       if (message) return handleCollectionOperationFailure(context, message, error);
       throw error;
     } finally {
+      if (submitted) manual?.submitted?.delete(submitted);
       release?.();
       context.finishEpisodeReceipt?.();
       replies.delete(reply);

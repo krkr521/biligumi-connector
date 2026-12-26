@@ -1105,6 +1105,63 @@ async function tabs({ ctx, io, page, isExt, log }) {
   await page.locator("video").evaluate(loadMedia);
   await page.locator("#biligumi-connector-panel").getByText("另一部动画", { exact: true }).first().waitFor();
   log("等待时长的旧绑定保留另一页已确认的新条目", 202, (await stored("biligumi.bindings"))[pendingVideo]);
+
+  // A reset starts after episode 2's first half. The second player adds
+  // its other half before the reset acknowledgement and URL rewrite settle.
+  const splitKey = "biligumi.collectionSegmentProgress";
+  const fragment = video.toUpperCase() + "|paired|101|2|11";
+  const pieces = async () => (await stored(splitKey))[fragment]?.completed || [];
+  await io.evaluate(async ({ ext, data }) => {
+    fixture.progress = [1001];
+    if (ext) await chrome.storage.local.set(data);
+    else {
+      localStorage.setItem("mockProgress", "[1001]");
+      Object.assign(fixture.store, data);
+    }
+  }, { ext: isExt, data: {
+    "biligumi.bindings": "{}", "biligumi.episodeChange": "", "biligumi.disabledAutoProgressVideos": "{}",
+    "biligumi.autoWatchThresholds": JSON.stringify({ 123456: 80 }),
+    "biligumi.collectionMappings": JSON.stringify({ [video.toUpperCase()]: [{
+      id: "paired", seasonKey: "season:1", sourceStart: 1, sourceEnd: 3, targetStart: 1,
+      subjectId: 101, segmentCount: 2, autoProgress: true,
+    }] }),
+    [splitKey]: JSON.stringify({ [fragment]: { completed: [1], updatedAt: Date.now() } }),
+  } });
+  const openPart = async (tab, part) => {
+    const rows = ["S1E1 A 相遇", "S1E1 B 相遇", "S1E2 A 归来", "S1E2 B 归来", "S1E3 A 重生"];
+    const target = url + "?case=tabs&p=" + part;
+    const list = rows.map((text, i) => '<div class="page-item' + (i + 1 === part ? " active" : "") + '">' + text + '</div>').join("");
+    const body = html(isExt, video).replaceAll("测试动画 第1集", "测试动画 第一季合集").replace('"videos":1', '"videos":5')
+      .replace("<aside", '<div class="multi-p"><div class="page-list">' + list + '</div></div><aside');
+    await tab.route(target, route => route.fulfill({ contentType: "text/html; charset=utf-8", body }), { times: 1 });
+    await tab.goto(target);
+    await tab.locator('.biligumi-episode.current[data-episode-id="' + (part === 1 ? 1001 : 1002) + '"]').waitFor();
+  };
+  await openPart(page, 1);
+  await openPart(second, 4);
+  await io.evaluate(() => { fixture.holdBatch = true; });
+  await submit(page, 0);
+  await waitForPatch();
+  await page.evaluate(() => {
+    history.replaceState({}, "", location.href + "&spm_id_from=reset");
+    document.body.appendChild(document.createElement("i")).remove();
+  });
+  await second.bringToFront();
+  const partPlayer = second.locator("video");
+  await partPlayer.evaluate(loadMedia, { seconds: 3, start: 0.1 });
+  await second.waitForFunction(() => !document.querySelector("video").seeking);
+  await partPlayer.evaluate(async el => {
+    const ended = new Promise(resolve => el.addEventListener("ended", resolve, { once: true }));
+    await el.play();
+    await ended;
+  });
+  const until = Date.now() + 5000;
+  while ((await pieces()).length < 2 && Date.now() < until) await wait(25);
+  assert.deepEqual(await pieces(), [1, 2]);
+  await io.evaluate(() => fixture.releaseBatch());
+  const cleared = Date.now() + 5000;
+  while ((await pieces()).length > 1 && Date.now() < cleared) await wait(25);
+  log("清零与换网址重叠时，仅保留另一页刚看完的下半集", [[2], []], [await pieces(), await readProgress()]);
 }
 (async () => {
   if (phase === "bench") return run(false);

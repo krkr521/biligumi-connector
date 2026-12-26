@@ -184,18 +184,43 @@
     // Only metadata rewrites can carry a live watch across the bridge.
     // Keep all other query parameters (including cid and t) significant.
     const owner = state.collectionRefreshContext;
+    const manual = owner && state.manualProgressWrites?.get(`${owner.accountVersion}:${owner.subjectId}`);
+    const submitted = manual && manual.refreshOwner === owner && manual.submitted?.size && !state.autoEpisodeSyncing
+      ? manual.submitted : null;
     const restoringDanmaku = state.danmakuDraftRoute === routeRefreshSeq;
     const submission = state.collectionEditorContext?.saving && state.collectionEditorContext.submission;
     const trackingOnly = unchangedTitle && previousHref && !state.unconfirmedVideoTitle
-      && (state.autoWatchLastVideo || owner?.progressRefresh || restoringDanmaku || submission)
+      && (state.autoWatchLastVideo || owner?.progressRefresh || submitted || owner?.episodeTrackingReady || restoringDanmaku || submission)
       && getRouteHrefWithoutTracking(previousHref) === getRouteHrefWithoutTracking(location.href);
     // Only the immediately preceding route can supply a confirmed watch or
     // undo. A second tracking rewrite can arrive while the bridge is pending.
     if (!trackingOnly) state.routeProgressOwner = null;
     else if (!state.routeRefreshPending) {
-      state.routeProgressOwner = owner?.progressRefresh?.confirmed.size && owner.pageContext.href === previousHref
+      state.routeProgressOwner = (owner?.progressRefresh?.confirmed.size || submitted) && owner.pageContext.href === previousHref
         && owner.pageContext.routeSeq === routeRefreshSeq && owner.pageContext.pageKey === state.pageKey
         && !state.collectionEditContext?.deleting ? owner : null;
+      if (submitted && state.routeProgressOwner) {
+        // Wait only for dispatched PATCHes, never a queued click or the
+        // second half of a target. The original operation stays expired.
+        const sent = [...submitted];
+        const { version, count, readSeq, publishedRead } = getCollectionWriteState(owner.subjectId);
+        owner.episodeTrackingReady = Promise.allSettled(sent.map(([request]) => request)).then(results => {
+          if (state.routeProgressOwner !== owner || state.collectionRefreshContext !== owner) return;
+          const progress = { ...manual.progress, confirmed: new Map(manual.progress.confirmed) };
+          results.forEach((result, index) => {
+            const { ids, type, current, finalTarget } = sent[index][1];
+            if (result.status !== "fulfilled" || !current()) return;
+            // The applied count is no longer a draft. A newer edit of
+            // that very same number, or an unfinished half, still is.
+            if (finalTarget && manual.latest === owner && state.routePanelDraft?.role === "progress"
+              && state.routePanelDraft.value === owner.progressInput) state.routePanelDraft = null;
+            confirmEpisodeProgress(progress, ids, type);
+            const changes = owner.trackingChanges ??= new Map();
+            for (const id of ids) changes.set(id, type);
+          });
+          owner.progressRefresh = { ...progress, version: version + count, readSeq, publishedRead };
+        });
+      }
     }
     const automatic = state.autoEpisodeSyncing;
     let playback = trackingOnly && state.autoWatchLastVideo ? state.routePlayback : null;
@@ -242,7 +267,9 @@
       : selection !== (pendingSelection?.selection ?? state.routeSelectionKey) && /^\/video\//i.test(selection)
         ? Promise.allSettled([state.prepareVideoSelection?.(selection), state.aiTitles?.reconcileAccess?.()]) : undefined;
     state.pendingVideoSelection = { selection, ready: preparing };
-    const pageInitialStateReady = preparing ? Promise.allSettled([bridge, preparing]) : bridge;
+    const tracking = state.routeProgressOwner?.episodeTrackingReady;
+    const reset = tracking && state.routeProgressOwner.progressRetry;
+    const pageInitialStateReady = preparing || tracking ? Promise.allSettled([bridge, preparing, tracking]) : bridge;
     // A tracking rewrite or late heading can leave the current editor
     // intact. Recheck its actual binding when the page snapshot arrives.
     // Carry the draft across tracking rewrites, never the authority to send
@@ -278,7 +305,7 @@
         if (seq !== routeRefreshSeq) {
           // A second metadata rewrite can overtake this bridge. A reply
           // already waiting for it must follow the newer check as well.
-          const latest = playback?.automatic?.trackingReady;
+          const latest = playback?.automatic?.trackingReady || reset?.tracking?.ready;
           return latest === ready ? undefined : latest;
         }
         // A new sidebar selection can begin while the page-state read is pending.
@@ -294,6 +321,7 @@
       };
       const ready = Promise.resolve(pageInitialStateReady).then(refresh, refresh);
       if (playback?.automatic) playback.automatic.trackingReady = ready;
+      if (reset?.publishReset) reset.tracking = { ready };
       return;
     }
     [350, 900, 1800, 3000].forEach((delay, index, list) => {
@@ -1577,8 +1605,9 @@
           if (!event.isTrusted) return;
           const context = panelInputDraftContexts.get(input);
           context.editing = true;
-          context.editedDuring = input.value === input.defaultValue
-            ? getPendingPanelProgressWrite() : null;
+          const pending = getPendingPanelProgressWrite();
+          if (pending?.progressInput !== undefined) delete pending.progressInput;
+          context.editedDuring = input.value === input.defaultValue ? pending : null;
         });
         input.addEventListener?.("blur", event => {
           if (!panelInputDraftContexts.get(input).editing) return;

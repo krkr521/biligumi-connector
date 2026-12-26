@@ -262,6 +262,196 @@ for (const [label, file, extension] of [["userscript", USERSCRIPT_PATH, false], 
     }
   });
 
+  test(label + ": a pending manual PATCH survives a tracking rewrite only on the same selection", async () => {
+    for (const mode of ["batch", "single", "bridge first", "duplicate", "undo", "failure", "part", "video", "seek",
+      "binding", "account", "deletion", "replacement", "newer write", "newer read"]) {
+      const scope = routeHarness(source, extension, [
+        "patchEpisodes", "toggleEpisode", "finishManualProgressQueue", "inheritPendingEpisodeProgress", "isEpisodeWriteUncertain",
+      ]);
+      const { state } = scope;
+      const network = deferred(), bridge = deferred(), history = [];
+      Object.assign(scope, {
+        URL, getNormalEpisodes: () => state.episodes, hasCollection: () => Boolean(state.collection),
+        ensureCollectionForEpisodeSync: noop, ensureToken: noop, setBusy: noop, cancelPendingAutoWatch: noop,
+        refreshPageInitialState: () => bridge.promise, recordEpisodeSync: ids => history.push(...ids),
+        bgmRequest: () => scope.trackCollectionWrite(network.promise, 101, 0),
+      });
+      scope.next = { pageKey: state.pageKey, rawTitle: state.rawTitle, subjectId: mode === "binding" ? 202 : 101, episodeNo: 1 };
+      const writes = scope.getCollectionWriteState(101);
+      const owner = scope.captureCollectionOperationContext();
+      state.manualProgressWrites = new Map([["0:101", { latest: owner, tail: null }]]);
+      const type = mode === "undo" ? 0 : 2;
+      const submit = mode === "single" ? scope.toggleEpisode(1002, false)
+        : scope.patchEpisodes([1002], type, "", false, owner);
+      assert.equal(writes.count, 1, mode);
+      const prior = scope.location.href;
+      if (mode === "part") scope.next.routeSelectionKey = "video:A:p2";
+      if (mode === "video") scope.next.pageKey = "video:B";
+      scope.location.href += mode === "seek" ? "&t=12" : "&spm_id_from=x";
+      scope.scheduleRouteRefresh(state.rawTitle, state.pageKey, prior);
+      if (mode === "duplicate") {
+        const from = scope.location.href;
+        scope.location.href += "&vd_source=x";
+        scope.scheduleRouteRefresh(state.rawTitle, state.pageKey, from);
+      }
+      if (mode === "bridge first") {
+        bridge.resolve();
+        await new Promise(setImmediate);
+      }
+      if (mode === "account") state.accountVersion++;
+      if (mode === "deletion") writes.deletionVersion = 1;
+      if (mode === "replacement") state.collectionRefreshContext = null;
+      if (mode === "newer write") writes.version++;
+      if (mode === "newer read") writes.readSeq++;
+      if (mode === "failure") network.reject(Object.assign(new Error("denied"), { status: 400 }));
+      else network.resolve();
+      await submit;
+      bridge.resolve();
+      await new Promise(setImmediate);
+      await fireTimers(scope);
+      assert.equal(scope.isCollectionOperationContextCurrent(owner), false, mode);
+      const keep = ["batch", "single", "bridge first", "duplicate", "undo"].includes(mode);
+      assert.deepEqual(new Map(scope.getPendingEpisodeProgress(writes)), new Map(keep ? [[1002, type]] : []), mode);
+      assert.deepEqual(history, keep && type === 2 ? [1002] : [], mode);
+    }
+  });
+
+  test(label + ": a reset crossing a tracking rewrite clears only the old fragments under the notification lock", async () => {
+    for (const mode of ["same", "duplicate", "new fragment", "late rewrite", "during write",
+      "binding", "missed change", "account", "token", "cancelled", "lost storage", "failed cleanup"]) {
+      const scope = routeHarness(source, extension, [
+        "patchEpisodes", "applyProgressTarget", "inheritPendingEpisodeProgress", "isEpisodeWriteUncertain",
+        "isManualProgressBindingCurrent", "clearCollectionSegmentProgressForSubject", "updateStoredCollectionSegmentProgress",
+        "normalizeCollectionSegmentProgress",
+      ]);
+      const { state } = scope;
+      const network = deferred(), bridge = deferred(), storage = deferred(), events = [];
+      const entry = { completed: [1], updatedAt: Date.now() };
+      let rows = { "BV|old|101|1|11": entry, "BV|split|101|2|11": entry,
+        "BV|peer|101|1|12": entry, "BV|other|202|1|11": entry };
+      let held = false, reentered = false, locks = 0;
+      Object.assign(scope, {
+        URL, STORAGE: { token: "token", collectionSegmentProgress: "segments" },
+        MAX_COLLECTION_SEGMENTS: 32, COLLECTION_SEGMENT_PROGRESS_MAX_AGE_MS: 86400000, COLLECTION_SEGMENT_PROGRESS_MAX_ENTRIES: 100,
+        getNormalEpisodes: () => state.episodes, hasCollection: () => Boolean(state.collection),
+        getEpisodeCollectionType: id => id === 1001 ? 2 : 0,
+        ensureCollectionForEpisodeSync: noop, setBusy: noop, cancelPendingAutoWatch: noop,
+        refreshPageInitialState: () => bridge.promise,
+        bgmRequest: () => scope.trackCollectionWrite(network.promise, 101, 0),
+        withBindingsLock: async task => {
+          if (mode === "late rewrite") await storage.promise;
+          locks++;
+          if (held) reentered = true;
+          held = true;
+          try { return await task(); } finally { held = false; }
+        },
+        readValueFresh: async key => key === "token" ? mode === "token" ? "token-b" : state.token : "{}",
+        readJsonValueFresh: async key => {
+          if (mode === "lost storage" && !held) throw Error("offline");
+          return key === "segments" ? structuredClone(rows) : {};
+        },
+        writeJsonValueAsync: async (_key, value) => {
+          if (mode === "failed cleanup") throw Error("offline");
+          events.push(["clear", held]);
+          rows = value;
+          if (mode === "during write") rewrite();
+        },
+      });
+      Object.assign(state, {
+        accountId: 11, checkProgressBinding: () => mode !== "missed change",
+        notifyEpisodeChange: async () => events.push(["notify", held]),
+      });
+      const owner = scope.captureCollectionOperationContext();
+      owner.progressRetry = {};
+      const queue = { latest: owner, tail: null };
+      state.manualProgressWrites = new Map([["0:101", queue]]);
+      const submit = scope.applyProgressTarget(0, owner, queue, [1001, 1002]);
+      scope.next = { pageKey: state.pageKey, rawTitle: state.rawTitle, subjectId: mode === "binding" ? 202 : 101, episodeNo: 1 };
+      const rewrite = () => {
+        const prior = scope.location.href;
+        scope.location.href += "&spm_id_from=x";
+        scope.scheduleRouteRefresh(state.rawTitle, state.pageKey, prior);
+      };
+      if (mode !== "late rewrite" && mode !== "during write") rewrite();
+      if (mode === "account") state.accountVersion++;
+      if (mode === "cancelled") queue.latest = {};
+      network.resolve();
+      await new Promise(setImmediate);
+      assert.equal(held, false, mode);
+      if (mode === "new fragment" || mode === "duplicate") {
+        rows["BV|split|101|2|11"] = { completed: [1, 2], updatedAt: entry.updatedAt + 1 };
+        rows["BV|new|101|3|11"] = entry;
+      }
+      if (mode === "late rewrite") {
+        // The reply has arrived. A new watch can use the very same key
+        // before the metadata rewrite and the old cleanup get their turn.
+        rows["BV|split|101|2|11"] = { ...entry, updatedAt: entry.updatedAt + 1 };
+        rewrite();
+        storage.resolve();
+        await new Promise(setImmediate);
+        assert.equal(held, false, mode);
+      }
+      if (mode === "duplicate") rewrite();
+      bridge.resolve();
+      await submit;
+      const accepted = ["same", "duplicate", "new fragment", "late rewrite", "during write"].includes(mode);
+      assert.equal(reentered, false, mode);
+      assert.equal(/本地分段/.test(state.error), mode === "lost storage" || mode === "failed cleanup", mode);
+      if (mode === "during write") assert.equal(locks, 1, "cleared fragments and cancellation stay in one lock");
+      assert.deepEqual(events, accepted ? [["clear", true], ["notify", true]] : [["notify", true]], mode);
+      assert.equal(Object.hasOwn(rows, "BV|old|101|1|11"), !accepted, mode);
+      assert.equal(Object.hasOwn(rows, "BV|split|101|2|11"), mode !== "same" && mode !== "during write", mode);
+      if (mode === "new fragment" || mode === "duplicate" || mode === "late rewrite") {
+        const split = rows["BV|split|101|2|11"];
+        assert.deepEqual(Array.from(split.completed), [mode === "late rewrite" ? 1 : 2], mode);
+        assert.equal(split.updatedAt, entry.updatedAt + 1, mode);
+      }
+      assert.equal(Object.hasOwn(rows, "BV|new|101|3|11"), mode === "new fragment" || mode === "duplicate", mode);
+      assert.ok(rows["BV|peer|101|1|12"] && rows["BV|other|202|1|11"], mode);
+    }
+  });
+
+  test(label + ": a tracking rewrite keeps only unsubmitted counts when the other tab changes progress", async () => {
+    for (const mode of ["submitted", "same number", "other number", "first half", "rejected", "queued"]) {
+      const scope = routeHarness(source, extension, ["patchEpisodes", "inheritPendingEpisodeProgress", "isEpisodeWriteUncertain"]);
+      const { state } = scope;
+      const network = deferred(), listeners = {};
+      Object.assign(scope, {
+        URL, getNormalEpisodes: () => state.episodes, hasCollection: () => true,
+        ensureCollectionForEpisodeSync: noop, recordEpisodeSync: noop,
+        bgmRequest: () => scope.trackCollectionWrite(network.promise, 101, 0),
+      });
+      const field = { value: "2", defaultValue: "1", addEventListener: (name, fn) => { listeners[name] = fn; } };
+      scope.panel.querySelector = selector => selector.includes("progress") ? field : null;
+      scope.bindPanelInputDrafts(scope.panel);
+      const owner = scope.captureCollectionOperationContext();
+      owner.progressInput = field.value;
+      const manual = { latest: owner, tail: null };
+      state.manualProgressWrites = new Map([["0:101", manual]]);
+      const target = mode === "first half" ? undefined : [1001, 1002];
+      const sent = scope.patchEpisodes([1002], 2, "", false, owner, undefined, target);
+      if (mode.endsWith("number")) {
+        field.value = mode === "same number" ? "2" : "";
+        listeners.input({ isTrusted: true });
+      }
+      if (mode === "queued") manual.latest = scope.captureCollectionOperationContext();
+      const prior = scope.location.href;
+      scope.next = { pageKey: state.pageKey, rawTitle: state.rawTitle, subjectId: 101, episodeNo: 1 };
+      scope.location.href += "&spm_id_from=test";
+      scope.scheduleRouteRefresh(state.rawTitle, state.pageKey, prior);
+      if (mode === "rejected") network.reject(Object.assign(new Error("denied"), { status: 403 }));
+      else network.resolve();
+      await sent;
+      await new Promise(setImmediate);
+      await fireTimers(scope);
+      const fresh = { value: "0", defaultValue: "0" };
+      const replacement = { querySelector: selector => selector.includes("progress") ? fresh : null };
+      scope.bindPanelInputDrafts(replacement);
+      scope.restorePanelInputDrafts(replacement, []);
+      assert.equal(fresh.value, mode === "submitted" ? "0" : field.value, mode);
+    }
+  });
+
   for (const role of ["progress", "search-keyword"]) {
     test(label + ": only a tracking rewrite transfers the edited " + role + " to a replacement panel", async () => {
       for (const mode of ["tracking", "duplicate", "part", "late part", "binding", "token", "account", "untouched"]) {
