@@ -187,7 +187,17 @@
     const manual = owner && state.manualProgressWrites?.get(`${owner.accountVersion}:${owner.subjectId}`);
     // A threshold crossing can queue behind this batch's lock. Its unsent
     // mark expires with the route, but the submitted batch still owns its reply.
-    const submitted = manual && manual.refreshOwner === owner && manual.submitted?.size && !state.autoEpisodeSyncing?.writing
+    const automatic = state.autoEpisodeSyncing;
+    const previousOperation = op => op?.pageContext?.href === previousHref && op.pageContext.routeSeq === routeRefreshSeq
+      && op.pageContext.pageKey === state.pageKey && op.subjectId === state.subjectId
+      && op.accountVersion === state.accountVersion && op.token === state.token;
+    // Either writer can acquire its lock first. They may have sampled the
+    // same page before either one could share the other's acknowledgements.
+    const overlap = automatic?.submitted?.size && manual?.submitted && (manual.submitted.size || manual.progress?.confirmed.size)
+      && (manual.refreshOwner === owner || automatic === owner) && previousOperation(automatic) && previousOperation(manual.refreshOwner);
+    // A completed click can still be awaiting its GET, and an applied
+    // playback mark can still be deleting its exact fragment snapshot.
+    const submitted = overlap || (manual?.submitted?.size && manual.refreshOwner === owner && (!automatic?.writing || !automatic.applied))
       ? manual.submitted : null;
     // A reset may still be queued for fragment cleanup after a previous
     // metadata refresh accepted its reply. Follow only that direct successor.
@@ -202,15 +212,20 @@
     // undo. A second tracking rewrite can arrive while the bridge is pending.
     if (!trackingOnly) state.routeProgressOwner = null;
     else if (!state.routeRefreshPending) {
-      state.routeProgressOwner = (owner?.progressRefresh?.confirmed.size || submitted || clearing) && owner.pageContext.href === previousHref
-        && owner.pageContext.routeSeq === routeRefreshSeq && owner.pageContext.pageKey === state.pageKey
-        && !state.collectionEditContext?.deleting ? owner : null;
+      state.routeProgressOwner = (owner?.progressRefresh?.confirmed.size || submitted || clearing)
+        && previousOperation(owner) && !state.collectionEditContext?.deleting ? owner : null;
       if (submitted && state.routeProgressOwner) {
         // Wait only for dispatched PATCHes, never a queued click or the
         // second half of a target. The original operation stays expired.
         const sent = [...submitted];
-        const { version, count, readSeq, publishedRead } = getCollectionWriteState(owner.subjectId);
-        owner.episodeTrackingReady = Promise.allSettled(sent.map(([request]) => request)).then(results => {
+        const clicks = sent.length;
+        if (overlap) sent.push(...automatic.submitted);
+        const writes = getCollectionWriteState(owner.subjectId);
+        const { version, count, readSeq, publishedRead } = writes;
+        // Each reply releases its own lock. A different page can undo the
+        // first accepted mark before the other reply reaches this bridge.
+        const replies = sent.map(([request]) => Promise.resolve(request).then(() => writes.remoteProgressVersion));
+        owner.episodeTrackingReady = Promise.allSettled(replies).then(results => {
           if (state.routeProgressOwner !== owner || state.collectionRefreshContext !== owner) return;
           const progress = { ...manual.progress, confirmed: new Map(manual.progress.confirmed) };
           results.forEach((result, index) => {
@@ -221,6 +236,15 @@
             if (finalTarget && manual.latest === owner && state.routePanelDraft?.role === "progress"
               && state.routePanelDraft.value === owner.progressInput) state.routePanelDraft = null;
             confirmEpisodeProgress(progress, ids, type);
+            const remote = writes.progressStale?.acknowledged;
+            if (result.value !== writes.remoteProgressVersion && remote && !expireEpisodeAcknowledgements(remote)) {
+              for (const id of ids) if (remote.confirmed.has(id) && remote.confirmed.get(id) !== type) {
+                (progress.changedElsewhere ??= new Set()).add(id);
+              }
+            }
+            if (index >= clicks && automatic.segmentProgressKey && automatic.segmentProgressSnapshot) {
+              owner.trackingSegment = [automatic.segmentProgressKey, automatic.segmentProgressSnapshot];
+            }
             const changes = owner.trackingChanges ??= new Map();
             for (const id of ids) changes.set(id, type);
           });
@@ -228,7 +252,6 @@
         });
       }
     }
-    const automatic = state.autoEpisodeSyncing;
     let playback = trackingOnly && state.autoWatchLastVideo ? state.routePlayback : null;
     if (trackingOnly && state.autoWatchLastVideo && !state.routeRefreshPending && state.autoWatchLastVideoKey && state.subject && state.collection
       && !state.busy && !state.collectionEditContext?.deleting && !subjectBundleRequests.size

@@ -228,6 +228,49 @@ module.exports = async function playlist({ page, io, isExt, log, panel, action, 
   log("独立作品从各自第一集起算，保留原始 P 号", [[411, 1], [413, 4], [414, 5], [415, 7]],
     (await mappings()).map(rule => [rule.subjectId, rule.sourceStart]));
 
+  // An AV page can receive the entire menu after the first title result.
+  // The old upload's unowned promo card must not identify the playing P.
+  const avUrl = url.replace(video, "av123") + "?p=2";
+  const avData = { ...saved, "biligumi.whitelist": JSON.stringify(["123456"]) };
+  const avFixture = { ...initial, splitSeason: { subjects: [subject(733, 1, 3, 1)] },
+    titleReply: { ...initial.titleReply, kind: "preview", season: 1 } };
+  let avBody = html(isExt, video).replaceAll("测试动画 第1集", "测试动画（预告+正片）")
+    .replace('"videos":1', '"videos":2,"aid":123')
+    .replace("<aside", '<div class="video-episode-card__info-playing">上一个投稿 PV</div><aside');
+  if (isExt) {
+    await page.goto("about:blank");
+    await io.evaluate(async ({ data, settings }) => {
+      Object.assign(fixture, data);
+      await chrome.storage.local.set(settings);
+    }, { data: avFixture, settings: avData });
+  } else {
+    avBody = avBody.replace("<script>", "<script>Object.assign(fixture.store," + JSON.stringify(avData)
+      + ");Object.assign(fixture," + JSON.stringify(avFixture) + ");(" + mockAi + ")([]);");
+  }
+  await page.route(avUrl, route => route.fulfill({ contentType: "text/html; charset=utf-8", body: avBody }), { times: 1 });
+  await page.goto(avUrl);
+  await page.locator("video").evaluate(loadMedia, { seconds: 120, start: 3 });
+  await enabled.waitFor();
+  await io.evaluate(() => {
+    fixture.titleReply = { ...fixture.titleReply, kind: "main" };
+    fixture.aiWait = true;
+  });
+  await page.evaluate(() => {
+    document.querySelector(".video-episode-card__info-playing").remove();
+    const menu = document.createElement("div");
+    menu.className = "multi-p";
+    menu.innerHTML = '<div class="page-list"><div class="page-item">预告片</div><div class="page-item active">夏日来信</div></div>';
+    document.querySelector(".left-container").appendChild(menu);
+  });
+  await release();
+  await enabled.click();
+  await panel.locator(".biligumi-episode").first().waitFor();
+  log("AV 的 P2 晚到时只核对新标题，不把旧预告保存为正片的排除项", [[[2, "", ""], [2, "夏日来信", ""]], []], [
+    await io.evaluate(() => fixture.ai.filter(row => !row.schema).map(({ fields }) =>
+      [fields.partNumber, fields.partTitle, fields.selectedVideo])),
+    Object.keys(JSON.parse(await readStorage("biligumi.bindings"))).filter(name => name.startsWith("ai-extra:")),
+  ]);
+
   const long = { ...initial, splitSeason: { subjects: [subject(305, 1, 6, 1)] },
     playlistReply: { choice: 1, videoKind: "multi", ranges: [] } };
   await open("测试动画 第一季 01–06话 一口气看完", [], long, { ...saved,

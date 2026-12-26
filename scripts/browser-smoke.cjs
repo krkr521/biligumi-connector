@@ -1162,6 +1162,71 @@ async function tabs({ ctx, io, page, isExt, log }) {
   const cleared = Date.now() + 5000;
   while ((await pieces()).length > 1 && Date.now() < cleared) await wait(25);
   log("清零与换网址重叠时，仅保留另一页刚看完的下半集", [[2], []], [await pieces(), await readProgress()]);
+
+  // Hold a manual click and a playback mark separately. A URL rewrite
+  // neither cancels a dispatched write nor outranks a later undo.
+  await second.goto("about:blank");
+  await io.evaluate(async ({ ext, data }) => {
+    fixture.progress = [];
+    if (ext) await chrome.storage.local.set(data);
+    else {
+      localStorage.setItem("mockProgress", "[]");
+      Object.assign(fixture.store, data);
+    }
+  }, { ext: isExt, data: {
+    "biligumi.bindings": JSON.stringify({ [video]: 101 }), "biligumi.episodeChange": "",
+    "biligumi.collectionMappings": "{}", "biligumi.syncHistory": "{}",
+    "biligumi.autoWatchThresholds": JSON.stringify({ 123456: 50 }),
+  } });
+  const target = url + "?case=tabs";
+  const body = html(isExt, video).replaceAll("测试动画 第1集", "测试动画 第2集");
+  await page.route(target, route => route.fulfill({ contentType: "text/html; charset=utf-8", body }), { times: 1 });
+  await page.goto(target);
+  await page.bringToFront();
+  await page.locator('.biligumi-episode.current[data-episode-id="1002"]').waitFor();
+  const player = page.locator("video");
+  await player.evaluate(loadMedia, { seconds: 3, start: 0.1 });
+  await page.waitForFunction(() => !document.querySelector("video").seeking);
+  await io.evaluate(() => { fixture.holdBatch = true; });
+  const firstEpisode = '[data-action="toggle-episode"][data-episode-id="1001"]';
+  await page.locator(firstEpisode).click();
+  await waitForPatch();
+  await io.evaluate(() => {
+    fixture.releaseClick = fixture.releaseBatch;
+    delete fixture.releaseBatch;
+    fixture.holdBatch = true;
+  });
+  await player.evaluate(el => el.play());
+  await waitForPatch();
+  await player.evaluate(el => el.pause());
+  await page.evaluate(() => {
+    history.replaceState({}, "", location.href + "&spm_id_from=concurrent");
+    document.body.appendChild(document.createElement("i")).remove();
+  });
+  await wait(200);
+  await io.evaluate(() => {
+    fixture.releasePlayback = fixture.releaseBatch;
+    fixture.releaseClick();
+  });
+  const accepted = Date.now() + 5000;
+  while (!(await readProgress()).includes(1001) && Date.now() < accepted) await wait(25);
+  await second.goto(target);
+  await second.bringToFront();
+  await second.locator(firstEpisode + ".done").waitFor();
+  await second.locator(firstEpisode).click();
+  await second.locator(firstEpisode + ":not(.done)").waitFor();
+  assert.deepEqual(await readProgress(), []);
+  await io.evaluate(() => fixture.releasePlayback());
+  await page.bringToFront();
+  const latest = '.biligumi-episode.done[data-episode-id="1002"]';
+  for (const tab of [page, second]) await tab.locator(latest).waitFor();
+  const historyIds = async () => Object.values(await stored("biligumi.syncHistory")).map(row => row.episodeId).sort();
+  const saved = Date.now() + 5000;
+  while ((await historyIds()).length < 2 && Date.now() < saved) await wait(25);
+  log("两笔进度都保留成功历史，两页同时显示中途撤销后的结果", [[1002], [1001, 1002], 0, 0], [
+    await readProgress(), await historyIds(), await page.locator(firstEpisode + ".done").count(),
+    await second.locator(firstEpisode + ".done").count(),
+  ]);
 }
 (async () => {
   if (phase === "bench") return run(false);

@@ -4429,7 +4429,17 @@
     const manual = owner && state.manualProgressWrites?.get(`${owner.accountVersion}:${owner.subjectId}`);
     // A threshold crossing can queue behind this batch's lock. Its unsent
     // mark expires with the route, but the submitted batch still owns its reply.
-    const submitted = manual && manual.refreshOwner === owner && manual.submitted?.size && !state.autoEpisodeSyncing?.writing
+    const automatic = state.autoEpisodeSyncing;
+    const previousOperation = op => op?.pageContext?.href === previousHref && op.pageContext.routeSeq === routeRefreshSeq
+      && op.pageContext.pageKey === state.pageKey && op.subjectId === state.subjectId
+      && op.accountVersion === state.accountVersion && op.token === state.token;
+    // Either writer can acquire its lock first. They may have sampled the
+    // same page before either one could share the other's acknowledgements.
+    const overlap = automatic?.submitted?.size && manual?.submitted && (manual.submitted.size || manual.progress?.confirmed.size)
+      && (manual.refreshOwner === owner || automatic === owner) && previousOperation(automatic) && previousOperation(manual.refreshOwner);
+    // A completed click can still be awaiting its GET, and an applied
+    // playback mark can still be deleting its exact fragment snapshot.
+    const submitted = overlap || (manual?.submitted?.size && manual.refreshOwner === owner && (!automatic?.writing || !automatic.applied))
       ? manual.submitted : null;
     // A reset may still be queued for fragment cleanup after a previous
     // metadata refresh accepted its reply. Follow only that direct successor.
@@ -4444,15 +4454,20 @@
     // undo. A second tracking rewrite can arrive while the bridge is pending.
     if (!trackingOnly) state.routeProgressOwner = null;
     else if (!state.routeRefreshPending) {
-      state.routeProgressOwner = (owner?.progressRefresh?.confirmed.size || submitted || clearing) && owner.pageContext.href === previousHref
-        && owner.pageContext.routeSeq === routeRefreshSeq && owner.pageContext.pageKey === state.pageKey
-        && !state.collectionEditContext?.deleting ? owner : null;
+      state.routeProgressOwner = (owner?.progressRefresh?.confirmed.size || submitted || clearing)
+        && previousOperation(owner) && !state.collectionEditContext?.deleting ? owner : null;
       if (submitted && state.routeProgressOwner) {
         // Wait only for dispatched PATCHes, never a queued click or the
         // second half of a target. The original operation stays expired.
         const sent = [...submitted];
-        const { version, count, readSeq, publishedRead } = getCollectionWriteState(owner.subjectId);
-        owner.episodeTrackingReady = Promise.allSettled(sent.map(([request]) => request)).then(results => {
+        const clicks = sent.length;
+        if (overlap) sent.push(...automatic.submitted);
+        const writes = getCollectionWriteState(owner.subjectId);
+        const { version, count, readSeq, publishedRead } = writes;
+        // Each reply releases its own lock. A different page can undo the
+        // first accepted mark before the other reply reaches this bridge.
+        const replies = sent.map(([request]) => Promise.resolve(request).then(() => writes.remoteProgressVersion));
+        owner.episodeTrackingReady = Promise.allSettled(replies).then(results => {
           if (state.routeProgressOwner !== owner || state.collectionRefreshContext !== owner) return;
           const progress = { ...manual.progress, confirmed: new Map(manual.progress.confirmed) };
           results.forEach((result, index) => {
@@ -4463,6 +4478,15 @@
             if (finalTarget && manual.latest === owner && state.routePanelDraft?.role === "progress"
               && state.routePanelDraft.value === owner.progressInput) state.routePanelDraft = null;
             confirmEpisodeProgress(progress, ids, type);
+            const remote = writes.progressStale?.acknowledged;
+            if (result.value !== writes.remoteProgressVersion && remote && !expireEpisodeAcknowledgements(remote)) {
+              for (const id of ids) if (remote.confirmed.has(id) && remote.confirmed.get(id) !== type) {
+                (progress.changedElsewhere ??= new Set()).add(id);
+              }
+            }
+            if (index >= clicks && automatic.segmentProgressKey && automatic.segmentProgressSnapshot) {
+              owner.trackingSegment = [automatic.segmentProgressKey, automatic.segmentProgressSnapshot];
+            }
             const changes = owner.trackingChanges ??= new Map();
             for (const id of ids) changes.set(id, type);
           });
@@ -4470,7 +4494,6 @@
         });
       }
     }
-    const automatic = state.autoEpisodeSyncing;
     let playback = trackingOnly && state.autoWatchLastVideo ? state.routePlayback : null;
     if (trackingOnly && state.autoWatchLastVideo && !state.routeRefreshPending && state.autoWatchLastVideoKey && state.subject && state.collection
       && !state.busy && !state.collectionEditContext?.deleting && !subjectBundleRequests.size
@@ -4680,7 +4703,8 @@
     let progress = null;
     if (owner && owner === state.collectionRefreshContext && (owner.progressRefresh || clearing)
       && !titleChanged && !pageKeyChanged && !routeSelectionChanged && (state.collection || (clearing && !state.collectionStatusKnown))
-      && !state.collectionEditContext?.deleting && !state.autoEpisodeSyncing?.writing && shouldRenderFullPanel()) {
+      && !state.collectionEditContext?.deleting && (!state.autoEpisodeSyncing?.writing || owner.episodeTrackingReady)
+      && shouldRenderFullPanel()) {
       // Transfer only the acknowledgement. Old manual callbacks must keep
       // their expired page context, and the original five-minute clock stands.
       const next = {
@@ -4699,6 +4723,11 @@
           if (type === 2) marks.push(id);
         }
         if (marks.length) recordEpisodeSync(marks);
+        if (owner.trackingSegment) clearCurrentCollectionSegmentProgress(...owner.trackingSegment).catch(() => {
+          if (state.collectionRefreshContext !== next || !isCollectionOperationContextCurrent(next) || state.error) return;
+          state.error = "章节已标记，但未能清除本地分段记录。";
+          render();
+        });
         next.progressRefresh = { ...owner.progressRefresh, confirmed: new Map(confirmed) };
         progress = next;
       } else if (clearing && isCollectionOperationContextCurrent(next)) {
@@ -8694,10 +8723,11 @@
     const previous = !repeatsHeading(pageTitle) && getStaleVideoCaption();
     if (previous && normalizeBindingToken(normalizeTitleText(videoTitle)) !== previous) pageTitle = "";
     const bvid = getBvIdFromUrl();
-    const av = bvid ? null : getCurrentAvEpisodePart();
+    const av = bvid ? null : getCurrentAvEpisodePart(true);
     const archive = bvid || av?.bvid;
     const nodes = archive ? getVideoPartListNodes(archive) : [];
     const part = bvid ? getCurrentVideoPartContext(nodes) : av;
+    const partNumber = part?.partNo || (bvid ? null : getCurrentPartNoFromUrl());
     const initial = getPageInitialState();
     const video = initial.videoData || initial.videoInfo || {};
     const current = part?.bvid && String(video.bvid || initial.bvid || "").toUpperCase() === part.bvid;
@@ -8715,11 +8745,13 @@
     }
     const sameArchive = current && (!initial.bvid || String(initial.bvid).toUpperCase() === part.bvid);
     const uploads = part && getAiCollectionUploads(part.bvid, sameArchive ? video : null);
-    const selectedVideo = uploads?.currentTitle || getAiSelectedVideo(part?.bvid);
+    // On AV links an anonymous card can still belong to the old video.
+    // Keep the URL position even before the new archive is identifiable.
+    const selectedVideo = uploads?.currentTitle || (part?.bvid ? getAiSelectedVideo(part.bvid, !bvid) : "");
     // If a menu only exposes its active heading, don't pass a multi-P
     // archive label to the model as though it were the playing episode.
     // Before the menu loads, the P in the URL is only a lower bound.
-    const currentPartCount = Math.max(part?.partCount || 0, sameArchive ? getArchivePartCount(part.bvid, initial) : 0,
+    const currentPartCount = Math.max(part?.partCount || partNumber || 0, sameArchive ? getArchivePartCount(part.bvid, initial) : 0,
       ...nearbyParts.map(row => row.partNumber));
     const countKnown = (sameArchive && !video.pageCountInferred && Number(video.videos) === currentPartCount)
       || (nodes.length === currentPartCount && !nodes.pendingCount);
@@ -8728,11 +8760,11 @@
     return {
       pageTitle, videoTitle, seriesTitle: getSeriesTitle(),
       collectionTitle: getBilibiliCollectionTitle(true),
-      selectedVideo, partTitle, partNumber: part?.partNo || null, episodeLabel: "",
+      selectedVideo, partTitle, partNumber, episodeLabel: "",
       // Retain the same count for playlistMatch before the sidebar loads,
       // even on a standalone upload with no collection heading.
       ...(Number.isSafeInteger(currentPartCount) && currentPartCount > 1 && currentPartCount <= 10000 ? { currentPartCount } : {}),
-      ...(part && !countKnown ? { currentPartCountInferred: true } : {}),
+      ...(partNumber && !countKnown ? { currentPartCountInferred: true } : {}),
       ...(outer ? { collectionUploads: { currentTitle: outer.currentTitle, otherTitles: outer.otherTitles,
         ...(countKnown ? { currentPartCount } : {}) } } : {}),
       ...(nearbyParts.length ? { nearbyParts } : {}),
@@ -8795,7 +8827,7 @@
       ? number : null;
   }
 
-  function getAiSelectedVideo(bvid) {
+  function getAiSelectedVideo(bvid, requireOwner = false) {
     const selectors = [
       ".video-pod__item .simple-base-item.active:is(.head,.normal)",
       ".video-pod__item:is(.active,.on), .video-pod__item [class*='base-item']:is(.active,.on)",
@@ -8804,7 +8836,7 @@
     for (const selector of selectors) {
       for (const node of document.querySelectorAll(selector)) {
         const owner = getVideoPartNodeBvid(node.closest(".video-pod__item, [data-bvid]") || node);
-        if (owner === null || (owner && owner !== bvid) || !isCurrentVideoLabel(node, bvid)) continue;
+        if (owner === null || (requireOwner && !owner) || (owner && owner !== bvid) || !isCurrentVideoLabel(node, bvid)) continue;
         const title = getVideoPartNodeTitle(node.querySelector(".title") || node);
         if (title) return title;
       }
@@ -9097,10 +9129,11 @@
     // A whole-BV or season alias must never mark its other parts as extras.
     // Use only the public playback identity, never a title or account token.
     function nonMainBindingKey() {
-      if (/^\/video\/BV/i.test(state.routeSelectionKey)) {
-        const part = getCurrentVideoPartContext();
+      if (/^\/video\/(?:BV|av)/i.test(state.routeSelectionKey)) {
+        const av = /^\/video\/av/i.test(state.routeSelectionKey);
+        const part = av ? getCurrentAvEpisodePart(true) : getCurrentVideoPartContext();
         if (!part || (part.partCount > 1 && !part.title)) return "";
-        return "ai-extra:" + part.bvid + ":p" + part.partNo;
+        if (!av) return "ai-extra:" + part.bvid + ":p" + part.partNo;
       }
       const key = getCurrentVideoProgressKey();
       return key ? "ai-extra:" + key : "";
@@ -9204,7 +9237,14 @@
       if (!enabled || timer || state.routeRefreshPending) return;
       if (mutations.some(change => {
         const el = change.target.nodeType === 1 ? change.target : change.target.parentElement;
-        return el?.closest?.("h1, title, .video-pod, .multi-p, #multi_page, .bpx-player-ctrl-eplist-episodes-content, .up-name, .up-info-container, .up-panel-container, .membersinfo-container");
+        const menus = ".video-pod, .multi-p, #multi_page, .bpx-player-ctrl-eplist-episodes-content";
+        if (el?.closest?.(menus + ", h1, title, .up-name, .up-info-container, .up-panel-container, .membersinfo-container")) return true;
+        // Mounting a prebuilt menu changes its parent, not a descendant.
+        // Let sync compare the current row before scheduling another call.
+        for (const node of change.addedNodes || []) {
+          if (node.nodeType === 1 && (node.matches?.(menus) || (node.firstElementChild && node.querySelector?.(menus)))) return true;
+        }
+        return false;
       })) sync();
     }
 
@@ -9442,11 +9482,13 @@
         const repeated = name === series || (name.startsWith(series) && /^第\d+(?:\.\d+)?[话話集]/.test(name.slice(series.length)));
         return JSON.stringify([state.accountVersion, state.routeSelectionKey, episode, name, repeated ? "" : series, extra]);
       }
-      const part = getCurrentVideoPartContext();
+      const av = /^\/video\/av/i.test(state.routeSelectionKey);
+      const part = av ? getCurrentAvEpisodePart(true) : getCurrentVideoPartContext();
+      const partNo = part?.partNo || (av ? getCurrentPartNoFromUrl() : null);
       // Mounting a sidebar that repeats the preloaded title must not
       // discard the existing verdict or release the automatic default.
       const title = part?.title || (part?.partCount > 1 ? getAiPagePartTitle(part.bvid, part.partNo) : "");
-      return JSON.stringify([state.accountVersion, state.routeSelectionKey, getPageTitle(true), part?.partNo, title]);
+      return JSON.stringify([state.accountVersion, state.routeSelectionKey, getPageTitle(true), partNo, title]);
     }
 
     function rememberVideoDecision(stamp, id, reply, position = null) {
@@ -13837,8 +13879,7 @@
       }
       handledChanges ??= new Set(changes(previous).map(row => row[0]));
       const known = handledChanges.has(key);
-      const progress = state.collectionRefreshContext?.progressRefresh;
-      const noteChanges = (ids) => {
+      const noteChanges = (progress, ids) => {
         if (!progress?.confirmed.size) return;
         for (const id of ids) {
           if (progress.confirmed.has(id)) (progress.changedElsewhere ??= new Set()).add(id);
@@ -13877,7 +13918,14 @@
       getCollectionWriteState(state.subjectId).pendingEpisodeReplies?.forEach(reply => {
         if (reply.waitingForRelay && targets.includes(reply.id)) reply.superseded = true;
       });
-      noteChanges(ids);
+      const owner = state.collectionRefreshContext;
+      noteChanges(owner?.progressRefresh, ids);
+      // A click and a playback mark can still share live acknowledgements
+      // before the last reply snapshots them for the follow-up GET.
+      const manual = state.manualProgressWrites?.get(state.accountVersion + ":" + state.subjectId);
+      if (manual && manual.refreshOwner === owner) noteChanges(manual.progress, ids);
+      const automatic = state.autoEpisodeSyncing;
+      if (automatic && automatic === owner) noteChanges(automatic.progress, ids);
     };
   }
 
@@ -14797,24 +14845,23 @@
             && hasCollection() && getNormalEpisodes().some(ep => ep.id === id), authorize)),
         expectNoContent: true,
       });
-      // A tracking rewrite can finish on either side of the network reply.
-      // Validate the refreshed identity before accepting success or failure.
-      if (automatic) await Promise.resolve(request).finally(() => automatic.trackingReady);
-      else {
-        if (manual) {
-          // Only remove fragments present when this reset started. A
-          // different player can earn a new fragment before the reply.
-          if (type === 0 && context.progressRetry?.publishReset && state.accountId) {
-            context.progressRetry.segmentSnapshot = readJsonValueFresh(STORAGE.collectionSegmentProgress, {}).catch(() => null);
-          }
-          submitted = request;
-          (manual.submitted ??= new Map()).set(submitted, {
-            ids: episodeIds, type, current: () => !reply.superseded && deletionVersion === writes.deletionVersion,
-            finalTarget: !!batchIds,
-          });
+      // A click and a playback mark on different episodes may both be
+      // in flight. Keep both replies available to a tracking-only refresh.
+      const pending = automatic || manual;
+      if (pending) {
+        // Only remove fragments present when this reset started. A
+        // different player can earn a new fragment before the reply.
+        if (type === 0 && context.progressRetry?.publishReset && state.accountId) {
+          context.progressRetry.segmentSnapshot = readJsonValueFresh(STORAGE.collectionSegmentProgress, {}).catch(() => null);
         }
-        await request;
+        submitted = request;
+        (pending.submitted ??= new Map()).set(submitted, {
+          ids: episodeIds, type, current: () => !reply.superseded && deletionVersion === writes.deletionVersion,
+          finalTarget: !!batchIds,
+        });
       }
+      if (automatic) await Promise.resolve(request).finally(() => automatic.trackingReady);
+      else await request;
       if (reply.superseded || deletionVersion !== writes.deletionVersion) return false;
       retireEarlier();
       // A waiting retry can acquire our lock before an asynchronous
@@ -14848,7 +14895,7 @@
       if (message) return handleCollectionOperationFailure(context, message, error);
       throw error;
     } finally {
-      if (submitted) manual?.submitted?.delete(submitted);
+      if (submitted) (automatic || manual)?.submitted?.delete(submitted);
       release?.();
       context.finishEpisodeReceipt?.();
       replies.delete(reply);
@@ -24570,7 +24617,7 @@
 
   // Legacy AV links do not establish a BV binding. Use a verified archive
   // only to read the ordinary episode label and recheck it before marking.
-  function getCurrentAvEpisodePart() {
+  function getCurrentAvEpisodePart(forAi = false) {
     const aid = /^\/video\/av0*([1-9]\d*)\/?$/i.exec(location.pathname)?.[1];
     if (!aid) return null;
     const partNo = getCurrentPartNoFromUrl() || 1;
@@ -24618,8 +24665,11 @@
     if (!verifiedBvid) return null;
     const nodes = getVideoPartListNodes(verifiedBvid);
     const active = nodes.filter(isActiveVideoPartNode);
-    if (nodes.length !== partCount || active.length !== 1 || active[0] !== nodes[partNo - 1]) return null;
+    // A verified archive can supply its preloaded P title to AI before
+    // the menu catches up. Progress still needs the actual playing row.
+    if (nodes.length !== partCount || active.length !== 1 || active[0] !== nodes[partNo - 1]) return forAi ? part : null;
     const title = getVideoPartNodeTitle(active[0]);
+    if (forAi) return { ...part, title };
     const parsed = parseCollectionPartTitle(title);
     if (!title || parsed?.seasonNo || parsed?.explicitFragment || parseLongVideoPartTitle(title)) return null;
     return { ...part, title };

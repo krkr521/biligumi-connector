@@ -316,6 +316,117 @@ for (const [label, file, extension] of [["userscript", USERSCRIPT_PATH, false], 
     }
   });
 
+  test(label + ": a tracking rewrite accepts each submitted click and playback reply once", async () => {
+    for (const start of ["click", "playback", "separate samples"]) {
+      const cases = ["both", "undo", "click rejected", "playback rejected", "both rejected", "duplicate",
+        "account", "binding", "part", "deletion", "peer undo"];
+      if (start === "playback") cases.push("click reading", "peer during read");
+      if (start === "click") cases.push("playback cleaning");
+      for (const mode of cases) {
+        const scope = routeHarness(source, extension, [
+          "patchEpisodes", "toggleEpisode", "finishManualProgressQueue", "inheritPendingEpisodeProgress",
+          "isEpisodeWriteUncertain", "applySingleEpisodeProgress", "bindEpisodeProgressChanges",
+          "readEpisodeRetryReceipts", "getEpisodeCollectionType", "applyLocalEpisodeProgress",
+        ]);
+        const { state } = scope;
+        const click = deferred(), mark = deferred(), read = deferred(), bridge = deferred();
+        const sent = [], history = [], cleared = [];
+        Object.assign(scope, {
+          URL, getNormalEpisodes: () => state.episodes, hasCollection: () => Boolean(state.collection),
+          ensureCollectionForEpisodeSync: noop, ensureToken: noop, setBusy: noop, cancelPendingAutoWatch: noop,
+          refreshPageInitialState: () => bridge.promise, recordEpisodeSync: ids => history.push(...ids),
+          clearCurrentCollectionSegmentProgress: async (...args) => { cleared.push(args); },
+          loadSubjectBundle: () => read.promise,
+          bgmRequest: (_path, { body }) => {
+            const id = body.episode_id[0];
+            sent.push(id);
+            return scope.trackCollectionWrite(id === 1001 ? click.promise : mark.promise, 101, 0);
+          },
+        });
+        const episodes = state.episodes;
+        state.manualProgressWrites = new Map();
+        state.accountId = 11;
+        scope.window.addEventListener = noop;
+        const receive = scope.bindEpisodeProgressChanges();
+        state.notifyEpisodeChange = async () => {};
+        const first = start === "click" ? 1002 : 1001;
+        if (mode !== "undo") state.episodeCollections = [];
+        const writes = scope.getCollectionWriteState(101);
+        const automatic = Object.assign(scope.captureCollectionOperationContext(), {
+          applied: read.promise, progress: { confirmed: new Map(), createdAt: Date.now() },
+          segmentProgressKey: "BV|split|101|2|11", segmentProgressSnapshot: "original",
+        });
+        const submitMark = () => {
+          state.autoEpisodeSyncing = automatic;
+          return scope.patchEpisodes([1002], 2, "", false, automatic);
+        };
+        let playback;
+        if (start === "playback") playback = submitMark();
+        const manual = scope.toggleEpisode(1001, mode === "undo");
+        const queue = state.manualProgressWrites.get("0:101");
+        if (start === "click") automatic.progress = queue.progress;
+        if (!playback) playback = submitMark();
+        assert.equal(writes.count, 2);
+        if (mode === "click reading" || mode === "peer during read") {
+          // The click finished while its refresh is waiting on the other write.
+          click.resolve();
+          await new Promise(setImmediate);
+          assert.deepEqual(history, [1001]);
+        }
+        if (mode === "playback cleaning") {
+          mark.resolve();
+          assert.equal(await playback, true);
+          scope.confirmEpisodeProgress(automatic.progress, [1002], 2);
+          delete automatic.applied;
+          assert.deepEqual(history, [1002]);
+        }
+        scope.next = { pageKey: state.pageKey, rawTitle: state.rawTitle, subjectId: mode === "binding" ? 202 : 101, episodeNo: 1 };
+        if (mode === "part") scope.next.routeSelectionKey = "video:A:p2";
+        const rewrite = () => {
+          const prior = scope.location.href;
+          scope.location.href += "&spm_id_from=x";
+          scope.scheduleRouteRefresh(state.rawTitle, state.pageKey, prior);
+        };
+        rewrite();
+        if (mode === "duplicate") rewrite();
+        if (mode === "account") state.accountVersion++;
+        if (mode === "deletion") writes.deletionVersion = 1;
+        const failedClick = mode === "click rejected" || mode === "both rejected";
+        const failedMark = mode === "playback rejected" || mode === "both rejected";
+        const finish = (gate, failed) => failed ? gate.reject(Object.assign(Error("denied"), { status: 403 })) : gate.resolve();
+        if (first === 1002) finish(mark, failedMark);
+        else finish(click, failedClick);
+        await new Promise(setImmediate);
+        if (mode.startsWith("peer")) receive("101|peer|1|11|" + first + "|0");
+        if (first === 1002) finish(click, failedClick);
+        else finish(mark, failedMark);
+        read.resolve();
+        bridge.resolve();
+        await Promise.all([manual, playback]);
+        await new Promise(setImmediate);
+        const retired = ["account", "binding", "part", "deletion"].includes(mode);
+        const accepted = new Map();
+        if (!retired && !failedClick) accepted.set(1001, mode === "undo" ? 0 : 2);
+        if (!retired && !failedMark) accepted.set(1002, 2);
+        const message = start + "/" + mode;
+        assert.deepEqual(sent.sort(), [1001, 1002], message);
+        assert.deepEqual(history.sort(), [...accepted.keys()].filter(id => accepted.get(id) === 2), message);
+        const pending = scope.getPendingEpisodeProgress(writes);
+        assert.deepEqual(new Map(pending), accepted, message);
+        if (mode.startsWith("peer")) {
+          // A full GET corroborates the other page's undo of the earlier reply.
+          state.episodes = episodes;
+          state.episodeCollections = episodes.filter(ep => ep.id !== first).map(episode => ({ episode, type: 2 }));
+          scope.reconcileEpisodeProgress(writes, ++writes.readSeq, pending);
+          assert.equal(scope.getEpisodeCollectionType(first), 0, message);
+          assert.equal(scope.getEpisodeCollectionType(first === 1001 ? 1002 : 1001), 2, message);
+        }
+        const clean = accepted.has(1002) && mode !== "playback cleaning";
+        assert.deepEqual(cleared, clean ? [["BV|split|101|2|11", "original"]] : [], message);
+      }
+    }
+  });
+
   test(label + ": a reset crossing a tracking rewrite clears only the old fragments under the notification lock", async () => {
     for (const mode of ["same", "duplicate", "new fragment", "late rewrite", "during write", "queued automatic",
       "after bridge", "after read", "after switch", "after binding", "after part",

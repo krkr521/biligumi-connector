@@ -474,7 +474,7 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
 
   // Legacy AV links do not establish a BV binding. Use a verified archive
   // only to read the ordinary episode label and recheck it before marking.
-  function getCurrentAvEpisodePart(): VideoPart | null {
+  function getCurrentAvEpisodePart(forAi = false): VideoPart | null {
     const aid = /^\/video\/av0*([1-9]\d*)\/?$/i.exec(location.pathname)?.[1];
     if (!aid) return null;
     const partNo = getCurrentPartNoFromUrl() || 1;
@@ -522,8 +522,11 @@ declare const getLongVideoOwnerInfo: typeof import("./long-video").getLongVideoO
     if (!verifiedBvid) return null;
     const nodes = getVideoPartListNodes(verifiedBvid);
     const active = nodes.filter(isActiveVideoPartNode);
-    if (nodes.length !== partCount || active.length !== 1 || active[0] !== nodes[partNo - 1]) return null;
+    // A verified archive can supply its preloaded P title to AI before
+    // the menu catches up. Progress still needs the actual playing row.
+    if (nodes.length !== partCount || active.length !== 1 || active[0] !== nodes[partNo - 1]) return forAi ? part : null;
     const title = getVideoPartNodeTitle(active[0]);
+    if (forAi) return { ...part, title };
     const parsed = parseCollectionPartTitle(title);
     if (!title || parsed?.seasonNo || parsed?.explicitFragment || parseLongVideoPartTitle(title)) return null;
     return { ...part, title };

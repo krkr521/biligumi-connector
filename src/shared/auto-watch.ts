@@ -14,7 +14,7 @@ export type {
 
 type AutoWatchFailure = { count: number; retryAt: number; circuitOpen: boolean };
 type VideoSourceOwner = { selection: string; src: string; duration: number; time: number; preload?: boolean };
-type AutoEpisodeOperation = CollectionOperationContext & AutoWatchMapping & Pick<ManualProgressQueue, "progress"> & {
+type AutoEpisodeOperation = CollectionOperationContext & AutoWatchMapping & Pick<ManualProgressQueue, "progress" | "submitted"> & {
   writing?: boolean;
   failureCancelled?: boolean;
   trackingReady?: Promise<void>;

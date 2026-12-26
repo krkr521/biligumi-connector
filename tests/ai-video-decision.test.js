@@ -1132,6 +1132,96 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(panel.longVideoSpan(202), null);
   });
 
+  test(label + ": inserting a complete part menu outside the old subtree refreshes the current label only once", async () => {
+    for (const nested of [false, true]) {
+      const { api, state, panel, calls, flush, model } = fixture(source, false, "");
+      state.nonMainResults = [];
+      model.kind = "preview";
+      api.getAiPagePartTitle = () => "";
+      await flush();
+      assert.equal(calls.length, 1);
+      assert.equal(panel.isNonMain(), true);
+      const outer = { nodeType: 1, closest: () => null };
+      const inserted = node => panel.observe([{ type: "childList", target: outer, addedNodes: [node] }]);
+      const menu = { nodeType: 1, matches: selector => selector.includes(".multi-p") };
+      const wrapper = { nodeType: 1, firstElementChild: menu, querySelector: selector => menu.matches(selector) ? menu : null };
+      const row = api.getCurrentVideoPartContext();
+      row.title = "夏日来信";
+      model.kind = "main";
+      inserted({ nodeType: 1, matches: () => false });
+      await flush();
+      assert.equal(calls.length, 1, "unrelated additions cannot trigger a paid call");
+      const update = () => inserted(nested ? wrapper : menu);
+      update();
+      await flush();
+      assert.deepEqual(calls.map(fields => fields.partTitle), ["", row.title]);
+      assert.equal(panel.isNonMain(), false);
+      update();
+      await flush();
+      assert.equal(calls.length, 2, "remounting the same row does not trigger another call");
+    }
+  });
+
+  test(label + ": a late AV menu corrects a promo without treating an old card as an official row", async () => {
+    for (const step of ["pending", "completed", "preloaded", "preview", "no aid", "wrong active"]) {
+      const { api, panel, state, calls, flush } = fixture(source);
+      const videoData = { bvid: "BVTEST", aid: 123, videos: 2 };
+      const rows = ["预告片", step === "preview" ? "宣传片" : "第2集"]
+        .map((textContent, i) => ({ textContent, className: i ? "active" : "" }));
+      if (["preloaded", "no aid", "wrong active"].includes(step)) {
+        if (label === "userscript") videoData.pages = rows.map((row, i) => ({ page: i + 1, part: row.textContent }));
+        else videoData.partTitles = { 1: rows[0].textContent, 2: rows[1].textContent };
+      }
+      if (step === "no aid") delete videoData.aid;
+      if (step === "wrong active") {
+        rows[0].className = "active";
+        rows[1].className = "";
+      }
+      let loaded = step === "wrong active";
+      const stale = { textContent: "上一个投稿 PV", getAttribute: () => null, querySelector: () => null, closest: () => null };
+      const held = Promise.withResolvers();
+      state.routeSelectionKey = "/VIDEO/AV123:p2";
+      state.nonMainResults = [];
+      Object.assign(api, {
+        location: new URL("https://www.bilibili.com/video/av123?p=2"), getPageTitle: () => "测试动画（预告+正片）",
+        getBvIdFromUrl: () => "", getCurrentPartNoFromUrl: () => 2, getVideoPartListNodes: () => loaded ? rows : [],
+        getPageInitialState: () => ({ videoData }), getSeriesTitle: () => "", getBilibiliCollectionTitle: () => "",
+        getAiCollectionUploads: () => null, getStaleVideoCaption: () => "", stripTrailingDurationText: text => text,
+        parseLongVideoPartTitle: () => null, getCurrentVideoProgressKey: () => "aid:123:p2",
+        async requestAiTitle(fields) {
+          calls.push(fields);
+          if (step === "pending" && calls.length === 1) await held.promise;
+          return { title: "测试动画", kind: fields.partTitle === "第2集" ? "main" : "preview", episode: null };
+        },
+      });
+      api.document.querySelectorAll = selector => !loaded && selector.includes("video-episode-card") ? [stale] : [];
+      runInSandbox(["getCurrentVideoPartContext", "getCurrentAvEpisodePart", "getArchivePartCount", "getAiPagePartTitle",
+        "getAiSelectedVideo", "getVideoPartNodeHref", "getVideoPartNodeBvid", "getVideoPartNodeTitle",
+        "isCurrentVideoLabel", "isActiveVideoPartNode", "collectAiTitleFields"]
+        .map(name => extractFunction(source, name)).join("\n"), api);
+      await flush();
+      const preloaded = step === "preloaded" || step === "wrong active";
+      assert.equal(api.getCurrentAvEpisodePart(), null, "progress still needs the selected player row");
+      assert.equal(calls[0].partNumber, 2);
+      assert.equal(calls[0].selectedVideo, "");
+      assert.equal(calls[0].partTitle, preloaded ? "第2集" : "", step);
+      assert.equal(panel.modelNonMainKey(), "", "a missing row cannot persist a guessed exclusion");
+      videoData.aid = 123;
+      loaded = true;
+      rows[0].className = "";
+      rows[1].className = "active";
+      held.resolve();
+      await flush();
+      panel.sync();
+      await flush();
+      assert.equal(api.getCurrentAvEpisodePart().title, rows[1].textContent);
+      assert.equal(calls.length, preloaded ? 1 : 2, step);
+      assert.equal(calls.at(-1).partTitle, rows[1].textContent);
+      assert.equal(panel.isNonMain(), step === "preview", step);
+      assert.equal(panel.modelNonMainKey(), step === "preview" ? "ai-extra:aid:123:p2" : "", step);
+    }
+  });
+
   test(label + ": a P number is not the archive size while the sidebar is loading", async () => {
     for (const bound of [true, false]) {
       for (const scope of ["collection", "standalone", "unknown", "other archive"]) {

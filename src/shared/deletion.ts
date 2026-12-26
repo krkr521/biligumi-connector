@@ -849,8 +849,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       }
       handledChanges ??= new Set(changes(previous).map(row => row[0]));
       const known = handledChanges.has(key);
-      const progress = state.collectionRefreshContext?.progressRefresh;
-      const noteChanges = (ids: number[]) => {
+      const noteChanges = (progress: EpisodeAcknowledgements | undefined, ids: number[]) => {
         if (!progress?.confirmed.size) return;
         for (const id of ids) {
           if (progress.confirmed.has(id)) (progress.changedElsewhere ??= new Set()).add(id);
@@ -889,7 +888,14 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       getCollectionWriteState(state.subjectId).pendingEpisodeReplies?.forEach(reply => {
         if (reply.waitingForRelay && targets.includes(reply.id)) reply.superseded = true;
       });
-      noteChanges(ids);
+      const owner = state.collectionRefreshContext;
+      noteChanges(owner?.progressRefresh, ids);
+      // A click and a playback mark can still share live acknowledgements
+      // before the last reply snapshots them for the follow-up GET.
+      const manual = state.manualProgressWrites?.get(state.accountVersion + ":" + state.subjectId);
+      if (manual && manual.refreshOwner === owner) noteChanges(manual.progress, ids);
+      const automatic = state.autoEpisodeSyncing;
+      if (automatic && automatic === owner) noteChanges(automatic.progress, ids);
     };
   }
 
@@ -1809,24 +1815,23 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
             && hasCollection() && getNormalEpisodes().some(ep => ep.id === id), authorize)),
         expectNoContent: true,
       });
-      // A tracking rewrite can finish on either side of the network reply.
-      // Validate the refreshed identity before accepting success or failure.
-      if (automatic) await Promise.resolve(request).finally(() => automatic.trackingReady);
-      else {
-        if (manual) {
-          // Only remove fragments present when this reset started. A
-          // different player can earn a new fragment before the reply.
-          if (type === 0 && context.progressRetry?.publishReset && state.accountId) {
-            context.progressRetry.segmentSnapshot = readJsonValueFresh(STORAGE.collectionSegmentProgress, {}).catch(() => null);
-          }
-          submitted = request;
-          (manual.submitted ??= new Map()).set(submitted, {
-            ids: episodeIds, type, current: () => !reply.superseded && deletionVersion === writes.deletionVersion,
-            finalTarget: !!batchIds,
-          });
+      // A click and a playback mark on different episodes may both be
+      // in flight. Keep both replies available to a tracking-only refresh.
+      const pending = automatic || manual;
+      if (pending) {
+        // Only remove fragments present when this reset started. A
+        // different player can earn a new fragment before the reply.
+        if (type === 0 && context.progressRetry?.publishReset && state.accountId) {
+          context.progressRetry.segmentSnapshot = readJsonValueFresh(STORAGE.collectionSegmentProgress, {}).catch(() => null);
         }
-        await request;
+        submitted = request;
+        (pending.submitted ??= new Map()).set(submitted, {
+          ids: episodeIds, type, current: () => !reply.superseded && deletionVersion === writes.deletionVersion,
+          finalTarget: !!batchIds,
+        });
       }
+      if (automatic) await Promise.resolve(request).finally(() => automatic.trackingReady);
+      else await request;
       if (reply.superseded || deletionVersion !== writes.deletionVersion) return false;
       retireEarlier();
       // A waiting retry can acquire our lock before an asynchronous
@@ -1860,7 +1865,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       if (message) return handleCollectionOperationFailure(context, message, error);
       throw error;
     } finally {
-      if (submitted) manual?.submitted?.delete(submitted);
+      if (submitted) (automatic || manual)?.submitted?.delete(submitted);
       release?.();
       context.finishEpisodeReceipt?.();
       replies.delete(reply);

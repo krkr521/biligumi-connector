@@ -98,7 +98,8 @@
     let progress = null;
     if (owner && owner === state.collectionRefreshContext && (owner.progressRefresh || clearing)
       && !titleChanged && !pageKeyChanged && !routeSelectionChanged && (state.collection || (clearing && !state.collectionStatusKnown))
-      && !state.collectionEditContext?.deleting && !state.autoEpisodeSyncing?.writing && shouldRenderFullPanel()) {
+      && !state.collectionEditContext?.deleting && (!state.autoEpisodeSyncing?.writing || owner.episodeTrackingReady)
+      && shouldRenderFullPanel()) {
       // Transfer only the acknowledgement. Old manual callbacks must keep
       // their expired page context, and the original five-minute clock stands.
       const next = {
@@ -117,6 +118,11 @@
           if (type === 2) marks.push(id);
         }
         if (marks.length) recordEpisodeSync(marks);
+        if (owner.trackingSegment) clearCurrentCollectionSegmentProgress(...owner.trackingSegment).catch(() => {
+          if (state.collectionRefreshContext !== next || !isCollectionOperationContextCurrent(next) || state.error) return;
+          state.error = "章节已标记，但未能清除本地分段记录。";
+          render();
+        });
         next.progressRefresh = { ...owner.progressRefresh, confirmed: new Map(confirmed) };
         progress = next;
       } else if (clearing && isCollectionOperationContextCurrent(next)) {

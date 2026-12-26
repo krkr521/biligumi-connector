@@ -68,10 +68,11 @@
     const previous = !repeatsHeading(pageTitle) && getStaleVideoCaption();
     if (previous && normalizeBindingToken(normalizeTitleText(videoTitle)) !== previous) pageTitle = "";
     const bvid = getBvIdFromUrl();
-    const av = bvid ? null : getCurrentAvEpisodePart();
+    const av = bvid ? null : getCurrentAvEpisodePart(true);
     const archive = bvid || av?.bvid;
     const nodes = archive ? getVideoPartListNodes(archive) : [];
     const part = bvid ? getCurrentVideoPartContext(nodes) : av;
+    const partNumber = part?.partNo || (bvid ? null : getCurrentPartNoFromUrl());
     const initial = getPageInitialState();
     const video = initial.videoData || initial.videoInfo || {};
     const current = part?.bvid && String(video.bvid || initial.bvid || "").toUpperCase() === part.bvid;
@@ -89,11 +90,13 @@
     }
     const sameArchive = current && (!initial.bvid || String(initial.bvid).toUpperCase() === part.bvid);
     const uploads = part && getAiCollectionUploads(part.bvid, sameArchive ? video : null);
-    const selectedVideo = uploads?.currentTitle || getAiSelectedVideo(part?.bvid);
+    // On AV links an anonymous card can still belong to the old video.
+    // Keep the URL position even before the new archive is identifiable.
+    const selectedVideo = uploads?.currentTitle || (part?.bvid ? getAiSelectedVideo(part.bvid, !bvid) : "");
     // If a menu only exposes its active heading, don't pass a multi-P
     // archive label to the model as though it were the playing episode.
     // Before the menu loads, the P in the URL is only a lower bound.
-    const currentPartCount = Math.max(part?.partCount || 0, sameArchive ? getArchivePartCount(part.bvid, initial) : 0,
+    const currentPartCount = Math.max(part?.partCount || partNumber || 0, sameArchive ? getArchivePartCount(part.bvid, initial) : 0,
       ...nearbyParts.map(row => row.partNumber));
     const countKnown = (sameArchive && !video.pageCountInferred && Number(video.videos) === currentPartCount)
       || (nodes.length === currentPartCount && !nodes.pendingCount);
@@ -102,11 +105,11 @@
     return {
       pageTitle, videoTitle, seriesTitle: getSeriesTitle(),
       collectionTitle: getBilibiliCollectionTitle(true),
-      selectedVideo, partTitle, partNumber: part?.partNo || null, episodeLabel: "",
+      selectedVideo, partTitle, partNumber, episodeLabel: "",
       // Retain the same count for playlistMatch before the sidebar loads,
       // even on a standalone upload with no collection heading.
       ...(Number.isSafeInteger(currentPartCount) && currentPartCount > 1 && currentPartCount <= 10000 ? { currentPartCount } : {}),
-      ...(part && !countKnown ? { currentPartCountInferred: true } : {}),
+      ...(partNumber && !countKnown ? { currentPartCountInferred: true } : {}),
       ...(outer ? { collectionUploads: { currentTitle: outer.currentTitle, otherTitles: outer.otherTitles,
         ...(countKnown ? { currentPartCount } : {}) } } : {}),
       ...(nearbyParts.length ? { nearbyParts } : {}),
@@ -169,7 +172,7 @@
       ? number : null;
   }
 
-  function getAiSelectedVideo(bvid) {
+  function getAiSelectedVideo(bvid, requireOwner = false) {
     const selectors = [
       ".video-pod__item .simple-base-item.active:is(.head,.normal)",
       ".video-pod__item:is(.active,.on), .video-pod__item [class*='base-item']:is(.active,.on)",
@@ -178,7 +181,7 @@
     for (const selector of selectors) {
       for (const node of document.querySelectorAll(selector)) {
         const owner = getVideoPartNodeBvid(node.closest(".video-pod__item, [data-bvid]") || node);
-        if (owner === null || (owner && owner !== bvid) || !isCurrentVideoLabel(node, bvid)) continue;
+        if (owner === null || (requireOwner && !owner) || (owner && owner !== bvid) || !isCurrentVideoLabel(node, bvid)) continue;
         const title = getVideoPartNodeTitle(node.querySelector(".title") || node);
         if (title) return title;
       }
@@ -471,10 +474,11 @@
     // A whole-BV or season alias must never mark its other parts as extras.
     // Use only the public playback identity, never a title or account token.
     function nonMainBindingKey() {
-      if (/^\/video\/BV/i.test(state.routeSelectionKey)) {
-        const part = getCurrentVideoPartContext();
+      if (/^\/video\/(?:BV|av)/i.test(state.routeSelectionKey)) {
+        const av = /^\/video\/av/i.test(state.routeSelectionKey);
+        const part = av ? getCurrentAvEpisodePart(true) : getCurrentVideoPartContext();
         if (!part || (part.partCount > 1 && !part.title)) return "";
-        return "ai-extra:" + part.bvid + ":p" + part.partNo;
+        if (!av) return "ai-extra:" + part.bvid + ":p" + part.partNo;
       }
       const key = getCurrentVideoProgressKey();
       return key ? "ai-extra:" + key : "";
@@ -578,7 +582,14 @@
       if (!enabled || timer || state.routeRefreshPending) return;
       if (mutations.some(change => {
         const el = change.target.nodeType === 1 ? change.target : change.target.parentElement;
-        return el?.closest?.("h1, title, .video-pod, .multi-p, #multi_page, .bpx-player-ctrl-eplist-episodes-content, .up-name, .up-info-container, .up-panel-container, .membersinfo-container");
+        const menus = ".video-pod, .multi-p, #multi_page, .bpx-player-ctrl-eplist-episodes-content";
+        if (el?.closest?.(menus + ", h1, title, .up-name, .up-info-container, .up-panel-container, .membersinfo-container")) return true;
+        // Mounting a prebuilt menu changes its parent, not a descendant.
+        // Let sync compare the current row before scheduling another call.
+        for (const node of change.addedNodes || []) {
+          if (node.nodeType === 1 && (node.matches?.(menus) || (node.firstElementChild && node.querySelector?.(menus)))) return true;
+        }
+        return false;
       })) sync();
     }
 
@@ -816,11 +827,13 @@
         const repeated = name === series || (name.startsWith(series) && /^第\d+(?:\.\d+)?[话話集]/.test(name.slice(series.length)));
         return JSON.stringify([state.accountVersion, state.routeSelectionKey, episode, name, repeated ? "" : series, extra]);
       }
-      const part = getCurrentVideoPartContext();
+      const av = /^\/video\/av/i.test(state.routeSelectionKey);
+      const part = av ? getCurrentAvEpisodePart(true) : getCurrentVideoPartContext();
+      const partNo = part?.partNo || (av ? getCurrentPartNoFromUrl() : null);
       // Mounting a sidebar that repeats the preloaded title must not
       // discard the existing verdict or release the automatic default.
       const title = part?.title || (part?.partCount > 1 ? getAiPagePartTitle(part.bvid, part.partNo) : "");
-      return JSON.stringify([state.accountVersion, state.routeSelectionKey, getPageTitle(true), part?.partNo, title]);
+      return JSON.stringify([state.accountVersion, state.routeSelectionKey, getPageTitle(true), partNo, title]);
     }
 
     function rememberVideoDecision(stamp, id, reply, position = null) {
