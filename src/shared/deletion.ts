@@ -355,11 +355,11 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     window.close();
   }
 
-  // The first seven fields remain readable by earlier tabs. Preserve only
-  // outstanding relay decisions, not an event history. Episode 0 covers
-  // a batch, null means a newer action displaced this particular retry.
-  function readEpisodeRetryReceipts(value: string): EpisodeRetryReceipt[] {
-    const tail = value.split("|", 8)[7];
+  // The first seven fields remain readable by earlier tabs. Field 8 tracks
+  // outstanding relay decisions. Field 9 retains recent manual cancellations
+  // for queued automatic marks. Episode 0 covers a batch, null retires a retry.
+  function readEpisodeRetryReceipts(value: string, cancellations = false): EpisodeRetryReceipt[] {
+    const tail = value.split("|", 9)[cancellations ? 8 : 7];
     if (!tail || tail.length > 4096) return [];
     let records: unknown;
     try { records = JSON.parse(tail); } catch (_) { return []; }
@@ -368,8 +368,9 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     return records.slice(-32).filter(row => Array.isArray(row) && row.length === 5
       && typeof row[0] === "string" && /^[a-z0-9]{1,16}:\d{1,12}$/.test(row[0])
       && Number.isSafeInteger(row[1]) && row[1] > 0 && Number.isSafeInteger(row[2]) && row[2] > 0
-      && (row[3] === null || (Number.isSafeInteger(row[3]) && row[3] >= 0))
-      && Number.isSafeInteger(row[4]) && row[4] <= now && row[4] > now - 24 * 60 * 60 * 1000);
+      && ((!cancellations && row[3] === null) || (Number.isSafeInteger(row[3]) && row[3] >= 0))
+      && Number.isSafeInteger(row[4]) && (cancellations ? row[4] > now - 5 * 60 * 1000
+        : row[4] <= now && row[4] > now - 24 * 60 * 60 * 1000));
   }
 
   function isEpisodeRetrySuperseded(signal: string, latest: string, subjectId?: number): boolean {
@@ -383,10 +384,11 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
 
   // Acknowledgements are scoped by public account and episode IDs, never by
   // credentials. Only a read with this page's account can update its display.
-  function bindEpisodeProgressChanges(): (value: unknown, missed?: boolean) => void {
+  function bindEpisodeProgressChanges(): (value: unknown, missed?: boolean, previous?: string) => void {
     const source = Math.random().toString(36).slice(2);
     let sequence = 0;
     const waiting = new Set<string>();
+    let handledCancellations: Set<string> | undefined;
     const invalidate = (ids?: number[], type?: WatchedStatus, missed = false) => {
       delete state.resumeEpisodeCheck;
       if (!state.subjectId || !state.token) return;
@@ -533,15 +535,55 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
           while (signal.length < 7) signal.push("");
           signal.push(JSON.stringify(receipts.slice(-32)));
         }
+        // A later notification can replace an explicit undo before a waiting
+        // player gets the lock. Keep only the latest cancellation per target.
+        let cancelled = readEpisodeRetryReceipts(previous, true);
+        const now = Date.now();
+        for (const row of cancelled) if (row[4] > now) row[4] = now;
+        const targets = batchIds?.length || unchanged ? [0] : type === 0 ? ids?.slice(-32) : undefined;
+        if (accountId && !waitingForRelay && targets?.length) {
+          cancelled = cancelled.filter(([, owner, subject, id]) => owner !== accountId || subject !== context.subjectId
+            || (targets[0] !== 0 && id !== null && !targets.includes(id)));
+          for (const id of targets) cancelled.push([key, accountId, context.subjectId, id, now]);
+        }
+        if (cancelled.length) {
+          while (signal.length < 8) signal.push("");
+          signal.push(JSON.stringify(cancelled.slice(-32)));
+        }
         const value = signal.join("|");
         await writeValueAsync(STORAGE.episodeChange, value);
         return value;
       }).catch(() => undefined);
     };
-    return (value, missed = false) => {
+    return (value, missed = false, previous = "") => {
       if (typeof value !== "string") return;
-      const [subject, sender, , account, affected, action, unchanged] = value.split("|");
-      if (!sender || sender === source || !state.subjectId || !state.token) return;
+      const [subject, sender, sequence, account, affected, action, unchanged, , cancelled] = value.split("|");
+      if (!sender || !state.subjectId || !state.token) return;
+      // Catch-up can overtake several delayed storage events. Remember the
+      // handled IDs so they cannot cancel a later rewatch of the same episode.
+      handledCancellations ??= new Set(readEpisodeRetryReceipts(previous, true).map(([seen]) => seen));
+      // The header can belong to this page or another account. A carried
+      // cancellation still applies to its original account and series.
+      const key = sender + ":" + sequence;
+      let alreadyCancelled = false;
+      if (cancelled && state.accountId) {
+        alreadyCancelled = handledCancellations.has(key);
+        const receipts = readEpisodeRetryReceipts(value, true);
+        const ids: number[] = [];
+        for (const [receipt, owner, target, id] of receipts) {
+          if (handledCancellations.has(receipt) || receipt === key || receipt.startsWith(source + ":")
+            || owner !== state.accountId || target !== state.subjectId || id === null) continue;
+          if (id === 0) {
+            ids.push(...getNormalEpisodes().map(ep => ep.id));
+            break;
+          }
+          ids.push(id);
+        }
+        for (const [receipt] of receipts) handledCancellations.add(receipt);
+        if (handledCancellations.size > 32) handledCancellations = new Set([...handledCancellations].slice(-32));
+        if (ids.length) cancelPendingAutoWatch(ids);
+      }
+      if (sender === source) return;
       if (account && state.accountId && account !== String(state.accountId)) return;
       if (subject !== String(state.subjectId)) {
         if (missed && account && account === String(state.accountId) && /^[1-9]\d*$/.test(subject)) invalidate(undefined, undefined, true);
@@ -554,7 +596,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       const ids = parseIds(affected);
       invalidate(ids, action === "2" ? 2 : action === "0" ? 0 : undefined, missed);
       const covered = unchanged ? ids.concat(parseIds(unchanged)) : ids;
-      cancelPendingAutoWatch(covered);
+      if (!alreadyCancelled) cancelPendingAutoWatch(covered);
       // A retry awaiting a decision released its locks. A newer action can
       // now commit, including an explicit reset that needed no PATCH.
       getCollectionWriteState(state.subjectId).pendingEpisodeReplies?.forEach(reply => {

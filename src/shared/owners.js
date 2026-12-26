@@ -452,12 +452,38 @@
     return document.title;
   }
 
-  function getBilibiliCollectionTitle() {
+  function getBilibiliCollectionTitle(forAi = false) {
     if (isOfficialBangumiPage()) return "";
+    const header = document.querySelector(".video-pod__header a[href*='/channel/collectiondetail'][title]")
+      || document.querySelector(".video-pod__header a[href*='/channel/collectiondetail'], #multi_page a[href*='/channel/collectiondetail']");
+    let title = header && getElementTitleText(header);
+    if ((forAi && !title) || (header && state.previousVideoHeadings?.length)) {
+      const initial = getPageInitialState();
+      const video = initial.videoData || initial.videoInfo || {};
+      const id = String(video.bvid || initial.bvid || "").toUpperCase();
+      const aid = /^\/video\/av0*([1-9]\d*)\/?$/i.exec(location.pathname)?.[1];
+      const archive = aid ? (matchesVideoAid(aid, initial, video) ? id : "") : getBvIdFromUrl().toUpperCase();
+      const known = id && archive === id && (!initial.bvid || String(initial.bvid).toUpperCase() === id)
+        && typeof video.ugc_season?.title === "string" ? video.ugc_season.title.trim() : "";
+      // During a switch the old collection can lose its active row before
+      // the sidebar is replaced. Don't send or search for that work.
+      const menu = header?.closest(".video-pod, #multi_page");
+      const rows = Array.from(menu?.querySelectorAll(".video-pod__item[data-key]") || [])
+        .filter(row => /^BV\w+$/i.test(row.dataset.key));
+      const item = rows.find(row => row.dataset.key.toUpperCase() === archive);
+      const selected = item && (item.matches(".active, .on") || item.querySelector(".simple-base-item.active"));
+      // Keep the rejection across a two-step removal of the rows and
+      // their heading. A matching row or a new header resolves it.
+      if (item) delete state.staleCollectionHeader;
+      else if (archive && rows.length && title) state.staleCollectionHeader = { archive, title };
+      const stale = state.staleCollectionHeader;
+      if (!known && stale?.archive === archive && stale.title === title) return "";
+      if (!selected && known) title = known;
+    }
+    if (forAi && title) return title;
+    const cleaned = title && cleanTitle(title);
+    if (cleaned && !isBilibiliCollectionArchiveTitle(cleaned)) return title;
     const selectors = [
-      ".video-pod__header a[href*='/channel/collectiondetail'][title]",
-      ".video-pod__header a[href*='/channel/collectiondetail']",
-      "#multi_page a[href*='/channel/collectiondetail'][title]",
       ".video-pod__item.simple .simple-base-item.active.head .title[title]",
       ".bpx-player-ctrl-eplist-episodes-title.bpx-state-multi-active-item .bpx-player-ctrl-eplist-episodes-title-text",
     ];

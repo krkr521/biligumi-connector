@@ -260,6 +260,32 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(api.collectAiTitleFields().pageTitle, document.title);
   });
 
+  test(label + ": an unselected sidebar for the old archive cannot supply a conflicting series to AI", () => {
+    const titles = ["剧集 01"];
+    for (const mode of ["old", "unknown", "current", "selected", "unscoped", "initial"]) {
+      const header = element("", { href: "/channel/collectiondetail?sid=1" }, [], "侧栏第三季");
+      header.tagName = "A";
+      const current = mode === "current" || mode === "selected";
+      const row = element("video-pod__item", { "data-key": current ? CURRENT_BVID : FIRST_BVID }, [
+        element("simple-base-item normal" + (mode === "selected" ? " active" : "")),
+      ]);
+      const menu = element("video-pod", {}, [
+        element("video-pod__header", {}, [header]),
+        element("video-pod__list", {}, mode === "unscoped" ? [] : [row]),
+      ]);
+      const doc = element("", {}, [menu]);
+      const api = aiFixture(titles, 1, doc);
+      api.getElementTitleText = el => el.textContent;
+      loadParsingFixture(source, ["getBilibiliCollectionTitle", "isBilibiliCollectionArchiveTitle"], api, []);
+      api.cleanTitle = title => title;
+      if (mode !== "initial") api.state.previousVideoHeadings = ["旧作"];
+      if (["old", "current", "selected"].includes(mode)) api.getPageInitialState().videoData.ugc_season = { title: "新作第二季" };
+      const expected = mode === "unknown" ? "" : ["old", "current"].includes(mode) ? "新作第二季" : "侧栏第三季";
+      assert.equal(api.collectAiTitleFields().collectionTitle, expected, mode);
+      assert.equal(api.getBilibiliCollectionTitle(), expected, mode);
+    }
+  });
+
   test(label + ": AI gets a bounded ordered window of the selected BV, including reversed menus", () => {
     const titles = Array.from({ length: 12 }, (_, i) => "(" + (i + 1) + ")").concat("(周更)");
     const links = titles.map((_, i) => "/video/" + CURRENT_BVID + "/?p=" + (i + 1));

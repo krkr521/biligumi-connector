@@ -901,6 +901,46 @@ for (const [label, source] of sources) {
     }
   });
 
+  test(label + ": malformed private reads check the active session once and preserve the original error", async () => {
+    for (const endpoint of ["collection", "progress"]) {
+      for (const kind of ["valid", "invalid", "http", "storage", "switch"]) {
+        const api = paginatedRelayPanel(source);
+        const target = endpoint === "collection" ? collectionReadPath : "/v0/users/-/collections/100/episodes";
+        const original = api.state.collection = { type: 3, comment: "original" };
+        let checks = 0;
+        api.state.confirmCurrentSession = async () => {
+          checks++;
+          if (kind === "storage") throw new Error("storage failure");
+          if (kind !== "switch") return true;
+          api.state.token = "other";
+          api.state.accountVersion++;
+          api.state.collection = { type: 3, comment: "other" };
+          api.state.error = "new status";
+          return false;
+        };
+        api.respond = async ({ url }) => {
+          const { pathname } = new URL(url);
+          if (pathname === target && kind !== "valid") {
+            if (kind === "http") throw Object.assign(new Error("denied"), { status: 401 });
+            return {};
+          }
+          if (pathname.endsWith("/episodes")) return { data: [] };
+          return { id: 100, type: 3, comment: "accepted" };
+        };
+        await api.loadSubjectBundle().catch(api.showError);
+        assert.equal(checks, 1, endpoint + " " + kind);
+        if (kind === "switch") {
+          assert.equal(api.state.error, "new status");
+          assert.equal(api.state.collection.comment, "other");
+        } else if (kind === "valid") assert.equal(api.state.collection.comment, "accepted");
+        else {
+          assert.equal(api.state.collection, original);
+          assert.match(api.state.error, kind === "http" ? /denied/ : /数据格式异常/);
+        }
+      }
+    }
+  });
+
   test(label + ": bad episode or progress rows cannot replace a loaded bundle", async () => {
     for (const [badPath, badRow] of [
       ["/v0/episodes", null], ["/v0/episodes", { id: 0, type: 0, sort: 1 }],
@@ -1003,6 +1043,44 @@ for (const [label, source] of sources) {
     const confirmed = await api.bgmRequestPagedData("/v0/users/-/collections/100/episodes?episode_type=0", { allow404: true });
     assert.equal(confirmed.data.length, 0);
     assert.equal(confirmed.notFound, undefined);
+  });
+
+  test(label + ": a second progress page must belong to the first page's session", async () => {
+    for (const kind of ["single", "same", "switch", "logout", "returned", "storage", "official", "relay", "managed"]) {
+      const api = paginatedRelayPanel(source);
+      let checks = 0, managed = 0, relayReads = 0;
+      api.state.confirmCurrentSession = async () => {
+        checks++;
+        if (kind === "storage") throw new Error("storage failure");
+        if (kind !== "switch" && kind !== "logout") return true;
+        api.state.token = kind === "switch" ? "other" : "";
+        api.state.accountVersion++;
+        return false;
+      };
+      api.readValueFresh = key => {
+        assert.equal(key, api.STORAGE.token);
+        relayReads++;
+        return api.state.token;
+      };
+      api.respond = async ({ url }) => {
+        const offset = Number(new URL(url).searchParams.get("offset"));
+        if (kind === "single") return { data: [], total: 0 };
+        if (kind === "returned") api.state.accountVersion += 2;
+        return progressPage(offset, offset ? 1 : 200);
+      };
+      const request = api.bgmRequestPagedData("/v0/users/-/collections/100/episodes?episode_type=0", {
+        auth: true, authToken: api.state.token, pageSize: 200,
+        relayScope: { choice: kind === "relay" ? "api.bgmapi.com" : kind === "official" ? "official" : "" },
+        beforeNextPage: kind === "managed" ? async () => { managed++; } : undefined,
+      });
+      const blocked = ["switch", "logout", "returned", "storage"].includes(kind);
+      if (blocked) await assert.rejects(request, /账号已切换|storage failure/, kind);
+      else assert.equal((await request).data.length, kind === "single" ? 0 : 201, kind);
+      assert.equal(api.calls.length, blocked || kind === "single" ? 1 : 2, kind);
+      assert.equal(checks, ["same", "switch", "logout", "storage", "official"].includes(kind) ? 1 : 0, kind);
+      assert.equal(relayReads, kind === "relay" ? 2 : 0);
+      assert.equal(managed, kind === "managed" ? 1 : 0);
+    }
   });
 
   test(`${label}: a finished bundle cannot send another authenticated page through its old relay choice`, async () => {

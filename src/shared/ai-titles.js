@@ -71,7 +71,6 @@
     const initial = getPageInitialState();
     const video = initial.videoData || initial.videoInfo || {};
     const current = part?.bvid && String(video.bvid || initial.bvid || "").toUpperCase() === part.bvid;
-    const header = document.querySelector(".video-pod__header a[href*='/channel/collectiondetail'], #multi_page a[href*='/channel/collectiondetail']");
     const text = value => typeof value === "string" ? value.trim() : "";
     const pageTitleAt = n => {
       if (!current) return "";
@@ -101,7 +100,7 @@
       ? { currentTitle: selectedVideo, otherTitles: [] } : null);
     return {
       pageTitle, videoTitle, seriesTitle: getSeriesTitle(),
-      collectionTitle: (header && getElementTitleText(header)) || (current && text(video.ugc_season?.title)) || getBilibiliCollectionTitle(),
+      collectionTitle: getBilibiliCollectionTitle(true),
       selectedVideo, partTitle, partNumber: part?.partNo || null, episodeLabel: "",
       ...(outer ? { collectionUploads: { currentTitle: outer.currentTitle, otherTitles: outer.otherTitles, currentPartCount } } : {}),
       ...(nearbyParts.length ? { nearbyParts } : {}),

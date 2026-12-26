@@ -52,6 +52,7 @@
     }
     if (!bothVideoRoutes) delete state.previousVideoHeadings;
     if (videoChanged || !bothVideoRoutes) {
+      delete state.staleCollectionHeader;
       state.unconfirmedVideoTitle = waitingForHeading ? newHeading || state.unconfirmedVideoTitle || oldHeading : "";
     }
     const previousSubjectId = Number(state.subjectId);

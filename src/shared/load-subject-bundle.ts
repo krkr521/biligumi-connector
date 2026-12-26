@@ -134,11 +134,20 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
         if (loadId && isCurrent() && uiContext.searchSeq === subjectSearchSeq) advancePanelLoad(label, loadId);
         return value;
       });
-      const readCollection = async () => collectionPath
-        ? parseCollectionResponse(await bgmRequest(collectionPath, {
+      const readCollection = async () => {
+        if (!collectionPath) return null;
+        const response = await bgmRequest(collectionPath, {
           auth: true, authToken: tokenSnapshot, allow404: true, dedup: false, relayScope,
-        }), subjectId)
-        : null;
+        });
+        try {
+          return parseCollectionResponse(response, subjectId);
+        } catch (error) {
+          // Reject a bad payload before it can supersede another subject read.
+          // The transport already handles failed requests.
+          if (isCurrent() && state.confirmCurrentSession) await state.confirmCurrentSession().catch(() => {});
+          throw error;
+        }
+      };
       const readProgress = () => tokenSnapshot && !alreadyRechecked
         ? bgmRequestPagedData(`/v0/users/-/collections/${subjectId}/episodes?episode_type=0`, { auth: true, authToken: tokenSnapshot, allow404: true, dedup: false, pageSize: 200, relayScope })
         : Promise.resolve(null);

@@ -678,6 +678,27 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a malformed private response cannot retire another valid subject load", async () => {
+    const held = deferred(), entered = deferred();
+    let count = 0;
+    const scope = bundleSandbox(source, extension, {
+      bgmRequest: async path => {
+        if (path.startsWith("/v0/subjects/")) return { id: 101, name: "current subject" };
+        if (++count > 1) return { type: 0 };
+        entered.resolve();
+        return held.promise;
+      },
+    });
+    scope.state.subject = null;
+    const valid = scope.api.loadSubjectBundleFresh(101, scope.state.token);
+    await entered.promise;
+    await assert.rejects(scope.api.loadSubjectBundleFresh(101, scope.state.token), /收藏数据格式异常/);
+    held.resolve({ type: 3, comment: "confirmed" });
+    await valid;
+    assert.equal(scope.state.collection.comment, "confirmed");
+    assert.equal(scope.state.subject?.name, "current subject");
+  });
+
   test(label + ": malformed account and collection reads preserve a known collection and its next PATCH", async () => {
     for (const [endpoint, result] of [
       ["account", {}], ["account", { username: [] }], ["account", { username: " " }],
@@ -2050,8 +2071,8 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       }, ["bindEpisodeProgressChanges", "withBindingsLock"]);
       Object.assign(scope.state, { accountId: account, subjectId: subject });
       scope.api.bindEpisodeProgressChanges();
-      return { ...scope.api, send: (id, waiting, covered) => scope.state.notifyEpisodeChange(
-        scope.api.captureCollectionOperationContext(), [id], waiting ? undefined : 2, covered, waiting) };
+      return { ...scope.api, send: (id, waiting, covered, type = 2) => scope.state.notifyEpisodeChange(
+        scope.api.captureCollectionOperationContext(), [id], waiting ? undefined : type, covered, waiting) };
     };
     const a = tab(), b = tab(), other = tab(88), unrelated = tab(77, 202);
     const invalid = signal => a.isEpisodeRetrySuperseded(signal, stored);
@@ -2082,7 +2103,25 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       stored = "101|tab|1|77|1002|2||" + tail;
       await b.send(1001);
       assert.equal(stored.split("|").length, 6);
+      stored = "101|tab|1|77|1002|2|||" + tail;
+      await b.send(1001);
+      assert.equal(stored.split("|").length, 6);
     }
+    const pending = await a.send(9001, true);
+    const cancelled = () => a.readEpisodeRetryReceipts(stored, true);
+    for (let id = 1001; id <= 1040; id++) await b.send(id, false, undefined, 0);
+    assert.equal(cancelled().length, 32);
+    await b.send(1040, false, undefined, 0);
+    assert.equal(cancelled().filter(row => row[3] === 1040).length, 1, "coalesce repeated undo");
+    await other.send(1040, false, undefined, 0);
+    await unrelated.send(1040, false, undefined, 0);
+    assert.equal(cancelled().filter(row => row[3] === 1040).length, 3, "scope by subject and account");
+    assert.equal(invalid(pending), false);
+    assert.doesNotMatch(stored, /TOKEN_A|account_A/);
+    now += 5 * 60 * 1000 + 1;
+    await b.send(1040);
+    assert.equal(stored.split("|").length, 8, "expiring a cancellation preserves waiting relay receipts");
+    assert.equal(invalid(pending), false);
   });
 
   test(label + ": a pending episode invalidates only the earlier confirmation for that account and ID", () => {
@@ -2528,6 +2567,74 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         assert.deepEqual(sent, [[[1001], 2]], "a transient read error is not a permanent manual cancellation");
       }
       assert.equal(reads, Number(batch), mode);
+      assert.equal(locks.held.size, 0, mode);
+    }
+  });
+
+  test(label + ": an unrelated notification cannot hide a reset from an automatic mark queued in another tab", async () => {
+    for (const mode of ["other episode header", "other subject header", "other account header", "own header", "live header",
+      "single", "several", "unchanged", "clock rollback", "late events", "known", "other episode", "other account", "other subject", "relay"]) {
+      const locks = progressLocks(), video = { duration: 100, currentTime: 79 }, sent = [];
+      let stored = "", now = 900000;
+      const tab = (accountId = 77, subjectId = 101) => {
+        const scope = progressSandbox(source, extension, {
+          navigator: { locks }, Date: { now: () => now }, AUTO_WATCH_LARGE_FORWARD_JUMP_SECONDS: 300,
+          window: { setTimeout: noop, addEventListener: noop }, document: { addEventListener: noop },
+          readValue: () => stored,
+          readValueFresh: async key => key === scope.STORAGE.token ? scope.state.token : stored,
+          writeValueAsync: async (_key, signal) => { stored = signal; },
+          getActiveVideoElement: () => video, getCurrentNormalEpisode: () => scope.state.episodes[0],
+          bgmRequest: async (_path, { body }) => sent.push([Array.from(body.episode_id), body.type]),
+        }, ["bindEpisodeProgressChanges", "bindPlaybackReturn", "updateAutoWatchJumpState", "isNaturalAutoWatchTimeAdvance"]);
+        Object.assign(scope.state, { accountId, subjectId });
+        const receive = scope.api.bindPlaybackReturn(noop);
+        const notify = (ids, type, batch, relay) => {
+          const context = scope.api.captureCollectionOperationContext();
+          if (type == null && !relay) context.progressRetry = {};
+          return scope.state.notifyEpisodeChange(context, ids, type, batch, relay);
+        };
+        return { receive, notify, sample: time => { video.currentTime = time; return scope.api.checkAutoWatchProgress(); } };
+      };
+      const first = tab(mode === "other account" ? 88 : 77, mode === "other subject" ? 202 : 101);
+      const undo = () => mode === "single" ? first.notify([1001], 0)
+        : mode === "several" ? first.notify([1002, 1001], 0)
+        : mode === "other episode" ? first.notify([1002], 0)
+        : mode === "unchanged" ? first.notify([1001, 1002])
+        : mode === "relay" ? first.notify([1001], undefined, undefined, true)
+        : first.notify([1002], 0, [1001, 1002]);
+      if (mode === "known") await undo();
+      const player = tab();
+      const last = mode === "own header" ? player : tab(mode === "other account header" ? 88 : 77,
+        mode === "other subject header" ? 202 : 101);
+      const gate = deferred();
+      const lock = locks.request("biligumi-connector-progress-v1:101", () => gate.promise);
+      await player.sample(79);
+      const queued = player.sample(81);
+      await new Promise(setImmediate);
+      assert.equal(locks.held.size, 2, mode);
+      if (mode !== "known") await undo();
+      const earlier = stored;
+      if (mode === "clock rollback") now -= 500000;
+      await last.notify([1002], 2);
+      if (mode === "live header") player.receive(stored);
+      gate.resolve();
+      await Promise.all([queued, lock]);
+      const cancelled = !["known", "other episode", "other account", "other subject", "relay"].includes(mode);
+      assert.deepEqual(sent, cancelled ? [] : [[[1001], 2]], mode);
+      if (cancelled) {
+        await player.sample(82);
+        assert.equal(sent.length, 0, mode);
+        await player.sample(70);
+        const crossing = player.sample(81);
+        if (mode === "late events") {
+          player.receive("202|stale|1|77|2002|2");
+          player.receive(earlier);
+        }
+        if (mode === "live header") player.receive(earlier);
+        await crossing;
+        assert.deepEqual(sent, [[[1001], 2]], "the next real crossing still counts: " + mode);
+      }
+      await new Promise(setImmediate);
       assert.equal(locks.held.size, 0, mode);
     }
   });

@@ -27,6 +27,7 @@ const numericWorkCollectionNode = {
 };
 let collectionSelectorMode = "overall";
 const collectionSandbox = {
+  state: {},
   isOfficialBangumiPage: () => false,
   document: {
     querySelector(selector) {

@@ -53,6 +53,19 @@
     const checkRoute = (mutations) => {
       state.aiTitles?.observe(mutations);
       const hrefChanged = lastHref !== location.href;
+      // The previous menu can disappear well before the new collection
+      // arrives. Resume the ordinary fallback only for an unanswered page.
+      if (!hrefChanged && !state.routeRefreshPending && state.staleCollectionHeader
+        && !state.subjectId && !state.subject && !state.nonMainKeyword && !state.panelCollapsed
+        && !state.searchResults?.length && mutations.some(change => {
+          const target = change.target.nodeType === 1 ? change.target : change.target.parentElement;
+          const selector = ".video-pod, #multi_page";
+          return target?.closest?.(selector) || Array.from(change.addedNodes || []).some(node =>
+            node.matches?.(selector) || node.querySelector?.(selector));
+        }) && !isVideoCollectionSelectionAheadOfRoute()) {
+        const keyword = state.aiTitles?.keyword() ?? getInlineAutoPreviewKeyword();
+        if (keyword) ensureNonMainPreviewSearch(keyword);
+      }
       const card = state.waitingForOwnerCard;
       if (!hrefChanged && card && (!card.isConnected || mutations.some(change => change.target === card
         || (change.attributeName !== "class" && card.contains(change.target))))) resumeOwner();
@@ -400,10 +413,12 @@
     const receive = bindEpisodeProgressChanges();
     let seen = readValue(STORAGE.episodeChange, "");
     let revision = 0;
+    let timelineDeferred = false;
     const notify = (value, missed = false) => {
       if (typeof value !== "string" || value === seen) return;
+      const previous = seen;
       seen = value;
-      receive(value, missed);
+      receive(value, missed, previous);
     };
     // An earlier writer can release its lock before this tab's listener
     // fires, with no queueing delay to flag that its local count is stale.
@@ -435,8 +450,10 @@
       // official episodes. An open settings dialog can use these values too.
       const archive = /^\/video\//i.test(state.routeSelectionKey);
       if (archive || state.settingsOpen) fields.push("longVideoEpisodeGuess");
-      if (archive && (state.settingsOpen || state.longVideoEpisodeGuess?.active
-        || getLongVideoDurationSeconds(getActiveVideoElement()) > LONG_VIDEO_MIN_DURATION_SECONDS)) {
+      const timeline = archive && (state.settingsOpen || state.longVideoEpisodeGuess?.active
+        || getLongVideoDurationSeconds(getActiveVideoElement()) > LONG_VIDEO_MIN_DURATION_SECONDS);
+      timelineDeferred = archive && !timeline;
+      if (timeline) {
         fields.push("longVideoEpisodeModes", "longVideoEpisodeVideoOffsets", "longVideoEpisodeOffsets");
       }
       if (token) fields.unshift("episodeChange");
@@ -484,6 +501,16 @@
     window.addEventListener("focus", resume);
     window.addEventListener("pageshow", event => { if (event.persisted) resume(); });
     document.addEventListener("visibilitychange", resume);
+    // Focus can precede the real media duration or even the active P.
+    // Reuse the locked preference refresh once a long player is confirmed.
+    const resumeTimeline = event => {
+      const video = event.target;
+      if (!timelineDeferred || !Number.isFinite(video?.duration) || video.duration <= LONG_VIDEO_MIN_DURATION_SECONDS
+        || !/^\/video\//i.test(state.routeSelectionKey) || video !== getActiveVideoElement()) return;
+      timelineDeferred = false;
+      onBindingChange(STORAGE.longVideoEpisodeModes);
+    };
+    for (const name of ["loadedmetadata", "durationchange", "playing"]) document.addEventListener(name, resumeTimeline, true);
     return notify;
   }
 

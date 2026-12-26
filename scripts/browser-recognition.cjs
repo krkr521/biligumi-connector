@@ -188,6 +188,31 @@ module.exports = async function recognition({ page, io, isExt, log, panel, actio
   await panel.locator('[data-episode-id="2003"][data-done="1"]').waitFor();
   log("主标题恢复后新播放器可以正常标记", [[2003]], await writes());
 
+  // A temporary gap between the list and heading replacements must
+  // not revive the old collection as a search term for a bare episode.
+  await open({ auto: true });
+  await current(1001).waitFor();
+  await page.evaluate(({ video, other }) => {
+    const title = "第2集";
+    history.pushState({}, "", "/video/" + other + "/");
+    document.querySelector("h1").textContent = title;
+    document.title = title + "_哔哩哔哩_bilibili";
+    window.__INITIAL_STATE__.bvid = other;
+    Object.assign(window.__INITIAL_STATE__.videoData, { bvid: other, title });
+    document.querySelector(".video-pod").innerHTML =
+      '<div class="video-pod__header"><a href="/channel/collectiondetail?sid=1">旧作 第三季</a></div>' +
+      '<div class="video-pod__list"><div class="video-pod__item" data-key="' + video + '"></div></div>';
+  }, { video, other });
+  const draft = panel.locator("[data-role=search-keyword]").first();
+  await draft.fill("我输入的番名");
+  await page.locator(".video-pod__list").evaluate(node => node.remove());
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  await page.locator(".video-pod__header a").evaluate(node => { node.textContent = "新作 第二季"; });
+  await panel.locator('[data-action=bind][data-subject-id="202"]').first().waitFor();
+  const automaticSearches = (await requests()).filter(row => row.body?.keyword).map(row => row.body.keyword);
+  log("侧栏分步更新只搜索新合集，保留输入的番名", [["新作 第二季"], "我输入的番名"],
+    [automaticSearches, await draft.inputValue()]);
+
   // This time the new player is already ready while the route is settling.
   // Only the page snapshot changes after the heading, not the uploader DOM.
   await open({ bindings: { [video]: 101, [other]: 202 }, auto: true, initialDuration: 3 });

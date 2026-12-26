@@ -161,6 +161,34 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.deepEqual(bindings, [[STORAGE.longVideoEpisodeOffsets, "{}", values[STORAGE.longVideoEpisodeOffsets]]]);
   });
 
+  test(label + ": a focus before media metadata refreshes timeline settings once, only for the active long player", async () => {
+    for (const event of ["loadedmetadata", "durationchange", "playing"]) {
+      const { api, state, STORAGE, events, bindings, batches } = resumeTab(label === "extension");
+      const first = { duration: 120 }, active = { duration: NaN };
+      state.routeSelectionKey = "/VIDEO/BVTEST:p1";
+      api.getActiveVideoElement = () => first;
+      events.focus();
+      await new Promise(setImmediate);
+      events.playing({ target: first });
+      state.routeSelectionKey = "/VIDEO/BVTEST:p2";
+      api.getActiveVideoElement = () => active;
+      first.duration = 9240;
+      events.loadedmetadata({ target: first });
+      events.durationchange({ target: active });
+      assert.deepEqual(bindings, []);
+      active.duration = 9240;
+      events[event]({ target: active });
+      for (const name of ["loadedmetadata", "durationchange", "playing"]) events[name]({ target: active });
+      assert.deepEqual(bindings, [[STORAGE.longVideoEpisodeModes]]);
+      api.duration = 9240;
+      events.focus();
+      await new Promise(setImmediate);
+      events.playing({ target: active });
+      assert.equal(bindings.length, 1, "an ordinary focus already fetched the maps");
+      if (label === "extension") assert.equal(batches.length, 2);
+    }
+  });
+
   test(label + ": returning to a suspended player restores skip settings and relay revocations without saving drafts", async () => {
     const { api, state, STORAGE, values, events, bindings, signals, batches } = resumeTab(label === "extension");
     const seconds = { value: "85" }, enabled = { checked: true }, relay = { checked: true }, mode = {};

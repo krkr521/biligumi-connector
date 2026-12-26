@@ -3440,6 +3440,19 @@
     const checkRoute = (mutations) => {
       state.aiTitles?.observe(mutations);
       const hrefChanged = lastHref !== location.href;
+      // The previous menu can disappear well before the new collection
+      // arrives. Resume the ordinary fallback only for an unanswered page.
+      if (!hrefChanged && !state.routeRefreshPending && state.staleCollectionHeader
+        && !state.subjectId && !state.subject && !state.nonMainKeyword && !state.panelCollapsed
+        && !state.searchResults?.length && mutations.some(change => {
+          const target = change.target.nodeType === 1 ? change.target : change.target.parentElement;
+          const selector = ".video-pod, #multi_page";
+          return target?.closest?.(selector) || Array.from(change.addedNodes || []).some(node =>
+            node.matches?.(selector) || node.querySelector?.(selector));
+        }) && !isVideoCollectionSelectionAheadOfRoute()) {
+        const keyword = state.aiTitles?.keyword() ?? getInlineAutoPreviewKeyword();
+        if (keyword) ensureNonMainPreviewSearch(keyword);
+      }
       const card = state.waitingForOwnerCard;
       if (!hrefChanged && card && (!card.isConnected || mutations.some(change => change.target === card
         || (change.attributeName !== "class" && card.contains(change.target))))) resumeOwner();
@@ -3714,6 +3727,7 @@
     }
     if (!bothVideoRoutes) delete state.previousVideoHeadings;
     if (videoChanged || !bothVideoRoutes) {
+      delete state.staleCollectionHeader;
       state.unconfirmedVideoTitle = waitingForHeading ? newHeading || state.unconfirmedVideoTitle || oldHeading : "";
     }
     const previousSubjectId = Number(state.subjectId);
@@ -3987,10 +4001,12 @@
     const receive = bindEpisodeProgressChanges();
     let seen = readValue(STORAGE.episodeChange, "");
     let revision = 0;
+    let timelineDeferred = false;
     const notify = (value, missed = false) => {
       if (typeof value !== "string" || value === seen) return;
+      const previous = seen;
       seen = value;
-      receive(value, missed);
+      receive(value, missed, previous);
     };
     // An earlier writer can release its lock before this tab's listener
     // fires, with no queueing delay to flag that its local count is stale.
@@ -4022,8 +4038,10 @@
       // official episodes. An open settings dialog can use these values too.
       const archive = /^\/video\//i.test(state.routeSelectionKey);
       if (archive || state.settingsOpen) fields.push("longVideoEpisodeGuess");
-      if (archive && (state.settingsOpen || state.longVideoEpisodeGuess?.active
-        || getLongVideoDurationSeconds(getActiveVideoElement()) > LONG_VIDEO_MIN_DURATION_SECONDS)) {
+      const timeline = archive && (state.settingsOpen || state.longVideoEpisodeGuess?.active
+        || getLongVideoDurationSeconds(getActiveVideoElement()) > LONG_VIDEO_MIN_DURATION_SECONDS);
+      timelineDeferred = archive && !timeline;
+      if (timeline) {
         fields.push("longVideoEpisodeModes", "longVideoEpisodeVideoOffsets", "longVideoEpisodeOffsets");
       }
       if (token) fields.unshift("episodeChange");
@@ -4071,6 +4089,16 @@
     window.addEventListener("focus", resume);
     window.addEventListener("pageshow", event => { if (event.persisted) resume(); });
     document.addEventListener("visibilitychange", resume);
+    // Focus can precede the real media duration or even the active P.
+    // Reuse the locked preference refresh once a long player is confirmed.
+    const resumeTimeline = event => {
+      const video = event.target;
+      if (!timelineDeferred || !Number.isFinite(video?.duration) || video.duration <= LONG_VIDEO_MIN_DURATION_SECONDS
+        || !/^\/video\//i.test(state.routeSelectionKey) || video !== getActiveVideoElement()) return;
+      timelineDeferred = false;
+      onBindingChange(STORAGE.longVideoEpisodeModes);
+    };
+    for (const name of ["loadedmetadata", "durationchange", "playing"]) document.addEventListener(name, resumeTimeline, true);
     return notify;
   }
 
@@ -7570,7 +7598,6 @@
     const initial = getPageInitialState();
     const video = initial.videoData || initial.videoInfo || {};
     const current = part?.bvid && String(video.bvid || initial.bvid || "").toUpperCase() === part.bvid;
-    const header = document.querySelector(".video-pod__header a[href*='/channel/collectiondetail'], #multi_page a[href*='/channel/collectiondetail']");
     const text = value => typeof value === "string" ? value.trim() : "";
     const pageTitleAt = n => {
       if (!current) return "";
@@ -7600,7 +7627,7 @@
       ? { currentTitle: selectedVideo, otherTitles: [] } : null);
     return {
       pageTitle, videoTitle, seriesTitle: getSeriesTitle(),
-      collectionTitle: (header && getElementTitleText(header)) || (current && text(video.ugc_season?.title)) || getBilibiliCollectionTitle(),
+      collectionTitle: getBilibiliCollectionTitle(true),
       selectedVideo, partTitle, partNumber: part?.partNo || null, episodeLabel: "",
       ...(outer ? { collectionUploads: { currentTitle: outer.currentTitle, otherTitles: outer.otherTitles, currentPartCount } } : {}),
       ...(nearbyParts.length ? { nearbyParts } : {}),
@@ -10659,11 +10686,20 @@
         if (loadId && isCurrent() && uiContext.searchSeq === subjectSearchSeq) advancePanelLoad(label, loadId);
         return value;
       });
-      const readCollection = async () => collectionPath
-        ? parseCollectionResponse(await bgmRequest(collectionPath, {
+      const readCollection = async () => {
+        if (!collectionPath) return null;
+        const response = await bgmRequest(collectionPath, {
           auth: true, authToken: tokenSnapshot, allow404: true, dedup: false, relayScope,
-        }), subjectId)
-        : null;
+        });
+        try {
+          return parseCollectionResponse(response, subjectId);
+        } catch (error) {
+          // Reject a bad payload before it can supersede another subject read.
+          // The transport already handles failed requests.
+          if (isCurrent() && state.confirmCurrentSession) await state.confirmCurrentSession().catch(() => {});
+          throw error;
+        }
+      };
       const readProgress = () => tokenSnapshot && !alreadyRechecked
         ? bgmRequestPagedData(`/v0/users/-/collections/${subjectId}/episodes?episode_type=0`, { auth: true, authToken: tokenSnapshot, allow404: true, dedup: false, pageSize: 200, relayScope })
         : Promise.resolve(null);
@@ -11962,11 +11998,11 @@
     window.close();
   }
 
-  // The first seven fields remain readable by earlier tabs. Preserve only
-  // outstanding relay decisions, not an event history. Episode 0 covers
-  // a batch, null means a newer action displaced this particular retry.
-  function readEpisodeRetryReceipts(value) {
-    const tail = value.split("|", 8)[7];
+  // The first seven fields remain readable by earlier tabs. Field 8 tracks
+  // outstanding relay decisions. Field 9 retains recent manual cancellations
+  // for queued automatic marks. Episode 0 covers a batch, null retires a retry.
+  function readEpisodeRetryReceipts(value, cancellations = false) {
+    const tail = value.split("|", 9)[cancellations ? 8 : 7];
     if (!tail || tail.length > 4096) return [];
     let records;
     try { records = JSON.parse(tail); } catch (_) { return []; }
@@ -11975,8 +12011,9 @@
     return records.slice(-32).filter(row => Array.isArray(row) && row.length === 5
       && typeof row[0] === "string" && /^[a-z0-9]{1,16}:\d{1,12}$/.test(row[0])
       && Number.isSafeInteger(row[1]) && row[1] > 0 && Number.isSafeInteger(row[2]) && row[2] > 0
-      && (row[3] === null || (Number.isSafeInteger(row[3]) && row[3] >= 0))
-      && Number.isSafeInteger(row[4]) && row[4] <= now && row[4] > now - 24 * 60 * 60 * 1000);
+      && ((!cancellations && row[3] === null) || (Number.isSafeInteger(row[3]) && row[3] >= 0))
+      && Number.isSafeInteger(row[4]) && (cancellations ? row[4] > now - 5 * 60 * 1000
+        : row[4] <= now && row[4] > now - 24 * 60 * 60 * 1000));
   }
 
   function isEpisodeRetrySuperseded(signal, latest, subjectId) {
@@ -11994,6 +12031,7 @@
     const source = Math.random().toString(36).slice(2);
     let sequence = 0;
     const waiting = new Set();
+    let handledCancellations;
     const invalidate = (ids, type, missed = false) => {
       delete state.resumeEpisodeCheck;
       if (!state.subjectId || !state.token) return;
@@ -12140,15 +12178,55 @@
           while (signal.length < 7) signal.push("");
           signal.push(JSON.stringify(receipts.slice(-32)));
         }
+        // A later notification can replace an explicit undo before a waiting
+        // player gets the lock. Keep only the latest cancellation per target.
+        let cancelled = readEpisodeRetryReceipts(previous, true);
+        const now = Date.now();
+        for (const row of cancelled) if (row[4] > now) row[4] = now;
+        const targets = batchIds?.length || unchanged ? [0] : type === 0 ? ids?.slice(-32) : undefined;
+        if (accountId && !waitingForRelay && targets?.length) {
+          cancelled = cancelled.filter(([, owner, subject, id]) => owner !== accountId || subject !== context.subjectId
+            || (targets[0] !== 0 && id !== null && !targets.includes(id)));
+          for (const id of targets) cancelled.push([key, accountId, context.subjectId, id, now]);
+        }
+        if (cancelled.length) {
+          while (signal.length < 8) signal.push("");
+          signal.push(JSON.stringify(cancelled.slice(-32)));
+        }
         const value = signal.join("|");
         await writeValueAsync(STORAGE.episodeChange, value);
         return value;
       }).catch(() => undefined);
     };
-    return (value, missed = false) => {
+    return (value, missed = false, previous = "") => {
       if (typeof value !== "string") return;
-      const [subject, sender, , account, affected, action, unchanged] = value.split("|");
-      if (!sender || sender === source || !state.subjectId || !state.token) return;
+      const [subject, sender, sequence, account, affected, action, unchanged, , cancelled] = value.split("|");
+      if (!sender || !state.subjectId || !state.token) return;
+      // Catch-up can overtake several delayed storage events. Remember the
+      // handled IDs so they cannot cancel a later rewatch of the same episode.
+      handledCancellations ??= new Set(readEpisodeRetryReceipts(previous, true).map(([seen]) => seen));
+      // The header can belong to this page or another account. A carried
+      // cancellation still applies to its original account and series.
+      const key = sender + ":" + sequence;
+      let alreadyCancelled = false;
+      if (cancelled && state.accountId) {
+        alreadyCancelled = handledCancellations.has(key);
+        const receipts = readEpisodeRetryReceipts(value, true);
+        const ids = [];
+        for (const [receipt, owner, target, id] of receipts) {
+          if (handledCancellations.has(receipt) || receipt === key || receipt.startsWith(source + ":")
+            || owner !== state.accountId || target !== state.subjectId || id === null) continue;
+          if (id === 0) {
+            ids.push(...getNormalEpisodes().map(ep => ep.id));
+            break;
+          }
+          ids.push(id);
+        }
+        for (const [receipt] of receipts) handledCancellations.add(receipt);
+        if (handledCancellations.size > 32) handledCancellations = new Set([...handledCancellations].slice(-32));
+        if (ids.length) cancelPendingAutoWatch(ids);
+      }
+      if (sender === source) return;
       if (account && state.accountId && account !== String(state.accountId)) return;
       if (subject !== String(state.subjectId)) {
         if (missed && account && account === String(state.accountId) && /^[1-9]\d*$/.test(subject)) invalidate(undefined, undefined, true);
@@ -12161,7 +12239,7 @@
       const ids = parseIds(affected);
       invalidate(ids, action === "2" ? 2 : action === "0" ? 0 : undefined, missed);
       const covered = unchanged ? ids.concat(parseIds(unchanged)) : ids;
-      cancelPendingAutoWatch(covered);
+      if (!alreadyCancelled) cancelPendingAutoWatch(covered);
       // A retry awaiting a decision released its locks. A newer action can
       // now commit, including an explicit reset that needed no PATCH.
       getCollectionWriteState(state.subjectId).pendingEpisodeReplies?.forEach(reply => {
@@ -17136,12 +17214,24 @@
     const mainOnly = progress ? /[?&]episode_type=0(?:&|$)/.test(path) : /[?&]type=0(?:&|$)/.test(path);
     const subjectId = Number(progress ? path.match(/\/collections\/(\d+)\/episodes/)?.[1]
       : path.match(/[?&]subject_id=(\d+)(?:&|$)/)?.[1]);
+    const token = progress && requestOptions.auth ? requestOptions.authToken ?? state.token : "";
+    const accountVersion = token ? state.accountVersion : undefined;
+    const current = () => token === state.token && accountVersion === state.accountVersion;
     return readEpisodePages(
       async offset => {
         if (offset && beforeNextPage) await beforeNextPage();
+        else if (offset && token) {
+          // Write verification owns its page checks. An explicit relay also
+          // checks credentials at dispatch. Direct reads need their own guard.
+          const choice = requestOptions.relayScope?.choice;
+          if (!current() || ((!choice || choice === "official") && state.confirmCurrentSession
+            && (!await state.confirmCurrentSession() || !current()))) {
+            throw new Error("账号已切换，已停止读取后续进度。");
+          }
+        }
         return bgmRequest(appendQuery(path, { limit, offset }), requestOptions);
       },
-      { progress, limit, subjectId, mainOnly, allow404: requestOptions.allow404 },
+      { progress, limit, subjectId, mainOnly, allow404: requestOptions.allow404, accountVersion },
     );
   }
 
@@ -17153,6 +17243,14 @@
     let total = null;
     const data = [];
     const episodeIds = new Set();
+    // Only validation failures bypass both the transport's failure check
+    // and the caller's check before publishing a successful private read.
+    const invalid = async (reason = "数据格式异常") => {
+      if (options.accountVersion != null && options.accountVersion === state.accountVersion && state.confirmCurrentSession) {
+        await state.confirmCurrentSession().catch(() => {});
+      }
+      throw new Error(`Bangumi ${label}${reason}，请刷新后重试。`);
+    };
 
     for (;;) {
       const response = await read(offset);
@@ -17161,23 +17259,23 @@
       }
       if (!isEpisodePage(response, progress, options.subjectId, options.mainOnly) || (response.offset != null && response.offset !== offset)
         || (total != null && response.total != null && response.total !== total)) {
-        throw new Error(`Bangumi ${label}数据格式异常，请刷新后重试。`);
+        return invalid();
       }
       if (response.total != null) total = response.total;
       const pageData = response.data;
       if (total != null && offset + pageData.length > total) {
-        throw new Error(`Bangumi ${label}数据格式异常，请刷新后重试。`);
+        return invalid();
       }
       for (const row of pageData) {
         // Valid offsets alone cannot detect pages that overlap after a list change.
         const id = progress ? (row).episode.id : (row).id;
-        if (episodeIds.has(id)) throw new Error(`Bangumi ${label}数据格式异常（章节 ID 重复），请刷新后重试。`);
+        if (episodeIds.has(id)) return invalid("数据格式异常（章节 ID 重复）");
         episodeIds.add(id);
         data.push(row);
       }
 
       if (!pageData.length) {
-        if (total != null && data.length < total) throw new Error(`Bangumi ${label}不完整，请刷新后重试。`);
+        if (total != null && data.length < total) return invalid("不完整");
         break;
       }
       if (total != null && data.length >= total) break;
@@ -18576,12 +18674,38 @@
     return document.title;
   }
 
-  function getBilibiliCollectionTitle() {
+  function getBilibiliCollectionTitle(forAi = false) {
     if (isOfficialBangumiPage()) return "";
+    const header = document.querySelector(".video-pod__header a[href*='/channel/collectiondetail'][title]")
+      || document.querySelector(".video-pod__header a[href*='/channel/collectiondetail'], #multi_page a[href*='/channel/collectiondetail']");
+    let title = header && getElementTitleText(header);
+    if ((forAi && !title) || (header && state.previousVideoHeadings?.length)) {
+      const initial = getPageInitialState();
+      const video = initial.videoData || initial.videoInfo || {};
+      const id = String(video.bvid || initial.bvid || "").toUpperCase();
+      const aid = /^\/video\/av0*([1-9]\d*)\/?$/i.exec(location.pathname)?.[1];
+      const archive = aid ? (matchesVideoAid(aid, initial, video) ? id : "") : getBvIdFromUrl().toUpperCase();
+      const known = id && archive === id && (!initial.bvid || String(initial.bvid).toUpperCase() === id)
+        && typeof video.ugc_season?.title === "string" ? video.ugc_season.title.trim() : "";
+      // During a switch the old collection can lose its active row before
+      // the sidebar is replaced. Don't send or search for that work.
+      const menu = header?.closest(".video-pod, #multi_page");
+      const rows = Array.from(menu?.querySelectorAll(".video-pod__item[data-key]") || [])
+        .filter(row => /^BV\w+$/i.test(row.dataset.key));
+      const item = rows.find(row => row.dataset.key.toUpperCase() === archive);
+      const selected = item && (item.matches(".active, .on") || item.querySelector(".simple-base-item.active"));
+      // Keep the rejection across a two-step removal of the rows and
+      // their heading. A matching row or a new header resolves it.
+      if (item) delete state.staleCollectionHeader;
+      else if (archive && rows.length && title) state.staleCollectionHeader = { archive, title };
+      const stale = state.staleCollectionHeader;
+      if (!known && stale?.archive === archive && stale.title === title) return "";
+      if (!selected && known) title = known;
+    }
+    if (forAi && title) return title;
+    const cleaned = title && cleanTitle(title);
+    if (cleaned && !isBilibiliCollectionArchiveTitle(cleaned)) return title;
     const selectors = [
-      ".video-pod__header a[href*='/channel/collectiondetail'][title]",
-      ".video-pod__header a[href*='/channel/collectiondetail']",
-      "#multi_page a[href*='/channel/collectiondetail'][title]",
       ".video-pod__item.simple .simple-base-item.active.head .title[title]",
       ".bpx-player-ctrl-eplist-episodes-title.bpx-state-multi-active-item .bpx-player-ctrl-eplist-episodes-title-text",
     ];

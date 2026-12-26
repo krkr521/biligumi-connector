@@ -28,7 +28,7 @@ type EpisodeItem = EpisodeCollection | Episode;
 type EpisodePage<T> = Pick<BgmPage<T>, "data"> & Partial<Pick<BgmPage<T>, "total" | "limit" | "offset">>;
 type ReadEpisodePage = (offset: number) => Promise<unknown>;
 type EpisodePageRequest = BgmRequestOptions & { pageSize?: number; beforeNextPage?: () => Promise<void> };
-type EpisodePageOptions = { progress: boolean; limit: number; subjectId: number; mainOnly?: boolean; allow404?: boolean; label?: string };
+type EpisodePageOptions = { progress: boolean; limit: number; subjectId: number; mainOnly?: boolean; allow404?: boolean; label?: string; accountVersion?: number };
 type ApiErrorBody = NonNullable<ApiErrorResponse["response"]>;
 type TransportFailure = Parameters<TransportRequest["onerror"]>[0];
 
@@ -142,12 +142,24 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
     const mainOnly = progress ? /[?&]episode_type=0(?:&|$)/.test(path) : /[?&]type=0(?:&|$)/.test(path);
     const subjectId = Number(progress ? path.match(/\/collections\/(\d+)\/episodes/)?.[1]
       : path.match(/[?&]subject_id=(\d+)(?:&|$)/)?.[1]);
+    const token = progress && requestOptions.auth ? requestOptions.authToken ?? state.token : "";
+    const accountVersion = token ? state.accountVersion : undefined;
+    const current = () => token === state.token && accountVersion === state.accountVersion;
     return readEpisodePages(
       async offset => {
         if (offset && beforeNextPage) await beforeNextPage();
+        else if (offset && token) {
+          // Write verification owns its page checks. An explicit relay also
+          // checks credentials at dispatch. Direct reads need their own guard.
+          const choice = requestOptions.relayScope?.choice;
+          if (!current() || ((!choice || choice === "official") && state.confirmCurrentSession
+            && (!await state.confirmCurrentSession() || !current()))) {
+            throw new Error("账号已切换，已停止读取后续进度。");
+          }
+        }
         return bgmRequest(appendQuery(path, { limit, offset }), requestOptions);
       },
-      { progress, limit, subjectId, mainOnly, allow404: requestOptions.allow404 },
+      { progress, limit, subjectId, mainOnly, allow404: requestOptions.allow404, accountVersion },
     );
   }
 
@@ -161,6 +173,14 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
     let total: number | null = null;
     const data: EpisodeItem[] = [];
     const episodeIds = new Set<number>();
+    // Only validation failures bypass both the transport's failure check
+    // and the caller's check before publishing a successful private read.
+    const invalid = async (reason = "数据格式异常"): Promise<never> => {
+      if (options.accountVersion != null && options.accountVersion === state.accountVersion && state.confirmCurrentSession) {
+        await state.confirmCurrentSession().catch(() => {});
+      }
+      throw new Error(`Bangumi ${label}${reason}，请刷新后重试。`);
+    };
 
     for (;;) {
       const response = await read(offset);
@@ -169,23 +189,23 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
       }
       if (!isEpisodePage(response, progress, options.subjectId, options.mainOnly) || (response.offset != null && response.offset !== offset)
         || (total != null && response.total != null && response.total !== total)) {
-        throw new Error(`Bangumi ${label}数据格式异常，请刷新后重试。`);
+        return invalid();
       }
       if (response.total != null) total = response.total;
       const pageData = response.data;
       if (total != null && offset + pageData.length > total) {
-        throw new Error(`Bangumi ${label}数据格式异常，请刷新后重试。`);
+        return invalid();
       }
       for (const row of pageData) {
         // Valid offsets alone cannot detect pages that overlap after a list change.
         const id = progress ? (row as EpisodeCollection).episode.id : (row as Episode).id;
-        if (episodeIds.has(id)) throw new Error(`Bangumi ${label}数据格式异常（章节 ID 重复），请刷新后重试。`);
+        if (episodeIds.has(id)) return invalid("数据格式异常（章节 ID 重复）");
         episodeIds.add(id);
         data.push(row);
       }
 
       if (!pageData.length) {
-        if (total != null && data.length < total) throw new Error(`Bangumi ${label}不完整，请刷新后重试。`);
+        if (total != null && data.length < total) return invalid("不完整");
         break;
       }
       if (total != null && data.length >= total) break;
