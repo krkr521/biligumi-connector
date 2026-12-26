@@ -2055,6 +2055,89 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": late episode replies after an account switch require the original account to verify its progress", async () => {
+    for (const mode of ["overlap", "reset", "lost", "denied", "other", "renewed", "logout", "unfocused", "return later",
+      "before deletion", "after deletion", "storage failure"]) {
+      const locks = progressLocks(), gate = deferred(), sent = [], reads = [];
+      const reset = mode === "reset", overlap = mode === "overlap", original = reset ? [1001] : [];
+      const remote = new Map([[77, new Set(original)], [88, new Set()]]);
+      const removal = "101|peer|1|77||deleted||||" + JSON.stringify([["peer:1", 77, 101, Date.now()]]);
+      let signal = mode === "after deletion" ? removal : "", target = reset ? "0" : "1";
+      const scope = progressSandbox(source, extension, {
+        navigator: { locks }, BINDINGS_LOCK_NAME: "storage", window: { addEventListener: noop, setTimeout: fn => scope.timers.push(fn) },
+        document: { addEventListener: noop, hasFocus: () => mode !== "unfocused", querySelector: () => ({ value: target }) },
+        createBgmApiRelayScope: () => ({}), finishBgmApiRelayScope: noop,
+        getCurrentNormalEpisode: () => scope.state.episodes[1],
+        readValue: () => signal,
+        readValueFresh: async key => key === scope.STORAGE.episodeChange ? signal : scope.state.token,
+        writeValueAsync: async (_key, value) => {
+          if (mode === "storage failure") throw new Error("storage failed");
+          signal = value;
+        },
+        bgmRequestPagedData: async (_path, { authToken }) => {
+          reads.push(authToken);
+          return { data: Array.from(remote.get(scope.state.accountId), id => ({ episode: { id }, type: 2 })) };
+        },
+        bgmRequest: (_path, { authToken, body }) => {
+          const account = scope.state.accountId;
+          sent.push([authToken, Array.from(body.episode_id), body.type]);
+          return scope.api.trackCollectionWrite(gate.promise.then(() => {
+            if (mode === "denied" && sent.length === 1) throw Object.assign(new Error("denied"), { status: 403 });
+            if (mode !== "before deletion") for (const id of body.episode_id) {
+              if (body.type === 2) remote.get(account).add(id);
+              else remote.get(account).delete(id);
+            }
+            if (mode === "lost" && sent.length === 1) throw Object.assign(new Error("lost"), { writeUncertain: true });
+          }), 101, scope.state.accountVersion);
+        },
+      }, ["bindPlaybackReturn", "bindEpisodeProgressChanges", "withBindingsLock"]);
+      const { state, api } = scope;
+      state.accountVersion = 1;
+      api.bindPlaybackReturn(noop);
+      if (reset) api.applySingleEpisodeProgress(1001, 2);
+      const click = reset ? api.saveProgressFromInput() : api.toggleEpisode(1001, false);
+      const playback = overlap && api.checkAutoWatchProgress();
+      await new Promise(setImmediate);
+      assert.equal(sent.length, overlap ? 2 : 1, mode);
+      api.setAccessTokenState(mode === "logout" ? "" : "TOKEN_B");
+      if (mode === "before deletion") signal = removal;
+      const onB = mode === "other" || mode === "return later";
+      if (!onB && mode !== "logout") api.setAccessTokenState(mode === "renewed" ? "TOKEN_A2" : "TOKEN_A");
+      if (state.token) {
+        Object.assign(state, { accountId: onB ? 88 : 77, collection: { type: 3 }, collectionStatusKnown: true });
+        if (reset) api.applySingleEpisodeProgress(1001, 2);
+      }
+      gate.resolve();
+      await Promise.all([click, playback]);
+      assert.equal(api.getEpisodeCollectionType(1001), reset ? 2 : 0, "no direct application of an old response");
+      assert.equal(api.getEpisodeCollectionType(1002), 0, mode);
+      assert.deepEqual(Object.keys(state.syncHistory), [], mode);
+      if (mode === "before deletion") assert.equal(signal, removal);
+      else if (mode !== "denied" && mode !== "storage failure") assert.equal(signal.split("|")[3], "77", mode);
+      for (const timer of scope.timers.splice(0)) await timer();
+      const recheck = !onB && !["logout", "before deletion", "denied", "unfocused"].includes(mode);
+      assert.deepEqual(reads, recheck ? [state.token] : [], mode);
+      assert.equal(api.getEpisodeCollectionType(1001), recheck && !reset ? 2 : 0, mode);
+      assert.equal(api.getEpisodeCollectionType(1002), overlap ? 2 : 0, mode);
+      if (!state.token) continue;
+      // Even a later login with a stale initial GET must see the receipt
+      // before deciding that an explicit zero needs no PATCH.
+      if (mode === "return later") {
+        api.setAccessTokenState("TOKEN_A");
+        Object.assign(state, { accountId: 77, collection: { type: 3 }, collectionStatusKnown: true });
+      }
+      target = mode === "other" || reset ? "1" : "0";
+      await api.saveProgressFromInput();
+      assert.deepEqual([...remote.get(state.accountId)], target === "1" ? [1001] : [], mode);
+      if (mode === "other") {
+        assert.deepEqual(sent[1], ["TOKEN_B", [1001], 2]);
+        assert.deepEqual([...remote.get(77)], [1001]);
+      }
+      await new Promise(setImmediate);
+      assert.equal(locks.held.size, 0, mode);
+    }
+  });
+
   test(label + ": a missed logout and same-token login cannot authorize a pending PATCH or its replay", async () => {
     for (const mode of ["same", "restored", "legacy", "legacy writer", "initial read error", "failed read", "relay", "relay restored", "relay failed read"]) {
       const locks = progressLocks(), waiting = deferred(), release = deferred();

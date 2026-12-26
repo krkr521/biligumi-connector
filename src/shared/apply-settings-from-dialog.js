@@ -17,6 +17,17 @@
         longVideoEpisodeOffsets: offsetSeconds,
         autoWatchThresholds: getAutoWatchThreshold(),
         opedSkips: getOpedSkipConfig().enabled,
+        queuedEdits: new Map(),
+        resetting(field) {
+          // A failed reset protects only the defaults still awaiting retry.
+          return Object.hasOwn(this.queuedReset || {}, field) || Object.hasOwn(this.pendingReset?.defaults || {}, field);
+        },
+        deferSettingUpdate(field, value) {
+          if (this.resetting(field)) return true;
+          if (!this.queuedEdits.has(field) && !this.savingFields?.has(field)) return false;
+          this[field] = value;
+          return true;
+        },
       });
     }
     return settingsDialogSnapshots.get(settings);
@@ -157,16 +168,12 @@
       // A second edit may return to the displayed baseline while this save
       // waits for the lock. Keep the input but compare it against the peer's
       // value if our write fails. Each successful commit sets its own baseline.
-      snapshot.deferSettingUpdate = (field, value) => {
-        if (!Object.hasOwn(changes, field)) return false;
-        snapshot[field] = value;
-        return true;
-      };
+      snapshot.savingFields = new Set(Object.keys(changes));
       let saved;
       try {
         saved = await withBindingsLock(persist);
       } finally {
-        delete snapshot.deferSettingUpdate;
+        delete snapshot.savingFields;
       }
       if (!saved || settings !== document.getElementById(SETTINGS_ID)) return false;
       if ("whitelistLabels" in changes) refreshSavedWhitelist(settings);

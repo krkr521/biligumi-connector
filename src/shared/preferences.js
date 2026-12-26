@@ -150,7 +150,7 @@
     const input = settings?.querySelector("[data-role='settings-auto-watch-threshold']");
     // Update the baseline with the displayed value so closing the dialog
     // cannot write it back over a later change made in a different tab.
-    if (!snapshot || snapshot.ownerPending || snapshot.pendingReset || snapshot.queuedReset?.autoWatchThresholds || !input) return;
+    if (!snapshot || snapshot.ownerPending || !input) return;
     const threshold = normalizeAutoWatchThreshold(state.autoWatchThresholds[snapshot.scopeKey]);
     if (snapshot.deferSettingUpdate?.("autoWatchThresholds", threshold) || input.value !== String(snapshot.autoWatchThresholds)) return;
     snapshot.autoWatchThresholds = threshold;
@@ -225,7 +225,7 @@
   function syncLongVideoSettingsDraft() {
     const settings = document.getElementById(SETTINGS_ID);
     const snapshot = settings && settingsDialogSnapshots.get(settings);
-    if (!snapshot || snapshot.pendingReset) return;
+    if (!snapshot) return;
     const offset = settings.querySelector("[data-role='settings-long-video-offset']");
     if (offset && snapshot.ownerKey) {
       const seconds = getLongVideoOffsetSeconds(snapshot.ownerKey);
@@ -236,7 +236,7 @@
       }
     }
     const guess = settings.querySelector("[data-role='settings-long-video-episode-guess']");
-    if (guess && !snapshot.queuedReset && !snapshot.deferSettingUpdate?.("longVideoEpisodeGuessEnabled", state.longVideoEpisodeGuessEnabled)
+    if (guess && !snapshot.deferSettingUpdate?.("longVideoEpisodeGuessEnabled", state.longVideoEpisodeGuessEnabled)
       && guess.checked === snapshot.longVideoEpisodeGuessEnabled) {
       snapshot.longVideoEpisodeGuessEnabled = guess.checked = state.longVideoEpisodeGuessEnabled;
     }
@@ -259,7 +259,7 @@
     // The open dialog can belong to a different subject from the player.
     const settings = document.getElementById(SETTINGS_ID);
     const snapshot = settings && settingsDialogSnapshots.get(settings);
-    if (!snapshot || snapshot.pendingReset || snapshot.queuedReset) return;
+    if (!snapshot) return;
     if (globalSeconds) {
       if (snapshot.deferSettingUpdate?.("opedSkipSeconds", state.opedSkipSeconds)) return;
       const input = settings.querySelector("[data-role='settings-oped-skip-seconds']");

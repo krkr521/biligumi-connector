@@ -13624,6 +13624,17 @@
       const stale = getCollectionWriteState(state.subjectId).progressStale;
       if (stale?.checking && stale.affected?.size) invalidate();
     };
+    // A PATCH can settle after logout and re-entry. Keep its public owner
+    // and the last observed removal, never a replacement session’s identity.
+    const writers = new WeakMap();
+    state.captureEpisodeWriter = context => {
+      const accountId = state.accountId;
+      if (!accountId || !isCollectionOperationContextCurrent(context)) return;
+      const signal = latest?.();
+      const removal = typeof signal === "string" ? removals(signal)
+        .find(([, owner, subject]) => owner === accountId && subject === context.subjectId)?.[0] : undefined;
+      writers.set(context, { accountId, removal });
+    };
     state.notifyEpisodeChange = (context, ids, type, batchIds, waitingForRelay, run = withBindingsLock) => {
       // A preflight GET has not changed any episode. Subject 0 is ignored
       // by older tabs and cannot invalidate another pending save.
@@ -13637,13 +13648,16 @@
         waiting.add(key);
         context.finishEpisodeReceipt = () => waiting.delete(key);
       }
-      if (state.accountId && context.accountVersion === state.accountVersion && context.token === state.token) {
+      const sameSession = () => context.accountVersion === state.accountVersion && context.token === state.token;
+      const writer = ids?.length && (type === 0 || type === 2 || uncertain) ? writers.get(context) : undefined;
+      const owner = writer?.accountId ?? (sameSession() ? state.accountId : null);
+      if (owner) {
         // A pending relay keeps its target for retry arbitration. Its
         // missing action is never an acknowledgement of a PATCH.
-        signal.push(state.accountId, uncertain && !waitingForRelay ? "" : ids?.join(",") || "");
+        signal.push(owner, uncertain && !waitingForRelay ? "" : ids?.join(",") || "");
         if (removed) signal.push(type);
         else if (ids?.length && type != null && !uncertain) {
-          const previous = getCollectionWriteState(context.subjectId).progressStale;
+          const previous = sameSession() && getCollectionWriteState(context.subjectId).progressStale;
           if (previous) for (const id of ids) {
             previous.acknowledged?.confirmed.delete(id);
             previous.affected?.delete(id);
@@ -13658,7 +13672,7 @@
         }
       }
       if (removed && !signal[3]) return Promise.resolve(undefined);
-      const writes = !removed && signal[3] && state.catchUpEpisodeChange ? getCollectionWriteState(context.subjectId, context.accountVersion) : undefined;
+      const writes = !removed && signal[3] && sameSession() && state.catchUpEpisodeChange ? getCollectionWriteState(context.subjectId, context.accountVersion) : undefined;
       const deletion = writes?.deletionVersion;
       // A storage failure cannot turn a successful PATCH into a retry.
       // Different episodes can finish in parallel. Merge their receipts under
@@ -13666,6 +13680,8 @@
       return run(async () => {
         const previous = await readValueFresh(STORAGE.episodeChange, "").catch(() => "");
         let deleted = removals(previous);
+        if (writer && !sameSession() && deleted.some(([receipt, account, subject]) => account === writer.accountId
+          && subject === context.subjectId && receipt !== writer.removal)) return;
         // A successful reply can be older than a deletion already in storage.
         // Reuse this locked read before publishing it or continuing a batch.
         if (writes && deleted.some(([, account, subject]) => account === state.accountId && subject === context.subjectId)
@@ -13759,7 +13775,14 @@
           signal.push(epoch ? epoch[1] + ":" + (Number(epoch[2]) + 1) : key + ":1");
         }
         const value = signal.join("|");
-        await writeValueAsync(STORAGE.episodeChange, value);
+        try {
+          await writeValueAsync(STORAGE.episodeChange, value);
+        } finally {
+          // This tab ignores its own events. A reconnected account must
+          // re-read the affected rows rather than adopt the old response.
+          if (writer && !sameSession() && !waitingForRelay && ids?.length && writer.accountId === state.accountId
+            && context.subjectId === state.subjectId) invalidate([...ids], type === 0 || type === 2 ? type : undefined);
+        }
         return value;
       }).catch(() => undefined);
     };
@@ -14831,6 +14854,7 @@
       state.collectionRefreshContext = context;
       if (message) setBusy(message, context);
       if (automatic) automatic.writing = true;
+      state.captureEpisodeWriter?.(context);
       const request = bgmRequest(`/v0/users/-/collections/${context.subjectId}/episodes`, {
         method: "PATCH",
         auth: true,
@@ -17506,7 +17530,7 @@
     const input = settings?.querySelector("[data-role='settings-auto-watch-threshold']");
     // Update the baseline with the displayed value so closing the dialog
     // cannot write it back over a later change made in a different tab.
-    if (!snapshot || snapshot.ownerPending || snapshot.pendingReset || snapshot.queuedReset?.autoWatchThresholds || !input) return;
+    if (!snapshot || snapshot.ownerPending || !input) return;
     const threshold = normalizeAutoWatchThreshold(state.autoWatchThresholds[snapshot.scopeKey]);
     if (snapshot.deferSettingUpdate?.("autoWatchThresholds", threshold) || input.value !== String(snapshot.autoWatchThresholds)) return;
     snapshot.autoWatchThresholds = threshold;
@@ -17581,7 +17605,7 @@
   function syncLongVideoSettingsDraft() {
     const settings = document.getElementById(SETTINGS_ID);
     const snapshot = settings && settingsDialogSnapshots.get(settings);
-    if (!snapshot || snapshot.pendingReset) return;
+    if (!snapshot) return;
     const offset = settings.querySelector("[data-role='settings-long-video-offset']");
     if (offset && snapshot.ownerKey) {
       const seconds = getLongVideoOffsetSeconds(snapshot.ownerKey);
@@ -17592,7 +17616,7 @@
       }
     }
     const guess = settings.querySelector("[data-role='settings-long-video-episode-guess']");
-    if (guess && !snapshot.queuedReset && !snapshot.deferSettingUpdate?.("longVideoEpisodeGuessEnabled", state.longVideoEpisodeGuessEnabled)
+    if (guess && !snapshot.deferSettingUpdate?.("longVideoEpisodeGuessEnabled", state.longVideoEpisodeGuessEnabled)
       && guess.checked === snapshot.longVideoEpisodeGuessEnabled) {
       snapshot.longVideoEpisodeGuessEnabled = guess.checked = state.longVideoEpisodeGuessEnabled;
     }
@@ -17615,7 +17639,7 @@
     // The open dialog can belong to a different subject from the player.
     const settings = document.getElementById(SETTINGS_ID);
     const snapshot = settings && settingsDialogSnapshots.get(settings);
-    if (!snapshot || snapshot.pendingReset || snapshot.queuedReset) return;
+    if (!snapshot) return;
     if (globalSeconds) {
       if (snapshot.deferSettingUpdate?.("opedSkipSeconds", state.opedSkipSeconds)) return;
       const input = settings.querySelector("[data-role='settings-oped-skip-seconds']");
@@ -17715,6 +17739,17 @@
         longVideoEpisodeOffsets: offsetSeconds,
         autoWatchThresholds: getAutoWatchThreshold(),
         opedSkips: getOpedSkipConfig().enabled,
+        queuedEdits: new Map(),
+        resetting(field) {
+          // A failed reset protects only the defaults still awaiting retry.
+          return Object.hasOwn(this.queuedReset || {}, field) || Object.hasOwn(this.pendingReset?.defaults || {}, field);
+        },
+        deferSettingUpdate(field, value) {
+          if (this.resetting(field)) return true;
+          if (!this.queuedEdits.has(field) && !this.savingFields?.has(field)) return false;
+          this[field] = value;
+          return true;
+        },
       });
     }
     return settingsDialogSnapshots.get(settings);
@@ -17855,16 +17890,12 @@
       // A second edit may return to the displayed baseline while this save
       // waits for the lock. Keep the input but compare it against the peer's
       // value if our write fails. Each successful commit sets its own baseline.
-      snapshot.deferSettingUpdate = (field, value) => {
-        if (!Object.hasOwn(changes, field)) return false;
-        snapshot[field] = value;
-        return true;
-      };
+      snapshot.savingFields = new Set(Object.keys(changes));
       let saved;
       try {
         saved = await withBindingsLock(persist);
       } finally {
-        delete snapshot.deferSettingUpdate;
+        delete snapshot.savingFields;
       }
       if (!saved || settings !== document.getElementById(SETTINGS_ID)) return false;
       if ("whitelistLabels" in changes) refreshSavedWhitelist(settings);
@@ -18631,7 +18662,7 @@
     if (autoWatchThresholdInput) {
       autoWatchThresholdInput.addEventListener("input", () => {
         updateAutoWatchThresholdPreview(wrapper);
-        queueApplySettingsFromDialog();
+        queueApplySettingsFromDialog({ edited: "autoWatchThresholds" });
       });
       updateAutoWatchThresholdPreview(wrapper);
     }
@@ -18648,9 +18679,24 @@
 
   function queueApplySettingsFromDialog(options) {
     const settings = document.getElementById(SETTINGS_ID);
+    const field = options?.edited;
+    const draft = field && settingsDialogSnapshots.get(settings);
+    if (draft) {
+      // A peer may have changed the stored value while a failed draft was
+      // still visible. Only an explicit edit adopts that newer baseline.
+      // Keep the original dialog's scope even if playback has moved on.
+      if (!draft.resetting(field)) {
+        if (field === "autoWatchThresholds") draft[field] = normalizeAutoWatchThreshold(state.autoWatchThresholds[draft.scopeKey]);
+        else if (field === "longVideoEpisodeOffsets") draft[field] = getLongVideoOffsetSeconds(draft.ownerKey);
+        else if (field === "opedSkips") draft[field] = getOpedSkipConfig(draft.subjectId).enabled;
+        else draft[field] = state[field];
+      }
+      draft.queuedEdits.set(field, options);
+    }
     settingsPersistQueue = settingsPersistQueue
       .then(async () => {
         if (settings !== document.getElementById(SETTINGS_ID)) return false;
+        if (draft && draft.queuedEdits.get(field) === options) draft.queuedEdits.delete(field);
         const saved = await applySettingsFromDialog(options);
         const notice = settings?.querySelector("[data-role='settings-save-error']");
         const snapshot = settingsDialogSnapshots.get(settings);
@@ -18690,16 +18736,16 @@
     const autoSave = () => {
       queueApplySettingsFromDialog();
     };
-    const changeRoles = [
-      "settings-character-strip",
-      "settings-subject-info-panel",
-      "settings-long-video-episode-guess",
-      "settings-oped-skip-enabled",
-    ];
-    changeRoles.forEach((role) => {
+    const changeRoles = {
+      "settings-character-strip": null,
+      "settings-subject-info-panel": null,
+      "settings-long-video-episode-guess": "longVideoEpisodeGuessEnabled",
+      "settings-oped-skip-enabled": "opedSkips",
+    };
+    for (const [role, edited] of Object.entries(changeRoles)) {
       const input = wrapper.querySelector(`[data-role='${role}']`);
-      if (input) input.addEventListener("change", autoSave);
-    });
+      if (input) input.addEventListener("change", () => queueApplySettingsFromDialog({ edited }));
+    }
 
     const relayAutoFallbackInput = wrapper.querySelector("[data-role='settings-api-relay-auto-fallback']");
     if (relayAutoFallbackInput) {
@@ -18775,13 +18821,14 @@
 
     const opedSkipSecondsInput = wrapper.querySelector("[data-role='settings-oped-skip-seconds']");
     if (opedSkipSecondsInput) {
-      opedSkipSecondsInput.addEventListener("change", autoSave);
+      opedSkipSecondsInput.addEventListener("change", () =>
+        queueApplySettingsFromDialog(opedSkipSecondsInput.value ? { edited: "opedSkipSeconds" } : undefined));
       opedSkipSecondsInput.addEventListener("blur", autoSave);
     }
 
     const longVideoOffsetInput = wrapper.querySelector("[data-role='settings-long-video-offset']");
     if (longVideoOffsetInput) {
-      const handleLongVideoOffset = () => {
+      const handleLongVideoOffset = (changed) => {
         const ctx = getLongVideoSettingsContext();
         const parsed = parseTimecode(longVideoOffsetInput.value);
         if (ctx.ownerKey && parsed === null) {
@@ -18790,10 +18837,10 @@
         } else {
           longVideoOffsetInput.setCustomValidity("");
         }
-        queueApplySettingsFromDialog();
+        queueApplySettingsFromDialog(changed && snapshot.ownerKey && parsed !== null ? { edited: "longVideoEpisodeOffsets" } : undefined);
       };
-      longVideoOffsetInput.addEventListener("change", handleLongVideoOffset);
-      longVideoOffsetInput.addEventListener("blur", handleLongVideoOffset);
+      longVideoOffsetInput.addEventListener("change", () => handleLongVideoOffset(true));
+      longVideoOffsetInput.addEventListener("blur", () => handleLongVideoOffset(false));
     }
   }
 
@@ -20619,7 +20666,7 @@
     state.opedSkipHotkey = hotkey;
     const settings = document.getElementById(SETTINGS_ID);
     const snapshot = settings && settingsDialogSnapshots.get(settings);
-    if (!snapshot || snapshot.pendingReset || snapshot.queuedReset || snapshot.deferSettingUpdate?.("opedSkipHotkey", hotkey)
+    if (!snapshot || snapshot.deferSettingUpdate?.("opedSkipHotkey", hotkey)
       || readSettingsHotkey(settings) !== snapshot.opedSkipHotkey) return;
     const input = settings.querySelector("[data-role='settings-oped-skip-hotkey']");
     if (!input) return;
@@ -20666,7 +20713,7 @@
     const normalized = normalizeHotkey(hotkey);
     input.dataset.hotkey = normalized;
     input.value = formatHotkey(normalized);
-    queueApplySettingsFromDialog();
+    queueApplySettingsFromDialog({ edited: "opedSkipHotkey" });
   }
 
   function getKeyboardEventHotkey(event) {

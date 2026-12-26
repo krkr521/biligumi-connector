@@ -68,7 +68,7 @@
     if (autoWatchThresholdInput) {
       autoWatchThresholdInput.addEventListener("input", () => {
         updateAutoWatchThresholdPreview(wrapper);
-        queueApplySettingsFromDialog();
+        queueApplySettingsFromDialog({ edited: "autoWatchThresholds" });
       });
       updateAutoWatchThresholdPreview(wrapper);
     }
@@ -85,9 +85,24 @@
 
   function queueApplySettingsFromDialog(options) {
     const settings = document.getElementById(SETTINGS_ID);
+    const field = options?.edited;
+    const draft = field && settingsDialogSnapshots.get(settings);
+    if (draft) {
+      // A peer may have changed the stored value while a failed draft was
+      // still visible. Only an explicit edit adopts that newer baseline.
+      // Keep the original dialog's scope even if playback has moved on.
+      if (!draft.resetting(field)) {
+        if (field === "autoWatchThresholds") draft[field] = normalizeAutoWatchThreshold(state.autoWatchThresholds[draft.scopeKey]);
+        else if (field === "longVideoEpisodeOffsets") draft[field] = getLongVideoOffsetSeconds(draft.ownerKey);
+        else if (field === "opedSkips") draft[field] = getOpedSkipConfig(draft.subjectId).enabled;
+        else draft[field] = state[field];
+      }
+      draft.queuedEdits.set(field, options);
+    }
     settingsPersistQueue = settingsPersistQueue
       .then(async () => {
         if (settings !== document.getElementById(SETTINGS_ID)) return false;
+        if (draft && draft.queuedEdits.get(field) === options) draft.queuedEdits.delete(field);
         const saved = await applySettingsFromDialog(options);
         const notice = settings?.querySelector("[data-role='settings-save-error']");
         const snapshot = settingsDialogSnapshots.get(settings);
@@ -127,16 +142,16 @@
     const autoSave = () => {
       queueApplySettingsFromDialog();
     };
-    const changeRoles = [
-      "settings-character-strip",
-      "settings-subject-info-panel",
-      "settings-long-video-episode-guess",
-      "settings-oped-skip-enabled",
-    ];
-    changeRoles.forEach((role) => {
+    const changeRoles = {
+      "settings-character-strip": null,
+      "settings-subject-info-panel": null,
+      "settings-long-video-episode-guess": "longVideoEpisodeGuessEnabled",
+      "settings-oped-skip-enabled": "opedSkips",
+    };
+    for (const [role, edited] of Object.entries(changeRoles)) {
       const input = wrapper.querySelector(`[data-role='${role}']`);
-      if (input) input.addEventListener("change", autoSave);
-    });
+      if (input) input.addEventListener("change", () => queueApplySettingsFromDialog({ edited }));
+    }
 
     const relayAutoFallbackInput = wrapper.querySelector("[data-role='settings-api-relay-auto-fallback']");
     if (relayAutoFallbackInput) {
@@ -212,13 +227,14 @@
 
     const opedSkipSecondsInput = wrapper.querySelector("[data-role='settings-oped-skip-seconds']");
     if (opedSkipSecondsInput) {
-      opedSkipSecondsInput.addEventListener("change", autoSave);
+      opedSkipSecondsInput.addEventListener("change", () =>
+        queueApplySettingsFromDialog(opedSkipSecondsInput.value ? { edited: "opedSkipSeconds" } : undefined));
       opedSkipSecondsInput.addEventListener("blur", autoSave);
     }
 
     const longVideoOffsetInput = wrapper.querySelector("[data-role='settings-long-video-offset']");
     if (longVideoOffsetInput) {
-      const handleLongVideoOffset = () => {
+      const handleLongVideoOffset = (changed) => {
         const ctx = getLongVideoSettingsContext();
         const parsed = parseTimecode(longVideoOffsetInput.value);
         if (ctx.ownerKey && parsed === null) {
@@ -227,9 +243,9 @@
         } else {
           longVideoOffsetInput.setCustomValidity("");
         }
-        queueApplySettingsFromDialog();
+        queueApplySettingsFromDialog(changed && snapshot.ownerKey && parsed !== null ? { edited: "longVideoEpisodeOffsets" } : undefined);
       };
-      longVideoOffsetInput.addEventListener("change", handleLongVideoOffset);
-      longVideoOffsetInput.addEventListener("blur", handleLongVideoOffset);
+      longVideoOffsetInput.addEventListener("change", () => handleLongVideoOffset(true));
+      longVideoOffsetInput.addEventListener("blur", () => handleLongVideoOffset(false));
     }
   }

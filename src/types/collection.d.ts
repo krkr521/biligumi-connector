@@ -102,6 +102,7 @@ export interface CollectionState {
   checkRecentProgress?: (episodeIds: readonly number[]) => ReadonlyMap<number, 0 | 2> | undefined;
   resumeEpisodeCheck?: () => void;
   resumeRouteEpisodeCheck?: () => void;
+  captureEpisodeWriter?: (context: CollectionOperationContext) => void;
   notifyEpisodeChange?: (context: CollectionOperationContext, ids?: readonly number[], type?: 0 | 2 | "deleted" | "maybe-watched" | "maybe-reset", batchIds?: readonly number[],
     waitingForRelay?: boolean, run?: typeof import("../shared/binding-store").withBindingsLock) => Promise<string | undefined>;
   subjectId: number | null;

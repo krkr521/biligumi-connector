@@ -100,6 +100,31 @@ function settingsFixture(source, store = new Map()) {
   return { api, inputs, errors, store, toggleRelay, reads: () => reads.length, writes, reopen };
 }
 
+function settingsSliderFixture(source) {
+  const fixture = settingsFixture(source);
+  const { api, inputs, store } = fixture;
+  const root = api.document.getElementById("settings");
+  root.addEventListener = noop;
+  Object.assign(api, { bindPlatformHotkeyInput: noop, handleModalPointerDown: noop, handleModalPointerUp: noop });
+  runInSandbox(functions(source, ["bindModalEvents", "updateAutoWatchThresholdPreview",
+    "syncAutoWatchThresholdsFromStorage", "applyStoredAutoWatchThresholds"]), api);
+  inputs["auto-watch-threshold-value"] = {};
+  api.bindModalEvents(root);
+  const slider = inputs["auto-watch-threshold"];
+  const key = api.STORAGE.autoWatchThresholds;
+  const move = value => {
+    slider.value = String(value);
+    slider.input();
+    return api.settingsPersistQueue;
+  };
+  const peer = value => {
+    store.set(key, JSON.stringify({ scope: value, other: 60 }));
+    api.syncAutoWatchThresholdsFromStorage(store.get(key));
+  };
+  peer(50);
+  return { ...fixture, slider, key, move, peer };
+}
+
 function holdSettingsLock(api) {
   const gate = Promise.withResolvers();
   const waiting = Promise.withResolvers();
@@ -1027,6 +1052,75 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(store.get(keys.opedSkipSeconds), "85");
     assert.deepEqual(JSON.parse(store.get(keys.opedSkips)), { default: { enabled: true }, 703: { enabled: false } });
     if (label === "userscript") assert.equal(store.get(keys.opedSkipHotkey), "");
+  });
+
+  test(label + ": a slider edit after a failure uses the peer value received while the draft was visible", async () => {
+    for (const method of ["readValueFresh", "writeSettingsValues"]) {
+      const { api, inputs, store, slider, key, move, peer } = settingsSliderFixture(source);
+      const original = api[method];
+      api[method] = async () => { throw Error("temporary failure"); };
+      assert.equal(await move(60), false);
+      api[method] = original;
+      peer(100);
+      assert.equal(slider.value, "60");
+      assert.equal(await move(50), true);
+      assert.equal(inputs["auto-watch-threshold-value"].textContent, "50%");
+      assert.equal(inputs["save-error"].hidden, true);
+      await api.closeSettings();
+      assert.deepEqual(JSON.parse(store.get(key)), { scope: 50, other: 60 });
+      assert.equal(api.getAutoWatchThreshold(), 50);
+    }
+  });
+
+  test(label + ": queued slider edits survive another field's lock and a partially retried reset", async () => {
+    for (const reset of [false, true]) {
+      const { api, inputs, store, slider, key, move, peer } = settingsSliderFixture(source);
+      if (reset) {
+        store.set(api.STORAGE.opedSkips, "{}");
+        store.set(key, "{");
+        await assert.rejects(api.resetSettingsToDefaults(), /本地存储数据格式异常/);
+        store.set(key, '{"scope":90,"other":60}');
+        assert.equal(await move(50), true, "the slider has been saved, other defaults still await retry");
+      }
+      const { waiting, release } = holdSettingsLock(api);
+      inputs["character-strip"].checked = false;
+      inputs["character-strip"].change();
+      await waiting;
+      move(60);
+      const latest = move(50);
+      peer(100);
+      release();
+      assert.equal(await latest, true);
+      await api.closeSettings();
+      assert.equal(slider.value, "50");
+      assert.deepEqual(JSON.parse(store.get(key)), { scope: 50, other: 60 });
+    }
+  });
+
+  test(label + ": only a committed duration edit can supersede a peer after a failed save", async () => {
+    for (const action of ["change", "blur", "discard"]) {
+      const { api, inputs, store } = settingsFixture(source);
+      runInSandbox(functions(source, ["syncOpedSkipFromStorage"]), api);
+      const key = api.STORAGE.opedSkipSeconds;
+      const input = inputs["oped-skip-seconds"];
+      input.value = "72";
+      if (action !== "blur") {
+        const write = api.writeSettingsValues;
+        api.writeSettingsValues = async () => { throw Error("temporary failure"); };
+        input.change();
+        assert.equal(await api.settingsPersistQueue, false);
+        api.writeSettingsValues = write;
+      }
+      store.set(key, "56");
+      api.syncOpedSkipFromStorage(key, "56");
+      assert.equal(input.value, "72");
+      if (action !== "discard") {
+        input.value = "85"; // blur alone means typing was canceled before the value changed
+        input[action]();
+      }
+      await api.closeSettings({ discard: action === "discard" });
+      assert.equal(store.get(key), action === "change" ? "85" : "56");
+    }
   });
 
   test(label + ": a failed read releases the draft guard so clean controls still follow other tabs", async () => {

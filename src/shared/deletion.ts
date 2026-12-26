@@ -32,7 +32,7 @@ type CollectionRemoval = [key: string, account: number, subject: number, created
 type EpisodeChange = [key: string, account: number, subject: number, created: number, type: WatchedStatus | "maybe-watched" | "maybe-reset", episodes: number[]];
 
 declare const state: Pick<CollectionState,
-  "token" | "subjectId" | "accountId" | "accountVersion" | "busy" | "busyOwner" | "message" | "error" | "episodeCollections" | "collectionEditContext" | "collectionRefreshContext" | "manualProgressWrites" | "notifyEpisodeChange" | "checkProgressBinding" | "catchUpEpisodeChange" | "checkRecentProgress" | "confirmCurrentSession" | "resumeEpisodeCheck" | "resumeRouteEpisodeCheck"
+  "token" | "subjectId" | "accountId" | "accountVersion" | "busy" | "busyOwner" | "message" | "error" | "episodeCollections" | "collectionEditContext" | "collectionRefreshContext" | "manualProgressWrites" | "captureEpisodeWriter" | "notifyEpisodeChange" | "checkProgressBinding" | "catchUpEpisodeChange" | "checkRecentProgress" | "confirmCurrentSession" | "resumeEpisodeCheck" | "resumeRouteEpisodeCheck"
   | "collection" | "pendingCollection" | "collectionStatusKnown" | "ratingWrite" | "subjectBundleContext" | "collectionDeleteConfirmContext" | "collectionWriteScopes"
 > & Pick<import("../types/transport").EditorState, "collectionEditorContext">
   & Pick<import("./auto-watch").AutoWatchSync, "autoEpisodeSyncing"> & { subject: SubjectName | null; syncHistory: SyncHistory };
@@ -594,6 +594,17 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       const stale = getCollectionWriteState(state.subjectId).progressStale;
       if (stale?.checking && stale.affected?.size) invalidate();
     };
+    // A PATCH can settle after logout and re-entry. Keep its public owner
+    // and the last observed removal, never a replacement session’s identity.
+    const writers = new WeakMap<CollectionOperationContext, { accountId: number; removal?: string }>();
+    state.captureEpisodeWriter = context => {
+      const accountId = state.accountId;
+      if (!accountId || !isCollectionOperationContextCurrent(context)) return;
+      const signal = latest?.();
+      const removal = typeof signal === "string" ? removals(signal)
+        .find(([, owner, subject]) => owner === accountId && subject === context.subjectId)?.[0] : undefined;
+      writers.set(context, { accountId, removal });
+    };
     state.notifyEpisodeChange = (context, ids, type, batchIds, waitingForRelay, run = withBindingsLock) => {
       // A preflight GET has not changed any episode. Subject 0 is ignored
       // by older tabs and cannot invalidate another pending save.
@@ -607,13 +618,16 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         waiting.add(key);
         context.finishEpisodeReceipt = () => waiting.delete(key);
       }
-      if (state.accountId && context.accountVersion === state.accountVersion && context.token === state.token) {
+      const sameSession = () => context.accountVersion === state.accountVersion && context.token === state.token;
+      const writer = ids?.length && (type === 0 || type === 2 || uncertain) ? writers.get(context) : undefined;
+      const owner = writer?.accountId ?? (sameSession() ? state.accountId : null);
+      if (owner) {
         // A pending relay keeps its target for retry arbitration. Its
         // missing action is never an acknowledgement of a PATCH.
-        signal.push(state.accountId, uncertain && !waitingForRelay ? "" : ids?.join(",") || "");
+        signal.push(owner, uncertain && !waitingForRelay ? "" : ids?.join(",") || "");
         if (removed) signal.push(type);
         else if (ids?.length && type != null && !uncertain) {
-          const previous = getCollectionWriteState(context.subjectId).progressStale;
+          const previous = sameSession() && getCollectionWriteState(context.subjectId).progressStale;
           if (previous) for (const id of ids) {
             previous.acknowledged?.confirmed.delete(id);
             previous.affected?.delete(id);
@@ -628,7 +642,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         }
       }
       if (removed && !signal[3]) return Promise.resolve(undefined);
-      const writes = !removed && signal[3] && state.catchUpEpisodeChange ? getCollectionWriteState(context.subjectId, context.accountVersion) : undefined;
+      const writes = !removed && signal[3] && sameSession() && state.catchUpEpisodeChange ? getCollectionWriteState(context.subjectId, context.accountVersion) : undefined;
       const deletion = writes?.deletionVersion;
       // A storage failure cannot turn a successful PATCH into a retry.
       // Different episodes can finish in parallel. Merge their receipts under
@@ -636,6 +650,8 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       return run(async () => {
         const previous = await readValueFresh(STORAGE.episodeChange, "").catch(() => "");
         let deleted = removals(previous);
+        if (writer && !sameSession() && deleted.some(([receipt, account, subject]) => account === writer.accountId
+          && subject === context.subjectId && receipt !== writer.removal)) return;
         // A successful reply can be older than a deletion already in storage.
         // Reuse this locked read before publishing it or continuing a batch.
         if (writes && deleted.some(([, account, subject]) => account === state.accountId && subject === context.subjectId)
@@ -729,7 +745,14 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
           signal.push(epoch ? epoch[1] + ":" + (Number(epoch[2]) + 1) : key + ":1");
         }
         const value = signal.join("|");
-        await writeValueAsync(STORAGE.episodeChange, value);
+        try {
+          await writeValueAsync(STORAGE.episodeChange, value);
+        } finally {
+          // This tab ignores its own events. A reconnected account must
+          // re-read the affected rows rather than adopt the old response.
+          if (writer && !sameSession() && !waitingForRelay && ids?.length && writer.accountId === state.accountId
+            && context.subjectId === state.subjectId) invalidate([...ids], type === 0 || type === 2 ? type : undefined);
+        }
         return value;
       }).catch(() => undefined);
     };
@@ -1801,6 +1824,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       state.collectionRefreshContext = context;
       if (message) setBusy(message, context);
       if (automatic) automatic.writing = true;
+      state.captureEpisodeWriter?.(context);
       const request = bgmRequest(`/v0/users/-/collections/${context.subjectId}/episodes`, {
         method: "PATCH",
         auth: true,

@@ -23,7 +23,7 @@
     state.opedSkipHotkey = hotkey;
     const settings = document.getElementById(SETTINGS_ID);
     const snapshot = settings && settingsDialogSnapshots.get(settings);
-    if (!snapshot || snapshot.pendingReset || snapshot.queuedReset || snapshot.deferSettingUpdate?.("opedSkipHotkey", hotkey)
+    if (!snapshot || snapshot.deferSettingUpdate?.("opedSkipHotkey", hotkey)
       || readSettingsHotkey(settings) !== snapshot.opedSkipHotkey) return;
     const input = settings.querySelector("[data-role='settings-oped-skip-hotkey']");
     if (!input) return;
@@ -70,7 +70,7 @@
     const normalized = normalizeHotkey(hotkey);
     input.dataset.hotkey = normalized;
     input.value = formatHotkey(normalized);
-    queueApplySettingsFromDialog();
+    queueApplySettingsFromDialog({ edited: "opedSkipHotkey" });
   }
 
   function getKeyboardEventHotkey(event) {
