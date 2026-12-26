@@ -198,8 +198,6 @@
     let whitelistRevision = 0;
     let whitelistReadable = true;
     let timer = 0;
-    let lastAttempt = "";
-    let lastChapterCall = "";
     let cached = null;
     let lastSubject = null;
     let playlist = null;
@@ -233,8 +231,6 @@
       window.clearTimeout(timer);
       timer = 0;
       active = null;
-      lastAttempt = "";
-      lastChapterCall = "";
     }
     async function refreshSettings() {
       const seq = ++revision;
@@ -336,6 +332,12 @@
         && (!active.titleStamp || active.titleStamp === videoStamp());
     }
 
+    // The browser tab can show a changing unread count. When there is no
+    // heading, getPageTitle already supplies document.title as videoTitle.
+    function matchSignature({ fields, ...context } = matchInput()) {
+      return JSON.stringify([context, { ...fields, pageTitle: undefined }]);
+    }
+
     function matchInput() {
       const fields = collectAiTitleFields();
       if (!state.subjectId) return { fields };
@@ -432,14 +434,14 @@
         const key = selection();
         if (key && !state.subjectId && current(key) && active.result && state.nonMainResults?.length) preparePreview();
         if (!key || (current(key) && (!state.subjectId || active.pending || (active.error && !active.signature)))) return;
-        const signature = JSON.stringify(matchInput());
+        const signature = matchSignature();
         if (current(key) && active.signature === signature) return;
         // Let the sidebar and P title settle before sending a single request.
         timer = window.setTimeout(() => {
           timer = 0;
           if (!enabled || document.hidden || state.routeRefreshPending
             || (current(key) && (active.pending || active.signature === signature))) return;
-          if (key !== selection() || signature !== JSON.stringify(matchInput())) {
+          if (key !== selection() || signature !== matchSignature()) {
             sync();
             return;
           }
@@ -458,17 +460,17 @@
 
     async function recognize(manual = false) {
       const key = selection();
-      if (!key || document.hidden || (active?.pending && current(key))) return;
-      if (lastAttempt !== key) lastChapterCall = "";
-      lastAttempt = key;
+      const binding = !state.subjectId && state.longVideoBindingPrompt;
+      if (!key || document.hidden || binding?.saving || (active?.pending && current(key))) return;
       const request = { key, index: chapterIndex(), pending: true };
+      const previous = active;
       active = request;
       try {
         render(true);
         // A different tab may have removed this entry before its notification
         // reached us. Recheck both the persisted list and the live selection.
         const raw = await readValueFresh(STORAGE.whitelist, "[]");
-        if (active !== request) return;
+        if (active !== request || binding?.saving) return;
         const whitelist = parseList(storedWhitelistText(raw));
         const permitted = allowed(whitelist);
         if (!permitted || document.hidden || !current()) {
@@ -481,7 +483,7 @@
           return;
         }
         const input = matchInput();
-        request.signature = JSON.stringify(input);
+        request.signature = matchSignature(input);
         const { fields } = input;
         if (request.index) {
           await recognizeChapter(request, input, raw, manual);
@@ -507,6 +509,7 @@
           } else {
             if (manual) forgetAnalysis();
             const result = await askUnbound(key, fields, raw, manual);
+            if (binding?.saving) return;
             if (active === request && current()) {
               nonMainStamp = result.kind === "preview" || result.kind === "clip" ? request.titleStamp : null;
             }
@@ -528,11 +531,15 @@
           const recovery = getAiTitleRecovery();
           if (recovery) request.result = { title: recovery.keyword, kind: "unknown", recovery };
         }
+      } finally {
+        // A manual choice can enter the write queue during a title retry.
+        // Discard its reply and keep the old error if the save later fails.
+        if (binding?.saving && active === request) active = previous;
       }
       if (active !== request) return;
       request.pending = false;
       if (!state.routeRefreshPending && (!current()
-        || (request.index && request.signature && request.signature !== JSON.stringify(matchInput())))) active = null;
+        || (request.index && request.signature && request.signature !== matchSignature()))) active = null;
       if (active?.result) preparePreview();
       render(true);
     }
@@ -600,13 +607,25 @@
       if (!candidates) return;
       const source = !long && fields.nearbyParts?.length && index.rows.length <= 24 && getAiPlaylistSource();
       if (source) return matchBoundList(request, fields, raw, source, duration, manual);
-      if (!manual && lastChapterCall === request.key) return;
-      lastChapterCall = request.key;
+      // A late sidebar can change local matching without changing the
+      // episode. Reuse only the same choice on the exact same chapter rows.
+      const signature = JSON.stringify([request.key, fields.videoTitle, fields.partTitle,
+        fields.episodeLabel, fields.selectedVideo]);
+      const previous = recent.get("chapter");
+      if (!manual && previous?.signature === signature) {
+        if (previous.index !== index || previous.rows.length !== candidates.length
+          || previous.rows.some((row, i) => row !== candidates[i])) return;
+        const { choice } = await previous.reply;
+        if (choice != null) request.chapter = candidates[choice - 1];
+        return;
+      }
       const chapterMatch = {
         subjectTitle: index.title, chapterCount: index.rows.length, videoDurationSeconds: duration,
         candidates: candidates.map(({ id, ...row }) => row),
       };
-      const { choice } = await requestAiTitle({ ...fields, chapterMatch }, raw);
+      const reply = requestAiTitle({ ...fields, chapterMatch }, raw);
+      recent.set("chapter", { signature, index, rows: candidates, reply });
+      const { choice } = await reply;
       if (choice != null) request.chapter = candidates[choice - 1];
     }
 
@@ -714,7 +733,7 @@
           && !state.longVideoEpisodeGuess?.active)) return false;
       // A short-video match may have finished before metadata revealed the
       // duration. Give the new selection its own long-video decision.
-      return !current() || active.pending || Boolean(active.signature && active.signature !== JSON.stringify(matchInput()));
+      return !current() || active.pending || Boolean(active.signature && active.signature !== matchSignature());
     }
 
     function preview() {
@@ -736,8 +755,9 @@
     // only public labels; candidate positions resolve against this snapshot.
     async function preparePreview(manual = false) {
       const request = active;
+      const binding = state.longVideoBindingPrompt;
       let results = state.nonMainResults;
-      if (!request?.result || !current() || state.subjectId || document.hidden
+      if (!request?.result || !current() || state.subjectId || document.hidden || binding?.saving
         || state.nonMainKeyword !== keyword() || !results?.length || results.length > 8
         || new Set(results.map(row => row.id)).size !== results.length) return;
       const subjectOnly = currentPartIsExtra();
@@ -760,7 +780,7 @@
       let identity = JSON.stringify([results.map(row => row.id), candidates]);
       const item = { results, source, snapshot, identity, pending: true };
       request.preview = item;
-      const live = () => active === request && preview() === item;
+      const live = () => !binding?.saving && active === request && preview() === item;
       const stamp = video && videoStamp();
       // Commit expanded candidates only after the recommendation passed its
       // checks. A subject-only response has no episode data to validate.
@@ -896,7 +916,10 @@
         item.error = error?.message || "AI 识别失败，请重试。";
       } finally {
         item.pending = false;
-        if (active === request && request.preview === item) render(true);
+        if (active === request && request.preview === item) {
+          if (binding?.saving) request.preview = before;
+          render(true);
+        }
       }
     }
 
@@ -935,8 +958,8 @@
         active = null;
         return "";
       }
-      if (active.pending || active.chapter || active.fixed
-        || (active.videoError && (state.longVideoBindingPrompt?.saving || getLongVideoEpisodeModeDecision() != null))) return "";
+      if (active.pending || active.chapter || active.fixed || state.longVideoBindingPrompt?.saving
+        || (active.videoError && getLongVideoEpisodeModeDecision() != null)) return "";
       const analysis = preview();
       const { error, issue } = analysis || active;
       if (!error && !issue) return "";
@@ -954,6 +977,7 @@
     }
 
     function retry() {
+      if (state.longVideoBindingPrompt?.saving) return;
       const item = preview();
       if (!item && active?.error && !state.subjectId && current() && state.nonMainResults?.length) {
         const recovery = getAiTitleRecovery();

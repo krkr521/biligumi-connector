@@ -8,12 +8,27 @@
     // A metadata or delayed recognition pass can advance an offscreen
     // season without a list mutation. Compare against that EP on return.
     state.observedSeasonEpisodeKey = playingEpisode();
+    const resumeOwner = () => {
+      if (!state.waitingForOwnerCard || state.routeRefreshPending || state.routeSelectionKey !== getCurrentRouteSelectionKey()) return;
+      const owner = getPageOwnerInfo();
+      if (!owner.mid && !owner.name) return;
+      state.waitingForOwnerCard = null;
+      if (refreshCurrentBindingIfChanged()) return;
+      if (state.subjectId && !state.subject && !state.busy && shouldRenderFullPanel()) loadSubjectBundle().catch(showError);
+      else {
+        refreshCurrentEpisodeRecognitionState();
+        render(true);
+      }
+    };
     // An identical H1 can be rendered after the last scheduled page read.
     // Use the normal route pass so binding migration keeps its write context.
     document.addEventListener("loadedmetadata", event => {
       if (state.routeRefreshPending) return;
       // Advancing an SS/MD player need not change the URL. An offscreen
       // episode can require a fresh extension snapshot to resolve its ID.
+      if (state.waitingForOwnerCard && event.target === getActiveVideoElement()) {
+        Promise.resolve(refreshPageInitialState()).then(resumeOwner, resumeOwner);
+      }
       const seasonChanged = /^\/bangumi\/play\/(?:ss|md)\d+\/?$/i.test(location.pathname)
         && (state.officialBangumiPlayingSection?.offscreen || getPageTitle() !== state.rawTitle);
       if ((state.unconfirmedVideoTitle || seasonChanged) && event.target === getActiveVideoElement()) {
@@ -23,6 +38,9 @@
     const checkRoute = (mutations) => {
       state.aiTitles?.observe(mutations);
       const hrefChanged = lastHref !== location.href;
+      const card = state.waitingForOwnerCard;
+      if (!hrefChanged && card && (!card.isConnected || mutations.some(change => change.target === card
+        || (change.type !== "attributes" && card.contains(change.target))))) resumeOwner();
       if (!hrefChanged && state.unconfirmedVideoTitle && !state.routeRefreshPending
         && mutations.some(mutation => mutation.type !== "attributes")) {
         const title = normalizeBindingToken(normalizeTitleText(getPageTitle()));
@@ -75,7 +93,7 @@
       subtree: true,
       characterData: true,
       attributes: true,
-      attributeFilter: ["class"],
+      attributeFilter: ["class", "href"],
     });
     // A page-world pushState bypasses an isolated content script's history
     // wrapper. Share the same href check with DOM and back/forward events.
@@ -245,6 +263,7 @@
   function refreshPageContext() {
     const rawTitle = getPageTitle();
     state.pageKey = getPageKey();
+    state.waitingForOwnerCard = null;
     state.routeSelectionKey = getCurrentRouteSelectionKey();
     state.rawTitle = rawTitle;
     state.pageTitle = resolveCurrentPageTitle(rawTitle);
@@ -361,7 +380,7 @@
   }
 
   function bindCurrentBindingChanges() {
-    let pending, scheduled = false;
+    let pending, onLongVideoChange, scheduled = false;
     const signature = (bindings, mappings) => {
       const layout = getCurrentCollectionLayoutContext(mappings);
       const part = getCurrentCollectionPartContext();
@@ -425,6 +444,10 @@
       }, 0);
     };
     return (key, before, after) => {
+      if (key !== STORAGE.bindings && key !== STORAGE.collectionMappings) {
+        onLongVideoChange ??= bindLongVideoChanges();
+        return onLongVideoChange(key, before, after);
+      }
       if (!isSupportedWatchPage() || state.routeRefreshPending
         || state.routeSelectionKey !== getCurrentRouteSelectionKey() || isVideoCollectionSelectionAheadOfRoute()) return;
       const event = value => key === STORAGE.bindings

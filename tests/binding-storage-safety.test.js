@@ -243,6 +243,7 @@ for (const [platform, file] of [["userscript", USERSCRIPT_PATH], ["extension", E
     Object.assign(api.state, { searchResults: [{ id: 101, type: 2, platform: "TV" }], animeMovieClassifications: {} });
     await api.requestBindSubject(101);
     api.state.longVideoEpisodeGuessEnabled = true;
+    api.store[api.STORAGE.longVideoEpisodeGuess] = "1";
     await api.requestBindSubject(101);
     assert.deepEqual(calls, [["prompt", 101], ["bind", 101]]);
     assert.deepEqual(api.writes, [api.STORAGE.longVideoEpisodeModes]);

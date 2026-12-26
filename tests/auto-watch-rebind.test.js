@@ -192,6 +192,29 @@ function bindingEvents(file) {
   return { ...watch, state, timers, loads, renders, change, notify, settle };
 }
 
+function longVideoEvents(file) {
+  const watch = bindingEvents(file);
+  const { scope, state, storage } = watch;
+  const source = readSource(file);
+  const key = scope.getLongVideoDecisionKey();
+  const offset = { value: "00:00:00" }, guess = { checked: false };
+  const dialog = { querySelector: selector => selector.includes("offset") ? offset : guess };
+  const snapshot = { ownerKey: "mid:42", longVideoEpisodeOffsets: 0, longVideoEpisodeGuessEnabled: false };
+  scope.STORAGE.longVideoEpisodeGuess = "guess";
+  Object.assign(storage, { modes: { [key]: true }, videos: { [key]: 0 }, owners: { "mid:42": 0 }, guess: 0 });
+  Object.assign(state, { longVideoEpisodeModes: { ...storage.modes }, longVideoEpisodeOffsets: { ...storage.owners },
+    longVideoEpisodeVideoOffsets: { ...storage.videos }, longVideoEpisodeGuessEnabled: false, autoWatchLastVideoTime: 78 });
+  Object.assign(scope, {
+    document: { getElementById: () => dialog }, SETTINGS_ID: "settings", settingsDialogSnapshots: new Map([[dialog, snapshot]]),
+    getLongVideoDurationSeconds: () => 9240, LONG_VIDEO_MIN_DURATION_SECONDS: 7200,
+    refreshLongVideoSettingsHelp: noop, pad2: number => String(number).padStart(2, "0"),
+    readValueFresh: async name => JSON.stringify(storage[name]),
+  });
+  runInSandbox(["bindLongVideoChanges", "syncLongVideoSettingsDraft", "refreshVideoAutoProgressMode", "formatTimecode"]
+    .map(name => extractFunction(source, name)).join("\n"), scope);
+  return { ...watch, key, offset, guess, snapshot };
+}
+
 function splitPlaylist(file) {
   const watch = ordinaryPlaylist(file);
   const { scope, storage, rule, titles } = watch;
@@ -542,6 +565,112 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       await crossThreshold();
       assert.deepEqual(patches, [["/v0/users/-/collections/101/episodes", 1011]]);
     }
+  });
+
+  test(label + ": a direct BV cannot use the fallback threshold while its previous uploader is still mounted", async () => {
+    const { scope, storage, patches, crossThreshold } = directWatch(file);
+    const { state } = scope;
+    state.whitelist = ["BVtest"];
+    storage.whitelist = JSON.stringify(state.whitelist);
+    scope.getActiveVideoElement().currentTime = 72;
+    await scope.checkAutoWatchProgress();
+    state.waitingForOwnerCard = {};
+    assert.equal(scope.shouldRenderFullPanel(), true);
+    await crossThreshold();
+    assert.deepEqual(patches, []);
+    assert.equal(state.autoWatchLastVideoTime, 0);
+    const retired = state.autoWatchGeneration;
+    await scope.checkAutoWatchProgress();
+    assert.equal(state.autoWatchGeneration, retired, "a pending card only retires the old sample once");
+    state.waitingForOwnerCard = null;
+    await scope.checkAutoWatchProgress();
+    assert.deepEqual(patches, [], "do not inherit an above-threshold sample");
+    await crossThreshold();
+    assert.deepEqual(patches, [["/v0/users/-/collections/101/episodes", 1011]]);
+  });
+
+  test(label + ": a pending uploader also stops a queued automatic mark and its retries", async () => {
+    const { scope, patches, crossThreshold } = directWatch(file);
+    const operation = {};
+    assert.equal(await scope.recordCurrentCollectionSegmentProgressIfNeeded(undefined, operation), true);
+    const gate = Promise.withResolvers();
+    scope.bindingsUpdateQueue = gate.promise;
+    const pending = crossThreshold();
+    await flush();
+    scope.state.waitingForOwnerCard = {};
+    gate.resolve();
+    await pending;
+    assert.deepEqual(patches, []);
+    assert.equal(await operation.revalidateBinding(), false);
+  });
+
+  test(label + ": remote owner offsets respect per-video overrides and preserve settings drafts", async () => {
+    const { state, scope, change, settle, renders, offset, guess, snapshot } = longVideoEvents(file);
+    state.settingsOpen = true;
+    change("owners", { "mid:42": 600 });
+    change("guess", 1);
+    await settle();
+    assert.deepEqual([offset.value, guess.checked, snapshot.longVideoEpisodeOffsets], ["00:10:00", true, 600]);
+    assert.equal(state.autoWatchLastVideoTime, 78);
+    assert.deepEqual(renders, []);
+    offset.value = "00:03:00";
+    snapshot.savingFields = new Set(["longVideoEpisodeGuessEnabled"]);
+    change("owners", { "mid:42": 660 });
+    change("guess", 0);
+    change("videos", {});
+    await settle();
+    assert.equal(state.autoWatchLastVideoTime, 0);
+    assert.deepEqual([offset.value, guess.checked, snapshot.longVideoEpisodeOffsets], ["00:03:00", true, 600]);
+    assert.equal(scope.getLongVideoVideoOffsetSeconds(), null);
+    assert.equal(scope.getLongVideoOffsetSeconds(), 660);
+    assert.equal(renders.length, 1);
+  });
+
+  test(label + ": remote modes dismiss only unsaved identification prompts and retire reversed crossings", async () => {
+    for (const prompt of [{ mode: "identify" }, { mode: "bind" }, { mode: "identify", saving: true }]) {
+      const { state, key, change, settle, renders } = longVideoEvents(file);
+      state.longVideoBindingPrompt = prompt;
+      change("modes", { [key]: false });
+      change("modes", { [key]: true });
+      await settle();
+      assert.equal(state.autoWatchLastVideoTime, 0);
+      assert.deepEqual(renders, []);
+      change("modes", { [key]: false });
+      await settle();
+      assert.equal(state.longVideoBindingPrompt, prompt.mode === "bind" || prompt.saving ? prompt : null);
+      assert.equal(renders.length, 1);
+    }
+  });
+
+  test(label + ": outdated timeline reads, unrelated changes and short videos leave playback alone", async () => {
+    const { scope, state, key, change, settle, renders, notify } = longVideoEvents(file);
+    change("videos", { [key]: 0, other: 600 });
+    notify("videos", JSON.stringify({ [key]: 600 }), JSON.stringify({ [key]: 0 }));
+    await settle();
+    assert.equal(state.autoWatchLastVideoTime, 78);
+    assert.deepEqual(renders, []);
+    const gate = Promise.withResolvers();
+    const read = scope.readValueFresh;
+    scope.readValueFresh = async name => {
+      const value = await read(name);
+      await gate.promise;
+      return value;
+    };
+    change("videos", { [key]: 120 });
+    await flush();
+    change("videos", { [key]: 600 });
+    gate.resolve();
+    await settle();
+    assert.equal(scope.getLongVideoVideoOffsetSeconds().seconds, 600);
+    assert.equal(renders.length, 1);
+    change("modes", {});
+    await settle();
+    scope.getLongVideoDurationSeconds = () => 120;
+    state.autoWatchLastVideoTime = 78;
+    change("guess", 1);
+    await settle();
+    assert.equal(state.autoWatchLastVideoTime, 78);
+    assert.equal(renders.length, 2);
   });
 
   test(label + ": remote playlist claims and same-subject offsets update a settled partial menu only once", async () => {

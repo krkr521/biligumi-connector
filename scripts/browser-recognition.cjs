@@ -453,6 +453,37 @@ module.exports = async function recognition({ page, io, isExt, log, panel, actio
   await progress.waitFor();
   log("开启自动识别后仍可确认刚选中的 202", 202, (await readBindings())[video]);
 
+  // The owner's start is masked by an explicit per-video start. Removing
+  // that override in another tab must use the latest owner value.
+  await open({ long: true });
+  await progress.waitFor();
+  await load(9240, 0);
+  await seek(300, 600, 900, 1200, 1500, 1650);
+  await current(1002).waitFor();
+  await action("settings").first().click();
+  const ownerStart = dialog.locator("[data-role=settings-long-video-offset]");
+  await ownerStart.waitFor();
+  await setStorage("biligumi.longVideoEpisodeOffsets", JSON.stringify({ "mid:123456": 600 }));
+  await page.waitForFunction(() => document.querySelector("[data-role=settings-long-video-offset]")?.value === "00:10:00");
+  log("另一页修改 UP 起点不影响本视频专属起点", 1, await current(1002).count());
+  await ownerStart.fill("00:03:00");
+  await setStorage("biligumi.longVideoEpisodeVideoOffsets", "{}");
+  await current(1001).waitFor();
+  log("清除专属起点后采用新 UP 起点并保留编辑草稿", "00:03:00", await ownerStart.inputValue());
+  await ownerStart.press("Escape");
+  await dialog.waitFor({ state: "detached" });
+  const longKey = "bvid:" + video.toUpperCase();
+  await setStorage("biligumi.longVideoEpisodeVideoOffsets", JSON.stringify({ [longKey]: 600 }));
+  await seek(1800, 2000, 2039.5);
+  await player.evaluate(el => el.play());
+  await page.waitForFunction(() => document.querySelector("video").currentTime >= 2040.2);
+  await player.evaluate(el => el.pause());
+  await current(1002).waitFor();
+  await panel.locator('[data-episode-id="1001"][data-done="1"]').waitFor();
+  await setStorage("biligumi.longVideoEpisodeModes", JSON.stringify({ [longKey]: false }));
+  await current(1001).waitFor();
+  log("跨页改起点后只在新边界标记首集，关闭分集后恢复标题识别", [[1001]], await writes());
+
   await open({ long: true });
   await progress.waitFor();
   await load(8640, 0);

@@ -30,6 +30,7 @@ declare const state: AutoWatchObservation & AutoWatchSync & Pick<import("./long-
   "token" | "busy" | "collectionRefreshContext" | "collectionEditContext" | "accountVersion" | "manualProgressWrites"> & {
   routeSelectionKey: string;
   routePlayback?: object | null;
+  waitingForOwnerCard?: Element | null;
   unconfirmedVideoTitle: string;
   rawTitle: string;
   currentEpisodePartKey?: string;
@@ -330,6 +331,12 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
       return;
     }
     const threshold = getAutoWatchThreshold();
+    // An explicitly allowed BV can render before its uploader is known.
+    // Its fallback threshold cannot stand in for the new uploader's choice.
+    if (state.waitingForOwnerCard) {
+      if (state.autoWatchLastVideoKey || state.autoWatchBoundary) resetAutoWatchObservationState();
+      return;
+    }
     if (longVideoModeEnabled && longVideoGuess?.active && longVideoGuess.autoMarkSafe && longVideoGuess.timeline) {
       longVideoGuess = observeLongVideoAutoWatch(video, longVideoGuess, threshold);
       if (!longVideoGuess) return;
@@ -376,7 +383,7 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
         && video.isConnected !== false && video.currentSrc === src && getActiveVideoElement() === video && !video.seeking))
       && !state.routeRefreshPending && !state.unconfirmedVideoTitle && !isVideoCollectionSelectionAheadOfRoute() && !isOfficialExtra()
       && isCollectionOperationContextCurrent(context) && hasCollection() && !state.collectionEditContext?.deleting
-      && getAutoWatchThreshold() === threshold && getAutoWatchScopeKey() === scopeKey
+      && getAutoWatchThreshold() === threshold && getAutoWatchScopeKey() === scopeKey && !state.waitingForOwnerCard
       && partKey === getLongVideoPartCacheKey()
       && (!boundary || (state.autoWatchBoundary?.pending === boundary.pending && boundary.pending.get(syncKey) === longVideoGuess
         && video.isConnected !== false && !video.seeking && getActiveVideoElement() === video && scopeKey === boundary.scopeKey))

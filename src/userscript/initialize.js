@@ -5,7 +5,8 @@
     const onEpisodeChange = bindEpisodeProgressChanges();
     if (typeof GM_addValueChangeListener === "function") {
       const onBindingChange = bindCurrentBindingChanges();
-      for (const key of [STORAGE.bindings, STORAGE.collectionMappings]) {
+      for (const key of [STORAGE.bindings, STORAGE.collectionMappings, STORAGE.longVideoEpisodeModes,
+        STORAGE.longVideoEpisodeVideoOffsets, STORAGE.longVideoEpisodeOffsets, STORAGE.longVideoEpisodeGuess]) {
         GM_addValueChangeListener(key, (_key, before, after, remote) => {
           if (remote) onBindingChange(key, before, after);
         });

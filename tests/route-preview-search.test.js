@@ -128,6 +128,8 @@ function ownerHarness(source, label) {
   const scope = harness(source);
   scope.location = new URL(scope.location.href);
   scope.state.whitelist = ["420"];
+  scope.DEFAULT_AUTO_WATCH_THRESHOLD = 50;
+  scope.DEFAULT_LONG_VIDEO_EPISODE_OFFSET_SECONDS = 7200;
   scope.state.autoWatchThresholds = { 420: 20, 42: 90 };
   scope.state.longVideoEpisodeOffsets = { "mid:420": 600, "mid:42": 3600 };
   const anchor = {
@@ -206,6 +208,26 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(scope.getLongVideoOffsetSeconds(), 3600);
     scope.state.whitelist = ["42"];
     assert.equal(scope.shouldRenderFullPanel(), true);
+  });
+
+  test(label + ": a mounted uploader card only covers the confirmed archive until the new owner arrives", () => {
+    const { scope, anchor, snapshot } = ownerHarness(source, label);
+    snapshot("BV1TEST", { mid: 420, name: "旧频道" });
+    assert.equal(scope.isWhitelistedPage(["420"], true), true);
+    scope.location.href = "https://www.bilibili.com/video/BV1D4bV6AE8p/?p=2";
+    scope.state.pageKey = scope.getPageKey();
+    scope.state.routeSelectionKey = scope.getCurrentRouteSelectionKey();
+    for (const entry of ["420", "旧频道"]) assert.equal(scope.isWhitelistedPage([entry], true), false);
+    assert.equal(scope.isWhitelistedPage(["BV1D4bV6AE8p"], true), true);
+    assert.equal(scope.getAutoWatchThreshold(), scope.DEFAULT_AUTO_WATCH_THRESHOLD);
+    assert.equal(scope.getLongVideoOffsetSeconds(), scope.DEFAULT_LONG_VIDEO_EPISODE_OFFSET_SECONDS);
+    anchor.mid = "42";
+    anchor.textContent = "新频道";
+    assert.equal(scope.isWhitelistedPage(["42"], true), true);
+    assert.equal(scope.getLongVideoOffsetSeconds(), 3600);
+    snapshot("BV1D4bV6AE8p", { mid: 420, name: "旧频道" });
+    assert.equal(scope.isWhitelistedPage(["420"], true), true);
+    assert.equal(scope.getAutoWatchThreshold(), 20);
   });
 
   test(label + ": only a verified AV may supersede the old uploader card", async () => {

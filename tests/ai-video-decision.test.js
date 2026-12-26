@@ -63,14 +63,15 @@ function fixture(source, bound = false, partTitle = "第二季 " + span.evidence
 
 // Keep the real readiness, prompt and save checks. Only delay the shared
 // storage lock so another tab can change accounts or settings first.
-function automaticFixture(source) {
-  const testCase = fixture(source, true);
+function automaticFixture(source, bound = true) {
+  const testCase = fixture(source, bound);
   const { state, api } = testCase;
   const saves = [];
   Object.assign(state, { longVideoEpisodeGuessEnabled: true, longVideoEpisodeModes: {} });
   Object.assign(api, {
     longVideoAutoAcceptInFlight: false, getLongVideoIdentifyDismissKey: () => "video",
-    classifyAnimeMovieSubject: async () => false, resolveLongVideoBindingSubject: () => state.subject,
+    classifyAnimeMovieSubject: async () => false,
+    resolveLongVideoBindingSubject: id => state.subject || state.nonMainResults?.find(subject => subject.id === id),
     getAnimeMoviePlatformDecision: () => false, getLoadedAnimeMovieClassification: () => false,
     getLongVideoDecisionKey: () => "video", hasLongVideoSeasonConflict: () => false,
     getStoredLongVideoEpisodeModeDecision: modes => modes.video ?? null,
@@ -343,6 +344,114 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       assert.equal(panel.longVideoKind(101), "unverified");
       state.accountVersion++;
       assert.equal(panel.longVideoKind(202), null);
+    }
+  });
+
+  test(label + ": saving a manual binding retires title and preview retries without losing retry after save failure", async () => {
+    for (const step of ["title", "preview"]) {
+      for (const phase of ["saving", "in-flight", "failed-save"]) {
+        const { api, panel, state, model, flush, saves } = automaticFixture(source, false);
+        const send = api.requestAiTitle;
+        const held = Promise.withResolvers();
+        let requests = 0;
+        api.getAiTitleRecovery = () => null;
+        api.bindSubject = async id => { state.boundTo = id; };
+        api.requestAiTitle = async fields => {
+          requests++;
+          if (requests === (step === "title" ? 1 : 2)) throw new Error("AI 请求超时。");
+          if (requests === (step === "title" ? 2 : 3)) await held.promise;
+          return send(fields);
+        };
+        model.reply = { choice: 2, videoKind: "commentary", ranges: [] };
+        await flush();
+        api.showLongVideoBindingPrompt(202, {}, { mode: "bind", phase: "prompt", durationSeconds: model.duration });
+        assert.match(panel.footer(), /ai-recognize/);
+        if (phase !== "saving") {
+          panel.retry();
+          await flush();
+          assert.equal(panel.bindingPending(), true);
+        }
+        const before = requests;
+        const save = api.resolveLongVideoBindingPrompt(true);
+        assert.equal(panel.footer(), "");
+        panel.retry();
+        held.resolve();
+        await flush();
+        assert.equal(requests, before, step + " " + phase);
+        assert.equal(panel.longVideoKind(202), "unavailable");
+        if (phase === "failed-save") {
+          saves[0].reject(new Error("保存失败"));
+          await assert.rejects(save, /保存失败/);
+          assert.match(panel.footer(), /ai-recognize/);
+          await panel.retry();
+          await flush();
+          assert.equal(panel.longVideoKind(202), "commentary");
+          assert.equal(state.boundTo, undefined);
+        } else {
+          saves[0].resolve();
+          await save;
+          assert.equal(state.boundTo, 202);
+          assert.deepEqual(state.longVideoEpisodeModes, { video: true });
+        }
+      }
+    }
+  });
+
+  test(label + ": a saved mode does not reopen AI retries during the separate subject write", async () => {
+    for (const outcome of ["success", "cancel", "error", "new-prompt"]) {
+      const { api, panel, model, state, saves, calls, flush } = automaticFixture(source, false);
+      const write = Promise.withResolvers();
+      model.reply = new Error("AI 请求超时。");
+      api.bindSubject = () => write.promise;
+      await flush();
+      api.showLongVideoBindingPrompt(202, {}, { mode: "bind", phase: "prompt", durationSeconds: model.duration });
+      const save = api.resolveLongVideoBindingPrompt(true);
+      saves[0].resolve();
+      await flush();
+      assert.deepEqual(state.longVideoEpisodeModes, { video: true });
+      assert.match(api.renderLongVideoBindingPrompt(), /正在绑定/);
+      state.inlineConfirm = { context: "panel" };
+      assert.equal(api.renderLongVideoBindingPrompt(), "", "leave the follow-up confirmation visible");
+      state.inlineConfirm = null;
+      assert.equal(panel.footer(), "");
+      panel.retry();
+      await flush();
+      assert.equal(calls.length, 2);
+      if (outcome === "new-prompt") api.showLongVideoBindingPrompt(101, {}, { mode: "bind", phase: "prompt" });
+      if (outcome === "error") {
+        write.reject(new Error("绑定失败"));
+        await assert.rejects(save, /绑定失败/);
+      } else {
+        if (outcome === "success") state.subjectId = 202;
+        write.resolve();
+        await save;
+      }
+      if (outcome === "new-prompt") assert.equal(state.longVideoBindingPrompt.subjectId, 101);
+      else assert.equal(state.longVideoBindingPrompt, null);
+      if (outcome === "error" || outcome === "cancel") assert.match(panel.footer(), /ai-recognize/);
+    }
+  });
+
+  test(label + ": a retry updates the open binding hint without treating inferred ranges as verified", async () => {
+    for (const [kind, accepted, hint] of [
+      ["commentary", true, /解说/], ["multi", true, /建议按多集/],
+      ["single", true, /建议按普通视频/], ["multi", false, /未能通过本地校验/],
+    ]) {
+      const { api, panel, model, state, flush, saves } = automaticFixture(source, false);
+      model.reply = new Error("AI 请求超时。");
+      await flush();
+      api.showLongVideoBindingPrompt(202, {}, { mode: "bind", phase: "prompt", durationSeconds: model.duration });
+      assert.match(api.renderLongVideoBindingPrompt(), /识别失败/);
+      api.getAiLongVideoAdvice = () => accepted;
+      model.reply = kind === "multi" ? multi(2) : { choice: 2, videoKind: kind, ranges: [] };
+      panel.retry();
+      assert.match(api.renderLongVideoBindingPrompt(), /正在识别/);
+      await flush();
+      const rendered = api.renderLongVideoBindingPrompt();
+      assert.match(rendered, hint);
+      if (accepted) assert.doesNotMatch(rendered, /未能通过|已验证/);
+      assert.equal(state.longVideoBindingPrompt.mode, "bind");
+      assert.equal(saves.length, 0);
     }
   });
 

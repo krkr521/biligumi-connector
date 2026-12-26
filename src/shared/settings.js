@@ -276,9 +276,11 @@
       `;
     }
     if (pending.saving) {
+      if (pending.phase === "binding" && state.inlineConfirm?.context === "panel") return "";
+      const status = pending.phase === "binding" ? "正在绑定 Bangumi 条目…" : "正在保存视频处理方式…";
       return `
         <div class="biligumi-row biligumi-long-video-bind-prompt" role="status">
-          <div class="biligumi-long-video-bind-prompt-text"><span class="biligumi-long-video-wait-indicator" aria-hidden="true"></span>正在保存视频处理方式…</div>
+          <div class="biligumi-long-video-bind-prompt-text"><span class="biligumi-long-video-wait-indicator" aria-hidden="true"></span>${status}</div>
         </div>
       `;
     }
@@ -287,9 +289,21 @@
     const partText = pending.partTitle ? `当前分P为「${pending.partTitle}」。` : "";
     const phase = pending.phase || "prompt";
     const kind = phase === "prompt" && state.aiTitles?.longVideoKind?.(pending.subjectId);
-    const settingsHint = kind === "unavailable" ? "AI 识别失败，可点击底栏的 ↻ 重试，或手动选择处理方式。"
-      : kind ? "AI 判断未能通过本地校验，请核对当前分 P 和绑定的季度。"
-      : "勾选设置中的「遇到长视频时自动识别」后，将默认按多集处理。";
+    let settingsHint = "勾选设置中的「遇到长视频时自动识别」后，将默认按多集处理。";
+    if (!isIdentify && phase === "prompt" && state.aiTitles?.bindingPending?.()) {
+      settingsHint = "AI 正在识别，仍可手动选择处理方式。";
+    } else if (kind === "unavailable") {
+      settingsHint = "AI 识别失败，可点击底栏的 ↻ 重试，或手动选择处理方式。";
+    } else if (kind === "commentary") {
+      settingsHint = "AI 识别为解说类视频，本次播放不会自动标记看过。";
+    } else if (kind) {
+      // Retry can finish while a manual binding prompt is still open.
+      // A recommendation is not proof of the actual episode range.
+      const ready = getLongVideoBindReadiness(getActiveVideoElement(), pending.subjectId);
+      settingsHint = ready.reason !== "recognized_video" ? "AI 判断未能通过本地校验，请核对当前分 P 和绑定的季度。"
+        : kind === "multi" ? "AI 建议按多集处理，请核对当前分 P 和实际集数。"
+        : "AI 建议按普通视频处理，请核对当前分 P。";
+    }
     if (phase === "waiting") {
       return `
       <div class="biligumi-row biligumi-long-video-bind-prompt">

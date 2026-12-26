@@ -1841,16 +1841,23 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
   });
 
   test(label + ": a later action in another tab can retire a single waiting for the relay decision", async () => {
-    for (const mode of ["undo", "unchanged reset", "different episode", "different account", "without locks"]) {
+    for (const mode of ["undo", "unchanged reset", "different episode", "different account", "without locks",
+      "stored undo", "stored other episode", "stored other account", "stored other subject", "stored unchanged",
+      "failed notification", "failed notification then reset", "unknown account"]) {
       const locks = progressLocks(), entered = deferred(), choice = deferred();
       const pendingSignals = [];
       let attempts = 0;
+      let stored = "101|old|1|77|1001|0";
+      const failed = mode.startsWith("failed notification"), unknown = mode === "unknown account";
       const scope = progressSandbox(source, extension, {
         navigator: mode === "without locks" ? {} : { locks },
+        readValueFresh: async () => stored,
         window: { addEventListener: noop, setTimeout: noop },
         writeValueAsync: async (_key, value) => {
           await new Promise(setImmediate);
           pendingSignals.push({ signal: value.split("|").slice(3), held: locks.held.size > 0 });
+          if (failed) throw new Error("storage unavailable");
+          stored = value;
         },
         API_BASE: "https://api.bgm.tv", BGM_API_RELAYS: {}, getCurrentRouteSelectionKey: () => "page-A",
         requestBgmApiFallbackChoice: () => { entered.resolve(); return choice.promise; },
@@ -1860,25 +1867,97 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         loadSubjectBundle: async () => { scope.state.busy = false; scope.state.busyOwner = null; },
       }, ["bindEpisodeProgressChanges", "bgmRequest", "beginCollectionWrite", "buildBgmApiUrl", "isRelayEligibleTransportError",
         "isBgmApiRelayScopeActive", "captureBgmApiRetryContext", "isBgmApiRetryContextCurrent", "applyBgmApiRequestScope"]);
-      scope.state.accountId = 77;
+      scope.state.accountId = unknown ? null : 77;
       const notify = scope.api.bindEpisodeProgressChanges();
       const pending = scope.api.toggleEpisode(1001, false);
       await entered.promise;
       await new Promise(setImmediate);
-      assert.deepEqual(pendingSignals, [{ signal: ["77", "1001"], held: mode !== "without locks" }]);
+      assert.deepEqual(pendingSignals, [{ signal: unknown ? [] : ["77", "1001"], held: mode !== "without locks" }]);
       assert.equal(locks.held.size, 0);
-      const account = mode === "different account" ? 88 : 77;
-      const target = mode === "different episode" ? "1002|0" : mode === "unchanged reset" ? "1001,1002" : "1001|0";
-      notify("101|other|1|" + account + "|" + target);
+      const account = mode.endsWith("account") ? 88 : 77;
+      const target = mode.endsWith("episode") ? "1002|0" : mode === "unchanged reset" ? "1001,1002"
+        : mode === "stored unchanged" ? "1002|0|1001" : "1001|0";
+      if (mode !== "failed notification") stored = (mode.endsWith("subject") ? "202" : "101") + "|other|1|" + account + "|" + target;
+      if (!mode.startsWith("stored") && !failed && !unknown) notify(stored);
       choice.resolve("official");
       await pending;
-      const valid = mode.startsWith("different");
+      const valid = mode.startsWith("different") || mode.startsWith("stored other") || mode === "failed notification" || unknown;
       assert.equal(attempts, valid ? 2 : 1, mode);
       assert.equal(scope.api.getEpisodeCollectionType(1001), valid ? 2 : 0);
       assert.equal(scope.state.busy, false);
       assert.equal(locks.held.size, 0);
       assert.equal(scope.state.manualProgressWrites.size, 0);
       assert.equal(scope.api.getCollectionWriteState(101).pendingEpisodeReplies.size, 0);
+    }
+  });
+
+  test(label + ": a relay retry sees a later reset before a delayed storage listener can deliver it", async () => {
+    for (const mode of ["click", "playback", "zero without PATCH", "batch"]) {
+      const locks = progressLocks(), asked = deferred(), choice = deferred(), storing = deferred(), publish = deferred();
+      let stored = "", attempts = 0;
+      const video = { duration: 100, currentTime: 79 };
+      const shared = {
+        navigator: { locks }, window: { addEventListener: noop, setTimeout: noop },
+        writeValueAsync: async (_key, signal) => { stored = signal; },
+        clearCollectionSegmentProgressForSubject: async () => {},
+      };
+      const first = progressSandbox(source, extension, {
+        ...shared, API_BASE: "https://api.bgm.tv", BGM_API_RELAYS: {}, getCurrentRouteSelectionKey: () => "page-A",
+        getCurrentBinding: () => 101, getCurrentNormalEpisode: () => first.state.episodes[0],
+        getActiveVideoElement: () => video, AUTO_WATCH_LARGE_FORWARD_JUMP_SECONDS: 300,
+        readValueFresh: async key => key === first.STORAGE.token ? first.state.token : stored,
+        requestBgmApiFallbackChoice: () => { asked.resolve(); return choice.promise; },
+        bgmRequestWithRetry: async () => {
+          if (++attempts === 1) throw Object.assign(new Error("lost"), { isTransportFailure: true, transportKind: "connection" });
+        },
+      }, ["updateAutoWatchJumpState", "isNaturalAutoWatchTimeAdvance", "bindEpisodeProgressChanges",
+        "bgmRequest", "beginCollectionWrite", "buildBgmApiUrl", "isRelayEligibleTransportError",
+        "isBgmApiRelayScopeActive", "captureBgmApiRetryContext", "isBgmApiRetryContextCurrent", "applyBgmApiRequestScope"]);
+      const other = progressSandbox(source, extension, {
+        ...shared, document: { querySelector: () => ({ value: "0" }) },
+        writeValueAsync: async (_key, signal) => { storing.resolve(); await publish.promise; stored = signal; },
+        bgmRequest: async () => {},
+      }, ["bindEpisodeProgressChanges"]);
+      for (const tab of [first, other]) {
+        tab.state.accountId = 77;
+        tab.api.bindEpisodeProgressChanges();
+      }
+      if (mode === "playback") {
+        await first.api.checkAutoWatchProgress();
+        video.currentTime = 81;
+      }
+      const pending = mode === "playback" ? first.api.checkAutoWatchProgress()
+        : mode === "batch" ? first.api.saveProgressFromInput() : first.api.toggleEpisode(1001, false);
+      await asked.promise;
+      await new Promise(setImmediate);
+      assert.equal(locks.held.size, 0);
+      if (mode !== "zero without PATCH") other.api.applySingleEpisodeProgress(1001, 2);
+      const reset = mode === "click" ? other.api.toggleEpisode(1001, true) : other.api.saveProgressFromInput();
+      await storing.promise;
+      choice.resolve("official");
+      await new Promise(setImmediate);
+      const early = attempts;
+      publish.resolve();
+      await reset;
+      if (mode === "batch") await assert.rejects(pending, /已变化/);
+      else await pending;
+      assert.equal(early, 1, mode);
+      assert.equal(attempts, 1, mode);
+      assert.equal(first.api.getEpisodeCollectionType(1001), 0);
+      assert.equal(locks.held.size, 0);
+      assert.equal(first.state.manualProgressWrites.size, 0);
+      assert.equal(other.state.manualProgressWrites.size, 0);
+      if (mode === "playback") {
+        video.currentTime = 82;
+        await first.api.checkAutoWatchProgress();
+        assert.equal(attempts, 1, "remaining above the threshold must not restore an old retry");
+      }
+      // A fresh explicit click after this reset still owns its own retry.
+      attempts = 0;
+      await first.api.toggleEpisode(1001, false);
+      assert.equal(attempts, 2);
+      assert.equal(first.api.getEpisodeCollectionType(1001), 2);
+      assert.equal(locks.held.size, 0);
     }
   });
 

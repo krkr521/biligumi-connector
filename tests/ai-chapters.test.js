@@ -147,6 +147,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     const scheduled = new Set(), calls = [];
     const old = Promise.withResolvers();
     let title = "测试动画", outcome = old.promise, panel, duration = 1440, readError = false;
+    let pageTitle = "测试动画", seriesTitle = "";
     const scope = loadParsingFixture(source, [...functions, "createAiTitles", "getNormalEpisodes", "escapeHtml"], {
       state, document: { hidden: false, addEventListener() {} },
       window: { setTimeout(fn) { scheduled.add(fn); return fn; }, clearTimeout(fn) { scheduled.delete(fn); } },
@@ -160,7 +161,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       isOfficialBangumiPage: () => false, isVideoCollectionSelectionAheadOfRoute: () => false,
       getCurrentVideoPartContext: () => ({ partNo: 1 }), getLongVideoEpisodeModeDecision: () => false,
       getActiveVideoElement: () => null, getLongVideoDurationSeconds: () => duration,
-      collectAiTitleFields: () => ({ videoTitle: title, partTitle: title, partNumber: 1 }),
+      collectAiTitleFields: () => ({ pageTitle, videoTitle: title, partTitle: title, partNumber: 1, seriesTitle }),
       requestAiTitle(fields) {
         calls.push(fields);
         if (outcome instanceof Error) throw outcome;
@@ -232,6 +233,7 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     await flush();
     assert.equal(panel.footer(), "", "the issue clears while retrying");
     duration = 1962;
+    pageTitle = "(1) 新条目";
     panel.sync();
     await flush();
     waitingForModel.resolve({ choice: 3 });
@@ -243,6 +245,10 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     panel.sync();
     await flush();
     assert.equal(panel.episodeId(), 130, "late media metadata cannot clear an existing choice");
+    seriesTitle = "同系列的侧栏";
+    panel.sync();
+    await flush();
+    assert.equal(panel.episodeId(), 130, "a late sidebar must retain the same candidate on the same list");
     assert.equal(calls.length, 3);
     assert.ok(calls.every(call => call.chapterMatch));
     state.currentEpisodeNumberSource = "ordinal";
@@ -278,5 +284,12 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     await flush();
     assert.equal(panel.episodeId(), null, "a late choice cannot point into a different chapter list");
     assert.equal(calls.length, 5);
+    title = "新条目 冬季篇";
+    outcome = { choice: 1 };
+    panel.sync();
+    await flush();
+    assert.equal(calls.length, 6, "new playback evidence can resolve a previously ambiguous selection");
+    assert.equal(calls.at(-1).partTitle, title);
+    assert.equal(panel.episodeId(), 1111);
   });
 }

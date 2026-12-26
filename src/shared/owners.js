@@ -213,6 +213,22 @@
     const hasCurrentVideoOwner = (currentBvid || aidMatches) && /^\d{1,20}$/.test(mid);
     const domOwner = getPrimaryDomOwnerInfo();
     const domMid = String(domOwner.mid || domOwner.uid || "").trim();
+    const archive = currentBvid || (currentAid && "av" + currentAid);
+    if (archive && domOwner.node && state.routeSelectionKey === getCurrentRouteSelectionKey()) {
+      // During SPA navigation the new H1 can precede both the new snapshot
+      // and uploader card. A card still mounted from another archive cannot
+      // establish this uploader's whitelist, aliases or watch threshold.
+      const cards = state.ownerCards ||= new WeakMap();
+      const previous = cards.get(domOwner.node);
+      const identity = domMid || domOwner.name;
+      if (!hasCurrentVideoOwner && previous && previous.archive !== archive && previous.identity === identity) {
+        state.waitingForOwnerCard = domOwner.node;
+        return { mid: "", uid: "", name: "", username: "" };
+      }
+      if ((!hasCurrentVideoOwner || domMid === mid) && (previous?.archive !== archive || previous.identity !== identity)) {
+        cards.set(domOwner.node, { archive, identity });
+      }
+    }
     if (domMid && (!hasCurrentVideoOwner || domMid === mid)) {
       return {
         mid: domMid,
@@ -256,8 +272,8 @@
       ".up-name[href*='space.bilibili.com'], .upname[href*='space.bilibili.com'], .up-detail-top a[href*='space.bilibili.com'], .up-detail a[href*='space.bilibili.com'], .up-info-container a[href*='space.bilibili.com'], .up-panel-container a[href*='space.bilibili.com']"
     );
     if (directAnchor && !isNonOwnerSpaceAnchor(directAnchor)) return ownerInfoFromAnchor(directAnchor);
-    const domName = document.querySelector(".up-name, .upname, .up-detail-top a, .up-detail a")?.textContent;
-    return { mid: "", uid: "", name: cleanOwnerName(domName), username: "" };
+    const node = document.querySelector(".up-name, .upname, .up-detail-top a, .up-detail a");
+    return { mid: "", uid: "", name: cleanOwnerName(node?.textContent), username: "", node };
   }
 
   function findDomOwnerByRole() {
@@ -299,7 +315,7 @@
     const href = anchor && anchor.getAttribute("href") || "";
     const mid = getSpaceMidFromHref(href);
     const name = getOwnerNameNearAnchor(anchor, card);
-    return { mid, uid: mid, name, username: "" };
+    return { mid, uid: mid, name, username: "", node: anchor };
   }
 
   function findDomOwnerNameByMid(mid) {

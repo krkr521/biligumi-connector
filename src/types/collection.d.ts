@@ -71,7 +71,7 @@ export interface CollectionWriteState {
 }
 
 export interface CollectionState {
-  notifyEpisodeChange?: (context: CollectionOperationContext, ids?: readonly number[], type?: 0 | 2, batchIds?: readonly number[]) => void | Promise<void>;
+  notifyEpisodeChange?: (context: CollectionOperationContext, ids?: readonly number[], type?: 0 | 2, batchIds?: readonly number[]) => Promise<string | undefined>;
   subjectId: number | null;
   username: string;
   accountId: number | null;

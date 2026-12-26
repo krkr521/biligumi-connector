@@ -204,9 +204,14 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
   function updateLongVideoMap<K extends keyof LongVideoMaps>(
     name: K,
     update: (draft: (typeof state)[K]) => (typeof state)[K] | null,
+    checkAutoIdentify = false,
   ): Promise<boolean> {
     return withBindingsLock(async () => {
       const latest = await readJsonValueFresh(STORAGE[name], {}) as (typeof state)[K];
+      // The preference listener can be queued behind this automatic save.
+      // A disabled default must also cause a pending bind to ask again.
+      if (checkAutoIdentify && state.longVideoEpisodeGuessEnabled
+        && await readValueFresh(STORAGE.longVideoEpisodeGuess, "0") !== "1") state.longVideoEpisodeGuessEnabled = false;
       const next = update({ ...latest });
       if (next) await writeJsonValueAsync(STORAGE[name], next);
       // Preserve other tabs' raw entries on disk, but use the same parsers
@@ -784,7 +789,7 @@ declare const buildLongVideoEpisodeTimeline: typeof import("./timeline").buildLo
       }
       next[key] = Boolean(enabled);
       return next;
-    });
+    }, autoSubjectId != null);
     if (changed && key === getLongVideoDecisionKey()) resetAutoWatchObservationState();
     return changed;
   }

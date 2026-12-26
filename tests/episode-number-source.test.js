@@ -75,7 +75,8 @@ function setupAutoIdentification(source) {
   assert.equal(currentSort(api, "测试动画 第1集 开始连播"), 1);
   Object.assign(api, {
     routeRefreshSeq: 1, longVideoAutoAcceptInFlight: false, AUTO_WATCH_LARGE_FORWARD_JUMP_SECONDS: 300,
-    STORAGE: { longVideoEpisodeModes: "modes" }, classifyAnimeMovieSubject: async () => false,
+    STORAGE: { longVideoEpisodeModes: "modes", longVideoEpisodeGuess: "enabled" }, classifyAnimeMovieSubject: async () => false,
+    readValueFresh: async () => api.state.longVideoEpisodeGuessEnabled ? "1" : "0",
     displaySubjectName: () => "测试动画", isSupportedWatchPage: () => true, hasCollection: () => true,
     getActiveVideoElement: () => video, getAutoWatchThreshold: () => 80, getAutoWatchScopeKey: () => "test",
     isCurrentCollectionPartAutoMarkEligible: () => true, recordCurrentCollectionSegmentProgressIfNeeded: async () => true,
@@ -1510,7 +1511,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
   });
 
   test(label + ": queued automatic identification respects updated metadata, settings and manual modes", async () => {
-    for (const change of ["duration", "player", "disabled", "manual", "legacy"]) {
+    for (const change of ["duration", "player", "disabled", "remote-off", "manual", "legacy"]) {
       const { api, saves, sample, flush } = setupAutoIdentification(source);
       if (change === "legacy") api.part = { bvid: "BVTEST", partNo: 2, partCount: 3, title: "S2", seasonNo: 2 };
       const writes = [];
@@ -1520,6 +1521,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       if (change === "duration") api.getActiveVideoElement().duration = 1440;
       if (change === "player") api.getActiveVideoElement = () => ({ duration: 1440, currentTime: 0 });
       if (change === "disabled") api.state.longVideoEpisodeGuessEnabled = false;
+      if (change === "remote-off") api.readValueFresh = async () => "0";
       const hasManualMode = change === "manual" || change === "legacy";
       if (hasManualMode) api.readJsonValueFresh = async () => ({ "bvid:BVTEST": false });
       saves[0].resolve();
@@ -1552,7 +1554,7 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
   });
 
   test(label + ": a manual bind re-evaluates a queued auto decision and keeps the chosen subject", async () => {
-    for (const change of ["short", "disabled", "waiting", "manual", "metadata"]) {
+    for (const change of ["short", "disabled", "remote-off", "waiting", "manual", "metadata"]) {
       const { api, saves, flush } = setupAutoIdentification(source);
       const actions = [];
       runInSandbox(extractFunction(source, "requestBindSubject", { async: true }), api);
@@ -1577,12 +1579,13 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       assert.equal(saves.length, 1);
       if (change === "short") api.getActiveVideoElement().duration = 1440;
       if (change === "disabled" || change === "metadata") api.state.longVideoEpisodeGuessEnabled = false;
+      if (change === "remote-off") api.readValueFresh = async () => "0";
       if (change === "waiting") api.getActiveVideoElement().duration = 0;
       if (change === "manual") api.readJsonValueFresh = async () => ({ "bvid:BVTEST": false });
       saves[0].resolve();
       await bind;
       await flush();
-      const expected = change === "disabled" || change === "metadata" ? "prompt" : change === "waiting" ? "wait" : "bind";
+      const expected = ["disabled", "remote-off", "metadata"].includes(change) ? "prompt" : change === "waiting" ? "wait" : "bind";
       assert.deepEqual(actions, [[expected, 222]], change);
     }
   });

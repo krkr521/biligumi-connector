@@ -448,7 +448,8 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         }
       }
       // A storage failure cannot turn a successful PATCH into a retry.
-      return writeValueAsync(STORAGE.episodeChange, signal.join("|")).catch(() => {});
+      const value = signal.join("|");
+      return writeValueAsync(STORAGE.episodeChange, value).then(() => value, () => undefined);
     };
     return value => {
       if (typeof value !== "string") return;
@@ -985,7 +986,10 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       if (queue.latest !== context) return;
       // An explicit count also cancels older retries in another tab,
       // even if this page already shows the requested count.
-      if (episodeIds.length) state.notifyEpisodeChange?.(context, episodeIds);
+      if (episodeIds.length && state.notifyEpisodeChange) {
+        await state.notifyEpisodeChange(context, episodeIds);
+        if (queue.latest !== context || !active()) return;
+      }
       state.message = `章节进度已经是 ${count}/${episodes.length}。`;
       state.error = cleanupError;
       render();
@@ -1150,7 +1154,12 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
           reply.waitingForRelay = true;
           // Just like a batch, a lost single-episode reply may already
           // have changed the server. Announce uncertainty before unlocking.
-          await state.notifyEpisodeChange?.(context, episodeIds);
+          const accountId = state.accountId;
+          const sent = await state.notifyEpisodeChange?.(context, episodeIds);
+          // A failed notification may leave an older reset in storage.
+          // Snapshot it before unlocking so it cannot retire a newer click.
+          const before = sent ?? (accountId && state.notifyEpisodeChange
+            ? await readValueFresh(STORAGE.episodeChange, "").catch(() => undefined) : undefined);
           release?.();
           release = undefined;
           const choice = await ask();
@@ -1159,6 +1168,21 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
           if (acquire) {
             release = await acquire().catch(() => undefined);
             if (!release || !current()) return "cancel";
+          }
+          if (accountId && state.accountId === accountId && before !== undefined) {
+            // Storage can already contain a later reset while the tab's
+            // change listener is still suspended. A batch covers the IDs
+            // it left unchanged as well as the episodes in its PATCH.
+            const latest = await readValueFresh(STORAGE.episodeChange, "").catch(() => null);
+            if (latest == null || !current()) return "cancel";
+            const [subject, sender, , account, affected, , unchanged] = latest.split("|");
+            if (latest !== before && sender && subject === String(context.subjectId)
+              && account === String(accountId) && [affected, unchanged].some(list => list?.split(",").includes(String(id)))) {
+              writes.progressStale = { ...writes.progressStale };
+              reply.superseded = true;
+              cancelPendingAutoWatch(episodeIds);
+              return "cancel";
+            }
           }
           if (!getNormalEpisodes().some(ep => ep.id === id)) return "cancel";
           reply.waitingForRelay = false;
@@ -1189,8 +1213,11 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       if (automatic) await Promise.resolve(request).finally(() => automatic.trackingReady);
       else await request;
       if (reply.superseded || deletionVersion !== writes.deletionVersion) return false;
-      state.notifyEpisodeChange?.(context, episodeIds, type, batchIds);
       retireEarlier();
+      // A waiting retry can acquire our lock before an asynchronous
+      // notification reaches storage. Publish the newer target first.
+      if (state.notifyEpisodeChange) await state.notifyEpisodeChange(context, episodeIds, type, batchIds);
+      if (reply.superseded) return false;
     } catch (error) {
       if (reply.superseded || deletionVersion !== writes.deletionVersion) return false;
       if (isEpisodeWriteUncertain(error)) {

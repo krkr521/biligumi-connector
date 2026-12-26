@@ -146,6 +146,89 @@
     updateAutoWatchThresholdPreview(settings);
   }
 
+  function bindLongVideoChanges() {
+    let revision = 0, queued = false;
+    const keys = [STORAGE.longVideoEpisodeModes, STORAGE.longVideoEpisodeVideoOffsets,
+      STORAGE.longVideoEpisodeOffsets, STORAGE.longVideoEpisodeGuess];
+    const parse = (key, value) => {
+      if (key === STORAGE.longVideoEpisodeGuess) {
+        if (value == null || value === "0" || value === "1") return { longVideoEpisodeGuessEnabled: value === "1" };
+        return;
+      }
+      const stored = value == null ? {} : tryParseJson(value);
+      if (!isInitialRecord(stored)) return;
+      if (key === STORAGE.longVideoEpisodeModes) return { longVideoEpisodeModes: normalizeStoredMap(stored, initialBoolean) };
+      const field = key === STORAGE.longVideoEpisodeVideoOffsets ? "longVideoEpisodeVideoOffsets" : "longVideoEpisodeOffsets";
+      return { [field]: normalizeStoredMap(stored, initialNumber) };
+    };
+    const active = () => !state.routeRefreshPending && !!getLongVideoLegacyDecisionKey()
+      && state.routeSelectionKey === getCurrentRouteSelectionKey() && !isVideoCollectionSelectionAheadOfRoute();
+    const signature = (values = {}) => {
+      const mode = getStoredLongVideoEpisodeModeDecision(values.longVideoEpisodeModes);
+      const auto = mode == null && getLongVideoDurationSeconds(getActiveVideoElement()) > LONG_VIDEO_MIN_DURATION_SECONDS
+        && (values.longVideoEpisodeGuessEnabled ?? state.longVideoEpisodeGuessEnabled);
+      if (!(mode ?? getLongVideoEpisodeModeDecision())) return JSON.stringify([mode, auto]);
+      const video = getLongVideoVideoOffsetSeconds(values.longVideoEpisodeVideoOffsets);
+      const offset = video?.seconds ?? getLongVideoOffsetSeconds(getLongVideoOwnerKey(), values.longVideoEpisodeOffsets);
+      return JSON.stringify([mode, auto, video?.seconds, offset]);
+    };
+    const schedule = () => {
+      if (queued) return;
+      queued = true;
+      let seen = revision;
+      withBindingsLock(async () => {
+        seen = revision;
+        const values = await Promise.all(keys.map(async key =>
+          parse(key, await readValueFresh(key, key === STORAGE.longVideoEpisodeGuess ? "0" : "{}"))));
+        if (seen !== revision) return;
+        const before = active() && signature();
+        Object.assign(state, ...values);
+        if (state.settingsOpen) syncLongVideoSettingsDraft();
+        if (!before || before === signature()) return;
+        state.longVideoDetectionCache = null;
+        state.longVideoDetectionKeyMemo = null;
+        const prompt = state.longVideoBindingPrompt;
+        if (prompt?.mode === "identify" && !prompt.saving && getStoredLongVideoEpisodeModeDecision() != null) {
+          clearLongVideoBindingPrompt();
+        }
+        refreshVideoAutoProgressMode();
+      }).catch(() => {}).finally(() => {
+        queued = false;
+        if (seen !== revision) schedule();
+      });
+    };
+    return (key, before, after) => {
+      // Even an intervening switch that is already reversed retires old
+      // playback. A per-video start masks changes to the owner's default.
+      if (state.subjectId && active()) {
+        const previous = parse(key, before), next = parse(key, after);
+        const current = signature();
+        if (previous && next && signature(previous) === current && signature(next) !== current) resetAutoWatchObservationState();
+      }
+      revision++;
+      schedule();
+    };
+  }
+
+  function syncLongVideoSettingsDraft() {
+    const settings = document.getElementById(SETTINGS_ID);
+    const snapshot = settings && settingsDialogSnapshots.get(settings);
+    if (!snapshot || snapshot.pendingReset) return;
+    const offset = settings.querySelector("[data-role='settings-long-video-offset']");
+    if (offset && snapshot.ownerKey && getLongVideoOffsetSeconds(snapshot.ownerKey) !== snapshot.longVideoEpisodeOffsets
+      && !snapshot.savingFields?.has("longVideoEpisodeOffsets")
+      && offset.value === formatTimecode(snapshot.longVideoEpisodeOffsets)) {
+      snapshot.longVideoEpisodeOffsets = getLongVideoOffsetSeconds(snapshot.ownerKey);
+      offset.value = formatTimecode(snapshot.longVideoEpisodeOffsets);
+    }
+    const guess = settings.querySelector("[data-role='settings-long-video-episode-guess']");
+    if (guess && !snapshot.savingFields?.has("longVideoEpisodeGuessEnabled")
+      && guess.checked === snapshot.longVideoEpisodeGuessEnabled) {
+      snapshot.longVideoEpisodeGuessEnabled = guess.checked = state.longVideoEpisodeGuessEnabled;
+    }
+    refreshLongVideoSettingsHelp(settings);
+  }
+
   function syncOpedSkipFromStorage(key, value) {
     const globalSeconds = key === STORAGE.opedSkipSeconds;
     if (globalSeconds) {

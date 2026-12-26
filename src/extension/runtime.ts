@@ -369,7 +369,8 @@ declare let cancelBridgedInitialState: (() => void) | null;
           episodeStorageChangeHandler?.(change.newValue);
           return;
         }
-        if (key === STORAGE.bindings || key === STORAGE.collectionMappings) {
+        if (key === STORAGE.bindings || key === STORAGE.collectionMappings || key === STORAGE.longVideoEpisodeModes
+          || key === STORAGE.longVideoEpisodeVideoOffsets || key === STORAGE.longVideoEpisodeOffsets || key === STORAGE.longVideoEpisodeGuess) {
           bindingStorageChangeHandler?.(key, change.oldValue, change.newValue);
         }
         const notify = (value: unknown) => {

@@ -3388,12 +3388,27 @@
     // A metadata or delayed recognition pass can advance an offscreen
     // season without a list mutation. Compare against that EP on return.
     state.observedSeasonEpisodeKey = playingEpisode();
+    const resumeOwner = () => {
+      if (!state.waitingForOwnerCard || state.routeRefreshPending || state.routeSelectionKey !== getCurrentRouteSelectionKey()) return;
+      const owner = getPageOwnerInfo();
+      if (!owner.mid && !owner.name) return;
+      state.waitingForOwnerCard = null;
+      if (refreshCurrentBindingIfChanged()) return;
+      if (state.subjectId && !state.subject && !state.busy && shouldRenderFullPanel()) loadSubjectBundle().catch(showError);
+      else {
+        refreshCurrentEpisodeRecognitionState();
+        render(true);
+      }
+    };
     // An identical H1 can be rendered after the last scheduled page read.
     // Use the normal route pass so binding migration keeps its write context.
     document.addEventListener("loadedmetadata", event => {
       if (state.routeRefreshPending) return;
       // Advancing an SS/MD player need not change the URL. An offscreen
       // episode can require a fresh extension snapshot to resolve its ID.
+      if (state.waitingForOwnerCard && event.target === getActiveVideoElement()) {
+        Promise.resolve(refreshPageInitialState()).then(resumeOwner, resumeOwner);
+      }
       const seasonChanged = /^\/bangumi\/play\/(?:ss|md)\d+\/?$/i.test(location.pathname)
         && (state.officialBangumiPlayingSection?.offscreen || getPageTitle() !== state.rawTitle);
       if ((state.unconfirmedVideoTitle || seasonChanged) && event.target === getActiveVideoElement()) {
@@ -3403,6 +3418,9 @@
     const checkRoute = (mutations) => {
       state.aiTitles?.observe(mutations);
       const hrefChanged = lastHref !== location.href;
+      const card = state.waitingForOwnerCard;
+      if (!hrefChanged && card && (!card.isConnected || mutations.some(change => change.target === card
+        || (change.type !== "attributes" && card.contains(change.target))))) resumeOwner();
       if (!hrefChanged && state.unconfirmedVideoTitle && !state.routeRefreshPending
         && mutations.some(mutation => mutation.type !== "attributes")) {
         const title = normalizeBindingToken(normalizeTitleText(getPageTitle()));
@@ -3455,7 +3473,7 @@
       subtree: true,
       characterData: true,
       attributes: true,
-      attributeFilter: ["class"],
+      attributeFilter: ["class", "href"],
     });
     // A page-world pushState bypasses an isolated content script's history
     // wrapper. Share the same href check with DOM and back/forward events.
@@ -3814,6 +3832,7 @@
   function refreshPageContext() {
     const rawTitle = getPageTitle();
     state.pageKey = getPageKey();
+    state.waitingForOwnerCard = null;
     state.routeSelectionKey = getCurrentRouteSelectionKey();
     state.rawTitle = rawTitle;
     state.pageTitle = resolveCurrentPageTitle(rawTitle);
@@ -3930,7 +3949,7 @@
   }
 
   function bindCurrentBindingChanges() {
-    let pending, scheduled = false;
+    let pending, onLongVideoChange, scheduled = false;
     const signature = (bindings, mappings) => {
       const layout = getCurrentCollectionLayoutContext(mappings);
       const part = getCurrentCollectionPartContext();
@@ -3994,6 +4013,10 @@
       }, 0);
     };
     return (key, before, after) => {
+      if (key !== STORAGE.bindings && key !== STORAGE.collectionMappings) {
+        onLongVideoChange ??= bindLongVideoChanges();
+        return onLongVideoChange(key, before, after);
+      }
       if (!isSupportedWatchPage() || state.routeRefreshPending
         || state.routeSelectionKey !== getCurrentRouteSelectionKey() || isVideoCollectionSelectionAheadOfRoute()) return;
       const event = value => key === STORAGE.bindings
@@ -5527,7 +5550,7 @@
     // the new threshold or changing a draft in the settings dialog.
     const threshold = getAutoWatchThreshold();
     applyStoredAutoWatchThresholds(thresholds);
-    return threshold === getAutoWatchThreshold();
+    return threshold === getAutoWatchThreshold() && !state.waitingForOwnerCard;
   }
 
   function shouldAutoShowOfficialBangumiPanel() {
@@ -6253,9 +6276,11 @@
       `;
     }
     if (pending.saving) {
+      if (pending.phase === "binding" && state.inlineConfirm?.context === "panel") return "";
+      const status = pending.phase === "binding" ? "正在绑定 Bangumi 条目…" : "正在保存视频处理方式…";
       return `
         <div class="biligumi-row biligumi-long-video-bind-prompt" role="status">
-          <div class="biligumi-long-video-bind-prompt-text"><span class="biligumi-long-video-wait-indicator" aria-hidden="true"></span>正在保存视频处理方式…</div>
+          <div class="biligumi-long-video-bind-prompt-text"><span class="biligumi-long-video-wait-indicator" aria-hidden="true"></span>${status}</div>
         </div>
       `;
     }
@@ -6264,9 +6289,21 @@
     const partText = pending.partTitle ? `当前分P为「${pending.partTitle}」。` : "";
     const phase = pending.phase || "prompt";
     const kind = phase === "prompt" && state.aiTitles?.longVideoKind?.(pending.subjectId);
-    const settingsHint = kind === "unavailable" ? "AI 识别失败，可点击底栏的 ↻ 重试，或手动选择处理方式。"
-      : kind ? "AI 判断未能通过本地校验，请核对当前分 P 和绑定的季度。"
-      : "勾选设置中的「遇到长视频时自动识别」后，将默认按多集处理。";
+    let settingsHint = "勾选设置中的「遇到长视频时自动识别」后，将默认按多集处理。";
+    if (!isIdentify && phase === "prompt" && state.aiTitles?.bindingPending?.()) {
+      settingsHint = "AI 正在识别，仍可手动选择处理方式。";
+    } else if (kind === "unavailable") {
+      settingsHint = "AI 识别失败，可点击底栏的 ↻ 重试，或手动选择处理方式。";
+    } else if (kind === "commentary") {
+      settingsHint = "AI 识别为解说类视频，本次播放不会自动标记看过。";
+    } else if (kind) {
+      // Retry can finish while a manual binding prompt is still open.
+      // A recommendation is not proof of the actual episode range.
+      const ready = getLongVideoBindReadiness(getActiveVideoElement(), pending.subjectId);
+      settingsHint = ready.reason !== "recognized_video" ? "AI 判断未能通过本地校验，请核对当前分 P 和绑定的季度。"
+        : kind === "multi" ? "AI 建议按多集处理，请核对当前分 P 和实际集数。"
+        : "AI 建议按普通视频处理，请核对当前分 P。";
+    }
     if (phase === "waiting") {
       return `
       <div class="biligumi-row biligumi-long-video-bind-prompt">
@@ -7395,8 +7432,6 @@
     let whitelistRevision = 0;
     let whitelistReadable = true;
     let timer = 0;
-    let lastAttempt = "";
-    let lastChapterCall = "";
     let cached = null;
     let lastSubject = null;
     let playlist = null;
@@ -7430,8 +7465,6 @@
       window.clearTimeout(timer);
       timer = 0;
       active = null;
-      lastAttempt = "";
-      lastChapterCall = "";
     }
     async function refreshSettings() {
       const seq = ++revision;
@@ -7533,6 +7566,12 @@
         && (!active.titleStamp || active.titleStamp === videoStamp());
     }
 
+    // The browser tab can show a changing unread count. When there is no
+    // heading, getPageTitle already supplies document.title as videoTitle.
+    function matchSignature({ fields, ...context } = matchInput()) {
+      return JSON.stringify([context, { ...fields, pageTitle: undefined }]);
+    }
+
     function matchInput() {
       const fields = collectAiTitleFields();
       if (!state.subjectId) return { fields };
@@ -7629,14 +7668,14 @@
         const key = selection();
         if (key && !state.subjectId && current(key) && active.result && state.nonMainResults?.length) preparePreview();
         if (!key || (current(key) && (!state.subjectId || active.pending || (active.error && !active.signature)))) return;
-        const signature = JSON.stringify(matchInput());
+        const signature = matchSignature();
         if (current(key) && active.signature === signature) return;
         // Let the sidebar and P title settle before sending a single request.
         timer = window.setTimeout(() => {
           timer = 0;
           if (!enabled || document.hidden || state.routeRefreshPending
             || (current(key) && (active.pending || active.signature === signature))) return;
-          if (key !== selection() || signature !== JSON.stringify(matchInput())) {
+          if (key !== selection() || signature !== matchSignature()) {
             sync();
             return;
           }
@@ -7655,17 +7694,17 @@
 
     async function recognize(manual = false) {
       const key = selection();
-      if (!key || document.hidden || (active?.pending && current(key))) return;
-      if (lastAttempt !== key) lastChapterCall = "";
-      lastAttempt = key;
+      const binding = !state.subjectId && state.longVideoBindingPrompt;
+      if (!key || document.hidden || binding?.saving || (active?.pending && current(key))) return;
       const request = { key, index: chapterIndex(), pending: true };
+      const previous = active;
       active = request;
       try {
         render(true);
         // A different tab may have removed this entry before its notification
         // reached us. Recheck both the persisted list and the live selection.
         const raw = await readValueFresh(STORAGE.whitelist, "[]");
-        if (active !== request) return;
+        if (active !== request || binding?.saving) return;
         const whitelist = parseList(storedWhitelistText(raw));
         const permitted = allowed(whitelist);
         if (!permitted || document.hidden || !current()) {
@@ -7678,7 +7717,7 @@
           return;
         }
         const input = matchInput();
-        request.signature = JSON.stringify(input);
+        request.signature = matchSignature(input);
         const { fields } = input;
         if (request.index) {
           await recognizeChapter(request, input, raw, manual);
@@ -7704,6 +7743,7 @@
           } else {
             if (manual) forgetAnalysis();
             const result = await askUnbound(key, fields, raw, manual);
+            if (binding?.saving) return;
             if (active === request && current()) {
               nonMainStamp = result.kind === "preview" || result.kind === "clip" ? request.titleStamp : null;
             }
@@ -7725,11 +7765,15 @@
           const recovery = getAiTitleRecovery();
           if (recovery) request.result = { title: recovery.keyword, kind: "unknown", recovery };
         }
+      } finally {
+        // A manual choice can enter the write queue during a title retry.
+        // Discard its reply and keep the old error if the save later fails.
+        if (binding?.saving && active === request) active = previous;
       }
       if (active !== request) return;
       request.pending = false;
       if (!state.routeRefreshPending && (!current()
-        || (request.index && request.signature && request.signature !== JSON.stringify(matchInput())))) active = null;
+        || (request.index && request.signature && request.signature !== matchSignature()))) active = null;
       if (active?.result) preparePreview();
       render(true);
     }
@@ -7797,13 +7841,25 @@
       if (!candidates) return;
       const source = !long && fields.nearbyParts?.length && index.rows.length <= 24 && getAiPlaylistSource();
       if (source) return matchBoundList(request, fields, raw, source, duration, manual);
-      if (!manual && lastChapterCall === request.key) return;
-      lastChapterCall = request.key;
+      // A late sidebar can change local matching without changing the
+      // episode. Reuse only the same choice on the exact same chapter rows.
+      const signature = JSON.stringify([request.key, fields.videoTitle, fields.partTitle,
+        fields.episodeLabel, fields.selectedVideo]);
+      const previous = recent.get("chapter");
+      if (!manual && previous?.signature === signature) {
+        if (previous.index !== index || previous.rows.length !== candidates.length
+          || previous.rows.some((row, i) => row !== candidates[i])) return;
+        const { choice } = await previous.reply;
+        if (choice != null) request.chapter = candidates[choice - 1];
+        return;
+      }
       const chapterMatch = {
         subjectTitle: index.title, chapterCount: index.rows.length, videoDurationSeconds: duration,
         candidates: candidates.map(({ id, ...row }) => row),
       };
-      const { choice } = await requestAiTitle({ ...fields, chapterMatch }, raw);
+      const reply = requestAiTitle({ ...fields, chapterMatch }, raw);
+      recent.set("chapter", { signature, index, rows: candidates, reply });
+      const { choice } = await reply;
       if (choice != null) request.chapter = candidates[choice - 1];
     }
 
@@ -7911,7 +7967,7 @@
           && !state.longVideoEpisodeGuess?.active)) return false;
       // A short-video match may have finished before metadata revealed the
       // duration. Give the new selection its own long-video decision.
-      return !current() || active.pending || Boolean(active.signature && active.signature !== JSON.stringify(matchInput()));
+      return !current() || active.pending || Boolean(active.signature && active.signature !== matchSignature());
     }
 
     function preview() {
@@ -7933,8 +7989,9 @@
     // only public labels; candidate positions resolve against this snapshot.
     async function preparePreview(manual = false) {
       const request = active;
+      const binding = state.longVideoBindingPrompt;
       let results = state.nonMainResults;
-      if (!request?.result || !current() || state.subjectId || document.hidden
+      if (!request?.result || !current() || state.subjectId || document.hidden || binding?.saving
         || state.nonMainKeyword !== keyword() || !results?.length || results.length > 8
         || new Set(results.map(row => row.id)).size !== results.length) return;
       const subjectOnly = currentPartIsExtra();
@@ -7957,7 +8014,7 @@
       let identity = JSON.stringify([results.map(row => row.id), candidates]);
       const item = { results, source, snapshot, identity, pending: true };
       request.preview = item;
-      const live = () => active === request && preview() === item;
+      const live = () => !binding?.saving && active === request && preview() === item;
       const stamp = video && videoStamp();
       // Commit expanded candidates only after the recommendation passed its
       // checks. A subject-only response has no episode data to validate.
@@ -8093,7 +8150,10 @@
         item.error = error?.message || "AI 识别失败，请重试。";
       } finally {
         item.pending = false;
-        if (active === request && request.preview === item) render(true);
+        if (active === request && request.preview === item) {
+          if (binding?.saving) request.preview = before;
+          render(true);
+        }
       }
     }
 
@@ -8132,8 +8192,8 @@
         active = null;
         return "";
       }
-      if (active.pending || active.chapter || active.fixed
-        || (active.videoError && (state.longVideoBindingPrompt?.saving || getLongVideoEpisodeModeDecision() != null))) return "";
+      if (active.pending || active.chapter || active.fixed || state.longVideoBindingPrompt?.saving
+        || (active.videoError && getLongVideoEpisodeModeDecision() != null)) return "";
       const analysis = preview();
       const { error, issue } = analysis || active;
       if (!error && !issue) return "";
@@ -8151,6 +8211,7 @@
     }
 
     function retry() {
+      if (state.longVideoBindingPrompt?.saving) return;
       const item = preview();
       if (!item && active?.error && !state.subjectId && current() && state.nonMainResults?.length) {
         const recovery = getAiTitleRecovery();
@@ -9574,9 +9635,9 @@
     }
     const subjectId = Number(pending.subjectId);
     const mode = pending.mode || "bind";
-    state.longVideoBindingPrompt = null;
     state.longVideoIdentifyDismissedKey = "";
     if (mode === "identify") {
+      state.longVideoBindingPrompt = null;
       if (Number(state.subjectId) !== subjectId) return;
       state.message = enabled ? "已启用长视频分集推测。" : "已按普通视频处理。";
       state.error = "";
@@ -9585,10 +9646,17 @@
       checkAutoWatchProgress().catch(showError);
       return;
     }
+    // The mode and the binding each acquire the shared lock. Keep the
+    // decision current until the binding commits, fails or is cancelled.
+    pending.phase = "binding";
     render();
-    await bindSubject(subjectId, pending.bindingContext, isCurrentRequest).catch((error) => {
+    try {
+      await bindSubject(subjectId, pending.bindingContext, isCurrentRequest);
+    } catch (error) {
       if (isCurrent()) throw error;
-    });
+    } finally {
+      if (state.longVideoBindingPrompt === pending) clearLongVideoBindingPrompt({ render: true });
+    }
   }
 
   function getCollectionBindingSourceSignature(context) {
@@ -11581,7 +11649,8 @@
         }
       }
       // A storage failure cannot turn a successful PATCH into a retry.
-      return writeValueAsync(STORAGE.episodeChange, signal.join("|")).catch(() => {});
+      const value = signal.join("|");
+      return writeValueAsync(STORAGE.episodeChange, value).then(() => value, () => undefined);
     };
     return value => {
       if (typeof value !== "string") return;
@@ -12118,7 +12187,10 @@
       if (queue.latest !== context) return;
       // An explicit count also cancels older retries in another tab,
       // even if this page already shows the requested count.
-      if (episodeIds.length) state.notifyEpisodeChange?.(context, episodeIds);
+      if (episodeIds.length && state.notifyEpisodeChange) {
+        await state.notifyEpisodeChange(context, episodeIds);
+        if (queue.latest !== context || !active()) return;
+      }
       state.message = `章节进度已经是 ${count}/${episodes.length}。`;
       state.error = cleanupError;
       render();
@@ -12283,7 +12355,12 @@
           reply.waitingForRelay = true;
           // Just like a batch, a lost single-episode reply may already
           // have changed the server. Announce uncertainty before unlocking.
-          await state.notifyEpisodeChange?.(context, episodeIds);
+          const accountId = state.accountId;
+          const sent = await state.notifyEpisodeChange?.(context, episodeIds);
+          // A failed notification may leave an older reset in storage.
+          // Snapshot it before unlocking so it cannot retire a newer click.
+          const before = sent ?? (accountId && state.notifyEpisodeChange
+            ? await readValueFresh(STORAGE.episodeChange, "").catch(() => undefined) : undefined);
           release?.();
           release = undefined;
           const choice = await ask();
@@ -12292,6 +12369,21 @@
           if (acquire) {
             release = await acquire().catch(() => undefined);
             if (!release || !current()) return "cancel";
+          }
+          if (accountId && state.accountId === accountId && before !== undefined) {
+            // Storage can already contain a later reset while the tab's
+            // change listener is still suspended. A batch covers the IDs
+            // it left unchanged as well as the episodes in its PATCH.
+            const latest = await readValueFresh(STORAGE.episodeChange, "").catch(() => null);
+            if (latest == null || !current()) return "cancel";
+            const [subject, sender, , account, affected, , unchanged] = latest.split("|");
+            if (latest !== before && sender && subject === String(context.subjectId)
+              && account === String(accountId) && [affected, unchanged].some(list => list?.split(",").includes(String(id)))) {
+              writes.progressStale = { ...writes.progressStale };
+              reply.superseded = true;
+              cancelPendingAutoWatch(episodeIds);
+              return "cancel";
+            }
           }
           if (!getNormalEpisodes().some(ep => ep.id === id)) return "cancel";
           reply.waitingForRelay = false;
@@ -12322,8 +12414,11 @@
       if (automatic) await Promise.resolve(request).finally(() => automatic.trackingReady);
       else await request;
       if (reply.superseded || deletionVersion !== writes.deletionVersion) return false;
-      state.notifyEpisodeChange?.(context, episodeIds, type, batchIds);
       retireEarlier();
+      // A waiting retry can acquire our lock before an asynchronous
+      // notification reaches storage. Publish the newer target first.
+      if (state.notifyEpisodeChange) await state.notifyEpisodeChange(context, episodeIds, type, batchIds);
+      if (reply.superseded) return false;
     } catch (error) {
       if (reply.superseded || deletionVersion !== writes.deletionVersion) return false;
       if (isEpisodeWriteUncertain(error)) {
@@ -12730,6 +12825,12 @@
       return;
     }
     const threshold = getAutoWatchThreshold();
+    // An explicitly allowed BV can render before its uploader is known.
+    // Its fallback threshold cannot stand in for the new uploader's choice.
+    if (state.waitingForOwnerCard) {
+      if (state.autoWatchLastVideoKey || state.autoWatchBoundary) resetAutoWatchObservationState();
+      return;
+    }
     if (longVideoModeEnabled && longVideoGuess?.active && longVideoGuess.autoMarkSafe && longVideoGuess.timeline) {
       longVideoGuess = observeLongVideoAutoWatch(video, longVideoGuess, threshold);
       if (!longVideoGuess) return;
@@ -12776,7 +12877,7 @@
         && video.isConnected !== false && video.currentSrc === src && getActiveVideoElement() === video && !video.seeking))
       && !state.routeRefreshPending && !state.unconfirmedVideoTitle && !isVideoCollectionSelectionAheadOfRoute() && !isOfficialExtra()
       && isCollectionOperationContextCurrent(context) && hasCollection() && !state.collectionEditContext?.deleting
-      && getAutoWatchThreshold() === threshold && getAutoWatchScopeKey() === scopeKey
+      && getAutoWatchThreshold() === threshold && getAutoWatchScopeKey() === scopeKey && !state.waitingForOwnerCard
       && partKey === getLongVideoPartCacheKey()
       && (!boundary || (state.autoWatchBoundary?.pending === boundary.pending && boundary.pending.get(syncKey) === longVideoGuess
         && video.isConnected !== false && !video.seeking && getActiveVideoElement() === video && scopeKey === boundary.scopeKey))
@@ -14570,6 +14671,89 @@
     snapshot.autoWatchThresholds = normalizeAutoWatchThreshold(state.autoWatchThresholds[snapshot.scopeKey]);
     input.value = String(snapshot.autoWatchThresholds);
     updateAutoWatchThresholdPreview(settings);
+  }
+
+  function bindLongVideoChanges() {
+    let revision = 0, queued = false;
+    const keys = [STORAGE.longVideoEpisodeModes, STORAGE.longVideoEpisodeVideoOffsets,
+      STORAGE.longVideoEpisodeOffsets, STORAGE.longVideoEpisodeGuess];
+    const parse = (key, value) => {
+      if (key === STORAGE.longVideoEpisodeGuess) {
+        if (value == null || value === "0" || value === "1") return { longVideoEpisodeGuessEnabled: value === "1" };
+        return;
+      }
+      const stored = value == null ? {} : tryParseJson(value);
+      if (!isInitialRecord(stored)) return;
+      if (key === STORAGE.longVideoEpisodeModes) return { longVideoEpisodeModes: normalizeStoredMap(stored, initialBoolean) };
+      const field = key === STORAGE.longVideoEpisodeVideoOffsets ? "longVideoEpisodeVideoOffsets" : "longVideoEpisodeOffsets";
+      return { [field]: normalizeStoredMap(stored, initialNumber) };
+    };
+    const active = () => !state.routeRefreshPending && !!getLongVideoLegacyDecisionKey()
+      && state.routeSelectionKey === getCurrentRouteSelectionKey() && !isVideoCollectionSelectionAheadOfRoute();
+    const signature = (values = {}) => {
+      const mode = getStoredLongVideoEpisodeModeDecision(values.longVideoEpisodeModes);
+      const auto = mode == null && getLongVideoDurationSeconds(getActiveVideoElement()) > LONG_VIDEO_MIN_DURATION_SECONDS
+        && (values.longVideoEpisodeGuessEnabled ?? state.longVideoEpisodeGuessEnabled);
+      if (!(mode ?? getLongVideoEpisodeModeDecision())) return JSON.stringify([mode, auto]);
+      const video = getLongVideoVideoOffsetSeconds(values.longVideoEpisodeVideoOffsets);
+      const offset = video?.seconds ?? getLongVideoOffsetSeconds(getLongVideoOwnerKey(), values.longVideoEpisodeOffsets);
+      return JSON.stringify([mode, auto, video?.seconds, offset]);
+    };
+    const schedule = () => {
+      if (queued) return;
+      queued = true;
+      let seen = revision;
+      withBindingsLock(async () => {
+        seen = revision;
+        const values = await Promise.all(keys.map(async key =>
+          parse(key, await readValueFresh(key, key === STORAGE.longVideoEpisodeGuess ? "0" : "{}"))));
+        if (seen !== revision) return;
+        const before = active() && signature();
+        Object.assign(state, ...values);
+        if (state.settingsOpen) syncLongVideoSettingsDraft();
+        if (!before || before === signature()) return;
+        state.longVideoDetectionCache = null;
+        state.longVideoDetectionKeyMemo = null;
+        const prompt = state.longVideoBindingPrompt;
+        if (prompt?.mode === "identify" && !prompt.saving && getStoredLongVideoEpisodeModeDecision() != null) {
+          clearLongVideoBindingPrompt();
+        }
+        refreshVideoAutoProgressMode();
+      }).catch(() => {}).finally(() => {
+        queued = false;
+        if (seen !== revision) schedule();
+      });
+    };
+    return (key, before, after) => {
+      // Even an intervening switch that is already reversed retires old
+      // playback. A per-video start masks changes to the owner's default.
+      if (state.subjectId && active()) {
+        const previous = parse(key, before), next = parse(key, after);
+        const current = signature();
+        if (previous && next && signature(previous) === current && signature(next) !== current) resetAutoWatchObservationState();
+      }
+      revision++;
+      schedule();
+    };
+  }
+
+  function syncLongVideoSettingsDraft() {
+    const settings = document.getElementById(SETTINGS_ID);
+    const snapshot = settings && settingsDialogSnapshots.get(settings);
+    if (!snapshot || snapshot.pendingReset) return;
+    const offset = settings.querySelector("[data-role='settings-long-video-offset']");
+    if (offset && snapshot.ownerKey && getLongVideoOffsetSeconds(snapshot.ownerKey) !== snapshot.longVideoEpisodeOffsets
+      && !snapshot.savingFields?.has("longVideoEpisodeOffsets")
+      && offset.value === formatTimecode(snapshot.longVideoEpisodeOffsets)) {
+      snapshot.longVideoEpisodeOffsets = getLongVideoOffsetSeconds(snapshot.ownerKey);
+      offset.value = formatTimecode(snapshot.longVideoEpisodeOffsets);
+    }
+    const guess = settings.querySelector("[data-role='settings-long-video-episode-guess']");
+    if (guess && !snapshot.savingFields?.has("longVideoEpisodeGuessEnabled")
+      && guess.checked === snapshot.longVideoEpisodeGuessEnabled) {
+      snapshot.longVideoEpisodeGuessEnabled = guess.checked = state.longVideoEpisodeGuessEnabled;
+    }
+    refreshLongVideoSettingsHelp(settings);
   }
 
   function syncOpedSkipFromStorage(key, value) {
@@ -17506,6 +17690,22 @@
     const hasCurrentVideoOwner = (currentBvid || aidMatches) && /^\d{1,20}$/.test(mid);
     const domOwner = getPrimaryDomOwnerInfo();
     const domMid = String(domOwner.mid || domOwner.uid || "").trim();
+    const archive = currentBvid || (currentAid && "av" + currentAid);
+    if (archive && domOwner.node && state.routeSelectionKey === getCurrentRouteSelectionKey()) {
+      // During SPA navigation the new H1 can precede both the new snapshot
+      // and uploader card. A card still mounted from another archive cannot
+      // establish this uploader's whitelist, aliases or watch threshold.
+      const cards = state.ownerCards ||= new WeakMap();
+      const previous = cards.get(domOwner.node);
+      const identity = domMid || domOwner.name;
+      if (!hasCurrentVideoOwner && previous && previous.archive !== archive && previous.identity === identity) {
+        state.waitingForOwnerCard = domOwner.node;
+        return { mid: "", uid: "", name: "", username: "" };
+      }
+      if ((!hasCurrentVideoOwner || domMid === mid) && (previous?.archive !== archive || previous.identity !== identity)) {
+        cards.set(domOwner.node, { archive, identity });
+      }
+    }
     if (domMid && (!hasCurrentVideoOwner || domMid === mid)) {
       return {
         mid: domMid,
@@ -17549,8 +17749,8 @@
       ".up-name[href*='space.bilibili.com'], .upname[href*='space.bilibili.com'], .up-detail-top a[href*='space.bilibili.com'], .up-detail a[href*='space.bilibili.com'], .up-info-container a[href*='space.bilibili.com'], .up-panel-container a[href*='space.bilibili.com']"
     );
     if (directAnchor && !isNonOwnerSpaceAnchor(directAnchor)) return ownerInfoFromAnchor(directAnchor);
-    const domName = document.querySelector(".up-name, .upname, .up-detail-top a, .up-detail a")?.textContent;
-    return { mid: "", uid: "", name: cleanOwnerName(domName), username: "" };
+    const node = document.querySelector(".up-name, .upname, .up-detail-top a, .up-detail a");
+    return { mid: "", uid: "", name: cleanOwnerName(node?.textContent), username: "", node };
   }
 
   function findDomOwnerByRole() {
@@ -17592,7 +17792,7 @@
     const href = anchor && anchor.getAttribute("href") || "";
     const mid = getSpaceMidFromHref(href);
     const name = getOwnerNameNearAnchor(anchor, card);
-    return { mid, uid: mid, name, username: "" };
+    return { mid, uid: mid, name, username: "", node: anchor };
   }
 
   function findDomOwnerNameByMid(mid) {
@@ -21364,9 +21564,14 @@
   function updateLongVideoMap(
     name,
     update,
+    checkAutoIdentify = false,
   ) {
     return withBindingsLock(async () => {
       const latest = await readJsonValueFresh(STORAGE[name], {});
+      // The preference listener can be queued behind this automatic save.
+      // A disabled default must also cause a pending bind to ask again.
+      if (checkAutoIdentify && state.longVideoEpisodeGuessEnabled
+        && await readValueFresh(STORAGE.longVideoEpisodeGuess, "0") !== "1") state.longVideoEpisodeGuessEnabled = false;
       const next = update({ ...latest });
       if (next) await writeJsonValueAsync(STORAGE[name], next);
       // Preserve other tabs' raw entries on disk, but use the same parsers
@@ -21944,7 +22149,7 @@
       }
       next[key] = Boolean(enabled);
       return next;
-    });
+    }, autoSubjectId != null);
     if (changed && key === getLongVideoDecisionKey()) resetAutoWatchObservationState();
     return changed;
   }
@@ -23567,7 +23772,8 @@
           episodeStorageChangeHandler?.(change.newValue);
           return;
         }
-        if (key === STORAGE.bindings || key === STORAGE.collectionMappings) {
+        if (key === STORAGE.bindings || key === STORAGE.collectionMappings || key === STORAGE.longVideoEpisodeModes
+          || key === STORAGE.longVideoEpisodeVideoOffsets || key === STORAGE.longVideoEpisodeOffsets || key === STORAGE.longVideoEpisodeGuess) {
           bindingStorageChangeHandler?.(key, change.oldValue, change.newValue);
         }
         const notify = (value) => {

@@ -189,9 +189,9 @@
     }
     const subjectId = Number(pending.subjectId);
     const mode = pending.mode || "bind";
-    state.longVideoBindingPrompt = null;
     state.longVideoIdentifyDismissedKey = "";
     if (mode === "identify") {
+      state.longVideoBindingPrompt = null;
       if (Number(state.subjectId) !== subjectId) return;
       state.message = enabled ? "已启用长视频分集推测。" : "已按普通视频处理。";
       state.error = "";
@@ -200,8 +200,15 @@
       checkAutoWatchProgress().catch(showError);
       return;
     }
+    // The mode and the binding each acquire the shared lock. Keep the
+    // decision current until the binding commits, fails or is cancelled.
+    pending.phase = "binding";
     render();
-    await bindSubject(subjectId, pending.bindingContext, isCurrentRequest).catch((error) => {
+    try {
+      await bindSubject(subjectId, pending.bindingContext, isCurrentRequest);
+    } catch (error) {
       if (isCurrent()) throw error;
-    });
+    } finally {
+      if (state.longVideoBindingPrompt === pending) clearLongVideoBindingPrompt({ render: true });
+    }
   }

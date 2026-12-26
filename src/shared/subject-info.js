@@ -709,7 +709,7 @@
     // the new threshold or changing a draft in the settings dialog.
     const threshold = getAutoWatchThreshold();
     applyStoredAutoWatchThresholds(thresholds);
-    return threshold === getAutoWatchThreshold();
+    return threshold === getAutoWatchThreshold() && !state.waitingForOwnerCard;
   }
 
   function shouldAutoShowOfficialBangumiPanel() {

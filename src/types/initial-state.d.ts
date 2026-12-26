@@ -33,6 +33,7 @@ interface InlineConfirmation {
 
 interface LongVideoBindingPrompt {
   saving?: boolean;
+  aiUnavailable?: boolean;
   subjectId: number;
   subjectName: string;
   partTitle: string;
@@ -40,7 +41,7 @@ interface LongVideoBindingPrompt {
   bindingContext: RouteContext;
   isCurrentRequest: IsCurrentRequest;
   mode: BindingMode;
-  phase: "prompt" | "waiting" | "timeout";
+  phase: "prompt" | "waiting" | "timeout" | "binding";
   waitingFor: "" | "duration";
   statusText: string;
 }
@@ -51,6 +52,9 @@ export type ConnectorState = CollectionState & EpisodeListState & BindingStore &
   & EditorState & SubjectBundleState & LongVideoState & AutoWatchObservation & AutoWatchSync & {
     routeSelectionKey: string;
     unconfirmedVideoTitle: string;
+    ownerCards?: WeakMap<Element, { archive: string; identity: string }>;
+    waitingForOwnerCard?: Element | null;
+    resumeBindingRefresh?: () => void;
     routeSubjectReuse: CollectionState["subjectBundleContext"];
     routeProgressOwner: CollectionState["collectionRefreshContext"];
     pageTitle: string;
