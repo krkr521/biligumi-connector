@@ -157,6 +157,86 @@ function replaceContext(harness, kind) {
 }
 
 for (const [label, sourcePath] of [["userscript", USERSCRIPT_PATH], ["extension", EXTENSION_PATH]]) {
+  test(label + ": only a current, confirmed click opens the collection or deletion dialog", async () => {
+    for (const change of ["same", "later delete", "token", "settings", "failed", "late failure"]) {
+      const { scope, state } = createHarness(sourcePath);
+      const gate = deferred();
+      const seen = [];
+      state.collectionEditorOpen = false;
+      state.collectionEditorContext = null;
+      state.confirmCurrentSession = () => gate.promise;
+      scope.document.getElementById = id => id === "panel" ? { contains: () => true } : null;
+      Object.assign(scope, {
+        PANEL_ID: "panel", API_RELAY_ID: "relay",
+        blockPanelEvent() {}, handlePlatformAction() {}, shouldHandleModalAction: () => true,
+        openCollectionEditor: () => seen.push("edit"), showCollectionDeleteConfirmation: () => seen.push("delete"),
+        showError: error => seen.push(error.message),
+      });
+      vm.runInContext(extractFunction(readSource(sourcePath), "handlePanelClick"), scope);
+      const click = action => scope.handlePanelClick({ isTrusted: true, target: { dataset: { action }, closest() { return this; } } });
+      const pending = click("edit-collection");
+      assert.deepEqual(seen, []);
+      if (change === "later delete" || change === "late failure") {
+        state.confirmCurrentSession = async () => true;
+        await click("delete-collection");
+      }
+      if (change === "token") state.accountVersion++;
+      if (change === "settings") state.settingsOpen = true;
+      if (change === "failed" || change === "late failure") gate.reject(new Error("storage failure"));
+      else gate.resolve(true);
+      await pending;
+      assert.deepEqual(seen, change === "same" ? ["edit"] : change === "failed" ? ["storage failure"]
+        : change === "token" || change === "settings" ? [] : ["delete"], change);
+    }
+  });
+
+  test(label + ": confirming the editor session locks one save and leaves a failed draft retryable", async () => {
+    for (const change of ["same", "closed", "token", "missing", "failed", "late failure"]) {
+      const { scope, state, counts, controls } = createHarness(sourcePath);
+      const gate = deferred();
+      state.collectionEditorContext.initialCollection = { ...state.collection };
+      let checks = 0;
+      state.confirmCurrentSession = () => ++checks === 1 ? gate.promise : Promise.resolve(true);
+      const pending = scope.api.saveCollectionEditor();
+      await scope.api.saveCollectionEditor();
+      assert.equal(controls.button.disabled, true);
+      assert.equal(checks, 1);
+      assert.equal(counts.write, 0);
+      if (change === "token" || change === "late failure") state.accountVersion++;
+      if (change === "closed") state.collectionEditorContext = null;
+      if (change === "missing") state.collection = null;
+      if (change === "failed" || change === "late failure") gate.reject(new Error("storage failure"));
+      else gate.resolve(true);
+      if (change === "failed") await assert.rejects(pending, /storage failure/);
+      else if (change === "missing") await assert.rejects(pending, /收藏记录已变化/);
+      else await pending;
+      assert.equal(counts.write, change === "same" ? 1 : 0, change);
+      if (change === "failed") {
+        assert.equal(controls.button.disabled, false);
+        assert.equal(controls.comment.value, savedFields.comment);
+        await scope.api.saveCollectionEditor();
+        assert.equal(counts.write, 1);
+      }
+    }
+  });
+
+  test(label + ": a late account change discards the post-save GET without repeating the PATCH", async () => {
+    const entered = deferred();
+    const gate = deferred();
+    const harness = createHarness(sourcePath, { collection: () => { entered.resolve(); return gate.promise; } });
+    const { scope, state, counts } = harness;
+    state.confirmCurrentSession = async () => true;
+    const pending = scope.api.saveCollectionEditor();
+    await entered.promise;
+    state.confirmCurrentSession = async () => { replaceContext(harness, "token"); return false; };
+    gate.resolve(plain(savedFields));
+    await pending;
+    assert.equal(state.collection.comment, "新页面或新一轮修改");
+    assert.equal(state.episodeCollections[0].episode.id, 2001);
+    assert.equal(counts.write, 1);
+    assert.equal(counts.collection, 1);
+  });
+
   test(label + ": a draft shows its escaped subject name and writes to the displayed ID", async () => {
     const harness = createHarness(sourcePath);
     const { scope, state, controls, calls } = harness;

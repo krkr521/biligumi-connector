@@ -3,7 +3,7 @@
     refreshBangumiStatus();
     bindAccessTokenChanges();
     const onBindingChange = bindCurrentBindingChanges();
-    const onEpisodeChange = bindPlaybackReturn(onBindingChange);
+    const onEpisodeChange = bindPlaybackReturn(onBindingChange, undefined, syncOpedSkipHotkeyFromStorage);
     if (typeof GM_addValueChangeListener === "function") {
       for (const key of [STORAGE.bindings, STORAGE.collectionMappings, STORAGE.longVideoEpisodeModes,
         STORAGE.longVideoEpisodeVideoOffsets, STORAGE.longVideoEpisodeOffsets, STORAGE.longVideoEpisodeGuess]) {

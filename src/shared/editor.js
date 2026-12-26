@@ -80,6 +80,8 @@
               }
             }
           }
+          if (state.confirmCurrentSession && (!await state.confirmCurrentSession() || !isCurrent())) return;
+          if (writes.count || writes.version !== readVersion) continue;
           if (readSeq > writes.publishedRead) {
             state.collection = mergePendingCollection(parseCollectionResponse(collection, context.subjectId));
             const currentProgress = episodeCollections && (!writes.progressReadBarrier || readSeq > writes.progressReadBarrier);

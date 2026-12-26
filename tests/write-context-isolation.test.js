@@ -483,6 +483,55 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
   const source = readSource(path);
   const extension = label === "extension";
 
+  test(label + ": a subject load confirms the stored account before using private reads", async () => {
+    for (const kind of ["same", "me", "switch", "logout", "failure", "guest"]) {
+      const entered = deferred();
+      const gate = deferred();
+      const hold = async () => { entered.resolve(); await gate.promise; };
+      let stored = "TOKEN_A";
+      let failed = false;
+      let checks = 0;
+      let privateReads = 0;
+      const scope = bundleSandbox(source, extension, {
+        settingsDialogSnapshots: new WeakMap(),
+        readValueFresh: async key => {
+          assert.equal(key, scope.STORAGE.token);
+          checks++;
+          if (failed) throw new Error("storage failure");
+          return stored;
+        },
+        bgmRequest: async path => {
+          if (path === "/v0/me") { await hold(); return { id: 77, username: "account_A" }; }
+          if (path.startsWith("/v0/subjects/")) return { id: 101, name: "public" };
+          privateReads++;
+          return { type: 3, comment: "A response" };
+        },
+        rememberBindingSubject: async () => { if (kind !== "me") await hold(); },
+      }, ["bindCurrentBindingChanges", "syncAccessTokenFromStorage", "getCollectionReadPath", "getCurrentUsername"]);
+      scope.api.bindCurrentBindingChanges();
+      const { state } = scope;
+      if (kind === "me") state.username = "";
+      if (kind === "guest") stored = state.token = "";
+      const pending = scope.api.loadSubjectBundleFresh(101, state.token);
+      await Promise.race([entered.promise, pending.then(() => assert.fail("read ended too soon"))]);
+      if (kind === "me" || kind === "switch") stored = "TOKEN_B";
+      if (kind === "logout") stored = "";
+      failed = kind === "failure";
+      gate.resolve();
+      if (failed) await assert.rejects(pending, /storage failure/);
+      else await pending;
+      assert.equal(state.token, stored, kind);
+      assert.equal(privateReads, kind === "me" || kind === "guest" ? 0 : 1, kind);
+      if (failed) assert.equal(state.collection.comment, "A");
+      else if (kind === "same") assert.equal(state.collection.comment, "A response");
+      else assert.equal(state.collection, null, kind);
+      if (kind === "guest") {
+        assert.equal(checks, 0);
+        assert.equal(state.subject.name, "public");
+      }
+    }
+  });
+
   test(label + ": delayed account events cannot restore an earlier selection after a quick return", async () => {
     for (const middle of ["B", ""]) {
       for (const next of ["A", "C"]) {
@@ -2534,6 +2583,91 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         focus();
         assert.equal(scope.timers.length, 0, "ordinary focus alone does not poll");
       }
+    }
+  });
+
+  test(label + ": a remote reset outliving a busy panel is checked once when the panel or its last writer settles", async () => {
+    for (const mode of ["editor", "failed rating", "automatic cancelled", "manual release", "newer",
+      "different page", "same subject new part", "account", "blurred"]) {
+      const locks = progressLocks(), gate = deferred();
+      let reads = 0, focused = true, focus;
+      const scope = progressSandbox(source, extension, {
+        navigator: { locks }, hideEpisodeTooltip: noop,
+        document: { hasFocus: () => focused, getElementById: () => null },
+        getCurrentNormalEpisode: () => scope.state.episodes[0],
+        createBgmApiRelayScope: () => ({}), finishBgmApiRelayScope: noop,
+        getCollectionReadPath: async () => "/v0/users/A/collections/101", getRateLevel: String,
+        bgmRequest: async () => mode === "failed rating" ? gate.promise : { type: 3 },
+        bgmRequestPagedData: async (_path, options) => {
+          if (options.maxRetries !== 0) return gate.promise;
+          reads++;
+          return { data: mode === "newer" ? [{ episode: { id: 1001 }, type: 2 }] : [] };
+        },
+      }, ["bindEpisodeProgressChanges", "render", "refreshCollectionAfterSave", "mergePendingCollection",
+        "parseCollectionResponse", "rateSubject", "showError"]);
+      scope.state.episodeCollections = [{ episode: scope.state.episodes[1], type: 2 }];
+      scope.window.addEventListener = (event, listener) => { if (event === "focus") focus = listener; };
+      const notify = scope.api.bindEpisodeProgressChanges();
+      const runTimers = async () => { for (const timer of scope.timers.splice(0)) await timer(); };
+      const automatic = mode === "automatic cancelled";
+      const key = scope.state.accountVersion + ":101", queue = {};
+      const prior = automatic && locks.request("biligumi-connector-progress-v1:101", () => gate.promise);
+      let pending;
+      if (automatic) pending = scope.api.checkAutoWatchProgress();
+      else if (mode === "failed rating") pending = scope.api.rateSubject(8).catch(scope.api.showError);
+      else {
+        scope.state.busy = true;
+        if (mode === "editor") {
+          const edit = scope.api.captureCollectionOperationContext();
+          scope.state.busyOwner = scope.state.collectionEditContext = scope.state.collectionRefreshContext = edit;
+          pending = scope.api.refreshCollectionAfterSave(edit);
+        }
+      }
+      await new Promise(setImmediate);
+      assert.ok(automatic ? scope.state.autoEpisodeSyncing : scope.state.busy);
+      notify("101|other|1|77|1001,1002|0");
+      for (let i = 0; i < 5; i++) await runTimers();
+      assert.equal(reads, 0, mode);
+      assert.equal(scope.timers.length, 0, "do not poll an open prompt forever");
+      if (pending) {
+        if (mode === "failed rating") gate.reject(Object.assign(new Error("denied"), { status: 403 }));
+        else gate.resolve({ data: scope.state.episodeCollections });
+        await Promise.all([pending, prior]);
+      } else {
+        scope.api.render();
+        assert.equal(scope.timers.length, 0, "still busy");
+        if (mode === "account") changeContext(scope, "token");
+        if (mode === "different page") changeContext(scope, "route");
+        if (mode === "same subject new part") {
+          scope.routeRefreshSeq++;
+          scope.location.href += "?p=2";
+        }
+        if (mode === "blurred") focused = false;
+        if (mode === "newer") notify("101|other|2|77|1001|2");
+        if (mode === "manual release") scope.state.manualProgressWrites.set(key, queue);
+        scope.state.busy = false;
+        scope.api.render();
+        scope.api.render();
+        if (mode === "manual release") {
+          await runTimers();
+          assert.equal(reads, 0);
+          scope.api.finishManualProgressQueue(key, queue);
+        }
+      }
+      await runTimers();
+      if (mode === "blurred") {
+        assert.equal(reads, 0);
+        focused = true;
+        focus();
+        await runTimers();
+      }
+      const changed = ["different page", "same subject new part", "account"].includes(mode);
+      assert.equal(reads, changed ? 0 : 1, mode);
+      if (!changed) assert.equal(scope.api.getEpisodeCollectionType(1002), 0, mode);
+      if (mode === "newer") assert.equal(scope.api.getEpisodeCollectionType(1001), 2);
+      assert.equal(scope.timers.length, 0);
+      assert.equal(scope.state.resumeEpisodeCheck, undefined, mode);
+      assert.equal(locks.held.size, 0);
     }
   });
 
@@ -4747,14 +4881,14 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       };
       b.api.bindAccessTokenChanges();
     }
-    return next => {
-      b.GM_setValue(key, next);
+    return (next, stored = next) => {
+      b.GM_setValue(key, stored);
       update(next);
       return b.storageCacheRevisions?.get(key)?.refresh?.task;
     };
   }
 
-  test(label + ": remote OP/ED changes reach open players without overwriting a dialog draft", () => {
+  test(label + ": remote OP/ED changes reach open players without overwriting a dialog draft", async () => {
     const b = settingsSandbox(source, extension, {}, { value: "" });
     vm.runInContext(["getOpedSkipConfig", "getGlobalOpedSkipSeconds", "normalizeOpedSkipSeconds", "hasOpedSkipSecondsOverride",
       "shouldShowOpedSkipButton", "skipOpedForActiveVideo", ...(extension ? ["executeExtensionOpedSkipCommand"] : [])]
@@ -4776,12 +4910,12 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     const skip = () => extension ? b.executeExtensionOpedSkipCommand() : b.skipOpedForActiveVideo();
     assert.equal(typeof duration, "function");
     assert.equal(typeof settings, "function");
-    duration("42");
+    await duration("42");
     skip();
     assert.equal(video.currentTime, 52);
     assert.equal(seconds.value, "42");
     assert.equal(snapshot.opedSkipSeconds, 42);
-    settings('{"101":{"enabled":false},"202":{"seconds":60}}');
+    await settings('{"101":{"enabled":false},"202":{"seconds":60}}');
     const reply = skip();
     if (extension) assert.deepEqual(structuredClone(reply), { ok: false, handled: true, reason: "disabled" });
     assert.equal(video.currentTime, 52);
@@ -4790,8 +4924,8 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     b.state.subjectId = 202;
     seconds.value = "56";
     enabled.checked = true;
-    duration("73");
-    settings('{"default":{"enabled":false},"101":{"seconds":65},"202":{"enabled":true,"seconds":60}}');
+    await duration("73");
+    await settings('{"default":{"enabled":false},"101":{"seconds":65},"202":{"enabled":true,"seconds":60}}');
     skip();
     assert.equal(video.currentTime, 112, "the current subject keeps its own override");
     assert.equal(seconds.value, "56");
@@ -4799,14 +4933,18 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(snapshot.opedSkipSeconds, 42);
     assert.equal(snapshot.opedSkips, false);
     assert.match(mode.textContent, /65/, "the dialog still belongs to the original subject");
+    await duration("25", "73");
+    await settings('{"202":{"enabled":false}}', b.GM_getValue(b.STORAGE.opedSkips));
+    assert.equal(b.state.opedSkipSeconds, 73, "a late global change cannot restore the previous duration");
+    assert.equal(b.getOpedSkipConfig().enabled, true, "a late per-subject change cannot disable a newer selection");
     for (const invalid of ["", "{", "[]", false]) {
-      settings(invalid);
-      duration(invalid);
+      await settings(invalid);
+      await duration(invalid);
     }
     assert.equal(b.state.opedSkipSeconds, 73);
     assert.equal(b.getOpedSkipConfig().seconds, 60);
-    settings(undefined);
-    duration(undefined);
+    await settings(undefined);
+    await duration(undefined);
     assert.equal(b.getOpedSkipConfig().seconds, 85);
     assert.match(mode.textContent, /跟随全局默认时长/);
   });
@@ -4891,10 +5029,13 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.equal(store[key], "0", "a stale settings page must not reauthorize the relay");
     const update = listenForRemoteSetting(b, key);
     for (const next of ["0", "1", undefined]) {
-      update(next);
+      await update(next);
       assert.equal(b.state.apiRelayAutoFallbackEnabled, next === "1");
       assert.equal(checkbox.checked, next === "1");
     }
+    await update("1", "0");
+    assert.equal(b.state.apiRelayAutoFallbackEnabled, false, "a late enable must not reapply a revoked setting");
+    assert.equal(checkbox.checked, false);
   });
 
   test(label + ": dialog state publishes only the settings actually accepted by platform storage", async () => {

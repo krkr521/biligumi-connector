@@ -41,9 +41,12 @@ declare const parseTags: typeof import("./input").parseTags;
     // An existing collection may be only partially visible. Never turn the
     // form's defaults into edits to fields such as privacy, tags or comment.
     const initial = editorContext.initialCollection;
-    if (initial !== undefined && Boolean(initial?.type) !== Boolean(state.collection?.type)) {
-      throw new Error("收藏记录已变化，请刷新后重新编辑。");
-    }
+    const ensureCollection = () => {
+      if (initial !== undefined && Boolean(initial?.type) !== Boolean(state.collection?.type)) {
+        throw new Error("收藏记录已变化，请刷新后重新编辑。");
+      }
+    };
+    ensureCollection();
     if (initial?.type) {
       // Compare the actual form defaults before interpreting shortcut labels.
       // Single-line inputs strip line breaks that remain in the HTML attribute.
@@ -74,6 +77,15 @@ declare const parseTags: typeof import("./input").parseTags;
     setCollectionEditorSaving(editorContext, true);
     let saved: boolean;
     try {
+      if (state.confirmCurrentSession) {
+        const current = () => state.collectionEditorContext === editorContext && isCollectionOperationContextCurrent(context);
+        const confirmed = await state.confirmCurrentSession().catch(error => {
+          if (current()) throw error;
+          return false;
+        });
+        if (!confirmed || !current()) return;
+        ensureCollection();
+      }
       saved = await writeCollectionEdit(context, payload, "正在保存记录...");
     } finally {
       setCollectionEditorSaving(editorContext, false);

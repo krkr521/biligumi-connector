@@ -140,6 +140,47 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a failed access recheck cannot turn commentary into an automatic watch", async () => {
+    for (const setting of ["settings", "whitelist"]) {
+      for (const phase of ["commentary", "error", "in flight"]) {
+        const { api, state, panel, calls, model, flush, saves } = automaticFixture(source);
+        const reply = { choice: 1, videoKind: "commentary", ranges: [], episodeSpan: null };
+        const held = Promise.withResolvers();
+        model.reply = phase === "in flight" ? held.promise : phase === "error" ? new Error("AI 请求超时") : reply;
+        await flush();
+        assert.equal(calls.length, 1);
+        const before = panel.footer();
+        const field = setting === "settings" ? "readAiEnabled" : "readValueFresh";
+        const original = api[field];
+        api[field] = () => { throw new Error("storage failure"); };
+        await panel.reconcileAccess();
+        held.resolve(reply);
+        await flush();
+        assert.equal(panel.longVideoKind(202), phase === "commentary" ? "commentary" : "unavailable");
+        assert.equal(panel.footer(), "");
+        api.maybeOfferLongVideoAutoIdentify();
+        await panel.retry();
+        assert.equal(calls.length, 1);
+        assert.equal(saves.length, 0);
+        if (phase !== "commentary") assert.equal(state.longVideoBindingPrompt?.mode, "identify");
+        api[field] = original;
+        model.reply = reply;
+        await panel.reconcileAccess();
+        panel.sync();
+        await flush();
+        assert.equal(calls.length, phase === "in flight" ? 2 : 1, phase);
+        assert.equal(panel.footer(), before);
+        if (phase === "error") assert.match(before, /ai-recognize/);
+        api.maybeOfferLongVideoAutoIdentify();
+        assert.equal(saves.length, 0);
+        api.readAiEnabled = () => false;
+        await panel.reconcileAccess();
+        assert.equal(panel.longVideoKind(202), null);
+        assert.equal(panel.footer(), "");
+      }
+    }
+  });
+
   test(label + ": stale standalone evidence cannot release a hidden player's long-video decision", async () => {
     for (const changed of [false, true]) {
       const { api, state, model, panel, flush, calls, saves } = automaticFixture(source);

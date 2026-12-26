@@ -30,6 +30,7 @@
 
     blockPanelEvent(event);
 
+    handlePanelClick.pendingCollectionDialog = null;
     if (action === "bind" && (target.disabled || state.aiTitles?.bindingPending?.())) return;
     if (state.collectionEditContext?.deleting && (action === "refresh" || action === "unbind")) return;
     if (state.collectionDeleteConfirmContext !== null && action !== "confirm-delete-collection" && action !== "cancel-delete-collection") {
@@ -136,11 +137,23 @@
     if (action === "cancel-long-video-bind") cancelLongVideoBindingPrompt();
     if (inPanel && action === "remove-playlist-range") removeStalePlaylistRange().catch(showError);
     if (action === "unbind") unbindSubject().catch(showError);
-    if (action === "edit-collection") openCollectionEditor();
+    if (action === "edit-collection" || action === "delete-collection") {
+      const open = action === "edit-collection" ? openCollectionEditor : showCollectionDeleteConfirmation;
+      if (!state.token || !state.confirmCurrentSession) return open();
+      // A later click, a settings dialog or a navigation can supersede
+      // this intention while another tab's account change is still in transit.
+      const context = captureCollectionOperationContext();
+      const marker = handlePanelClick.pendingCollectionDialog = {};
+      const current = () => handlePanelClick.pendingCollectionDialog === marker
+        && !state.routeRefreshPending && !state.settingsOpen && !state.collectionEditorOpen
+        && isCollectionOperationContextCurrent(context);
+      return state.confirmCurrentSession().then(confirmed => {
+        if (confirmed && current()) open();
+      }).catch(error => { if (current()) showError(error); });
+    }
     if (action === "collection-cancel") closeCollectionEditor();
     if (action === "collection-save") saveCollectionEditor().catch(showError);
     if (action === "set-collection-type") updateCollection({ type: Number(target.dataset.type) }).catch(showError);
-    if (action === "delete-collection") showCollectionDeleteConfirmation();
     if (action === "cancel-delete-collection") cancelCollectionDeleteConfirmation();
     if (action === "confirm-delete-collection") confirmDeleteCollection().catch(showError);
     if (action === "cycle-type") cycleCollectionType().catch(showError);

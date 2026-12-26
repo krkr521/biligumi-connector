@@ -480,17 +480,18 @@ test("extension workers ignore tab-supplied endpoints and messages, require perm
   const event = { addListener() {} };
   const requests = [];
   const whitelist = JSON.stringify([examples[0].bvid]);
-  let listener, allowed = false, enabled = false, savedList = whitelist;
+  let listener, allowed = false, enabled = false, savedList = whitelist, model = config.model, replacement;
   const chrome = {
     runtime: { id: "fixture", onMessage: { addListener(fn) { listener = fn; } }, onInstalled: event, onStartup: event },
     commands: { onCommand: event }, windows: { onFocusChanged: event },
     tabs: { onActivated: event, onUpdated: event, onRemoved: event },
-    storage: { local: { get: async () => ({ "biligumi.ai": { ...config, enabled }, "biligumi.whitelist": savedList }) } },
+    storage: { local: { get: async () => ({ "biligumi.ai": { ...config, enabled, model }, "biligumi.whitelist": savedList }) } },
     permissions: { contains: async ({ origins }) => allowed && origins.join() === "https://fixture.invalid/*" },
   };
   runInSandbox(worker, { chrome, URL, setTimeout, clearTimeout, AbortController, TextDecoder,
     fetch: async (url, init) => {
       requests.push({ url, init });
+      if (replacement) model = replacement;
       return new Response(reply(examples[0].expected));
     },
   });
@@ -522,6 +523,12 @@ test("extension workers ignore tab-supplied endpoints and messages, require perm
   assert.equal(JSON.parse(init.body).model, config.model);
   assert.ok(!init.body.includes("private"));
   assert.ok(!init.body.includes(examples[0].bvid));
+  replacement = "another-model";
+  const obsolete = await send();
+  assert.deepEqual(clone(obsolete), { ok: false, error: "AI 配置已改变，请重新识别。" });
+  assert.equal(requests.length, 2, "a stale reply does not replay the request against a different model");
+  assert.equal((await send()).ok, true);
+  assert.equal(JSON.parse(requests.at(-1).init.body).model, replacement);
 });
 
 test("extension preload and storage mirror keep the AI key out of the page cache", () => {
@@ -833,6 +840,61 @@ for (const [platform, source] of [["userscript", user], ["extension", content]])
     panel.sync();
     await flush();
     assert.equal(calls.length, 5, "even an identical title request belongs to its original account");
+  });
+
+  test(platform + ": a missed whitelist or settings change retires only obsolete AI requests", async () => {
+    for (const change of ["list", "disabled", "unrelated", "focus", "read error"]) {
+      const state = { whitelist: ["bili:ss42"], routeSelectionKey: "/bangumi/play/ss42", accountVersion: 1 };
+      const timers = new Set(), reply = Promise.withResolvers();
+      let raw = JSON.stringify(state.whitelist), enabled = true, readsFail = false, count = 0, panel;
+      const api = from(source, ["isPromotionOrClipTitle", "aiSearchTerms", "preserveAiTitleLanguage", "getAiPartEpisodeHint",
+        "createAiTitles", "getAiEchoRecovery", "aiRecoveryStem"], {
+        state, STORAGE: { whitelist: "list" }, document: { hidden: false, addEventListener() {} },
+        window: { setTimeout(fn) { timers.add(fn); return fn; }, clearTimeout(fn) { timers.delete(fn); } },
+        watchAiSettings() {}, readAiEnabled: () => enabled, render() { panel?.sync(); },
+        isWhitelistedPage: list => list.includes("bili:ss42"),
+        isSupportedWatchPage: () => true, isOfficialBangumiPage: () => true,
+        getCurrentRouteSelectionKey: () => state.routeSelectionKey,
+        getOfficialBangumiPlayingSectionTitle() {}, getCurrentVideoProgressKey: () => "ep31",
+        readValueFresh: async () => { if (readsFail) throw new Error("unavailable"); return raw; },
+        parseList: JSON.parse, storedWhitelistText: value => value,
+        collectAiTitleFields: () => ({ videoTitle: "动画", selectedVideo: "ep31" }),
+        requestAiTitle() { count++; return reply.promise; },
+      });
+      const settle = async () => {
+        await new Promise(setImmediate);
+        for (let i = 0; i < 10 && timers.size; i++) {
+          const [fn] = timers;
+          timers.delete(fn);
+          fn();
+          await new Promise(setImmediate);
+        }
+        assert.equal(timers.size, 0, change);
+      };
+      panel = api.createAiTitles();
+      await settle();
+      assert.equal(count, 1, change);
+      if (change === "list") raw = "[]";
+      if (change === "disabled") enabled = false;
+      if (change === "read error") readsFail = true;
+      if (change === "unrelated") raw = JSON.stringify([...state.whitelist, "other"]);
+      if (change === "focus") await panel.reconcileAccess();
+      reply.resolve(examples[0].expected);
+      await settle();
+      const keep = change === "unrelated" || change === "focus";
+      assert.equal(panel.keyword(), keep ? "猫猫的自言自语" : undefined, change);
+      assert.equal(panel.footer(), "", change);
+      assert.equal(count, 1, change);
+      raw = '["bili:ss42"]';
+      readsFail = false;
+      enabled = true;
+      await panel.reconcileAccess();
+      await settle();
+      await panel.reconcileAccess();
+      await settle();
+      assert.equal(panel.keyword(), "猫猫的自言自语");
+      assert.equal(count, keep ? 1 : 2, change);
+    }
   });
 
   test(platform + ": AI can highlight an episode but cannot switch the progress write to it", () => {

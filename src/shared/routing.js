@@ -401,7 +401,7 @@
 
   // A suspended tab can miss storage events. Confirm the local account
   // before replaying the last progress notice or resuming its bindings.
-  function bindPlaybackReturn(onBindingChange, refreshStorage) {
+  function bindPlaybackReturn(onBindingChange, refreshStorage, refreshHotkey) {
     const receive = bindEpisodeProgressChanges();
     let seen = readValue(STORAGE.episodeChange, "");
     let revision = 0;
@@ -427,9 +427,15 @@
       if (request !== revision || version !== state.accountVersion) return;
       syncAccessTokenFromStorage(token);
       if (!isSupportedWatchPage()) return;
+      state.aiTitles?.reconcileAccess?.();
       const prior = seen;
       const account = state.accountVersion;
-      const fields = ["bindings", "collectionMappings", "autoWatchThresholds", "disabledAutoProgressVideos"];
+      refreshHotkey?.();
+      const fields = ["bindings", "collectionMappings", "autoWatchThresholds", "disabledAutoProgressVideos",
+        "opedSkipSeconds", "opedSkips"];
+      // A revocation can still be saving, or awaiting a user retry. Its
+      // previous consent must not become effective again after this read.
+      if (!state.apiRelayRevocationPending) fields.push("apiRelayAutoFallback");
       // Avoid loading every video's offsets for ordinary short clips or
       // official episodes. An open settings dialog can use these values too.
       const archive = /^\/video\//i.test(state.routeSelectionKey);
@@ -439,13 +445,16 @@
         fields.push("longVideoEpisodeModes", "longVideoEpisodeVideoOffsets", "longVideoEpisodeOffsets");
       }
       if (token) fields.unshift("episodeChange");
-      const current = name => name === "longVideoEpisodeGuess" ? state.longVideoEpisodeGuessEnabled : state[name];
+      const toggle = name => name === "longVideoEpisodeGuess" || name === "apiRelayAutoFallback";
+      const current = name => state[toggle(name) ? name + "Enabled" : name];
       const previous = fields.map(current);
       // The extension refreshes its mirror in a single local read. Direct
       // userscript reads are synchronous and need no additional permission.
       if (refreshStorage) await refreshStorage(fields.map(name => STORAGE[name]));
       const values = await Promise.all(fields.map(name => {
-        const fallback = name === "episodeChange" ? "" : name === "longVideoEpisodeGuess" ? "0" : "{}";
+        // Older installations can store a numeric duration instead of text.
+        if (name === "opedSkipSeconds") return readValue(STORAGE[name], DEFAULT_OPED_SKIP_SECONDS, "");
+        const fallback = name === "episodeChange" ? "" : toggle(name) ? "0" : "{}";
         return refreshStorage ? readValue(STORAGE[name], fallback, "") : readValueFresh(STORAGE[name], fallback).catch(() => null);
       }));
       if (request !== revision || account !== state.accountVersion) return;
@@ -456,10 +465,13 @@
           if (prior === seen) notify(stored, true);
           continue;
         }
-        const toggle = name === "longVideoEpisodeGuess";
         const live = current(name);
-        const before = toggle ? (live ? "1" : "0") : JSON.stringify(live || {});
-        if (stored === before || (toggle ? stored !== "0" && stored !== "1" : !isInitialRecord(tryParseJson(stored)))) continue;
+        if (name === "opedSkipSeconds") {
+          if (live === previous[index] && initialNumber(stored) !== live) syncOpedSkipFromStorage(STORAGE[name], stored);
+          continue;
+        }
+        const before = toggle(name) ? (live ? "1" : "0") : JSON.stringify(live || {});
+        if (stored === before || (toggle(name) ? stored !== "0" && stored !== "1" : !isInitialRecord(tryParseJson(stored)))) continue;
         // A real edit during the read wins. Resolving the same binding can
         // also rebuild its map without changing the active playback.
         if (live !== previous[index]) {
@@ -468,6 +480,8 @@
         }
         if (name === "autoWatchThresholds") syncAutoWatchThresholdsFromStorage(stored);
         else if (name === "disabledAutoProgressVideos") syncVideoAutoProgressFromStorage(stored);
+        else if (name === "apiRelayAutoFallback") syncApiRelayAutoFallbackFromStorage(stored);
+        else if (name === "opedSkips") syncOpedSkipFromStorage(STORAGE[name], stored);
         else onBindingChange(STORAGE[name], before, stored);
       }
     };
@@ -1042,6 +1056,7 @@
 
   function render(preserveContent = false) {
     state.resumeBindingRefresh?.();
+    state.resumeEpisodeCheck?.();
     hideEpisodeTooltip();
     const panel = document.getElementById(PANEL_ID);
     if (!panel) return;

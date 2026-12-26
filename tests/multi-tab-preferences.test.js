@@ -95,13 +95,14 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     const source = readSource(file);
     const STORAGE = extractObjectConstant(source, "STORAGE");
     const events = {}, signals = [], bindings = [], accounts = [];
-    const state = { token: "fixture-a", accountVersion: 1, bindings: { OLD: 101 }, collectionMappings: {} };
+    const state = { token: "fixture-a", accountVersion: 1, bindings: { OLD: 101 }, collectionMappings: {},
+      opedSkipSeconds: 85, opedSkips: {}, apiRelayAutoFallbackEnabled: false };
     const values = { [STORAGE.token]: state.token, [STORAGE.bindings]: JSON.stringify(state.bindings),
       [STORAGE.episodeChange]: "initial" };
     const addEventListener = (name, fn) => { events[name] = fn; };
     const readValue = (key, fallback) => values[key] ?? fallback;
     const api = {
-      STORAGE, state, document: { addEventListener }, window: { addEventListener }, readValue,
+      STORAGE, state, document: { addEventListener, getElementById: () => null }, window: { addEventListener }, readValue,
       readValueFresh: async (key, fallback) => readValue(key, fallback),
       isSupportedWatchPage: () => true, bindEpisodeProgressChanges: () => value => signals.push(value),
       syncAccessTokenFromStorage(value) {
@@ -114,15 +115,24 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     const batches = [];
     Object.assign(api, {
       LONG_VIDEO_MIN_DURATION_SECONDS: 3600, getActiveVideoElement: () => ({}),
+      DEFAULT_OPED_SKIP_SECONDS: 85, refreshOpedSkipButton: noop, SETTINGS_ID: "settings",
       getLongVideoDurationSeconds: () => api.duration || 120,
       isCurrentVideoAutoProgressDisabled: () => !!state.disabledAutoProgressVideos?.current,
       refreshVideoAutoProgressMode: () => { api.refreshes++; }, refreshes: 0,
     });
     runInSandbox(["bindPlaybackReturn", "isInitialRecord", "tryParseJson", "normalizeStoredMap",
       "initialNumber", "initialBoolean", "syncVideoAutoProgressFromStorage", "syncAutoWatchThresholdsFromStorage",
+      "syncApiRelayAutoFallbackFromStorage", "syncOpedSkipFromStorage", "getOpedSkipConfig", "getOpedSkipModeLabel",
+      "initialOpedSkip", "normalizeOpedSkipSeconds", "hasOpedSkipSecondsOverride", "getGlobalOpedSkipSeconds",
       "applyStoredAutoWatchThresholds", "normalizeAutoWatchThreshold"].map(name => extractFunction(source, name)).join("\n"), api);
     const refresh = batch ? async keys => { batches.push(Array.from(keys)); } : undefined;
-    const notify = api.bindPlaybackReturn((...args) => bindings.push(args), refresh);
+    if (label === "userscript") {
+      api.DEFAULT_OPED_SKIP_HOTKEY = "Ctrl+Alt+ArrowRight";
+      state.opedSkipHotkey = api.DEFAULT_OPED_SKIP_HOTKEY;
+      runInSandbox(["syncOpedSkipHotkeyFromStorage", "normalizeHotkey", "normalizeHotkeyKey", "formatHotkey", "readSettingsHotkey"]
+        .map(name => extractFunction(source, name)).join("\n"), api);
+    }
+    const notify = api.bindPlaybackReturn((...args) => bindings.push(args), refresh, api.syncOpedSkipHotkeyFromStorage);
     return { api, state, STORAGE, values, events, signals, bindings, accounts, notify, batches };
   }
 
@@ -149,6 +159,94 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     await new Promise(setImmediate);
     assert.equal(api.refreshes, 1);
     assert.deepEqual(bindings, [[STORAGE.longVideoEpisodeOffsets, "{}", values[STORAGE.longVideoEpisodeOffsets]]]);
+  });
+
+  test(label + ": returning to a suspended player restores skip settings and relay revocations without saving drafts", async () => {
+    const { api, state, STORAGE, values, events, bindings, signals, batches } = resumeTab(label === "extension");
+    const seconds = { value: "85" }, enabled = { checked: true }, relay = { checked: true }, mode = {};
+    const settings = { querySelector: name => name.includes("skip-seconds") ? seconds : name.includes("skip-enabled") ? enabled
+      : name.includes("skip-mode") ? mode : name.includes("api-relay") ? relay : null };
+    const snapshot = { subjectId: 101, opedSkipSeconds: 85, opedSkips: true };
+    api.document.getElementById = () => settings;
+    api.settingsDialogSnapshots = new WeakMap([[settings, snapshot]]);
+    Object.assign(state, { settingsOpen: true, subjectId: 101, apiRelayAutoFallbackEnabled: true });
+    values[STORAGE.opedSkipSeconds] = "64";
+    values[STORAGE.opedSkips] = '{"101":{"enabled":false,"seconds":27}}';
+    values[STORAGE.apiRelayAutoFallback] = "0";
+    events.focus();
+    await new Promise(setImmediate);
+    assert.equal(state.apiRelayAutoFallbackEnabled, false);
+    assert.equal(relay.checked, false);
+    assert.equal(seconds.value, "64");
+    assert.equal(enabled.checked, false);
+    assert.match(mode.textContent, /27/);
+    assert.equal(api.getOpedSkipConfig().seconds, 27);
+    if (label === "extension") assert.equal(batches.length, 1);
+    seconds.value = "49";
+    values[STORAGE.opedSkipSeconds] = 55;
+    const fresh = api.readValueFresh;
+    api.readValueFresh = (key, fallback) => key === STORAGE.opedSkipSeconds
+      ? Promise.reject(new Error("display-only numeric value")) : fresh(key, fallback);
+    delete values[STORAGE.opedSkips];
+    events.pageshow({ persisted: true });
+    await new Promise(setImmediate);
+    assert.equal(api.getOpedSkipConfig().seconds, 55);
+    assert.equal(enabled.checked, true);
+    assert.equal(seconds.value, "49");
+    assert.equal(snapshot.opedSkipSeconds, 64);
+    assert.deepEqual(bindings, []);
+    assert.deepEqual(signals, []);
+  });
+
+  test(label + ": a pending or completed relay revocation wins over a delayed focus read", async () => {
+    for (const pendingAtStart of [true, false]) {
+      const { api, state, STORAGE, values, events } = resumeTab();
+      state.apiRelayRevocationPending = pendingAtStart;
+      state.apiRelayAutoFallbackEnabled = !pendingAtStart;
+      values[STORAGE.apiRelayAutoFallback] = "1";
+      const barrier = Promise.withResolvers();
+      const read = api.readValueFresh;
+      api.readValueFresh = (key, fallback) => key === STORAGE.bindings ? barrier.promise : read(key, fallback);
+      events.focus();
+      await new Promise(setImmediate);
+      state.apiRelayRevocationPending = false;
+      values[STORAGE.apiRelayAutoFallback] = "0";
+      api.syncApiRelayAutoFallbackFromStorage("0");
+      barrier.resolve(values[STORAGE.bindings]);
+      await new Promise(setImmediate);
+      assert.equal(state.apiRelayAutoFallbackEnabled, false);
+    }
+  });
+
+  if (label === "userscript") test("userscript: OP/ED shortcuts follow remote edits and preserve unsaved captures", async () => {
+    const { api, state, STORAGE, values, events } = resumeTab();
+    const key = STORAGE.opedSkipHotkey;
+    const input = { dataset: { hotkey: state.opedSkipHotkey }, value: "Ctrl+Alt+→" };
+    const settings = { querySelector: () => input };
+    const snapshot = { opedSkipHotkey: state.opedSkipHotkey };
+    api.document.getElementById = () => settings;
+    api.settingsDialogSnapshots = new WeakMap([[settings, snapshot]]);
+    let notify;
+    api.GM_addValueChangeListener = (name, listener) => { if (name === key) notify = listener; };
+    runInSandbox(extractFunction(readSource(file), "bindAccessTokenChanges"), api);
+    api.bindAccessTokenChanges();
+    values[key] = "Alt+Shift+K";
+    notify(key, "", "Alt+Shift+J", true);
+    assert.equal(input.value, "Alt+Shift+K");
+    assert.equal(snapshot.opedSkipHotkey, "Alt+Shift+K");
+    values[key] = "";
+    events.focus();
+    await new Promise(setImmediate);
+    assert.equal(state.opedSkipHotkey, "");
+    assert.equal(input.dataset.hotkey, "");
+    assert.equal(snapshot.opedSkipHotkey, "");
+    input.dataset.hotkey = "Ctrl+Shift+P";
+    delete values[key];
+    events.pageshow({ persisted: true });
+    await new Promise(setImmediate);
+    assert.equal(state.opedSkipHotkey, api.DEFAULT_OPED_SKIP_HOTKEY);
+    assert.equal(input.dataset.hotkey, "Ctrl+Shift+P");
+    assert.equal(snapshot.opedSkipHotkey, "");
   });
 
   test(label + ": a late focus snapshot cannot signal a reversal of newer binding or timeline edits", async () => {

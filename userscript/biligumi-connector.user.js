@@ -4194,7 +4194,7 @@
     refreshBangumiStatus();
     bindAccessTokenChanges();
     const onBindingChange = bindCurrentBindingChanges();
-    const onEpisodeChange = bindPlaybackReturn(onBindingChange);
+    const onEpisodeChange = bindPlaybackReturn(onBindingChange, undefined, syncOpedSkipHotkeyFromStorage);
     if (typeof GM_addValueChangeListener === "function") {
       for (const key of [STORAGE.bindings, STORAGE.collectionMappings, STORAGE.longVideoEpisodeModes,
         STORAGE.longVideoEpisodeVideoOffsets, STORAGE.longVideoEpisodeOffsets, STORAGE.longVideoEpisodeGuess]) {
@@ -4819,7 +4819,7 @@
 
   // A suspended tab can miss storage events. Confirm the local account
   // before replaying the last progress notice or resuming its bindings.
-  function bindPlaybackReturn(onBindingChange, refreshStorage) {
+  function bindPlaybackReturn(onBindingChange, refreshStorage, refreshHotkey) {
     const receive = bindEpisodeProgressChanges();
     let seen = readValue(STORAGE.episodeChange, "");
     let revision = 0;
@@ -4845,9 +4845,15 @@
       if (request !== revision || version !== state.accountVersion) return;
       syncAccessTokenFromStorage(token);
       if (!isSupportedWatchPage()) return;
+      state.aiTitles?.reconcileAccess?.();
       const prior = seen;
       const account = state.accountVersion;
-      const fields = ["bindings", "collectionMappings", "autoWatchThresholds", "disabledAutoProgressVideos"];
+      refreshHotkey?.();
+      const fields = ["bindings", "collectionMappings", "autoWatchThresholds", "disabledAutoProgressVideos",
+        "opedSkipSeconds", "opedSkips"];
+      // A revocation can still be saving, or awaiting a user retry. Its
+      // previous consent must not become effective again after this read.
+      if (!state.apiRelayRevocationPending) fields.push("apiRelayAutoFallback");
       // Avoid loading every video's offsets for ordinary short clips or
       // official episodes. An open settings dialog can use these values too.
       const archive = /^\/video\//i.test(state.routeSelectionKey);
@@ -4857,13 +4863,16 @@
         fields.push("longVideoEpisodeModes", "longVideoEpisodeVideoOffsets", "longVideoEpisodeOffsets");
       }
       if (token) fields.unshift("episodeChange");
-      const current = name => name === "longVideoEpisodeGuess" ? state.longVideoEpisodeGuessEnabled : state[name];
+      const toggle = name => name === "longVideoEpisodeGuess" || name === "apiRelayAutoFallback";
+      const current = name => state[toggle(name) ? name + "Enabled" : name];
       const previous = fields.map(current);
       // The extension refreshes its mirror in a single local read. Direct
       // userscript reads are synchronous and need no additional permission.
       if (refreshStorage) await refreshStorage(fields.map(name => STORAGE[name]));
       const values = await Promise.all(fields.map(name => {
-        const fallback = name === "episodeChange" ? "" : name === "longVideoEpisodeGuess" ? "0" : "{}";
+        // Older installations can store a numeric duration instead of text.
+        if (name === "opedSkipSeconds") return readValue(STORAGE[name], DEFAULT_OPED_SKIP_SECONDS, "");
+        const fallback = name === "episodeChange" ? "" : toggle(name) ? "0" : "{}";
         return refreshStorage ? readValue(STORAGE[name], fallback, "") : readValueFresh(STORAGE[name], fallback).catch(() => null);
       }));
       if (request !== revision || account !== state.accountVersion) return;
@@ -4874,10 +4883,13 @@
           if (prior === seen) notify(stored, true);
           continue;
         }
-        const toggle = name === "longVideoEpisodeGuess";
         const live = current(name);
-        const before = toggle ? (live ? "1" : "0") : JSON.stringify(live || {});
-        if (stored === before || (toggle ? stored !== "0" && stored !== "1" : !isInitialRecord(tryParseJson(stored)))) continue;
+        if (name === "opedSkipSeconds") {
+          if (live === previous[index] && initialNumber(stored) !== live) syncOpedSkipFromStorage(STORAGE[name], stored);
+          continue;
+        }
+        const before = toggle(name) ? (live ? "1" : "0") : JSON.stringify(live || {});
+        if (stored === before || (toggle(name) ? stored !== "0" && stored !== "1" : !isInitialRecord(tryParseJson(stored)))) continue;
         // A real edit during the read wins. Resolving the same binding can
         // also rebuild its map without changing the active playback.
         if (live !== previous[index]) {
@@ -4886,6 +4898,8 @@
         }
         if (name === "autoWatchThresholds") syncAutoWatchThresholdsFromStorage(stored);
         else if (name === "disabledAutoProgressVideos") syncVideoAutoProgressFromStorage(stored);
+        else if (name === "apiRelayAutoFallback") syncApiRelayAutoFallbackFromStorage(stored);
+        else if (name === "opedSkips") syncOpedSkipFromStorage(STORAGE[name], stored);
         else onBindingChange(STORAGE[name], before, stored);
       }
     };
@@ -5471,6 +5485,7 @@
 
   function render(preserveContent = false) {
     state.resumeBindingRefresh?.();
+    state.resumeEpisodeCheck?.();
     hideEpisodeTooltip();
     const panel = document.getElementById(PANEL_ID);
     if (!panel) return;
@@ -8562,6 +8577,7 @@
     let enabled = null;
     let revision = 0;
     let whitelistRevision = 0;
+    let settingsReadable = true;
     let whitelistReadable = true;
     let timer = 0;
     let cached = null;
@@ -8580,7 +8596,7 @@
       const signature = JSON.stringify([key, fields, identity]);
       const previous = recent.get(step);
       if (!manual && previous?.signature === signature) return previous.reply;
-      const reply = requestAiTitle(fields, raw);
+      const reply = requestCurrentTitle(fields, raw);
       recent.set(step, { signature, reply });
       return reply;
     }
@@ -8598,18 +8614,46 @@
       timer = 0;
       active = null;
     }
-    async function refreshSettings() {
+    // A failed local read cannot authorize a new request. Keep completed
+    // exclusions (e.g. commentary), but never accept an in-flight result.
+    function suspend() {
+      if (active?.pending || active?.preview?.pending) {
+        recent.clear();
+        reset();
+      }
+      render(true);
+    }
+    async function refreshSettings(checkOnly = false) {
       const seq = ++revision;
-      reset();
-      forgetAnalysis();
-      enabled = null;
+      if (!checkOnly) {
+        reset();
+        forgetAnalysis();
+        enabled = null;
+      }
       let next = false;
       try {
         next = await readAiEnabled();
       } catch {
-        // A failed settings read cannot grant permission to send titles.
+        if (seq !== revision) return;
+        if (checkOnly && enabled) {
+          settingsReadable = false;
+          return suspend();
+        }
       }
       if (seq !== revision) return;
+      const recovered = !settingsReadable;
+      settingsReadable = true;
+      if (enabled === (next === true)) {
+        if (recovered) {
+          render(true);
+          sync();
+        }
+        return;
+      }
+      if (checkOnly) {
+        reset();
+        forgetAnalysis();
+      }
       enabled = next === true;
       render(true);
       sync();
@@ -8626,7 +8670,7 @@
         if (whitelistReadable && JSON.stringify(state.whitelist) === JSON.stringify(whitelist)) return;
         // Updating another uploader does not invalidate a decision for this
         // video or justify a second model call. Revocations still retire it.
-        stillAllowed = allowed() && allowed(whitelist);
+        stillAllowed = listed() && listed(whitelist);
         // An existing binding on a previously collapsed page has no bundle.
         loadBoundSubject = state.subjectId && !state.subject && !state.routeRefreshPending
           && !shouldRenderFullPanel() && shouldRenderFullPanel(whitelist);
@@ -8635,6 +8679,7 @@
       } catch {
         if (seq !== whitelistRevision) return;
         whitelistReadable = false;
+        return suspend();
       }
       if (!stillAllowed) {
         forgetAnalysis();
@@ -8643,6 +8688,20 @@
       render(true);
       if (loadBoundSubject) loadSubjectBundle().catch(showError);
     }
+    // A suspended tab may miss changes. Recheck access without retiring
+    // an identical result or issuing a model request on every focus.
+    function reconcileAccess() {
+      return Promise.all([refreshSettings(true), refreshWhitelist()]);
+    }
+    async function requestCurrentTitle(fields, whitelist) {
+      try {
+        return await requestAiTitle(fields, whitelist);
+      } finally {
+        // A revocation while the provider was answering must also retire
+        // a late error or preview. An unrelated whitelist edit is harmless.
+        await reconcileAccess();
+      }
+    }
     watchAiSettings(refreshSettings, refreshWhitelist);
     document.addEventListener("visibilitychange", () => sync());
     document.addEventListener("loadedmetadata", () => sync(), true);
@@ -8650,8 +8709,11 @@
 
     // Official shows and some bound previews also have full panels. Only an
     // explicit whitelist match permits sharing the current video's titles.
-    function allowed(whitelist = state.whitelist) {
-      return whitelistReadable && isSupportedWatchPage() && isWhitelistedPage(whitelist, true);
+    function listed(whitelist = state.whitelist) {
+      return isSupportedWatchPage() && isWhitelistedPage(whitelist, true);
+    }
+    function allowed(whitelist) {
+      return settingsReadable && whitelistReadable && listed(whitelist);
     }
 
     function settled() {
@@ -8773,7 +8835,7 @@
     }
 
     function isNonMain(bindings) {
-      return Boolean(enabled && allowed() && settled() && currentPartIsExtra(undefined, bindings));
+      return Boolean(enabled && listed() && settled() && currentPartIsExtra(undefined, bindings));
     }
 
     function canUsePartTitle(heading) {
@@ -8781,7 +8843,7 @@
     }
 
     function sync() {
-      if (!enabled || state.routeRefreshPending) return;
+      if (!enabled || !settingsReadable || !whitelistReadable || state.routeRefreshPending) return;
       const subject = state.subjectId || null;
       if (lastSubject !== subject) {
         lastSubject = subject;
@@ -8939,7 +9001,7 @@
             partCount: getCurrentVideoPartContext()?.partCount || fields.partNumber || 1, videoDurationSeconds: duration,
           };
           try {
-            const reply = await requestAiTitle({ ...fields, playlistMatch }, raw);
+            const reply = await requestCurrentTitle({ ...fields, playlistMatch }, raw);
             if (!live()) return;
             const prompt = state.longVideoBindingPrompt;
             if (prompt?.saving && prompt.mode === "identify" && prompt.subjectId === id) {
@@ -8989,7 +9051,7 @@
         subjectTitle: index.title, chapterCount: index.rows.length, videoDurationSeconds: duration,
         candidates: candidates.map(({ id, ...row }) => row),
       };
-      const reply = requestAiTitle({ ...fields, chapterMatch }, raw);
+      const reply = requestCurrentTitle({ ...fields, chapterMatch }, raw);
       recent.set("chapter", { signature, index, rows: candidates, reply });
       const { choice } = await reply;
       if (choice != null) request.chapter = candidates[choice - 1];
@@ -9012,7 +9074,7 @@
           chapters: index.rows.map(({ id, ...chapter }) => chapter),
           parts: source.parts.slice(firstPart - 1), firstPart, partCount: source.parts.length, videoDurationSeconds: duration,
         };
-        const reply = await requestAiTitle({ ...fields, playlistMatch }, raw);
+        const reply = await requestCurrentTitle({ ...fields, playlistMatch }, raw);
         if (active !== request || !current() || JSON.stringify(getAiPlaylistSource()) !== JSON.stringify(source)) return;
         const merged = mergeAiPlaylistTail(ranges, reply.ranges, oldLength);
         if (!merged || !validateAiPlaylistLabels(source.parts, merged, [subject])
@@ -9064,7 +9126,10 @@
     }
 
     function longVideoKind(id) {
-      if (!enabled || !allowed() || !settled()) return null;
+      if (!enabled || !listed() || !settled()) return null;
+      if (!settingsReadable || !whitelistReadable) {
+        return videoDecision?.kind === "commentary" && hasVideoDecision(id) ? "commentary" : "unavailable";
+      }
       // Even if the first pass failed, the user can still bind a local
       // search result. Do not silently make that a compilation decision.
       if (!state.subjectId && active?.error && !active.result && current()) return "unavailable";
@@ -9357,7 +9422,7 @@
         preparePreview(true);
       }
     }
-    return { footer, inputKeyword, retry, sync, observe, keyword, episodeId, refreshSettings,
+    return { footer, inputKeyword, retry, sync, observe, keyword, episodeId, refreshSettings, reconcileAccess,
       preparePreview, preview, bindingPending, isNonMain, modelNonMainKey,
       canUsePartTitle, longVideoKind, longVideoSpan, longVideoSingle, longVideoPending };
   }
@@ -9683,6 +9748,7 @@
 
     blockPanelEvent(event);
 
+    handlePanelClick.pendingCollectionDialog = null;
     if (action === "bind" && (target.disabled || state.aiTitles?.bindingPending?.())) return;
     if (state.collectionEditContext?.deleting && (action === "refresh" || action === "unbind")) return;
     if (state.collectionDeleteConfirmContext !== null && action !== "confirm-delete-collection" && action !== "cancel-delete-collection") {
@@ -9789,11 +9855,23 @@
     if (action === "cancel-long-video-bind") cancelLongVideoBindingPrompt();
     if (inPanel && action === "remove-playlist-range") removeStalePlaylistRange().catch(showError);
     if (action === "unbind") unbindSubject().catch(showError);
-    if (action === "edit-collection") openCollectionEditor();
+    if (action === "edit-collection" || action === "delete-collection") {
+      const open = action === "edit-collection" ? openCollectionEditor : showCollectionDeleteConfirmation;
+      if (!state.token || !state.confirmCurrentSession) return open();
+      // A later click, a settings dialog or a navigation can supersede
+      // this intention while another tab's account change is still in transit.
+      const context = captureCollectionOperationContext();
+      const marker = handlePanelClick.pendingCollectionDialog = {};
+      const current = () => handlePanelClick.pendingCollectionDialog === marker
+        && !state.routeRefreshPending && !state.settingsOpen && !state.collectionEditorOpen
+        && isCollectionOperationContextCurrent(context);
+      return state.confirmCurrentSession().then(confirmed => {
+        if (confirmed && current()) open();
+      }).catch(error => { if (current()) showError(error); });
+    }
     if (action === "collection-cancel") closeCollectionEditor();
     if (action === "collection-save") saveCollectionEditor().catch(showError);
     if (action === "set-collection-type") updateCollection({ type: Number(target.dataset.type) }).catch(showError);
-    if (action === "delete-collection") showCollectionDeleteConfirmation();
     if (action === "cancel-delete-collection") cancelCollectionDeleteConfirmation();
     if (action === "confirm-delete-collection") confirmDeleteCollection().catch(showError);
     if (action === "cycle-type") cycleCollectionType().catch(showError);
@@ -11510,6 +11588,7 @@
           await writes.idle;
           if (!isCurrent()) return;
         }
+        if (state.confirmCurrentSession && (!await state.confirmCurrentSession() || !isCurrent())) return;
         if (!writes.count) {
           readVersion = writes.version;
           // A batch can publish its acknowledgement while we wait. Keep
@@ -11522,6 +11601,9 @@
           if (!isCurrent()) return;
         }
       }
+      // A tab may miss the account notification while private reads or
+      // the local subject cache are in flight. Check immediately before publication.
+      if (tokenSnapshot && state.confirmCurrentSession && (!await state.confirmCurrentSession() || !isCurrent())) return;
       const publishSubject = currentSubjectRead();
       if (publishSubject) {
         state.subject = subject;
@@ -11895,10 +11977,12 @@
 
   async function getCurrentUsername(tokenSnapshot = state.token || "", relayScope = null) {
     if (!tokenSnapshot) return "";
-    if (state.username && String(tokenSnapshot) === String(state.token || "")) return state.username;
     const accountVersion = state.accountVersion;
+    const current = () => state.accountVersion === accountVersion && tokenSnapshot === (state.token || "");
+    if (!current() || (state.confirmCurrentSession && (!await state.confirmCurrentSession() || !current()))) return "";
+    if (state.username) return state.username;
     const me = await bgmRequest("/v0/me", { auth: true, authToken: tokenSnapshot, relayScope });
-    if (state.accountVersion !== accountVersion || String(state.token || "") !== String(tokenSnapshot || "")) return "";
+    if (!current() || (state.confirmCurrentSession && (!await state.confirmCurrentSession() || !current()))) return "";
     if (typeof me?.username !== "string" || !me.username.trim()) {
       throw new Error("Bangumi 账号数据格式异常，请刷新后重试。");
     }
@@ -12742,6 +12826,7 @@
     let sequence = 0;
     const waiting = new Set();
     const invalidate = (ids, type, missed = false) => {
+      delete state.resumeEpisodeCheck;
       if (!state.subjectId || !state.token) return;
       const writes = getCollectionWriteState(state.subjectId);
       const affected = writes.progressStale?.affected ?? new Set();
@@ -12772,6 +12857,14 @@
           // Resume after the final request settles, including on failures.
           if (writes.activeProgressReads) stale.onReadIdle = () => window.setTimeout(() => check(), 0);
           else if (waits < 4) window.setTimeout(() => check(first, waits + 1), 250 * 2 ** waits);
+          // Saving a comment or rating can outlive the short backoff even
+          // on failure. Resume once the panel settles, without polling it.
+          else state.resumeEpisodeCheck = () => {
+            const live = relevant();
+            if (live && state.busy) return;
+            delete state.resumeEpisodeCheck;
+            if (live) window.setTimeout(() => check(first, waits), 0);
+          };
         };
         if (!idle()) return defer();
         if (!hasCollection()) return;
@@ -13100,6 +13193,7 @@
     const queues = state.manualProgressWrites;
     if (queue.tail || queue.singles?.size || queues.get(key) !== queue) return;
     queues.delete(key);
+    state.resumeEpisodeCheck?.();
     // The last target can be a no-op or a failed write. Both paths skip
     // scheduling a GET but must retain earlier, still unreflected changes.
     const owner = queue.refreshOwner;
@@ -14369,7 +14463,10 @@
       delete context.applied;
       delete context.revalidateBinding;
       delete context.isSegmentCurrent;
-      if (state.autoEpisodeSyncing === context) state.autoEpisodeSyncing = false;
+      if (state.autoEpisodeSyncing === context) {
+        state.autoEpisodeSyncing = false;
+        state.resumeEpisodeCheck?.();
+      }
     }
   }
 
@@ -16329,9 +16426,12 @@
 
   function bindAccessTokenChanges() {
     if (typeof GM_addValueChangeListener !== "function") return;
+    GM_addValueChangeListener(STORAGE.opedSkipHotkey, (_key, _previous, _value, remote) => {
+      if (remote) syncOpedSkipHotkeyFromStorage();
+    });
     for (const key of [STORAGE.opedSkipSeconds, STORAGE.opedSkips]) {
-      GM_addValueChangeListener(key, (_key, _previous, value, remote) => {
-        if (remote) syncOpedSkipFromStorage(key, value);
+      GM_addValueChangeListener(key, (_key, _previous, _value, remote) => {
+        if (remote) syncOpedSkipFromStorage(key, readValue(key, key === STORAGE.opedSkips ? "{}" : DEFAULT_OPED_SKIP_SECONDS, ""));
       });
     }
     // Notifications can arrive after a newer edit. Use the stored snapshot
@@ -16344,8 +16444,8 @@
       invalidateVideoPauseChange(oldValue, newValue);
       syncVideoAutoProgressFromStorage(readValue(key, "{}", ""));
     });
-    GM_addValueChangeListener(STORAGE.apiRelayAutoFallback, (_key, _previous, value, remote) => {
-      if (remote) syncApiRelayAutoFallbackFromStorage(value);
+    GM_addValueChangeListener(STORAGE.apiRelayAutoFallback, (key, _previous, _value, remote) => {
+      if (remote) syncApiRelayAutoFallbackFromStorage(readValue(key, "0"));
     });
     GM_addValueChangeListener(STORAGE.token, (key, previous, nextToken, remote) => {
       if (!remote) return;
@@ -16998,9 +17098,12 @@
     // An existing collection may be only partially visible. Never turn the
     // form's defaults into edits to fields such as privacy, tags or comment.
     const initial = editorContext.initialCollection;
-    if (initial !== undefined && Boolean(initial?.type) !== Boolean(state.collection?.type)) {
-      throw new Error("收藏记录已变化，请刷新后重新编辑。");
-    }
+    const ensureCollection = () => {
+      if (initial !== undefined && Boolean(initial?.type) !== Boolean(state.collection?.type)) {
+        throw new Error("收藏记录已变化，请刷新后重新编辑。");
+      }
+    };
+    ensureCollection();
     if (initial?.type) {
       // Compare the actual form defaults before interpreting shortcut labels.
       // Single-line inputs strip line breaks that remain in the HTML attribute.
@@ -17031,6 +17134,15 @@
     setCollectionEditorSaving(editorContext, true);
     let saved;
     try {
+      if (state.confirmCurrentSession) {
+        const current = () => state.collectionEditorContext === editorContext && isCollectionOperationContextCurrent(context);
+        const confirmed = await state.confirmCurrentSession().catch(error => {
+          if (current()) throw error;
+          return false;
+        });
+        if (!confirmed || !current()) return;
+        ensureCollection();
+      }
       saved = await writeCollectionEdit(context, payload, "正在保存记录...");
     } finally {
       setCollectionEditorSaving(editorContext, false);
@@ -17104,6 +17216,8 @@
               }
             }
           }
+          if (state.confirmCurrentSession && (!await state.confirmCurrentSession() || !isCurrent())) return;
+          if (writes.count || writes.version !== readVersion) continue;
           if (readSeq > writes.publishedRead) {
             state.collection = mergePendingCollection(parseCollectionResponse(collection, context.subjectId));
             const currentProgress = episodeCollections && (!writes.progressReadBarrier || readSeq > writes.progressReadBarrier);
@@ -19145,6 +19259,21 @@
   function readSettingsHotkey(settings) {
     const input = settings.querySelector("[data-role='settings-oped-skip-hotkey']");
     return input ? normalizeHotkey(input.dataset.hotkey ?? input.value) : state.opedSkipHotkey;
+  }
+
+  function syncOpedSkipHotkeyFromStorage() {
+    const hotkey = normalizeHotkey(readValue(STORAGE.opedSkipHotkey, DEFAULT_OPED_SKIP_HOTKEY, state.opedSkipHotkey));
+    if (hotkey === state.opedSkipHotkey) return;
+    state.opedSkipHotkey = hotkey;
+    const settings = document.getElementById(SETTINGS_ID);
+    const snapshot = settings && settingsDialogSnapshots.get(settings);
+    if (!snapshot || snapshot.pendingReset || snapshot.savingFields?.has("opedSkipHotkey")
+      || readSettingsHotkey(settings) !== snapshot.opedSkipHotkey) return;
+    const input = settings.querySelector("[data-role='settings-oped-skip-hotkey']");
+    if (!input) return;
+    snapshot.opedSkipHotkey = hotkey;
+    input.dataset.hotkey = hotkey;
+    input.value = formatHotkey(hotkey);
   }
 
   function stageDefaultSettingsHotkey(settings) {

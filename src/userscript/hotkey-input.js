@@ -17,6 +17,21 @@
     return input ? normalizeHotkey(input.dataset.hotkey ?? input.value) : state.opedSkipHotkey;
   }
 
+  function syncOpedSkipHotkeyFromStorage() {
+    const hotkey = normalizeHotkey(readValue(STORAGE.opedSkipHotkey, DEFAULT_OPED_SKIP_HOTKEY, state.opedSkipHotkey));
+    if (hotkey === state.opedSkipHotkey) return;
+    state.opedSkipHotkey = hotkey;
+    const settings = document.getElementById(SETTINGS_ID);
+    const snapshot = settings && settingsDialogSnapshots.get(settings);
+    if (!snapshot || snapshot.pendingReset || snapshot.savingFields?.has("opedSkipHotkey")
+      || readSettingsHotkey(settings) !== snapshot.opedSkipHotkey) return;
+    const input = settings.querySelector("[data-role='settings-oped-skip-hotkey']");
+    if (!input) return;
+    snapshot.opedSkipHotkey = hotkey;
+    input.dataset.hotkey = hotkey;
+    input.value = formatHotkey(hotkey);
+  }
+
   function stageDefaultSettingsHotkey(settings) {
     const input = settings.querySelector("[data-role='settings-oped-skip-hotkey']");
     if (input) {

@@ -37,7 +37,7 @@ export type CollectionEditorContext = PageContext & {
   saving?: boolean;
 };
 export type EditorState = Pick<CollectionState,
-  "subjectId" | "collection" | "pendingCollection" | "ratingWrite" | "collectionEditContext" | "collectionRefreshContext" | "busy"
+  "subjectId" | "collection" | "pendingCollection" | "ratingWrite" | "collectionEditContext" | "collectionRefreshContext" | "busy" | "confirmCurrentSession"
 > & { collectionEditorOpen: boolean; collectionEditorContext: CollectionEditorContext | null };
 
 export interface SubjectBundleRequest {
@@ -55,7 +55,7 @@ export interface SubjectCharacters {
 }
 
 export type SubjectBundleState = Pick<CollectionState,
-  "subjectId" | "token" | "collection" | "collectionStatusKnown" | "episodeCollections" | "message" | "error" | "busy"
+  "subjectId" | "token" | "collection" | "collectionStatusKnown" | "episodeCollections" | "message" | "error" | "busy" | "confirmCurrentSession"
   | "collectionRefreshContext" | "collectionEditContext" | "accountVersion" | "subjectBundleContext" | "busyOwner" | "ratingWrite" | "manualProgressWrites"
 > & Pick<EpisodeListState, "episodes"> & {
   pageKey: string;

@@ -30,7 +30,7 @@ type WatchedStatus = 0 | 2;
 type EpisodeRetryReceipt = [key: string, account: number, subject: number, episode: number | null, created: number];
 
 declare const state: Pick<CollectionState,
-  "token" | "subjectId" | "accountId" | "accountVersion" | "busy" | "busyOwner" | "message" | "error" | "episodeCollections" | "collectionEditContext" | "collectionRefreshContext" | "manualProgressWrites" | "notifyEpisodeChange" | "checkProgressBinding" | "catchUpEpisodeChange" | "confirmCurrentSession"
+  "token" | "subjectId" | "accountId" | "accountVersion" | "busy" | "busyOwner" | "message" | "error" | "episodeCollections" | "collectionEditContext" | "collectionRefreshContext" | "manualProgressWrites" | "notifyEpisodeChange" | "checkProgressBinding" | "catchUpEpisodeChange" | "confirmCurrentSession" | "resumeEpisodeCheck"
 > & Pick<import("./auto-watch").AutoWatchSync, "autoEpisodeSyncing"> & { subject: SubjectName | null; syncHistory: SyncHistory };
 declare const GM_closeTab: (() => void) | undefined;
 declare const DELETE_BRIDGE_GRACE_MS: number;
@@ -388,6 +388,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     let sequence = 0;
     const waiting = new Set<string>();
     const invalidate = (ids?: number[], type?: WatchedStatus, missed = false) => {
+      delete state.resumeEpisodeCheck;
       if (!state.subjectId || !state.token) return;
       const writes = getCollectionWriteState(state.subjectId);
       const affected = writes.progressStale?.affected ?? new Set<number>();
@@ -418,6 +419,14 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
           // Resume after the final request settles, including on failures.
           if (writes.activeProgressReads) stale.onReadIdle = () => window.setTimeout(() => check(), 0);
           else if (waits < 4) window.setTimeout(() => check(first, waits + 1), 250 * 2 ** waits);
+          // Saving a comment or rating can outlive the short backoff even
+          // on failure. Resume once the panel settles, without polling it.
+          else state.resumeEpisodeCheck = () => {
+            const live = relevant();
+            if (live && state.busy) return;
+            delete state.resumeEpisodeCheck;
+            if (live) window.setTimeout(() => check(first, waits), 0);
+          };
         };
         if (!idle()) return defer();
         if (!hasCollection()) return;
@@ -746,6 +755,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     const queues = state.manualProgressWrites;
     if (queue.tail || queue.singles?.size || queues.get(key) !== queue) return;
     queues.delete(key);
+    state.resumeEpisodeCheck?.();
     // The last target can be a no-op or a failed write. Both paths skip
     // scheduling a GET but must retain earlier, still unreflected changes.
     const owner = queue.refreshOwner;

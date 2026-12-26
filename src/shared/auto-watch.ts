@@ -27,7 +27,7 @@ export type AutoWatchSync = {
 
 declare const window: Window & { __biligumiAutoWatchEventsBound?: boolean };
 declare const state: AutoWatchObservation & AutoWatchSync & Pick<import("./long-video").LongVideoState, "aiTitles"> & Pick<CollectionState,
-  "token" | "busy" | "collectionRefreshContext" | "collectionEditContext" | "accountVersion" | "manualProgressWrites"> & {
+  "token" | "busy" | "collectionRefreshContext" | "collectionEditContext" | "accountVersion" | "manualProgressWrites" | "resumeEpisodeCheck"> & {
   routeSelectionKey: string;
   routePlayback?: object | null;
   waitingForOwnerCard?: Element | null;
@@ -562,7 +562,10 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
       delete context.applied;
       delete context.revalidateBinding;
       delete context.isSegmentCurrent;
-      if (state.autoEpisodeSyncing === context) state.autoEpisodeSyncing = false;
+      if (state.autoEpisodeSyncing === context) {
+        state.autoEpisodeSyncing = false;
+        state.resumeEpisodeCheck?.();
+      }
     }
   }
 

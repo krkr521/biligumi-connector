@@ -392,11 +392,13 @@ declare let cancelBridgedInitialState: (() => void) | null;
           current.tokenEvent = { revision: current.issued + 1, departed };
           storageCacheRevisions.set(key, current);
         }
-        // A delayed account, pause or threshold event can stop playback
-        // checks before they reach their normal storage guard. Confirm even
-        // an apparently consecutive event after a rapid change and reversal.
+        // A delayed event can look consecutive after a rapid change and
+        // reversal. Suspend consent immediately, but only enable it after
+        // reading the latest stored value.
+        if (key === STORAGE.apiRelayAutoFallback && change.newValue !== "1") notify("0");
         if (key === STORAGE.disabledAutoProgressVideos) videoProgressStorageChangeHandler?.invalidate(change.oldValue, change.newValue);
         if (key === STORAGE.token || key === STORAGE.disabledAutoProgressVideos || key === STORAGE.autoWatchThresholds
+          || key === STORAGE.apiRelayAutoFallback || key === STORAGE.opedSkips || key === STORAGE.opedSkipSeconds
           || current.issued !== current.committed
           || (change.oldValue !== storageCache[key] && change.newValue !== storageCache[key])) {
           const task = GM_getValueFresh(key, undefined);

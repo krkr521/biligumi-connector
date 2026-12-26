@@ -26,10 +26,12 @@ declare const bgmRequest: typeof import("./relay").bgmRequest;
 
   async function getCurrentUsername(tokenSnapshot = state.token || "", relayScope: RelayScope | null = null): Promise<string> {
     if (!tokenSnapshot) return "";
-    if (state.username && String(tokenSnapshot) === String(state.token || "")) return state.username;
     const accountVersion = state.accountVersion;
+    const current = () => state.accountVersion === accountVersion && tokenSnapshot === (state.token || "");
+    if (!current() || (state.confirmCurrentSession && (!await state.confirmCurrentSession() || !current()))) return "";
+    if (state.username) return state.username;
     const me = await bgmRequest("/v0/me", { auth: true, authToken: tokenSnapshot, relayScope }) as Partial<BgmAccount> | null;
-    if (state.accountVersion !== accountVersion || String(state.token || "") !== String(tokenSnapshot || "")) return "";
+    if (!current() || (state.confirmCurrentSession && (!await state.confirmCurrentSession() || !current()))) return "";
     if (typeof me?.username !== "string" || !me.username.trim()) {
       throw new Error("Bangumi 账号数据格式异常，请刷新后重试。");
     }

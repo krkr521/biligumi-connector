@@ -566,7 +566,12 @@ declare const fetchAiRequest: typeof import("./ai-fetch").fetchAiRequest;
     const current = await chrome.storage.local.get(["biligumi.ai", "biligumi.whitelist"]);
     if (!whitelist || current["biligumi.whitelist"] !== whitelist) throw new Error("白名单已更改。");
     if (JSON.stringify(current["biligumi.ai"]) !== JSON.stringify(saved["biligumi.ai"])) throw new Error("AI 配置已改变，请重新识别。");
-    return runAiRecognition(config, fields, fetchAiRequest);
+    const result = await runAiRecognition(config, fields, fetchAiRequest);
+    // As in the userscript, keep a late answer tied to the chosen model.
+    // Compare only inside the worker. No configuration enters the tab.
+    const latest = await chrome.storage.local.get("biligumi.ai");
+    if (JSON.stringify(latest["biligumi.ai"]) !== JSON.stringify(saved["biligumi.ai"])) throw new Error("AI 配置已改变，请重新识别。");
+    return result;
   }
 
   function isAllowedExtensionUpdateSender(sender: Sender) {

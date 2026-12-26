@@ -1,8 +1,11 @@
   function bindAccessTokenChanges() {
     if (typeof GM_addValueChangeListener !== "function") return;
+    GM_addValueChangeListener(STORAGE.opedSkipHotkey, (_key, _previous, _value, remote) => {
+      if (remote) syncOpedSkipHotkeyFromStorage();
+    });
     for (const key of [STORAGE.opedSkipSeconds, STORAGE.opedSkips]) {
-      GM_addValueChangeListener(key, (_key, _previous, value, remote) => {
-        if (remote) syncOpedSkipFromStorage(key, value);
+      GM_addValueChangeListener(key, (_key, _previous, _value, remote) => {
+        if (remote) syncOpedSkipFromStorage(key, readValue(key, key === STORAGE.opedSkips ? "{}" : DEFAULT_OPED_SKIP_SECONDS, ""));
       });
     }
     // Notifications can arrive after a newer edit. Use the stored snapshot
@@ -15,8 +18,8 @@
       invalidateVideoPauseChange(oldValue, newValue);
       syncVideoAutoProgressFromStorage(readValue(key, "{}", ""));
     });
-    GM_addValueChangeListener(STORAGE.apiRelayAutoFallback, (_key, _previous, value, remote) => {
-      if (remote) syncApiRelayAutoFallbackFromStorage(value);
+    GM_addValueChangeListener(STORAGE.apiRelayAutoFallback, (key, _previous, _value, remote) => {
+      if (remote) syncApiRelayAutoFallbackFromStorage(readValue(key, "0"));
     });
     GM_addValueChangeListener(STORAGE.token, (key, previous, nextToken, remote) => {
       if (!remote) return;

@@ -86,7 +86,12 @@ test("extension: startup reconciles concurrent account, relay and pause changes 
   assert.equal(starts[0].panelCollapsed, true);
   assert.equal(listeners.size, 1);
   notify({ [relay]: { oldValue: "0", newValue: "1" } });
+  assert.equal(starts[0].apiRelayAutoFallbackEnabled, false, "an event alone does not restore consent");
+  await reply({ [relay]: "1" });
   assert.equal(starts[0].apiRelayAutoFallbackEnabled, true, "live changes still reach the page");
+  notify({ [relay]: { oldValue: "1", newValue: "0" } });
+  assert.equal(starts[0].apiRelayAutoFallbackEnabled, false, "revocation is immediate");
+  await reply({ [relay]: "0" });
 });
 
 test("extension: failed startup removes its temporary command listener", async () => {

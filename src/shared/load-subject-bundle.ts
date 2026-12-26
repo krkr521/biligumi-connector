@@ -214,6 +214,7 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
           await writes.idle;
           if (!isCurrent()) return;
         }
+        if (state.confirmCurrentSession && (!await state.confirmCurrentSession() || !isCurrent())) return;
         if (!writes.count) {
           readVersion = writes.version;
           // A batch can publish its acknowledgement while we wait. Keep
@@ -226,6 +227,9 @@ declare const checkAutoWatchProgress: typeof import("./auto-watch").checkAutoWat
           if (!isCurrent()) return;
         }
       }
+      // A tab may miss the account notification while private reads or
+      // the local subject cache are in flight. Check immediately before publication.
+      if (tokenSnapshot && state.confirmCurrentSession && (!await state.confirmCurrentSession() || !isCurrent())) return;
       const publishSubject = currentSubjectRead();
       if (publishSubject) {
         state.subject = subject;

@@ -213,6 +213,7 @@
     let enabled = null;
     let revision = 0;
     let whitelistRevision = 0;
+    let settingsReadable = true;
     let whitelistReadable = true;
     let timer = 0;
     let cached = null;
@@ -231,7 +232,7 @@
       const signature = JSON.stringify([key, fields, identity]);
       const previous = recent.get(step);
       if (!manual && previous?.signature === signature) return previous.reply;
-      const reply = requestAiTitle(fields, raw);
+      const reply = requestCurrentTitle(fields, raw);
       recent.set(step, { signature, reply });
       return reply;
     }
@@ -249,18 +250,46 @@
       timer = 0;
       active = null;
     }
-    async function refreshSettings() {
+    // A failed local read cannot authorize a new request. Keep completed
+    // exclusions (e.g. commentary), but never accept an in-flight result.
+    function suspend() {
+      if (active?.pending || active?.preview?.pending) {
+        recent.clear();
+        reset();
+      }
+      render(true);
+    }
+    async function refreshSettings(checkOnly = false) {
       const seq = ++revision;
-      reset();
-      forgetAnalysis();
-      enabled = null;
+      if (!checkOnly) {
+        reset();
+        forgetAnalysis();
+        enabled = null;
+      }
       let next = false;
       try {
         next = await readAiEnabled();
       } catch {
-        // A failed settings read cannot grant permission to send titles.
+        if (seq !== revision) return;
+        if (checkOnly && enabled) {
+          settingsReadable = false;
+          return suspend();
+        }
       }
       if (seq !== revision) return;
+      const recovered = !settingsReadable;
+      settingsReadable = true;
+      if (enabled === (next === true)) {
+        if (recovered) {
+          render(true);
+          sync();
+        }
+        return;
+      }
+      if (checkOnly) {
+        reset();
+        forgetAnalysis();
+      }
       enabled = next === true;
       render(true);
       sync();
@@ -277,7 +306,7 @@
         if (whitelistReadable && JSON.stringify(state.whitelist) === JSON.stringify(whitelist)) return;
         // Updating another uploader does not invalidate a decision for this
         // video or justify a second model call. Revocations still retire it.
-        stillAllowed = allowed() && allowed(whitelist);
+        stillAllowed = listed() && listed(whitelist);
         // An existing binding on a previously collapsed page has no bundle.
         loadBoundSubject = state.subjectId && !state.subject && !state.routeRefreshPending
           && !shouldRenderFullPanel() && shouldRenderFullPanel(whitelist);
@@ -286,6 +315,7 @@
       } catch {
         if (seq !== whitelistRevision) return;
         whitelistReadable = false;
+        return suspend();
       }
       if (!stillAllowed) {
         forgetAnalysis();
@@ -294,6 +324,20 @@
       render(true);
       if (loadBoundSubject) loadSubjectBundle().catch(showError);
     }
+    // A suspended tab may miss changes. Recheck access without retiring
+    // an identical result or issuing a model request on every focus.
+    function reconcileAccess() {
+      return Promise.all([refreshSettings(true), refreshWhitelist()]);
+    }
+    async function requestCurrentTitle(fields, whitelist) {
+      try {
+        return await requestAiTitle(fields, whitelist);
+      } finally {
+        // A revocation while the provider was answering must also retire
+        // a late error or preview. An unrelated whitelist edit is harmless.
+        await reconcileAccess();
+      }
+    }
     watchAiSettings(refreshSettings, refreshWhitelist);
     document.addEventListener("visibilitychange", () => sync());
     document.addEventListener("loadedmetadata", () => sync(), true);
@@ -301,8 +345,11 @@
 
     // Official shows and some bound previews also have full panels. Only an
     // explicit whitelist match permits sharing the current video's titles.
-    function allowed(whitelist = state.whitelist) {
-      return whitelistReadable && isSupportedWatchPage() && isWhitelistedPage(whitelist, true);
+    function listed(whitelist = state.whitelist) {
+      return isSupportedWatchPage() && isWhitelistedPage(whitelist, true);
+    }
+    function allowed(whitelist) {
+      return settingsReadable && whitelistReadable && listed(whitelist);
     }
 
     function settled() {
@@ -424,7 +471,7 @@
     }
 
     function isNonMain(bindings) {
-      return Boolean(enabled && allowed() && settled() && currentPartIsExtra(undefined, bindings));
+      return Boolean(enabled && listed() && settled() && currentPartIsExtra(undefined, bindings));
     }
 
     function canUsePartTitle(heading) {
@@ -432,7 +479,7 @@
     }
 
     function sync() {
-      if (!enabled || state.routeRefreshPending) return;
+      if (!enabled || !settingsReadable || !whitelistReadable || state.routeRefreshPending) return;
       const subject = state.subjectId || null;
       if (lastSubject !== subject) {
         lastSubject = subject;
@@ -590,7 +637,7 @@
             partCount: getCurrentVideoPartContext()?.partCount || fields.partNumber || 1, videoDurationSeconds: duration,
           };
           try {
-            const reply = await requestAiTitle({ ...fields, playlistMatch }, raw);
+            const reply = await requestCurrentTitle({ ...fields, playlistMatch }, raw);
             if (!live()) return;
             const prompt = state.longVideoBindingPrompt;
             if (prompt?.saving && prompt.mode === "identify" && prompt.subjectId === id) {
@@ -640,7 +687,7 @@
         subjectTitle: index.title, chapterCount: index.rows.length, videoDurationSeconds: duration,
         candidates: candidates.map(({ id, ...row }) => row),
       };
-      const reply = requestAiTitle({ ...fields, chapterMatch }, raw);
+      const reply = requestCurrentTitle({ ...fields, chapterMatch }, raw);
       recent.set("chapter", { signature, index, rows: candidates, reply });
       const { choice } = await reply;
       if (choice != null) request.chapter = candidates[choice - 1];
@@ -663,7 +710,7 @@
           chapters: index.rows.map(({ id, ...chapter }) => chapter),
           parts: source.parts.slice(firstPart - 1), firstPart, partCount: source.parts.length, videoDurationSeconds: duration,
         };
-        const reply = await requestAiTitle({ ...fields, playlistMatch }, raw);
+        const reply = await requestCurrentTitle({ ...fields, playlistMatch }, raw);
         if (active !== request || !current() || JSON.stringify(getAiPlaylistSource()) !== JSON.stringify(source)) return;
         const merged = mergeAiPlaylistTail(ranges, reply.ranges, oldLength);
         if (!merged || !validateAiPlaylistLabels(source.parts, merged, [subject])
@@ -715,7 +762,10 @@
     }
 
     function longVideoKind(id) {
-      if (!enabled || !allowed() || !settled()) return null;
+      if (!enabled || !listed() || !settled()) return null;
+      if (!settingsReadable || !whitelistReadable) {
+        return videoDecision?.kind === "commentary" && hasVideoDecision(id) ? "commentary" : "unavailable";
+      }
       // Even if the first pass failed, the user can still bind a local
       // search result. Do not silently make that a compilation decision.
       if (!state.subjectId && active?.error && !active.result && current()) return "unavailable";
@@ -1008,7 +1058,7 @@
         preparePreview(true);
       }
     }
-    return { footer, inputKeyword, retry, sync, observe, keyword, episodeId, refreshSettings,
+    return { footer, inputKeyword, retry, sync, observe, keyword, episodeId, refreshSettings, reconcileAccess,
       preparePreview, preview, bindingPending, isNonMain, modelNonMainKey,
       canUsePartTitle, longVideoKind, longVideoSpan, longVideoSingle, longVideoPending };
   }

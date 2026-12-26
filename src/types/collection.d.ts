@@ -75,6 +75,7 @@ export interface CollectionState {
   confirmCurrentSession?: () => Promise<boolean>;
   checkProgressBinding?: (subjectId: number) => boolean;
   catchUpEpisodeChange?: () => Promise<boolean>;
+  resumeEpisodeCheck?: () => void;
   notifyEpisodeChange?: (context: CollectionOperationContext, ids?: readonly number[], type?: 0 | 2, batchIds?: readonly number[], waitingForRelay?: boolean) => Promise<string | undefined>;
   subjectId: number | null;
   username: string;
