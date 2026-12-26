@@ -29,9 +29,10 @@ type SyncHistory = Record<string, {
 type WatchedStatus = 0 | 2;
 type EpisodeRetryReceipt = [key: string, account: number, subject: number, episode: number | null, created: number];
 type CollectionRemoval = [key: string, account: number, subject: number, created: number];
+type EpisodeChange = [key: string, account: number, subject: number, created: number, type: WatchedStatus, episodes: number[]];
 
 declare const state: Pick<CollectionState,
-  "token" | "subjectId" | "accountId" | "accountVersion" | "busy" | "busyOwner" | "message" | "error" | "episodeCollections" | "collectionEditContext" | "collectionRefreshContext" | "manualProgressWrites" | "notifyEpisodeChange" | "checkProgressBinding" | "catchUpEpisodeChange" | "confirmCurrentSession" | "resumeEpisodeCheck" | "resumeRouteEpisodeCheck"
+  "token" | "subjectId" | "accountId" | "accountVersion" | "busy" | "busyOwner" | "message" | "error" | "episodeCollections" | "collectionEditContext" | "collectionRefreshContext" | "manualProgressWrites" | "notifyEpisodeChange" | "checkProgressBinding" | "catchUpEpisodeChange" | "checkRecentProgress" | "confirmCurrentSession" | "resumeEpisodeCheck" | "resumeRouteEpisodeCheck"
   | "collection" | "pendingCollection" | "collectionStatusKnown" | "ratingWrite" | "subjectBundleContext" | "collectionDeleteConfirmContext" | "collectionWriteScopes"
 > & Pick<import("../types/transport").EditorState, "collectionEditorContext">
   & Pick<import("./auto-watch").AutoWatchSync, "autoEpisodeSyncing"> & { subject: SubjectName | null; syncHistory: SyncHistory };
@@ -387,7 +388,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
 
   // Acknowledgements are scoped by public account and episode IDs, never by
   // credentials. Only a read with this page's account can update its display.
-  function bindEpisodeProgressChanges(): (value: unknown, missed?: boolean, previous?: string) => void {
+  function bindEpisodeProgressChanges(latest?: () => unknown): (value: unknown, missed?: boolean, previous?: string) => void {
     const source = Math.random().toString(36).slice(2);
     let sequence = 0;
     const waiting = new Set<string>();
@@ -407,7 +408,25 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         && Number.isSafeInteger(row[1]) && row[1] > 0 && Number.isSafeInteger(row[2]) && row[2] > 0
         && Number.isSafeInteger(row[3]) && row[3] > now - 24 * 60 * 60 * 1000);
     };
-    const invalidate = (ids?: number[], type?: WatchedStatus, missed = false) => {
+    // A mixed target sends two PATCHes. A sleeping tab may miss the first
+    // header or both. Carry recent successes, never treating a notification
+    // as an official GET or a pending, unchanged or failed request as success.
+    let handledChanges: Set<string> | undefined;
+    const changes = (signal: string): EpisodeChange[] => {
+      const tail = signal.split("|", 11)[10];
+      if (!tail || tail.length > 65536) return [];
+      let rows: unknown;
+      try { rows = JSON.parse(tail); } catch (_) { return []; }
+      if (!Array.isArray(rows)) return [];
+      const now = Date.now();
+      return rows.slice(-32).filter(row => Array.isArray(row) && row.length === 6
+        && typeof row[0] === "string" && /^[a-z0-9]{1,16}:\d{1,12}$/.test(row[0])
+        && Number.isSafeInteger(row[1]) && row[1] > 0 && Number.isSafeInteger(row[2]) && row[2] > 0
+        && Number.isSafeInteger(row[3]) && row[3] <= now && row[3] > now - 5 * 60 * 1000
+        && (row[4] === 0 || row[4] === 2) && Array.isArray(row[5]) && row[5].length > 0
+        && row[5].every((id: unknown) => typeof id === "number" && Number.isSafeInteger(id) && id > 0));
+    };
+    const invalidate = (ids?: number[], type?: WatchedStatus, missed = false, fromReceipt = false) => {
       delete state.resumeEpisodeCheck;
       if (!state.subjectId || !state.token) return;
       const writes = getCollectionWriteState(state.subjectId);
@@ -416,11 +435,16 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       // another episode, or the last notice can belong to another series.
       // Read the current account's own rows and retain local acknowledgements.
       if (missed) for (const episode of getNormalEpisodes()) affected.add(episode.id);
-      ids?.forEach(id => affected.add(id));
+      let carried = writes.progressStale?.carried;
+      ids?.forEach(id => {
+        affected.add(id);
+        if (fromReceipt) (carried ??= new Set()).add(id);
+        else carried?.delete(id);
+      });
       const acknowledged = writes.progressStale?.acknowledged ?? { confirmed: new Map(), createdAt: Date.now() };
       if (type != null && ids?.length) confirmEpisodeProgress(acknowledged, ids, type);
       else ids?.forEach(id => acknowledged.confirmed.delete(id));
-      const stale: NonNullable<CollectionWriteState["progressStale"]> = { affected, acknowledged };
+      const stale: NonNullable<CollectionWriteState["progressStale"]> = { affected, acknowledged, carried };
       writes.progressStale = stale;
       if (!affected.size || !document.hasFocus?.()) return;
       stale.checking = true;
@@ -458,7 +482,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         const changed = state.collectionRefreshContext?.progressRefresh?.changedElsewhere;
         const pending = getPendingEpisodeProgress(writes);
         pending?.forEach((_type, id) => {
-          if (!changed?.has(id)) affected.delete(id);
+          if (!changed?.has(id) && !carried?.has(id)) affected.delete(id);
         });
         if (!affected.size) return;
         const rows = await readEpisodeWriteResult(context, false, current).catch(() => null);
@@ -476,9 +500,20 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         for (const id of affected) {
           const expected = acknowledged.confirmed.get(id);
           const actual = seen.get(id) ?? 0;
+          // A carried receipt may describe a batch or an undo followed by
+          // a rewatch. Only agreeing reads can displace our displayed mark.
+          if (carried?.has(id) && pending?.has(id) && !changed?.has(id)) {
+            if (!first) continue;
+            if (actual !== pending.get(id)) {
+              if ((first.get(id) ?? 0) !== actual) continue;
+              const snapshot = state.collectionRefreshContext?.progressRefresh;
+              if (snapshot?.confirmed === pending) (snapshot.changedElsewhere ??= new Set()).add(id);
+            }
+          }
           if (expected == null || actual === expected) {
             display.add(id);
             affected.delete(id);
+            carried?.delete(id);
           } else if (first && (first.get(id) ?? 0) === actual && !pending?.has(id)) {
             display.add(id);
           }
@@ -496,6 +531,36 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       };
       window.setTimeout(() => check(), 250);
     };
+    // A newly opened page already knows the last signal, but its initial
+    // GET may still predate it. Check only this account and the selected
+    // chapters before calculating a count. No notice can set progress.
+    if (latest) state.checkRecentProgress = episodeIds => {
+      const signal = latest();
+      if (typeof signal !== "string" || !signal || !state.accountId || !state.subjectId) return;
+      const rows = changes(signal).filter(row => row[1] === state.accountId && row[2] === state.subjectId);
+      if (!rows.length) return;
+      const included = new Set(episodeIds);
+      const current = new Map(state.episodeCollections.map(row => [row.episode.id, row.type]));
+      const writes = getCollectionWriteState(state.subjectId);
+      const recent = new Map<number, WatchedStatus>();
+      let verify = !!(writes.progressStale || writes.progressMissing || writes.unverifiedEpisodes?.size);
+      for (const [, , , , type, ids] of rows) {
+        for (const id of ids) if (included.has(id)) {
+          recent.set(id, type);
+          if ((current.get(id) ?? 0) !== type) verify = true;
+        }
+      }
+      if (!verify || !recent.size) return;
+      // A second replica can be older than the first. Even the IDs which
+      // currently agree with the panel need checking against that read.
+      // Keep this manual check separate from passive display refreshes.
+      const stale = writes.progressStale ??= {};
+      const previous = stale.acknowledged;
+      if (previous && !expireEpisodeAcknowledgements(previous)) {
+        for (const [id, type] of previous.confirmed) if (!recent.has(id)) recent.set(id, type);
+      }
+      stale.acknowledged = { confirmed: recent, createdAt: Date.now() };
+    };
     // Covers a suspended tab or an adapter without change listeners.
     window.addEventListener("focus", () => invalidate());
     // A new route retires the previous 250 ms check even when it keeps
@@ -505,7 +570,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       const stale = getCollectionWriteState(state.subjectId).progressStale;
       if (stale?.checking && stale.affected?.size) invalidate();
     };
-    state.notifyEpisodeChange = (context, ids, type, batchIds, waitingForRelay) => {
+    state.notifyEpisodeChange = (context, ids, type, batchIds, waitingForRelay, run = withBindingsLock) => {
       // A preflight GET has not changed any episode. Subject 0 is ignored
       // by older tabs and cannot invalidate another pending save.
       const preflight = waitingForRelay && !ids?.length;
@@ -525,6 +590,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
           if (previous) for (const id of ids) {
             previous.acknowledged?.confirmed.delete(id);
             previous.affected?.delete(id);
+            previous.carried?.delete(id);
           }
           signal.push(type);
           if (batchIds?.length) {
@@ -540,7 +606,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       // A storage failure cannot turn a successful PATCH into a retry.
       // Different episodes can finish in parallel. Merge their receipts under
       // a short storage lock, never across a network request or a prompt.
-      return withBindingsLock(async () => {
+      return run(async () => {
         const previous = await readValueFresh(STORAGE.episodeChange, "").catch(() => "");
         let deleted = removals(previous);
         // A successful reply can be older than a deletion already in storage.
@@ -603,6 +669,30 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         if (deleted.length) {
           while (signal.length < 9) signal.push("");
           signal.push(JSON.stringify(deleted.slice(-32)));
+        }
+        // Only the latest successful change to each chapter matters. A
+        // deletion retires all receipts for that account and series.
+        const history = changes(previous);
+        if (accountId && (removed || (ids?.length && (type === 0 || type === 2)))) {
+          const changed = new Set(ids);
+          for (const row of history) {
+            if (row[1] === accountId && row[2] === context.subjectId) {
+              row[5] = removed ? [] : row[5].filter(id => !changed.has(id));
+            }
+          }
+          if (ids?.length && (type === 0 || type === 2)) history.push([key, accountId, context.subjectId, now, type, [...ids]]);
+        }
+        const recent = history.filter(row => row[5].length).slice(-32);
+        // Even the longest safe numeric IDs fit the 64 KiB parser limit.
+        let remaining = 3072;
+        for (let i = recent.length - 1; i >= 0; i--) {
+          recent[i][5] = recent[i][5].slice(0, remaining);
+          remaining -= recent[i][5].length;
+          if (!remaining) { recent.splice(0, i); break; }
+        }
+        if (recent.length) {
+          while (signal.length < 10) signal.push("");
+          signal.push(JSON.stringify(recent));
         }
         const value = signal.join("|");
         await writeValueAsync(STORAGE.episodeChange, value);
@@ -695,9 +785,38 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         }
         for (const [receipt] of receipts) handledCancellations.add(receipt);
         if (handledCancellations.size > 32) handledCancellations = new Set([...handledCancellations].slice(-32));
-        if (ids.length) cancelPendingAutoWatch(ids);
+        if (ids.length) {
+          cancelPendingAutoWatch(ids);
+          // The last header can belong to another series. Recheck the
+          // affected rows even when that header does not update this panel.
+          invalidate(ids, undefined, false, true);
+        }
       }
-      if (sender === source || action === "deleted") return;
+      handledChanges ??= new Set(changes(previous).map(row => row[0]));
+      const known = handledChanges.has(key);
+      const progress = state.collectionRefreshContext?.progressRefresh;
+      const noteChanges = (ids: number[]) => {
+        if (!progress?.confirmed.size) return;
+        for (const id of ids) {
+          if (progress.confirmed.has(id)) (progress.changedElsewhere ??= new Set()).add(id);
+        }
+      };
+      const watched: number[] = [], undone: number[] = [];
+      for (const [receipt, owner, target, , type, ids] of changes(value)) {
+        if (handledChanges.has(receipt)) continue;
+        handledChanges.add(receipt);
+        if (receipt === key || receipt.startsWith(source + ":")
+          || owner !== state.accountId || target !== state.subjectId) continue;
+        (type === 2 ? watched : undone).push(...ids);
+      }
+      if (handledChanges.size > 32) handledChanges = new Set([...handledChanges].slice(-32));
+      if (watched.length || undone.length) {
+        const writes = getCollectionWriteState(state.subjectId);
+        writes.remoteProgressVersion = (writes.remoteProgressVersion || 0) + 1;
+        if (watched.length) invalidate(watched, 2, false, true);
+        if (undone.length) invalidate(undone, 0, false, true);
+      }
+      if (sender === source || action === "deleted" || known) return;
       if (account && state.accountId && account !== String(state.accountId)) return;
       if (subject !== String(state.subjectId)) {
         if (missed && account && account === String(state.accountId) && /^[1-9]\d*$/.test(subject)) invalidate(undefined, undefined, true);
@@ -716,11 +835,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       getCollectionWriteState(state.subjectId).pendingEpisodeReplies?.forEach(reply => {
         if (reply.waitingForRelay && covered.includes(reply.id)) reply.superseded = true;
       });
-      const progress = state.collectionRefreshContext?.progressRefresh;
-      if (!progress?.confirmed.size) return;
-      for (const id of ids) {
-        if (progress.confirmed.has(id)) (progress.changedElsewhere ??= new Set()).add(id);
-      }
+      noteChanges(ids);
     };
   }
 
@@ -814,10 +929,10 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         if (!currentTarget()) return;
         // If the local notice is unreadable, a complete server read still
         // lets the user explicitly submit a count and replace the bad notice.
-        if (state.catchUpEpisodeChange && !await state.catchUpEpisodeChange()) {
-          writes.progressStale = { ...writes.progressStale };
-        }
+        const checked = !state.catchUpEpisodeChange || await state.catchUpEpisodeChange();
         if (!currentTarget()) return;
+        if (!checked) writes.progressStale = { ...writes.progressStale };
+        else state.checkRecentProgress?.(episodeIds);
         const deletion = writes.deletionVersion;
         const retry: NonNullable<CollectionOperationContext["progressRetry"]> = {};
         const conflict = () => {
@@ -959,7 +1074,12 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
 
   // A confirmed watch that conflicts with a later read still needs a
   // decision, but seeing it again cannot create a second history entry.
-  function markEpisodeProgressConflict(writes: CollectionWriteState, id: number, type: WatchedStatus): void {
+  function markEpisodeProgressConflict(writes: CollectionWriteState, id: number, type: WatchedStatus,
+    newer?: EpisodeAcknowledgements): void {
+    // A later change in another tab can supersede our acknowledgement.
+    // Retire it only when the complete GET agrees with that newer change.
+    if (newer && !expireEpisodeAcknowledgements(newer)
+      && newer.confirmed.get(id) === getEpisodeCollectionType(id)) return;
     const unresolved = writes.unverifiedEpisodes ??= new Map();
     if (unresolved.has(id)) return;
     unresolved.set(id, type);
@@ -1085,7 +1205,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         // Follow the complete read for that episode only. A lagging replica
         // still needs an explicit target before we can forget the conflict.
         if (!snapshot?.changedElsewhere?.has(id) || scheduled !== snapshot.confirmed) continue;
-        markEpisodeProgressConflict(writes, id, type);
+        markEpisodeProgressConflict(writes, id, type, writes.progressStale?.acknowledged);
       } else verifiedEarlier?.set(id, type);
       pending.delete(id);
       queue?.progress?.confirmed.delete(id);
@@ -1151,7 +1271,8 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
             // behind. Keep this uncertainty across rejected or partial saves
             // until a read confirms the old write or a new one supersedes it.
             if (manual && stale) {
-              markEpisodeProgressConflict(writes, id, type);
+              const changed = progress.changedElsewhere?.has(id) || stale.carried?.has(id);
+              markEpisodeProgressConflict(writes, id, type, changed ? stale.acknowledged : undefined);
               confirmed.delete(id);
             }
             return;
@@ -1237,6 +1358,37 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
     if (!toDone.length && !toUndone.length && (count === 0 || state.notifyEpisodeChange)
       && context.progressRetry?.revalidateBinding && !await context.progressRetry.revalidateBinding()) return;
 
+    // Never expose cleared fragments before cancelling older samples,
+    // or erase a new watch queued after the cancellation. The same short
+    // lock covers both local writes, never the PATCH or a recovery GET.
+    const cleanupFailure = "未能清除本地分段记录，请重新输入 0 重试。";
+    let cleanupError = "", switched = false;
+    const accountId = state.accountId;
+    const publishReset = (changed?: readonly number[]) => withBindingsLock(async () => {
+      const held: Platform["withBindingsLock"] = task => task();
+      const current = () => active() && state.accountId === accountId && queue.latest === context;
+      if (accountId && accountId > 0 && current()) {
+        try {
+          await clearCollectionSegmentProgressForSubject(context.subjectId, accountId, current, async () => {
+            if (!current()) return false;
+            if (state.catchUpEpisodeChange && !await state.catchUpEpisodeChange()) {
+              throw new Error("无法核对最新收藏状态。");
+            }
+            if (!current()) return false;
+            switched = await readValueFresh(STORAGE.token, "") !== context.token;
+            return !switched && current();
+          }, held);
+        } catch (_) {
+          cleanupError = cleanupFailure;
+        }
+      }
+      if (changed) await state.notifyEpisodeChange?.(context, changed, 0, episodeIds, false, held);
+      else if (!switched && current() && episodeIds.length) {
+        await state.notifyEpisodeChange?.(context, episodeIds, undefined, undefined, false, held);
+      }
+    }).catch(() => { cleanupError = cleanupFailure; });
+    if (count === 0 && context.progressRetry) context.progressRetry.publishReset = publishReset;
+
     // Each PATCH commits independently. Keep the first batch even if the
     // second fails, and leave unrelated automatic marks intact.
     const commit = (ids: number[], type: WatchedStatus) => {
@@ -1244,6 +1396,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       applyLocalEpisodeProgress(progress.confirmed);
     };
     let message = "正在标记已看章节...";
+    let batchType: WatchedStatus = 2;
     // Own the foreground operation here. A superseded rejection must never
     // reach the click handler's showError after the next queued save starts.
     try {
@@ -1253,6 +1406,7 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
         commit(toDone, 2);
       }
       if (toUndone.length && queue.latest === context) {
+        batchType = 0;
         message = "正在取消多余章节...";
         setBusy(message, context);
         if (!await patchEpisodes(toUndone, 0, "", false, context, undefined, episodeIds) || !active()) return;
@@ -1269,45 +1423,38 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       if (!active()) return;
       // Other unwatched statuses also count as unfinished, but only type 0
       // (or an absent row) acknowledges an explicit reset.
-      if (queue.latest === context && (!verified || episodes.some(ep =>
-        writes.unverifiedEpisodes?.has(ep.id) || wantedDone.has(ep.id) !== (getEpisodeCollectionType(ep.id) === 2)))) {
+      const complete = verified && !episodes.some(ep =>
+        writes.unverifiedEpisodes?.has(ep.id) || wantedDone.has(ep.id) !== (getEpisodeCollectionType(ep.id) === 2));
+      // The read can confirm a lost response before the next tab gets
+      // the progress lock. Publish only the IDs verified for this PATCH,
+      // replacing any older, opposite receipts just as a normal reply does.
+      if (verified && queue.latest === context) {
+        const changed = (batchType === 2 ? toDone : toUndone).filter(id =>
+          !writes.unverifiedEpisodes?.has(id) && getEpisodeCollectionType(id) === batchType);
+        if (complete && count === 0) await publishReset(changed);
+        else if (changed.length) await state.notifyEpisodeChange?.(context, changed, batchType, complete ? episodeIds : undefined);
+        if (!active()) return;
+      }
+      if (queue.latest === context && !complete) {
         handleCollectionOperationFailure(context, message, error);
         return;
       }
     }
-    // A full reset includes partial episodes even when Bangumi already
-    // reports zero. Keep them until any required remote undo is confirmed.
-    let cleanupError = "";
-    const accountId = state.accountId;
-    if (count === 0 && accountId != null && accountId > 0 && queue.latest === context) {
-      const current = () => active() && state.accountId === accountId && queue.latest === context;
-      let switched = false;
-      try {
-        await clearCollectionSegmentProgressForSubject(context.subjectId, accountId, current, async () => {
-          if (!current()) return false;
-          // A reset can take only a GET, with no PATCH authorization at
-          // all. Check the writer inside the lock that clears the fragments.
-          switched = await readValueFresh(STORAGE.token, "") !== context.token;
-          return !switched && current();
-        });
-      } catch (_) {
-        cleanupError = "未能清除本地分段记录，请重新输入 0 重试。";
-      }
-      if (!active()) return;
-      if (switched && current()) {
-        handleCollectionOperationFailure(context, message, new Error("账号已切换，已保留原账号的本地分段记录。请刷新后核对进度。"));
-        return;
-      }
+    const unchanged = !toDone.length && !toUndone.length;
+    // An explicit target also cancels older retries when the count was already correct.
+    if (unchanged && queue.latest === context) {
+      if (count === 0) await publishReset();
+      else if (episodeIds.length) await state.notifyEpisodeChange?.(context, episodeIds);
+      if (queue.latest !== context || !active()) return;
+      if (context.progressRetry?.stopped) throw context.progressRetry.stopped;
     }
-    if (!toDone.length && !toUndone.length) {
+    if (!active()) return;
+    if (switched && queue.latest === context) {
+      handleCollectionOperationFailure(context, message, new Error("账号已切换，已保留原账号的本地分段记录。请刷新后核对进度。"));
+      return;
+    }
+    if (unchanged) {
       if (queue.latest !== context) return;
-      // An explicit count also cancels older retries in another tab,
-      // even if this page already shows the requested count.
-      if (episodeIds.length && state.notifyEpisodeChange) {
-        await state.notifyEpisodeChange(context, episodeIds);
-        if (queue.latest !== context || !active()) return;
-        if (context.progressRetry?.stopped) throw context.progressRetry.stopped;
-      }
       state.message = `章节进度已经是 ${count}/${episodes.length}。`;
       state.error = cleanupError;
       render();
@@ -1544,10 +1691,14 @@ declare const displaySubjectName: typeof import("./episodes").displaySubjectName
       retireEarlier();
       // A waiting retry can acquire our lock before an asynchronous
       // notification reaches storage. Publish the newer target first.
-      if (state.notifyEpisodeChange) await state.notifyEpisodeChange(context, episodeIds, type, batchIds);
+      if (type === 0 && context.progressRetry?.publishReset) await context.progressRetry.publishReset(episodeIds);
+      else if (state.notifyEpisodeChange) await state.notifyEpisodeChange(context, episodeIds, type, batchIds);
       if (reply.superseded || deletionVersion !== writes.deletionVersion) return false;
     } catch (error) {
       if (reply.superseded || deletionVersion !== writes.deletionVersion) return false;
+      // An interrupted first check did not send a request. Let the next
+      // sample retry without opening the automatic progress circuit.
+      if (automatic && error instanceof Error && "progressCheckInterrupted" in error && error.progressCheckInterrupted) return false;
       if (isEpisodeWriteUncertain(error)) {
         state.notifyEpisodeChange?.(context);
         retireEarlier();

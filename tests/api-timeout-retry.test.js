@@ -32,6 +32,7 @@ function setup(source) {
     routeRefreshSeq: 1, subjectSearchSeq: 1, routeKey: "/video/BVA:p1",
     STORAGE: { apiRelayAutoFallback: "biligumi.apiRelayAutoFallback", token: "biligumi.token" },
     refreshChromeStorage: async () => {},
+    withBindingsLock: task => task(),
     GM_getValue(key, fallback) { return api.readValueFresh(key, fallback); },
     readValueFresh(key) {
       return key === api.STORAGE.token ? api.state.token : api.state.apiRelayAutoFallbackEnabled ? "1" : "0";

@@ -466,8 +466,8 @@
   // A suspended tab can miss storage events. Confirm the local account
   // before replaying the last progress notice or resuming its bindings.
   function bindPlaybackReturn(onBindingChange, refreshStorage, refreshHotkey) {
-    const receive = bindEpisodeProgressChanges();
     let seen = readValue(STORAGE.episodeChange, "");
+    const receive = bindEpisodeProgressChanges(() => seen);
     let changeRevision = 0;
     let revision = 0;
     let timelineDeferred = false;

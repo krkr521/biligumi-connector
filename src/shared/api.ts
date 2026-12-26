@@ -52,6 +52,7 @@ declare const bgmRequestOnce: Platform["bgmRequestOnce"];
 declare function GM_xmlhttpRequest(options: WebRequest): void;
 declare const tryParseJson: typeof import("./episodes").tryParseJson;
 declare const readValueFresh: Platform["readValueFresh"];
+declare const withBindingsLock: Platform["withBindingsLock"];
 declare const readAutomaticRelayAccess: Platform["readAutomaticRelayAccess"];
 declare const hasAutomaticRelayConsent: typeof import("./relay").hasAutomaticRelayConsent;
 declare const isBgmApiRelayScopeActive: typeof import("./relay").isBgmApiRelayScopeActive;
@@ -230,19 +231,24 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
 
   async function assertBgmReplayAllowed<T = void>(options: BgmTransportOptions, send?: () => Promise<T>): Promise<T | void> {
     const { auth, authToken, automaticRelay, relayConsumers } = options;
-    // An explicit removal can be followed by a new collection with the same
-    // field values. A verification GET alone cannot detect that replacement.
-    // Initial episode writes already checked the signal under the progress lock.
-    if (options.writeScope && (options.collectionReplay || options.writeScope.transport)
-      && state.catchUpEpisodeChange && !await state.catchUpEpisodeChange()) {
-      throw new Error("无法核对最新收藏状态，请刷新后重试。");
-    }
+    const firstProgress = options.writeScope && !options.collectionReplay && !options.writeScope.transport;
     // A tab can change a binding, pause or threshold while credentials
     // are being read. Start the request before releasing that lock, but
     // never wait for the network, verification or a relay choice under it.
     let transport: Promise<T> | undefined;
     let checked = false;
     const authorize = async () => {
+      // A verified removal can be publishing its receipt while an episode
+      // already holds the progress lock. Check under the publisher's lock,
+      // including the first PATCH and metadata edits that have no binding.
+      if (options.writeScope && state.catchUpEpisodeChange) {
+        const result = await state.catchUpEpisodeChange();
+        // Explicit episode edits can proceed on a local read failure. A
+        // conflicting event, automatic sample or replay must wait.
+        if (!result && !(result === null && firstProgress && !options.canContinue)) {
+          throw Object.assign(new Error("无法核对最新收藏状态，请刷新后重试。"), { progressCheckInterrupted: firstProgress });
+        }
+      }
       // A separate consent read can outlive the token checked just before it.
       // Check both settings together for authenticated automatic fallbacks.
       const access = automaticRelay && auth && authToken ? await readAutomaticRelayAccess() : null;
@@ -272,7 +278,10 @@ declare const isOfficialBangumiPage: typeof import("./video-page").isOfficialBan
     if (options.revalidateBinding && !await options.revalidateBinding(authorize)) {
       throw new Error("当前视频的绑定或合集映射已更改");
     }
-    if (!checked) await authorize();
+    if (!checked) {
+      if (options.collectionReplay && state.catchUpEpisodeChange) await withBindingsLock(authorize);
+      else await authorize();
+    }
     return transport;
   }
 

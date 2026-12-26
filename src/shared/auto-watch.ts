@@ -28,7 +28,7 @@ export type AutoWatchSync = {
 
 declare const window: Window & { __biligumiAutoWatchEventsBound?: boolean };
 declare const state: AutoWatchObservation & AutoWatchSync & Pick<import("./long-video").LongVideoState, "aiTitles"> & Pick<CollectionState,
-  "token" | "busy" | "collectionRefreshContext" | "collectionEditContext" | "accountVersion" | "manualProgressWrites" | "resumeEpisodeCheck"> & {
+  "token" | "busy" | "collectionRefreshContext" | "collectionEditContext" | "accountVersion" | "manualProgressWrites" | "resumeEpisodeCheck" | "catchUpEpisodeChange"> & {
   routeSelectionKey: string;
   routePlayback?: object | null;
   waitingForOwnerCard?: Element | null;
@@ -399,7 +399,14 @@ declare const isRetryableApiError: typeof import("./api").isRetryableApiError;
     if (!boundary) {
       const progress = getAutoWatchProgressSample(video, longVideoGuess);
       if (!progress) return;
+      const recorded = state.autoWatchRecordedFragment;
       const waitForPlayback = updateAutoWatchJumpState(video, syncKey, progress.watchedPercent);
+      // A rewind retires this fragment. Consume a missed reset while still
+      // below the threshold so it cannot cancel the next genuine crossing.
+      if (recorded && progress.watchedPercent < threshold) {
+        await state.catchUpEpisodeChange?.();
+        return;
+      }
       if (waitForPlayback || state.autoWatchBlockedKey === syncKey || progress.watchedPercent < threshold) return;
     }
     const manualProgressPending = () => {

@@ -39,7 +39,7 @@ type GroupProposal = RangeGroup & {
   alreadyBound: boolean;
 };
 
-declare const state: Pick<CollectionState, "accountId" | "accountVersion" | "token" | "subjectId"> & Pick<EpisodeListState, "currentEpisodeNo" | "currentEpisodeNumberSource"> & Pick<AutoWatchObservation, "autoWatchRecordedFragment"> & {
+declare const state: Pick<CollectionState, "accountId" | "accountVersion" | "token" | "subjectId" | "catchUpEpisodeChange"> & Pick<EpisodeListState, "currentEpisodeNo" | "currentEpisodeNumberSource"> & Pick<AutoWatchObservation, "autoWatchRecordedFragment"> & {
   subject: InferenceSubject | null;
   aiTitles?: { keyword(): string | undefined; isNonMain?(bindings?: Record<string, number>): boolean };
   bindings: Record<string, number>;
@@ -402,6 +402,7 @@ declare const withBindingsLock: Platform["withBindingsLock"];
 
   async function clearCollectionSegmentProgressForSubject(
     subjectId: number, accountId: number, isCurrent: () => boolean, canCommit?: () => Promise<boolean>,
+    run?: Platform["withBindingsLock"],
   ): Promise<void> {
     await updateStoredCollectionSegmentProgress((progress) => {
       if (!isCurrent()) return false;
@@ -413,7 +414,7 @@ declare const withBindingsLock: Platform["withBindingsLock"];
         changed = true;
       }
       return changed;
-    }, canCommit);
+    }, canCommit, run);
   }
 
   function getCollectionSegmentProgressKey(context: CollectionPart | null, rule: MappingRule | null): string {
@@ -627,7 +628,13 @@ declare const withBindingsLock: Platform["withBindingsLock"];
       completedPrefix = 0;
       while (completedPrefix < current.count && completed.includes(completedPrefix + 1)) completedPrefix++;
       return changed;
-    }, stillOwned);
+    }, async () => {
+      if (!await stillOwned()) return false;
+      // A partial watch may never reach the PATCH guard. Under the same
+      // lock as the append, consume a missed reset or verified deletion
+      // before currentSegment checks the live observation again.
+      return alreadyRecorded() || !state.catchUpEpisodeChange || await state.catchUpEpisodeChange() === true;
+    });
     if (completedPrefix === undefined) return false;
     const current = currentSegment();
     if (!current) return false;

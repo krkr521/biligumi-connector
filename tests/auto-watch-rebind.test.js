@@ -1166,6 +1166,140 @@ for (const [label, file] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a missed removal or reset cannot resurrect a split episode in another tab", async () => {
+    const source = readSource(file);
+    const setup = () => {
+      const player = splitPlaylist(file);
+      const { scope, storage } = player;
+      Object.assign(scope.state, { manualProgressWrites: new Map(), collectionWriteScopes: new Map() });
+      scope.STORAGE.episodeChange = "event";
+      scope.window.addEventListener = noop;
+      scope.document = { addEventListener: noop, hasFocus: () => false };
+      scope.readValue = key => storage[key] ?? "";
+      scope.writeValueAsync = async (key, value) => { storage[key] = value; };
+      storage.event = "";
+      runInSandbox(["bindEpisodeProgressChanges", "bindPlaybackReturn", "readEpisodeRetryReceipts"]
+        .map(name => extractFunction(source, name)).join("\n"), scope);
+      return player;
+    };
+    for (const mode of ["deleted", "reset", "replacement", "known", "other account", "unreadable", "rewatch"]) {
+      const { scope, storage, crossThreshold, patches } = setup();
+      const peer = setup();
+      peer.scope.bindPlaybackReturn(noop);
+      if (mode === "other account") peer.scope.state.accountId = 22;
+      const operation = peer.scope.captureCollectionOperationContext();
+      if (mode === "reset" || mode === "rewatch") {
+        operation.progressRetry = {};
+        await peer.scope.state.notifyEpisodeChange(operation, [1011]);
+      } else await peer.scope.state.notifyEpisodeChange(operation, undefined, "deleted");
+      if (mode === "known") storage.event = peer.storage.event;
+      scope.bindPlaybackReturn(noop);
+      const read = scope.readValueFresh;
+      let reads = 0;
+      scope.readValueFresh = async key => {
+        if (key === "event") {
+          reads++;
+          if (mode === "unreadable") throw new Error("storage unavailable");
+        }
+        return read(key);
+      };
+      if (mode === "rewatch") {
+        await crossThreshold();
+        assert.equal(reads, 1);
+        storage.progress = {};
+        storage.event = peer.storage.event;
+        await scope.checkAutoWatchProgress();
+        assert.deepEqual(storage.progress, {}, "an ended timer cannot restore a cleared fragment");
+        assert.equal(reads, 1, "repeated samples of the same fragment need no extra receipt read");
+        await crossThreshold();
+        assert.deepEqual(Object.values(storage.progress)[0]?.completed, [1], "one new crossing suffices");
+        continue;
+      }
+      const gate = Promise.withResolvers();
+      scope.bindingsUpdateQueue = gate.promise;
+      const saving = crossThreshold();
+      await flush();
+      storage.event = peer.storage.event;
+      if (mode === "replacement") {
+        const fresh = splitPlaylist(file);
+        fresh.move(4);
+        await fresh.crossThreshold();
+        storage.progress = structuredClone(fresh.storage.progress);
+      }
+      gate.resolve();
+      await saving;
+      const expected = mode === "replacement" ? [2] : mode === "known" || mode === "other account" ? [1] : [];
+      assert.deepEqual(Object.values(storage.progress)[0]?.completed ?? [], expected, mode);
+      assert.deepEqual(patches, [], mode);
+      if (mode === "deleted" || mode === "replacement") assert.equal(scope.state.collection, null, mode);
+    }
+  });
+
+  for (const undo of [false, true]) {
+    test(label + ": a " + (undo ? "remote undo keeps a rewatch" : "no-op reset retires a crossing") + " queued during split cleanup", async () => {
+      const source = readSource(file);
+      const stored = { event: "", fragments: {} }, entered = Promise.withResolvers(), release = Promise.withResolvers();
+      let tail = Promise.resolve();
+      const lock = task => {
+        const next = tail.then(task);
+        tail = next.catch(noop);
+        return next;
+      };
+      const open = (part, saving = false) => {
+        const player = splitPlaylist(file);
+        const { scope, storage, move } = player;
+        move(part);
+        const { state } = scope;
+        Object.assign(state, { manualProgressWrites: new Map(), collectionWriteScopes: new Map(),
+          checkProgressBinding: id => id === state.subjectId });
+        scope.window.addEventListener = noop;
+        Object.assign(scope.STORAGE, { episodeChange: "event", bindingSubjects: "subjects" });
+        Object.assign(scope, {
+          PANEL_ID: "panel", document: { addEventListener: noop, hasFocus: () => false, querySelector: () => ({ value: "0" }) },
+          setBusy: noop, createBgmApiRelayScope: () => ({}), finishBgmApiRelayScope: noop, applyLocalEpisodeProgress: noop,
+          bgmRequestPagedData: async () => ({ data: structuredClone(state.episodeCollections) }),
+          withBindingsLock: lock,
+          readValue: () => stored.event,
+          readValueFresh: async key => key === "event" ? stored.event : storage[key] ?? "{}",
+          readJsonValueFresh: async key => structuredClone(key === "progress" ? stored.fragments : storage[key]),
+          writeValueAsync: async (_key, value) => {
+            stored.event = value;
+            if (saving && undo) { entered.resolve(true); await release.promise; }
+          },
+          writeJsonValueAsync: async (key, value) => {
+            assert.equal(key, "progress");
+            if (saving && !undo && !Object.keys(value).length) { entered.resolve(true); await release.promise; }
+            stored.fragments = structuredClone(value);
+          },
+        });
+        const names = ["bindEpisodeProgressChanges", "bindPlaybackReturn", "readEpisodeRetryReceipts",
+          "clearCollectionSegmentProgressForSubject", "saveProgressFromInput", "applyProgressTarget",
+          "isManualProgressBindingCurrent", "finishManualProgressQueue", "inheritPendingEpisodeProgress",
+          "acknowledgeEpisodeWrites", "markEpisodeProgressConflict", "readEpisodeWriteResult"];
+        runInSandbox(names.map(name => extractFunction(source, name, {
+          async: source.includes("  async function " + name + "("),
+        })).join("\n"), scope);
+        return { ...player, receive: scope.bindPlaybackReturn(noop) };
+      };
+      const first = open(3), peer = open(4, true);
+      if (undo) peer.scope.state.episodeCollections = [{ episode: { id: 1011, type: 0, sort: 1 }, type: 2 }];
+      else await peer.crossThreshold();
+      const clearing = peer.scope.saveProgressFromInput();
+      assert.equal(await Promise.race([entered.promise, clearing.then(() => false)]), true);
+      // A missed reset cannot revive an earlier watch. A crossing earned
+      // after receiving an undo must survive that undo's delayed cleanup.
+      if (undo) first.receive(stored.event);
+      const crossing = first.crossThreshold();
+      await flush();
+      release.resolve();
+      await Promise.all([clearing, crossing]);
+      assert.deepEqual(Object.values(stored.fragments).map(item => item.completed), undo ? [[1]] : []);
+      const last = open(4);
+      await last.crossThreshold();
+      assert.equal(last.patches.length, undo ? 1 : 0);
+    });
+  }
+
   test(label + ": an account change before a playlist fragment save cannot credit the old account", async () => {
     for (const change of ["switch", "logout", "rotate", "cooldown"]) {
       const { scope, storage, patches, crossThreshold, move } = splitPlaylist(file);

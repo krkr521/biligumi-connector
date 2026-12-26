@@ -32,7 +32,12 @@ export interface EpisodeAcknowledgements {
 
 export interface CollectionOperationContext {
   finishEpisodeReceipt?: () => void;
-  progressRetry?: Pick<BgmRequestOptions, "withoutProgressLock" | "validateEpisodeProgress" | "revalidateBinding"> & { resumed?: boolean; stopped?: Error; signal?: string };
+  progressRetry?: Pick<BgmRequestOptions, "withoutProgressLock" | "validateEpisodeProgress" | "revalidateBinding"> & {
+    resumed?: boolean;
+    stopped?: Error;
+    signal?: string;
+    publishReset?: (changed?: readonly number[]) => Promise<void>;
+  };
   progressRefresh?: Pick<CollectionWriteState, "version" | "readSeq" | "publishedRead"> & EpisodeAcknowledgements;
   progressRechecked?: boolean;
   readonly deleting?: boolean;
@@ -64,7 +69,13 @@ export interface CollectionWriteState {
   acknowledgedConflicts?: Set<number>;
   progressMissing?: boolean;
   remoteProgressVersion?: number;
-  progressStale?: { affected?: Set<number>; acknowledged?: EpisodeAcknowledgements; onReadIdle?: () => void; checking?: boolean };
+  progressStale?: {
+    affected?: Set<number>;
+    carried?: Set<number>;
+    acknowledged?: EpisodeAcknowledgements;
+    onReadIdle?: () => void;
+    checking?: boolean;
+  };
   activeProgressReads?: number;
   // Only another complete progress read can supersede a recovery.
   recoveredProgress?: { stale?: CollectionWriteState["progressStale"] };
@@ -78,9 +89,11 @@ export interface CollectionState {
   // true = checked, false = overtaken by conflicting events, null = local
   // storage unavailable. Only a manual edit may proceed on a read failure.
   catchUpEpisodeChange?: (stored?: string) => Promise<boolean | null>;
+  checkRecentProgress?: (episodeIds: readonly number[]) => void;
   resumeEpisodeCheck?: () => void;
   resumeRouteEpisodeCheck?: () => void;
-  notifyEpisodeChange?: (context: CollectionOperationContext, ids?: readonly number[], type?: 0 | 2 | "deleted", batchIds?: readonly number[], waitingForRelay?: boolean) => Promise<string | undefined>;
+  notifyEpisodeChange?: (context: CollectionOperationContext, ids?: readonly number[], type?: 0 | 2 | "deleted", batchIds?: readonly number[],
+    waitingForRelay?: boolean, run?: typeof import("../shared/binding-store").withBindingsLock) => Promise<string | undefined>;
   subjectId: number | null;
   username: string;
   accountId: number | null;

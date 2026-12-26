@@ -7,7 +7,7 @@ module.exports = async function ratings({ page, io, isExt, panel, url, video, ht
   const displayed = () => panel.locator("[data-action=rate-star].active").count();
   const rate = value => panel.locator('[data-action="rate-star"][data-rate="' + value + '"]').click();
   const synced = () => panel.getByText("已同步 Bangumi 数据。").first().waitFor();
-  for (const scenario of ["navigation", "overlap"]) {
+  for (const scenario of ["navigation", "queued", "overlap"]) {
     const href = url + "?case=" + scenario;
     const body = html(isExt, video).replace('"videos":1', '"videos":2');
     await page.route(href, route => route.fulfill({ contentType: "text/html; charset=utf-8", body }), { times: 1 });
@@ -16,11 +16,14 @@ module.exports = async function ratings({ page, io, isExt, panel, url, video, ht
     await io.evaluate(scenario => {
       const send = fixture.baseRatingFetch ??= globalThis.fetch;
       const gate = Promise.withResolvers();
-      Object.assign(fixture, { rate: 4, requests: [], reads: 0, release: gate.resolve });
+      Object.assign(fixture, { rate: 4, requests: [], reads: 0, ratingWaiting: false, release: gate.resolve });
       globalThis.fetch = async (url, init = {}) => {
         if (!new URL(url).pathname.endsWith("/collections/101")) return send(url, init);
         if (init.method === "PATCH") {
-          if (scenario === "navigation" && JSON.parse(init.body).rate === 7) await gate.promise;
+          if (scenario === "navigation" && JSON.parse(init.body).rate === 7) {
+            fixture.ratingWaiting = true;
+            await gate.promise;
+          }
           return send(url, init);
         }
         const response = await send(url, init);
@@ -36,18 +39,36 @@ module.exports = async function ratings({ page, io, isExt, panel, url, video, ht
     }, scenario);
     await rate(9);
     await panel.getByText(/评分已更新为 9/).first().waitFor();
-    if (scenario === "navigation") {
-      // The second edit finishes after P2 has discarded P1's form.
+    if (scenario !== "overlap") {
+      // Navigation cancels a queued request, but must wait for a dispatched
+      // one. A click alone cannot tell us which side of that boundary won.
+      if (scenario === "queued") await page.evaluate(() => new Promise(ready => {
+        navigator.locks.request("biligumi-connector-bindings-v1", () => new Promise(release => {
+          window.releaseRatingLock = release;
+          ready();
+        }));
+      }));
       await rate(7);
+      if (scenario === "navigation") {
+        const deadline = Date.now() + 5000;
+        while (!await io.evaluate(() => fixture.ratingWaiting) && Date.now() < deadline) await wait(25);
+        assert.equal(await io.evaluate(() => fixture.ratingWaiting), true);
+      }
       const blocked = await page.evaluate(() => {
         history.pushState({}, "", "?p=2");
         document.querySelector("h1").firstChild.nodeValue = "测试动画 第2集";
+        window.releaseRatingLock?.();
         return document.querySelector("#biligumi-connector-panel").inert;
       });
-      log("切 P 时立即禁用上一集的面板", true, blocked);
-      await progress.waitFor({ state: "detached" });
-      await io.evaluate(() => fixture.release());
+      log(scenario === "navigation" ? "切 P 时立即禁用上一集的面板" : "等待写锁时切 P 也立即禁用旧面板", true, blocked);
+      if (scenario === "navigation") {
+        await progress.waitFor({ state: "detached" });
+        await io.evaluate(() => fixture.release());
+      }
       await synced();
+      await progress.waitFor();
+      const rates = (await requests()).filter(req => req.method === "PATCH").map(req => req.body.rate);
+      assert.deepEqual(rates, scenario === "navigation" ? [9, 7] : [9]);
     } else {
       // The scheduled read has observed the old score. Finish a newer refresh first.
       const deadline = Date.now() + 5000;
@@ -68,7 +89,8 @@ module.exports = async function ratings({ page, io, isExt, panel, url, video, ht
     const patches = (await requests()).filter(req => req.method === "PATCH").map(req => req.body);
     assert.deepEqual(patches.at(-1), { comment: "只改评论" });
     const expected = scenario === "navigation" ? 7 : 9;
-    log(scenario === "navigation" ? "切 P 后等第二次评分结算再改评论" : "迟到的旧响应不能让评论覆盖新评分",
+    log(scenario === "navigation" ? "切 P 后等第二次评分结算再改评论"
+      : scenario === "queued" ? "切 P 取消尚未发出的旧评分并保留上次确认值" : "迟到的旧响应不能让评论覆盖新评分",
       [expected, expected, "只改评论"], [visible, await io.evaluate(() => fixture.rate), patches.at(-1).comment]);
     await io.evaluate(() => { globalThis.fetch = fixture.baseRatingFetch; fixture.rate = 4; });
   }

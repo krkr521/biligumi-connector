@@ -1775,6 +1775,71 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a saved count covers recent changes even after another header or a cold start", async () => {
+    for (const mode of ["mixed", "other series", "other account", "other account fresh", "cold",
+      "cold mixed", "recheck", "rewatch", "unrelated", "expired", "known", "older read", "older undo"]) {
+      const mixed = mode.includes("mixed"), cold = mode.startsWith("cold");
+      const initial = mixed ? [1002] : ["recheck", "rewatch", "older undo"].includes(mode) ? [1001] : [];
+      const remote = new Set(initial), locks = progressLocks(), patches = [];
+      let now = 1000000, stored = "", reads = 0;
+      const tab = (name, target, rows = initial) => {
+        const scope = progressSandbox(source, extension, {
+          navigator: { locks }, BINDINGS_LOCK_NAME: "storage", Date: { now: () => now },
+          window: { setTimeout: noop, addEventListener: noop },
+          document: { addEventListener: noop, querySelector: () => ({ value: String(target) }) },
+          readValue: () => stored,
+          readValueFresh: async key => key === scope.STORAGE.episodeChange ? stored : scope.state.token,
+          writeValueAsync: async (_key, value) => { stored = value; },
+          createBgmApiRelayScope: () => ({}), finishBgmApiRelayScope: noop,
+          bgmRequestPagedData: async () => {
+            reads++;
+            const ids = mode.endsWith("fresh") ? [...remote] : initial;
+            return { data: ids.map(id => ({ episode: { id }, type: 2 })) };
+          },
+          bgmRequest: async (_path, { body }) => {
+            if (name === "second") patches.push([Array.from(body.episode_id), body.type]);
+            for (const id of body.episode_id) body.type === 2 ? remote.add(id) : remote.delete(id);
+          },
+        }, ["bindPlaybackReturn", "bindEpisodeProgressChanges", "withBindingsLock"]);
+        scope.state.accountVersion = 1;
+        scope.api.bindPlaybackReturn(noop);
+        for (const id of rows) scope.api.applySingleEpisodeProgress(id, 2);
+        return scope;
+      };
+      const first = tab("first", 1);
+      const count = ["recheck", "rewatch", "known", "older undo"].includes(mode) ? 1 : 0;
+      const older = mode.startsWith("older");
+      let second = cold || mode === "known" || older ? null : tab("second", count);
+      if (mode === "recheck" || mode === "rewatch" || mode === "older undo") {
+        await first.api.toggleEpisode(1001, true);
+        if (mode === "rewatch") await first.api.toggleEpisode(1001, false);
+      } else if (mode === "other series") await first.api.toggleEpisode(1001, false);
+      else if (!["unrelated", "expired"].includes(mode)) await first.api.saveProgressFromInput();
+      if (mode === "expired") {
+        await first.state.notifyEpisodeChange(first.api.captureCollectionOperationContext(), [1001], 2);
+        now += 300001;
+      }
+      // First GET agrees with a completed write. A later verification
+      // against another replica can still show the pre-write count.
+      if (older) second = tab("second", count, [...remote]);
+      if (!["mixed", "cold", "known"].includes(mode)) {
+        const other = tab("other", 1);
+        if (mode === "other series" || older) other.state.subjectId = 202;
+        else other.state.accountId = 88;
+        await other.state.notifyEpisodeChange(other.api.captureCollectionOperationContext(), [1001], 2);
+      }
+      second ??= tab("second", count, mode === "known" ? [1001] : initial);
+      reads = 0;
+      await second.api.saveProgressFromInput();
+      assert.deepEqual([...remote].sort(), count ? [1001] : [], mode);
+      const changed = !["known", "unrelated", "expired", "rewatch"].includes(mode);
+      assert.equal(patches.length, Number(changed), mode);
+      if (["known", "unrelated", "expired"].includes(mode)) assert.equal(reads, 0, mode);
+      await new Promise(setImmediate); // allow the separate sync-history update to finish
+      assert.equal(locks.held.size, 0, mode);
+    }
+  });
+
   test(label + ": a batch after another tab's PATCH cannot skip an undo or mark on a lagging replica", async () => {
     for (const mode of ["reset", "undo", "mixed", "rejected reset", "repeated", "other account"]) {
       const undo = mode === "undo", repeated = mode === "repeated";
@@ -2077,7 +2142,10 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     const a = tab(), b = tab(), other = tab(88), unrelated = tab(77, 202);
     const invalid = signal => a.isEpisodeRetrySuperseded(signal, stored);
     const first = await a.send(1001, false);
-    assert.equal(first.split("|").length, 6, "ordinary notifications use the original format");
+    const recent = () => JSON.parse(stored.split("|")[10] || "[]");
+    const original = value => value.split("|").slice(0, 10).join("|").replace(/\|+$/, "");
+    assert.match(original(first), /^101\|[a-z0-9]+\|1\|77\|1001\|2$/, "existing tabs read the same six fields");
+    assert.deepEqual(recent().map(row => row.slice(1)), [[77, 101, now, 2, [1001]]]);
     const [one, two, three] = await Promise.all([a.send(1001, true), b.send(1002, true), a.send(1003, true)]);
     await Promise.all([other.send(1001), unrelated.send(1002), b.send(1004)]);
     assert.deepEqual([one, two, three].map(invalid), [false, false, false]);
@@ -2098,19 +2166,25 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.doesNotMatch(stored, /TOKEN_A|account_A/);
     now += 24 * 60 * 60 * 1000 + 1;
     await a.send(1005);
-    assert.equal(stored.split("|").length, 6);
+    assert.equal(original(stored).split("|").length, 6);
+    assert.deepEqual(recent().map(row => row.slice(1)), [[77, 101, now, 2, [1005]]]);
     for (const tail of ["[", "null", "x".repeat(4097), '[["x:1",77,101,"1",0]]']) {
       stored = "101|tab|1|77|1002|2||" + tail;
       await b.send(1001);
-      assert.equal(stored.split("|").length, 6);
+      assert.equal(original(stored).split("|").length, 6);
       stored = "101|tab|1|77|1002|2|||" + tail;
       await b.send(1001);
-      assert.equal(stored.split("|").length, 6);
+      assert.equal(original(stored).split("|").length, 6);
+      stored = "101|tab|1|77|1002|2|||||" + tail;
+      await b.send(1001);
+      assert.deepEqual(recent().map(row => row.slice(1)), [[77, 101, now, 2, [1001]]]);
     }
     const pending = await a.send(9001, true);
     const cancelled = () => a.readEpisodeRetryReceipts(stored, true);
     for (let id = 1001; id <= 1040; id++) await b.send(id, false, undefined, 0);
     assert.equal(cancelled().length, 32);
+    assert.equal(recent().length, 32);
+    assert.deepEqual(recent().at(-1).slice(1), [77, 101, now, 0, [1040]]);
     await b.send(1040, false, undefined, 0);
     assert.equal(cancelled().filter(row => row[3] === 1040).length, 1, "coalesce repeated undo");
     await other.send(1040, false, undefined, 0);
@@ -2120,7 +2194,8 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     assert.doesNotMatch(stored, /TOKEN_A|account_A/);
     now += 5 * 60 * 1000 + 1;
     await b.send(1040);
-    assert.equal(stored.split("|").length, 8, "expiring a cancellation preserves waiting relay receipts");
+    assert.equal(original(stored).split("|").length, 8, "expiring a cancellation preserves waiting relay receipts");
+    assert.deepEqual(recent().map(row => row.slice(1)), [[77, 101, now, 2, [1040]]]);
     assert.equal(invalid(pending), false);
   });
 
@@ -2393,13 +2468,74 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
     }
   });
 
+  test(label + ": a queued count sees only the IDs confirmed after a lost batch response", async () => {
+    for (const mode of ["mark", "reset", "mixed", "partial", "unconfirmed"]) {
+      const reset = mode === "reset", mixed = mode === "mixed";
+      const initial = reset ? [1001, 1002] : mixed ? [1002] : [];
+      const remote = new Set(initial), locks = progressLocks(), checking = deferred(), resume = deferred();
+      const secondWrites = [];
+      let stored = "", secondReads = 0;
+      function tab(first) {
+        const count = first ? reset ? 0 : mixed ? 1 : 2 : reset ? 2 : 0;
+        const scope = progressSandbox(source, extension, {
+          navigator: { locks }, BINDINGS_LOCK_NAME: "storage",
+          window: { addEventListener: noop, setTimeout: noop },
+          document: { addEventListener: noop, querySelector: () => ({ value: String(count) }) },
+          readValue: () => stored,
+          readValueFresh: async key => key === scope.STORAGE.episodeChange ? stored : scope.state.token,
+          writeValueAsync: async (_key, value) => { stored = value; },
+          createBgmApiRelayScope: () => ({}), finishBgmApiRelayScope: noop,
+          bgmRequestPagedData: async () => {
+            if (first) {
+              checking.resolve();
+              await resume.promise;
+            } else secondReads++;
+            const ids = first ? [...remote] : reset ? initial : [];
+            return { data: ids.map(id => ({ episode: { id }, type: 2 })) };
+          },
+          bgmRequest: async (_path, { body }) => {
+            if (!first) secondWrites.push([Array.from(body.episode_id), body.type]);
+            for (const id of body.episode_id) {
+              if (first && (mode === "unconfirmed" || (mode === "partial" && id === 1002))) continue;
+              body.type === 2 ? remote.add(id) : remote.delete(id);
+            }
+            if (first && (!mixed || body.type === 0)) throw Object.assign(new Error("lost"), { status: 503 });
+          },
+        }, ["bindPlaybackReturn", "bindEpisodeProgressChanges", "withBindingsLock"]);
+        scope.state.accountVersion = 1;
+        scope.api.bindPlaybackReturn(noop); // No live notifications while the waiting page is asleep.
+        for (const id of initial) scope.api.applySingleEpisodeProgress(id, 2);
+        return scope;
+      }
+      const a = tab(true), b = tab(false);
+      if (mixed) await a.state.notifyEpisodeChange(a.api.captureCollectionOperationContext(), [1002], 2);
+      const saving = a.api.saveProgressFromInput();
+      await checking.promise;
+      const next = b.api.saveProgressFromInput();
+      await new Promise(setImmediate);
+      assert.equal(secondReads, 0, mode);
+      resume.resolve();
+      if (mode === "partial" || mode === "unconfirmed") await assert.rejects(saving, /lost/);
+      else await saving;
+      await next;
+      const changed = mixed || mode === "partial" ? [1001] : [1001, 1002];
+      assert.deepEqual(secondWrites, mode === "unconfirmed" ? [] : [[changed, reset ? 2 : 0]], mode);
+      assert.deepEqual([...remote], reset ? initial : [], mode);
+      await new Promise(setImmediate);
+      assert.equal(locks.held.size, 0);
+    }
+  });
+
   test(label + ": alternating targets in two tabs do not reuse an earlier count before the delayed refresh", async () => {
     const remote = new Set(), writes = [], listeners = [];
-    function tab(value) {
+    let histories = 0;
+    function tab() {
+      let value;
       const scope = progressSandbox(source, extension, {
         window: { addEventListener: noop, setTimeout: noop },
         document: { querySelector: () => ({ value }) },
         createBgmApiRelayScope: () => ({}), finishBgmApiRelayScope: noop,
+        writeJsonValueAsync: async () => { histories++; },
         writeValueAsync: async (key, signal) => {
           assert.equal(key, scope.STORAGE.episodeChange);
           for (const listener of listeners) listener(signal);
@@ -2411,14 +2547,19 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
         },
       }, ["bindEpisodeProgressChanges"]);
       listeners.push(scope.api.bindEpisodeProgressChanges());
-      return scope.api.saveProgressFromInput;
+      return count => {
+        value = String(count);
+        return scope.api.saveProgressFromInput();
+      };
     }
-    const mark = tab("2"), reset = tab("0");
-    for (const save of [mark, reset, mark, reset]) {
-      await save();
-      assert.deepEqual([...remote], save === mark ? [1001, 1002] : []);
+    const a = tab(), b = tab();
+    // The fifth and seventh targets already match the newer tab and the GET.
+    for (const [save, count] of [[a, 2], [b, 0], [a, 2], [b, 0], [a, 0], [a, 2], [b, 2], [b, 0]]) {
+      await save(count);
+      assert.deepEqual([...remote], count ? [1001, 1002] : []);
     }
-    assert.deepEqual(writes, [2, 0, 2, 0].map(type => [[1001, 1002], type]));
+    assert.deepEqual(writes, [2, 0, 2, 0, 2, 0].map(type => [[1001, 1002], type]));
+    assert.equal(histories, 3);
   });
 
   test(label + ": another tab can retire a rate-limited observation only for its own account and episodes", async () => {
@@ -2636,6 +2777,169 @@ for (const [label, path] of [["userscript", USERSCRIPT_PATH], ["extension", EXTE
       }
       await new Promise(setImmediate);
       assert.equal(locks.held.size, 0, mode);
+    }
+  });
+
+  test(label + ": an older save queued behind a verified deletion cannot edit its replacement", async () => {
+    for (const mode of ["single", "batch", "automatic", "rating", "reset", "renewed", "delivered", "other subject", "other account"]) {
+      const locks = progressLocks(), entered = deferred(), publish = deferred(), gate = deferred();
+      const sent = [], fragments = [];
+      let stored = "";
+      const tab = (deleting = false) => {
+        const scope = progressSandbox(source, extension, {
+          ...extractConstants(source, ["COLLECTION_SEGMENT_PROGRESS_MAX_AGE_MS", "COLLECTION_SEGMENT_PROGRESS_MAX_ENTRIES", "MAX_COLLECTION_SEGMENTS"]),
+          navigator: { locks }, BINDINGS_LOCK_NAME: "storage", URL,
+          API_BASE: "https://api.bgm.tv", BGM_API_RELAYS: {}, bgmApiRetryRequests: new Map(), REQUEST_MAX_RETRIES: 0,
+          window: { setTimeout: noop, addEventListener: noop },
+          document: { addEventListener: noop, querySelector: () => ({ value: mode === "reset" ? "0" : "1" }) },
+          getCurrentRouteSelectionKey: () => "page-A", getCurrentUsername: async () => "account_A",
+          requestBangumiFirstPartyDelete: async () => {},
+          getCurrentNormalEpisode: () => scope.state.episodes[0],
+          recordCurrentCollectionSegmentProgressIfNeeded: async (_ready, context) => {
+            context.revalidateBinding = authorize => scope.api.withBindingsLock(async () => { await authorize(); return true; });
+            return true;
+          },
+          readJsonValueFresh: async key => key === scope.STORAGE.collectionSegmentProgress
+            ? { "BV1|season:1:1-12|101|1|77": { completed: [1], updatedAt: Date.now() } } : {},
+          writeJsonValueAsync: async (key, value) => { if (key === scope.STORAGE.collectionSegmentProgress) fragments.push(value); },
+          readValue: () => stored,
+          readValueFresh: async key => {
+            if (key === scope.STORAGE.token) {
+              if (!deleting && mode === "rating") await gate.promise;
+              return scope.state.token;
+            }
+            return key === scope.STORAGE.episodeChange ? stored : "";
+          },
+          writeValueAsync: async (_key, value) => {
+            if (deleting) { entered.resolve(); await publish.promise; }
+            stored = value;
+          },
+          bgmRequestOnce: async (method, _url, data) => { sent.push([method, JSON.parse(data)]); return null; },
+        }, ["bindEpisodeProgressChanges", "bindPlaybackReturn", "withBindingsLock", "deleteCollection",
+          "normalizeCollectionSegmentProgress", "updateStoredCollectionSegmentProgress", "clearCollectionSegmentProgressForSubject",
+          "bgmRequest", "bgmRequestWithRetry", "beginCollectionWrite", "assertBgmReplayAllowed",
+          "buildBgmApiUrl", "isRelayEligibleTransportError", "isBgmApiRelayScopeActive",
+          "captureBgmApiRetryContext", "isBgmApiRetryContextCurrent", "applyBgmApiRequestScope", "isRetryableApiError"]);
+        scope.state.accountVersion = 1;
+        if (deleting && mode === "renewed") scope.state.token = "TOKEN_B";
+        if (deleting && mode === "other account") scope.state.accountId = 88;
+        if (deleting && mode === "other subject") scope.state.subjectId = 202;
+        const receive = scope.api.bindPlaybackReturn(noop);
+        return { ...scope, receive };
+      };
+      const player = tab(), peer = tab(true);
+      const deleting = peer.api.deleteCollection(peer.state.subjectId);
+      await entered.promise;
+      const busy = locks.request("storage", () => gate.promise);
+      const { api } = player;
+      const saving = mode === "batch" || mode === "reset" ? api.saveProgressFromInput()
+        : mode === "rating" ? api.writeCollectionEdit(api.captureCollectionOperationContext(), { rate: 5 }, "saving")
+        : mode === "automatic" ? api.checkAutoWatchProgress() : api.toggleEpisode(1001, false);
+      await new Promise(setImmediate);
+      publish.resolve();
+      await deleting;
+      if (mode === "delivered") player.receive(stored);
+      const creating = peer.api.writeCollectionEdit(peer.api.captureCollectionOperationContext(), { type: 3, rate: 9 }, "creating");
+      await new Promise(setImmediate);
+      gate.resolve();
+      await Promise.all([busy, saving, creating]);
+      await new Promise(setImmediate);
+      const unrelated = mode.startsWith("other");
+      assert.deepEqual(sent.filter(([method]) => method === "PATCH"), unrelated
+        ? [["PATCH", { episode_id: [1001], type: 2 }]] : [], mode);
+      assert.deepEqual(sent.filter(([method]) => method === "POST"), [["POST", { type: 3, rate: 9 }]], mode);
+      assert.deepEqual(fragments, [], mode);
+      assert.equal(player.state.collection?.type, unrelated ? 3 : undefined, mode);
+      assert.equal(peer.state.collection?.rate, 9, mode);
+      assert.equal(locks.held.size, 0, mode);
+    }
+  });
+
+  test(label + ": a carried undo can refresh the episode grid after sleep without overriding a rewatch", async () => {
+    for (const mode of ["single", "batch", "timer", "reset", "direct", "live", "other series", "unrelated", "known",
+      "rewatch", "lag", "retry", "changed", "other episode"]) {
+      const timers = [];
+      let stored = "", focused = false, focus, beforeResume = true, reads = 0;
+      const shared = {
+        readValueFresh: async key => key === scope.STORAGE.episodeChange ? stored : scope.state.token,
+        writeValueAsync: async (_key, value) => { stored = value; },
+      };
+      const scope = progressSandbox(source, extension, {
+        ...shared, document: { hasFocus: () => focused, querySelector: () => ({ value: "1" }) },
+        window: {
+          addEventListener: (event, callback) => { if (event === "focus") focus = callback; },
+          setTimeout: (callback, ms) => timers.push({ ms, callback }),
+        },
+        bgmRequest: async (path, options) => path.startsWith("/v0/subjects/") ? { id: 101 }
+          : options?.method === "PATCH" ? null : { type: 3 },
+        bgmRequestPagedData: async path => {
+          if (path.startsWith("/v0/episodes?")) return { data: scope.state.episodes };
+          // The first read after the local save hasn't caught up yet.
+          if (beforeResume) return { data: [] };
+          reads++;
+          if (mode === "retry" && reads === 2) throw new Error("offline");
+          const both = mode === "rewatch" || (mode === "lag" && reads > 1) || (mode === "changed" && reads === 1);
+          const ids = mode === "direct" || mode === "other series" ? [] : both ? [1001, 1002] : [1002];
+          return { data: ids.map(id => ({ episode: { id }, type: 2 })) };
+        },
+        getCurrentNormalEpisode: () => null, getEpisodeDisplayNo: ep => ep.sort, getEpisodeAirState: () => "aired",
+        renderLongVideoEpisodeHint: () => "", renderAutoProgressModeToggle: () => "", escapeHtml: String,
+      }, ["bindEpisodeProgressChanges", "renderEpisodeGrid", "getEpisodeCollectionTypes", "getWatchedCount", "getProgressInfo"], true);
+      const receive = scope.api.bindEpisodeProgressChanges();
+      const peer = progressSandbox(source, extension, { ...shared, window: { addEventListener: noop } }, ["bindEpisodeProgressChanges"]);
+      scope.state.accountVersion = peer.state.accountVersion = 1;
+      peer.api.bindEpisodeProgressChanges();
+      const send = (id, type, all) => peer.state.notifyEpisodeChange(peer.api.captureCollectionOperationContext(), [id], type, all);
+      const check = (...ids) => {
+        const grid = scope.api.renderEpisodeGrid();
+        assert.deepEqual([...grid.matchAll(/data-episode-id="(\d+)" data-done="1"/g)].map(match => Number(match[1])), ids, mode);
+        assert.ok(grid.includes(ids.length + "/2 已看"), mode);
+        assert.match(grid, new RegExp('data-role="progress"[^>]*value="' + ids.length + '"'), mode);
+      };
+      const run = async delays => {
+        for (const timer of timers.filter(item => delays.includes(item.ms))) {
+          timers.splice(timers.indexOf(timer), 1);
+          await timer.callback();
+        }
+        await new Promise(setImmediate);
+      };
+      if (mode === "known") {
+        await send(1001, 0);
+        receive(stored);
+      }
+      if (mode === "batch" || mode === "timer") {
+        await scope.api.saveProgressFromInput();
+        if (mode === "batch") await run([900]);
+      } else await scope.api.toggleEpisode(1001, false);
+      check(1001);
+      const prior = stored;
+      if (mode === "unrelated") peer.state.subjectId = 202;
+      if (mode !== "known") await send(mode === "other episode" ? 1002 : 1001, 0, mode === "reset" ? [1001, 1002] : undefined);
+      if (mode === "live") receive(stored);
+      if (mode === "rewatch" || mode === "lag") await send(1001, 2);
+      peer.state.subjectId = mode === "other series" ? 202 : 101;
+      if (mode !== "direct") await send(mode === "other series" ? 2001 : 1002, 2);
+      beforeResume = false;
+      focused = true;
+      focus();
+      receive(stored, true, prior);
+      await run([250]);
+      if (mode === "lag") check(1001, 1002);
+      await run([600]);
+      if (mode === "retry" || mode === "changed") {
+        check(1001, 1002);
+        focus();
+        await run([250]);
+        await run([600]);
+      }
+      if (mode === "direct" || mode === "other series") check();
+      else if (["known", "unrelated", "rewatch", "lag", "other episode"].includes(mode)) check(1001, 1002);
+      else check(1002);
+      if (mode === "timer") {
+        await run([900]);
+        check(1002);
+      }
+      if (["known", "unrelated", "direct", "live", "other episode"].includes(mode)) assert.equal(reads, 1, mode);
     }
   });
 
